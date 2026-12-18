@@ -64,6 +64,11 @@ pub(super) fn check_accounts<'db>(
             assert_eq!((changes, touched.len()), (2523, 39));
             assert_eq!(accounts.len(), 1921);
         }
+        if i == 768 {
+            assert_eq!(Some(parent), view.canonical_key(7134).unwrap());
+            assert_eq!((changes, touched.len()), (2554, 42));
+            assert_eq!(accounts.len(), 1923);
+        }
         let id = hash(&row["hash"]);
         let header = view.require_header(id).unwrap();
         assert_eq!(header.common().previous_hash, parent.0);
@@ -89,14 +94,32 @@ pub(super) fn check_accounts<'db>(
         before = after;
         parent = id;
     }
-    assert_eq!((rows.len(), changes, touched.len()), (768, 2554, 42));
-    assert_eq!(accounts.len(), 1923);
+    assert_eq!((rows.len(), changes, touched.len()), (807, 2680, 106));
+    assert_eq!(accounts.len(), 1948);
     // The same Roma owner creates three distinct contracts. Only the
     // second constructor follows another micro in its generation.
     check_creation(view, rows, 56, 7048, 1, 193, 0);
     check_creation(view, rows, 756, 7125, 2, 1383, 17_000);
     check_creation(view, rows, 764, 7132, 3, 1383, 0);
     assert_eq!(view.status().tip, Some(parent));
+    // The first two new micros extend an already committed key.
+    for (i, height, fees) in [
+        (768usize, 7134u64, 17_000u64),
+        (769, 7134, 34_000),
+        (770, 7135, 34_000),
+        (788, 7139, 580_000),
+        (789, 7139, 1_655_600),
+        (790, 7140, 1_658_063),
+        (803, 7147, 7_040_000),
+        (804, 7148, 7_040_000),
+    ] {
+        assert_eq!(rows[i]["height"], height);
+        assert_eq!(number(&rows[i]["fees"]), fees.into());
+    }
+    for row in [&rows[788], &rows[789], &rows[790], rows.last().unwrap()] {
+        check_call_state(view, rows, row);
+    }
+    receipts::check(view);
 }
 
 // The init call is only present before the next key prunes calls.
@@ -184,7 +207,19 @@ fn check_creation(
     );
     let sender = before.accounts.lookup(owner).unwrap().unwrap();
     assert_eq!(sender.nonce(), &Unsigned::from(nonce - 1));
-    for (row, pruned) in [(next, true), (created, false), (rows.last().unwrap(), true)] {
+    // Only the third contract changes after key 7134. Its post-call
+    // store and balance are checked separately by check_call_state.
+    let last = if nonce == 3 {
+        &rows[788]
+    } else {
+        rows.last().unwrap()
+    };
+    for (row, pruned) in [
+        (next, true),
+        (created, false),
+        (&rows[767], true),
+        (last, true),
+    ] {
         let state = view.trees(hash(&row["hash"]), Default::default()).unwrap();
         let (loaded, code) = state
             .contracts
@@ -258,6 +293,132 @@ fn check_creation(
     }
 }
 
+// At 7139 the owner of the third contract adds an entry keyed by its
+// account. The next key settles the gas and prunes the receipt, but
+// the account transfer and updated map persist.
+fn check_call_state(view: &repo::View<Snapshot<'_>>, rows: &[J], row: &J) {
+    use ae_codec::api::{self, ApiType};
+    use ae_types::AccountPublicKey;
+
+    let init = &rows[764]["contract_receipts"][0];
+    let [receipt] = rows[789]["contract_receipts"]
+        .as_array()
+        .unwrap()
+        .as_slice()
+    else {
+        panic!("expected a single contract call")
+    };
+    let public = &receipt["public"];
+    assert_eq!(public["caller_id"], init["public"]["caller_id"]);
+    assert_eq!(public["contract_id"], init["public"]["contract_id"]);
+    assert_eq!(public["caller_nonce"], 4);
+    assert_eq!(public["height"], 7139);
+    assert_eq!(public["gas_used"], 2463);
+    assert_eq!(public["gas_price"], 1);
+    assert_eq!(public["return_type"], "ok");
+    assert!(public["log"].as_array().unwrap().is_empty());
+    let key = hash(&init["contract"]["pubkey"]).0;
+    let owner = AccountPublicKey(
+        api::decode_as(
+            ApiType::AccountPubkey,
+            public["caller_id"].as_str().unwrap(),
+        )
+        .unwrap()
+        .try_into()
+        .unwrap(),
+    );
+    let id = ae_state::calls::call_id(owner.0, &4u64.into(), key).0;
+    assert_eq!(id, hash(&receipt["id"]).0);
+    let live = row["hash"] == rows[789]["hash"];
+    let applied = live || row["height"].as_u64().unwrap() > 7139;
+    let state = view.trees(hash(&row["hash"]), Default::default()).unwrap();
+    let (loaded, code) = state
+        .contracts
+        .lookup_with_code(key, Default::default())
+        .unwrap()
+        .unwrap();
+    let before = &init["contract"];
+    let after = &receipt["contract"];
+    assert_eq!(before["pubkey"], after["pubkey"]);
+    assert_eq!(before["encoded"], after["encoded"]);
+    assert_eq!(before["code"], after["code"]);
+    assert_eq!(
+        loaded.contract.serialize().unwrap(),
+        bytes(&before["encoded"])
+    );
+    assert_eq!(code, bytes(&before["code"]));
+    let store = loaded.store.unwrap().contents().unwrap();
+    let map_key = [&[0u8; 32][..], owner.0.as_slice()].concat();
+    if applied {
+        assert_eq!(store.len(), 6);
+        let value = &store[map_key.as_slice()];
+        assert_eq!(value.len(), 160);
+        assert_eq!(&value[128..136], b"testtest");
+        assert_eq!(store[&[2u8][..]][31], 1);
+    } else {
+        assert_eq!(store.len(), 4);
+        assert!(!store.contains_key(map_key.as_slice()));
+        assert_eq!(store[&[2u8][..]][31], 0);
+    }
+    let expected = if applied { after } else { before };
+    assert_eq!(
+        store.into_iter().collect::<continuation::Pairs>(),
+        continuation::pairs(&expected["store"])
+    );
+    let account = state
+        .accounts
+        .lookup(AccountPublicKey(key))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        account.balance(),
+        &Unsigned::from(if applied { 2u64 } else { 1u64 })
+    );
+    assert_eq!(account.nonce(), &Unsigned::from(0u64));
+    let caller = state.accounts.lookup(owner).unwrap().unwrap();
+    let debit = rows[789]["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| hash(&d["key"]).0 == owner.0)
+        .unwrap();
+    let balance = number(&debit["before"]["balance"]);
+    if applied {
+        assert_eq!(caller.nonce(), &Unsigned::from(4u64));
+        assert_eq!(balance, caller.balance().add(&1_658_064u64.into()));
+    } else {
+        assert_eq!(caller.nonce(), &Unsigned::from(3u64));
+        assert_eq!(caller.balance(), &balance);
+    }
+    let call = state.calls.lookup(&key, id).unwrap();
+    if live {
+        let call = call.unwrap();
+        assert_eq!(call.serialize().unwrap(), bytes(&receipt["encoded"]));
+        assert_eq!(call.id, id);
+        assert_eq!(call.contract, key);
+        assert_eq!(call.caller.value, owner.0);
+        assert_eq!(call.nonce, 4u64.into());
+        assert_eq!(call.height, 7139u64.into());
+        assert_eq!(call.gas_used, 2463u64.into());
+        assert_eq!(call.gas_price, 1u64.into());
+        assert_eq!(call.return_type, ae_state::calls::ReturnType::Ok);
+        assert_eq!(call.return_value, vec![0u8; 32]);
+        assert_eq!(
+            call.return_value,
+            api::decode_as(
+                ApiType::ContractBytearray,
+                public["return_value"].as_str().unwrap()
+            )
+            .unwrap()
+        );
+        assert!(call.log.is_empty());
+        assert_eq!(continuation::entries(state.calls.tree()).len(), 1);
+    } else {
+        assert!(call.is_none());
+        assert!(continuation::entries(state.calls.tree()).is_empty());
+    }
+}
+
 pub(super) fn rollback_and_reapply(
     mut db: Database,
     directory: &Temp,
@@ -267,20 +428,22 @@ pub(super) fn rollback_and_reapply(
     // Only the expected fixture is shared. Each database view still
     // decodes and compares the blocks and transactions it reads.
     let blocks: Vec<_> = rows.iter().map(block).collect();
-    // Cross nine dense spend generations and the second create at 7125.
+    // Cross ten spend generations, the second create and a later call.
     // Key and micro hash targets scan the entire target height. Height
     // targets keep those micros on disk but detach them from the chain.
     for (key_index, height, micro_index, micro_discard, height_discard, key_discard, retained) in [
-        (6, 7019, 7, 40254, 38597, 40603, 7),
-        (127, 7077, 135, 34239, 34028, 37031, 9),
-        (159, 7096, 162, 32977, 31515, 34024, 39),
-        (203, 7101, 209, 29421, 27887, 31515, 38),
-        (242, 7102, 247, 26142, 20071, 27887, 155),
-        (401, 7106, 408, 17628, 11423, 20071, 154),
-        (556, 7107, 558, 10725, 8971, 11423, 39),
-        (596, 7108, 598, 8273, 3495, 8971, 114),
-        (713, 7111, 721, 737, 331, 3495, 25),
-        (754, 7125, 756, 2, 2, 4, 2),
+        (6, 7019, 7, 40535, 38878, 40884, 7),
+        (127, 7077, 135, 34520, 34309, 37312, 9),
+        (159, 7096, 162, 33258, 31796, 34305, 39),
+        (203, 7101, 209, 29702, 28168, 31796, 38),
+        (242, 7102, 247, 26423, 20352, 28168, 155),
+        (401, 7106, 408, 17909, 11704, 20352, 154),
+        (556, 7107, 558, 11006, 9252, 11704, 39),
+        (596, 7108, 598, 8554, 3776, 9252, 114),
+        (713, 7111, 721, 1018, 612, 3776, 25),
+        (754, 7125, 756, 283, 283, 285, 2),
+        (788, 7139, 789, 244, 244, 245, 1),
+        (797, 7147, 803, 0, 0, 244, 6),
     ] {
         let key = hash(&rows[key_index]["hash"]);
         let micro = hash(&rows[micro_index]["hash"]);
@@ -293,14 +456,27 @@ pub(super) fn rollback_and_reapply(
             hash(&rows[micro_index - 1]["hash"]).0
         );
         assert_eq!(selected.header.common.previous_key_hash, key.0);
-        if height == 7125 {
+        if matches!(height, 7125 | 7139) {
             let [tx] = selected.transactions.as_slice() else {
                 panic!()
             };
-            assert_eq!(tx.transaction().view().kind(), ContractCreate);
+            let expected = if height == 7125 {
+                ContractCreate
+            } else {
+                ContractCall
+            };
+            assert_eq!(tx.transaction().view().kind(), expected);
             assert_eq!(
                 tx.hash(),
                 hash(&rows[micro_index]["contract_receipts"][0]["transaction_hash"])
+            );
+        } else if height == 7147 {
+            assert_eq!(selected.transactions.len(), 54);
+            assert!(
+                selected
+                    .transactions
+                    .iter()
+                    .all(|tx| tx.transaction().view().kind() == Spend)
             );
         } else {
             assert_eq!(selected.transactions.len(), 349);
@@ -356,12 +532,26 @@ fn round_trip(
         .collect();
     assert_eq!(removed_transactions.len(), discarded);
 
+    // The two ancestry walks have separate bounds. The last micro at
+    // 7147 keeps six micros and their key while detaching only three keys.
+    let kept_depth = keep
+        .iter()
+        .rev()
+        .take_while(|r| r["kind"] == "micro")
+        .count()
+        + 1;
+    let ancestry = suffix.len().max(kept_depth);
+    if matches!(target, Target::Micro(_)) && keep.last().unwrap()["height"] == 7147 {
+        assert_eq!((suffix.len(), ancestry), (3, 7));
+    } else {
+        assert_eq!(ancestry, suffix.len());
+    }
     let (old, cursor) = db.event_snapshot().unwrap();
     let reader = db.events();
     let original = old.status();
     for short in [
         repo::rollback::Limits {
-            ancestry: suffix.len() - 1,
+            ancestry: ancestry - 1,
             ..Default::default()
         },
         repo::rollback::Limits {
@@ -381,7 +571,7 @@ fn round_trip(
         .rollback(
             target,
             repo::rollback::Limits {
-                ancestry: suffix.len(),
+                ancestry,
                 transactions: transaction_budget,
                 ..Default::default()
             },
@@ -445,7 +635,7 @@ fn round_trip(
         for (row, expected) in keep.iter().zip(kept_blocks) {
             check_stored(&view, row, expected);
         }
-        for h in key["height"].as_u64().unwrap() + 1..=7134 {
+        for h in key["height"].as_u64().unwrap() + 1..=7150 {
             assert_eq!(view.canonical_key(h).unwrap(), None);
         }
         if key["height"] == 7125 {
@@ -475,6 +665,12 @@ fn round_trip(
                     .unwrap();
                 let init = held.calls.lookup(&contract, call).unwrap().unwrap();
                 assert_eq!(init.serialize().unwrap(), bytes(&receipt["encoded"]));
+            }
+        }
+        if key["height"] == 7139 {
+            check_call_state(&view, rows, keep.last().unwrap());
+            if matches!(target, Target::Height(_)) {
+                check_call_state(&view, rows, &rows[789]);
             }
         }
         // The original height rollback leaves location rows pointing at

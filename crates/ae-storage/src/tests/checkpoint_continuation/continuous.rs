@@ -2,6 +2,7 @@ use super::*;
 use ae_tx::TransactionKind::*;
 use std::collections::{BTreeSet, HashMap};
 
+mod receipts;
 mod recovery;
 
 macro_rules! segment {
@@ -13,7 +14,7 @@ macro_rules! segment {
     };
 }
 
-const SEGMENTS: [(&str, &str); 23] = [
+const SEGMENTS: [(&str, &str); 24] = [
     segment!(
         "erlang_mainnet_rewards",
         "96819f7daa555628d5b5119ce4559ce9b1777cf8e4921dd62520fbe7a826740d"
@@ -106,6 +107,10 @@ const SEGMENTS: [(&str, &str); 23] = [
         "mainnet_checkpoint_7134",
         "aa50f43510a04bda3dac9426edcaa6b396248d989c3415ee415e3a36244abb7e"
     ),
+    segment!(
+        "mainnet_checkpoint_7150",
+        "25dc15a5cdbc2bff269e371ec35795147374b3c3060d31a50155e3daa67013d1"
+    ),
 ];
 
 // The recovery suffix starts at key 7014, regardless of later extensions.
@@ -166,7 +171,7 @@ fn check_stored<'db>(
 }
 
 #[test]
-fn roma_genesis_to_key_7134_commits_and_reopens_one_history_without_checkpoint_seeds() {
+fn roma_genesis_to_key_7150_commits_and_reopens_one_history_without_checkpoint_seeds() {
     let profile = NetworkProfile::mainnet();
     let genesis = genesis::header(Network::Mainnet).unwrap();
     let identity = Identity::new(&profile, genesis.hash().unwrap(), execution::fingerprint());
@@ -284,17 +289,17 @@ fn roma_genesis_to_key_7134_commits_and_reopens_one_history_without_checkpoint_s
         }
         db
     });
-    assert_eq!((keys, micros, txs.len()), (7135, 4443, 62065));
+    assert_eq!((keys, micros, txs.len()), (7151, 4466, 62346));
     assert_eq!(
         counts,
         HashMap::from([
-            (Spend, 61839),
+            (Spend, 62119),
             (NamePreclaim, 188),
             (NameClaim, 9),
             (NameUpdate, 9),
             (ChannelCreate, 1),
             (ContractCreate, 5),
-            (ContractCall, 1),
+            (ContractCall, 2),
             (OracleRegister, 3),
             (OracleExtend, 4),
             (OracleQuery, 3),
@@ -307,8 +312,8 @@ fn roma_genesis_to_key_7134_commits_and_reopens_one_history_without_checkpoint_s
     let mut counts = [0usize; 8];
     let mut leaf_digest = [0u8; 32];
     let mut tail_accounts = Vec::new();
-    assert_eq!(view.status().revision, 11578);
-    assert_eq!(view.canonical_key(7134).unwrap(), view.status().tip);
+    assert_eq!(view.status().revision, 11617);
+    assert_eq!(view.canonical_key(7150).unwrap(), view.status().tip);
     for (index, (raw, digest)) in SEGMENTS.into_iter().enumerate() {
         if index == AFTER_7013 {
             // Keep the previous public prefix independently checked.
@@ -391,6 +396,14 @@ fn roma_genesis_to_key_7134_commits_and_reopens_one_history_without_checkpoint_s
                 "01ecea8905dd0b3762fb9c60eeac03e62f33fc176e151502698ab49733418834"
             );
         }
+        if index == AFTER_7013 + 10 {
+            assert_eq!(seen.len(), 11_556);
+            assert_eq!(counts, [11_703_920, 7, 1, 66, 995, 59, 1_400, 144]);
+            assert_eq!(
+                hex::encode(leaf_digest),
+                "9b17b38115687842075f74c2ea59ce86fa46f9d3804c4050466fb3a4b787b20d"
+            );
+        }
         let data = checked_json(raw, digest);
         for row in data["rows"].as_array().unwrap() {
             let state = check_stored(&view, row, &block(row));
@@ -437,13 +450,13 @@ fn roma_genesis_to_key_7134_commits_and_reopens_one_history_without_checkpoint_s
         }
     }
 
-    assert_eq!(seen.len(), 11_556);
-    assert_eq!(counts, [11_703_920, 7, 1, 66, 995, 59, 1_400, 144]);
+    assert_eq!(seen.len(), 11_597);
+    assert_eq!(counts, [11_779_383, 8, 1, 92, 995, 59, 1_400, 144]);
     assert_eq!(
         hex::encode(leaf_digest),
-        "9b17b38115687842075f74c2ea59ce86fa46f9d3804c4050466fb3a4b787b20d"
+        "39213495298b9020cc052c394923811f6540c61409549eb8d198e85bc2c8d780"
     );
-    // The suffix includes the three creates at 7048, 7125 and 7132.
+    // The suffix includes three creates and the later call at 7139.
     let mut tail = Vec::new();
     for &(raw, digest) in &SEGMENTS[AFTER_7013..] {
         let mut data = checked_json(raw, digest);
