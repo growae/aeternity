@@ -13,6 +13,8 @@ mod funding_termination;
 mod history;
 #[path = "funding_service/inbox.rs"]
 mod inbox;
+#[path = "funding_service/initial_funding.rs"]
+mod initial_funding;
 #[path = "funding_service/leave.rs"]
 mod leave;
 #[path = "funding_service/live_reestablish.rs"]
@@ -111,6 +113,7 @@ enum Case {
     FundingTermination(funding_termination::Case),
     Termination(termination::Case),
     Complete,
+    InitialFundingErrors,
     FundingHistoryBackpressure,
     FundingTimer(timers::Case),
     Opening(opening_service::Case),
@@ -543,7 +546,11 @@ async fn run(case: Case) {
     }
     if matches!(
         case,
-        Case::Complete | Case::FundingHistoryBackpressure | Case::SignatureMailbox | Case::Inbox(_)
+        Case::Complete
+            | Case::InitialFundingErrors
+            | Case::FundingHistoryBackpressure
+            | Case::SignatureMailbox
+            | Case::Inbox(_)
     ) {
         config.reports.log_keep = 64;
     }
@@ -704,6 +711,7 @@ async fn run(case: Case) {
             | Case::SignatureMailbox
             | Case::Termination(_)
             | Case::Complete
+            | Case::InitialFundingErrors
             | Case::FundingHistoryBackpressure
             | Case::UpdateTimeout
             | Case::ChainEvents
@@ -761,6 +769,9 @@ async fn run(case: Case) {
                         ));
                     }
                 }
+                if matches!(case, Case::InitialFundingErrors) {
+                    initial_funding::before_create(&initiator_sender).await;
+                }
                 let one_signed = sign(&request, &network, false);
                 let block_hash = *request.block_hash();
                 let importer = handle.importer().unwrap();
@@ -788,6 +799,9 @@ async fn run(case: Case) {
                     Err(Error::Timeout)
                 ));
                 let request = signing(&mut b_client, Tag::FundingCreated).await;
+                if matches!(case, Case::InitialFundingErrors) {
+                    initial_funding::while_signing(&handle).await;
+                }
                 let signed = sign(&request, &network, true);
                 let hash = signed.hash();
                 let held = importer.service_work_wait(128 << 20).await.unwrap();
@@ -805,6 +819,9 @@ async fn run(case: Case) {
                     transaction_report(&mut b_client, "funding_created").await,
                     signed.encode()
                 );
+                if matches!(case, Case::InitialFundingErrors) {
+                    initial_funding::awaiting_locked(&handle, &initiator_sender, &signed).await;
+                }
                 mine(&handle, Kind::Micro).await;
                 mine(&handle, Kind::Key).await;
                 let (a, b) =
@@ -814,6 +831,7 @@ async fn run(case: Case) {
                 if matches!(
                     case,
                     Case::Complete
+                        | Case::InitialFundingErrors
                         | Case::FundingHistoryBackpressure
                         | Case::SignatureMailbox
                         | Case::Inbox(_)
@@ -893,7 +911,13 @@ async fn run(case: Case) {
                     let (a, b) =
                         updates::run(&handle, &network, a, b, &mut a_client, &mut b_client).await;
                     update_service::run(&handle, &network, a, b, a_client, b_client).await;
-                } else if matches!(case, Case::FundingHistoryBackpressure) {
+                } else if matches!(
+                    case,
+                    Case::FundingHistoryBackpressure | Case::InitialFundingErrors
+                ) {
+                    if matches!(case, Case::InitialFundingErrors) {
+                        initial_funding::after_open(&a, &b);
+                    }
                     a.shutdown().await;
                     b.shutdown().await;
                 } else if matches!(case, Case::OnchainInputs) {

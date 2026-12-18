@@ -938,10 +938,8 @@ impl Driver {
                     return Err(Error::UnexpectedChainChange);
                 }
                 Input::Peer(frame) | Input::Event(funding::Event::Peer(frame)) => {
-                    if matches!(
-                        frame.message().map_err(Error::Codec)?,
-                        codec::Message::Inband { .. }
-                    ) {
+                    let message = frame.message().map_err(Error::Codec)?;
+                    if matches!(message, codec::Message::Inband { .. }) {
                         if phase == Phase::Signed {
                             self.incoming_message(funding.exchange(), &frame).await?;
                         }
@@ -953,7 +951,7 @@ impl Driver {
                     if let codec::Message::FundingLocked {
                         temporary_channel_id,
                         channel_id,
-                    } = frame.message().map_err(Error::Codec)?
+                    } = message
                     {
                         if phase == Phase::AwaitingLocked {
                             self.postpone(phase, Input::Peer(frame))?;
@@ -991,7 +989,20 @@ impl Driver {
                             .map_err(|e| Error::Client(Box::new(e)))?;
                         return Ok(());
                     }
-                    self.postpone(phase, Input::Peer(frame))?;
+                    // aesc_fsm:awaiting_locked discards adjustment errors during
+                    // initial funding, even for an on-chain rejection.
+                    if phase == Phase::AwaitingLocked
+                        && matches!(
+                            message,
+                            codec::Message::DepositError(_) | codec::Message::WithdrawError(_)
+                        )
+                    {
+                        self.reports
+                            .log_dropped_peer(&message)
+                            .map_err(|e| Error::Client(Box::new(e)))?;
+                    } else {
+                        self.postpone(phase, Input::Peer(frame))?;
+                    }
                     funding
                         .client_event()
                         .map_err(|e| Error::Funding(Box::new(e)))?;
