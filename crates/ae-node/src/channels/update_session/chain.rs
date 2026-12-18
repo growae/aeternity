@@ -121,7 +121,7 @@ impl Session {
     ) -> Result<bool, Error> {
         self.check(deadline)?;
         if let watcher::Notification::Unlocked(unlocked) = &event
-            && self.begin_unlock(unlocked.channel_id)
+            && self.begin_unlock(unlocked)?
         {
             return Ok(true);
         }

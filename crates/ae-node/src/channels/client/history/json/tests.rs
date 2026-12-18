@@ -417,6 +417,145 @@ fn restored_channel() -> (ae_chain::channel::report::Change, Value) {
     (change, row["body"].clone())
 }
 
+fn unlock_callback(changed: bool) -> ae_chain::channel::report::Unlocked {
+    use ae_chain::channel::{
+        Channel,
+        report::{Latest, Previous, Signed, Status, Unlocked, Version},
+    };
+    // Original watcher at height 52, lock through 51. Only the changed
+    // status carries the earlier close transaction at height 41.
+    let id = hex::decode("98d7bf94fd9d9f65473441f0004b949547d85bbfb19518694b82fb78907ff154")
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let raw = hex::decode(concat!(
+        "f8743a03a1014cb5abf6ad79fbf5abbccafcc269d85cd2651ed4b885b5869f24",
+        "1aedf0a5ba29a1017422b9887598068e32c4448a949adb290d0f4e35b9e01b0e",
+        "e5f1a1e600fe26748196643207c0c0a0631f8b43dc79717b6c9128c258f41825",
+        "94c566495363545c07e2dbffac29a2e501000a338080",
+    ))
+    .unwrap();
+    let channel = Arc::new(Channel::deserialize(id, &raw).unwrap());
+    assert_eq!(channel.serialize().unwrap(), raw);
+    let previous = if changed {
+        Previous::Unknown
+    } else {
+        Previous::Version(Version::of(&channel))
+    };
+    let mut status = Status::basic(channel, &previous);
+    if changed {
+        let tx = hex::decode(concat!(
+            "f8a30b01f842b8409931dd3cc85c052774879a8639644ac6d52ce3044614dc09",
+            "ba6178b32664a829d51ac01b9e8a4f73fc907b0731bf33f0187b18d42ef41392",
+            "abdd1cf11ab2110eb85bf8593601a10698d7bf94fd9d9f65473441f0004b9495",
+            "47d85bbfb19518694b82fb78907ff154a1014cb5abf6ad79fbf5abbccafcc269",
+            "d85cd2651ed4b885b5869f241aedf0a5ba298089c83c01c0c0c0c0c0c00085e8",
+            "d4a5100002",
+        ))
+        .unwrap();
+        let transaction = Arc::new(Signed::decode(&tx).unwrap());
+        assert_eq!(transaction.encode(), tx);
+        status.latest = Some(Latest {
+            block: Hash256(key(41)),
+            transaction,
+        });
+    }
+    Unlocked {
+        channel_id: id,
+        block: Hash256(key(52)),
+        status,
+    }
+}
+
+#[test]
+fn channel_unlocked_keeps_nested_status_and_formats_native_receive_fallback() {
+    assert!(matches!(
+        Query::from_params(&serde_json::json!({"tag":["channel_unlocked"]})),
+        Err(QueryError::Invalid("tag"))
+    ));
+    let received = Query::from_params(&serde_json::json!({"type":["rcv"],"n":1})).unwrap();
+    for changed in [false, true] {
+        let callback = unlock_callback(changed);
+        let status = &callback.status;
+        let channel = status.channel.serialize().unwrap();
+        let latest = status.latest.as_ref().map(|tx| tx.transaction.encode());
+        let weight = 512 + channel.len() + latest.as_ref().map_or(0, Vec::len);
+        let (mut session, _receiver) = Session::new(Policy::default(), None).unwrap();
+        session.change_log_keep(4).unwrap();
+        session.log_channel_unlocked(&callback).unwrap();
+        let snapshot = session.history_snapshot(&received).unwrap();
+        assert_eq!(snapshot.entries().len(), 1);
+        let mut row = snapshot.entries()[0].clone();
+        assert_eq!(row.bytes, weight);
+        assert_eq!(
+            *row.entry.value,
+            HistoryValue::ChannelUnlocked {
+                channel_id: callback.channel_id,
+                block: Hash256(key(52)),
+                channel: channel.into(),
+                changed,
+                latest: latest.map(|bytes| (Hash256(key(41)), bytes.into())),
+            }
+        );
+        row.entry.timestamp = (0, 0, 0);
+        let mut work = WORK;
+        assert_eq!(
+            entry(&row, &mut work).unwrap().unwrap(),
+            serde_json::json!({
+                "type":"receive", "tag":"channel_unlocked",
+                "time":"1970-01-01T00:00:00Z", "info":"encode_error"
+            })
+        );
+        let output = snapshot.json(65536).unwrap();
+        assert!(matches!(
+            snapshot.json(output.len() - 1),
+            Err(FormatError::Capacity)
+        ));
+    }
+}
+
+#[test]
+fn channel_unlocked_counts_the_latest_transaction_and_fails_atomically() {
+    let mut callback = unlock_callback(true);
+    let status = &callback.status;
+    let channel = status.channel.serialize().unwrap();
+    let latest = status.latest.as_ref().unwrap().transaction.encode();
+    let weight = 512 + channel.len() + latest.len();
+    let (mut session, _receiver) = Session::new(Policy::default(), None).unwrap();
+    session.change_log_keep(4).unwrap();
+    session.log.add(Logged {
+        entry: Entry {
+            operation: "evt".into(),
+            tag: "prior".into(),
+            timestamp: (1, 0, 0),
+            value: Arc::new(HistoryValue::Event(Event::PeerDisconnected)),
+        },
+        bytes: BYTES - weight + 1,
+    });
+    assert!(matches!(
+        session.log_channel_unlocked(&callback),
+        Err(Error::Capacity)
+    ));
+    assert_eq!(session.log.len(), 1);
+    let mut prior = session.log.pop().unwrap();
+    assert_eq!(prior.entry.tag, "prior");
+    prior.bytes -= 1;
+    session.log.add(prior);
+    session.log_channel_unlocked(&callback).unwrap();
+    assert_eq!(session.log.len(), 2);
+    // Leave enough space that only the per-row limit can reject the next event.
+    assert_eq!(session.log.pop_oldest().unwrap().entry.tag, "prior");
+    let previous = session.history(1, None, None)[0].clone();
+    Arc::make_mut(&mut callback.status.channel)
+        .state_hash
+        .resize(MESSAGE + 1, 0);
+    assert!(matches!(
+        session.log_channel_unlocked(&callback),
+        Err(Error::Capacity)
+    ));
+    assert_eq!(session.history(2, None, None), vec![&previous]);
+}
+
 #[test]
 fn zombie_history_encodes_the_watcher_fields_twice_and_channel_map_once() {
     let (change, body) = restored_channel();

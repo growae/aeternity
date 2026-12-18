@@ -504,6 +504,9 @@ pub(super) fn entry(logged: &Logged, work: &mut usize) -> Result<Option<Value>, 
         ) => {
             return Err(FormatError::NativeCase);
         }
+        // encode_info_ preserves the nested watcher status map. Its raw
+        // channel and version tuples make JSX reject the entire info map.
+        ("rcv", HistoryValue::ChannelUnlocked { .. }) => ("receive", Term::Invalid.encode_info()),
         (
             "rcv",
             HistoryValue::ChannelChanged {

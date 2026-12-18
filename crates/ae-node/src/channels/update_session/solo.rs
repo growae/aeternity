@@ -498,27 +498,38 @@ impl Session {
         self.recovery.as_mut().unwrap().closing = Some(closing);
         Ok(())
     }
-    pub(super) fn begin_unlock(&mut self, channel: [u8; 32]) -> bool {
-        if channel != self.channel || !matches!(self.lifecycle, chain::Lifecycle::Closing) {
-            return false;
+    pub(super) fn begin_unlock(
+        &mut self,
+        unlocked: &ae_chain::channel::report::Unlocked,
+    ) -> Result<bool, Error> {
+        if unlocked.channel_id != self.channel
+            || !matches!(self.lifecycle, chain::Lifecycle::Closing)
+        {
+            return Ok(false);
         }
         let Some(p) = self
             .solo
             .as_mut()
             .filter(|p| p.stage == Stage::WaitingUnlock)
         else {
-            return false;
+            return Ok(false);
         };
         if !p.signed.as_ref().is_some_and(|signed| {
             flow::inner(signed).kind() == ae_tx::TransactionKind::ChannelSettle
         }) {
-            return false;
+            return Ok(false);
         }
+        // The closing callback records the matching watch receipt once,
+        // before pushing the retained settlement, even if the pool rejects it.
+        self.established
+            .reports
+            .log_channel_unlocked(unlocked)
+            .map_err(|e| Error::Client(Box::new(e)))?;
         p.active = true;
         p.stage = Stage::UnlockSubmit;
         p.push = None;
         p.pushed = None;
-        true
+        Ok(true)
     }
     pub async fn resume_solo(&mut self, deadline: Instant) -> Result<(), Error> {
         loop {

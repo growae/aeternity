@@ -64,12 +64,37 @@ pub(super) async fn received_signature(socket: &mut Client, tag: &str, tx: &Sign
     .await;
     let rows = reply["result"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["type"], "receive");
-    assert_eq!(rows[0]["tag"], "signed");
+    check_signature(&rows[0], tag, tx);
+}
+
+fn check_signature(row: &Value, tag: &str, tx: &Signed) {
+    assert_eq!(row["type"], "receive");
+    assert_eq!(row["tag"], "signed");
     assert_eq!(
-        rows[0]["info"],
+        row["info"],
         json!({"tx_type":tag,"tx":api::encode(ApiType::Transaction,encoded(tx).as_bytes())})
     );
+}
+
+async fn received_unlock(world: &mut World, settle: &Signed) {
+    // Only the waiting settler receives the unlock. Read before the
+    // subsequent microblock triggers channel_closed on both sockets.
+    let method = "channels.history.fetch";
+    let history = request(&mut world.b, method, json!({"n":2,"type":["rcv"]})).await;
+    let rows = history["result"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["type"], "receive");
+    assert_eq!(rows[0]["tag"], "channel_unlocked");
+    assert_eq!(rows[0]["info"], "encode_error");
+    check_signature(&rows[1], "settle_tx", settle);
+    let other = request(&mut world.a, method, json!({"n":1,"type":["rcv"]})).await;
+    assert_eq!(other["result"][0]["tag"], "channel_closing");
+
+    // Public filters reject this tag even though it occurs in output.
+    let params = json!({"tag":["channel_unlocked"]});
+    let invalid = request(&mut world.b, method, params.clone()).await;
+    assert_eq!(invalid["error"]["code"], -32603);
+    assert_eq!(invalid["error"]["request"]["params"], params);
 }
 
 pub(super) async fn report(
@@ -574,6 +599,7 @@ async fn solo_websocket_snapshot_stale_close_slash_and_delayed_settle_complete_a
         mine(&h, Kind::Key).await;
     }
     wait_for_pool(&h, settle.hash()).await;
+    received_unlock(&mut world, &settle).await;
     mine(&h, Kind::Micro).await;
     for socket in [&mut world.a, &mut world.b] {
         report(

@@ -254,7 +254,7 @@ pub(super) async fn run(
                 snapshot_close(
                     handle,
                     network,
-                    database.view().unwrap().identity().genesis.0,
+                    database,
                     channel,
                     a,
                     b,
@@ -929,7 +929,7 @@ async fn solo_rejections(
 async fn snapshot_close(
     handle: &node::Handle,
     network: &ae_protocol::NetworkProfile,
-    genesis: [u8; 32],
+    database: &ae_storage::Database,
     channel: [u8; 32],
     a: service::Running,
     b: service::Running,
@@ -937,6 +937,7 @@ async fn snapshot_close(
     b_client: &mut Receiver,
     case: Case,
 ) {
+    let genesis = database.view().unwrap().identity().genesis.0;
     let immediate = matches!(case, Case::ImmediateSettlement | Case::CancelledSettlement);
     let signed = cosign(
         network,
@@ -1067,6 +1068,7 @@ async fn snapshot_close(
     signed_history(&b.handle, Tag::Slash, &slash, true).await;
     mine(handle, Kind::Micro).await;
     report(b_client, "solo_closing", &slash).await;
+    let slash_block = database.view().unwrap().status().tip.unwrap();
     // No repeated closing entry report; a disconnected peer cannot interrupt
     // the remaining participant's on-chain closing sequence.
     if immediate {
@@ -1087,6 +1089,7 @@ async fn snapshot_close(
     phase(&b.handle, Phase::Closing).await;
     assert_eq!(pooled(handle, settle.hash()).await, immediate);
     signed_history(&b.handle, Tag::Settle, &settle, true).await;
+    assert_no_unlock(&b.handle).await;
     if !immediate {
         // A handoff while waiting retains the exact signed settlement and its
         // installed unlock request, including after the caller's timed-out wait.
@@ -1094,9 +1097,13 @@ async fn snapshot_close(
         b = handle
             .resume_channel_updates(handoff, Default::default())
             .unwrap();
-        for _ in 0..3 {
+        // A two-block lock is still in force at equality.
+        for _ in 0..2 {
             mine(handle, Kind::Key).await;
         }
+        assert!(!pooled(handle, settle.hash()).await);
+        assert_no_unlock(&b.handle).await;
+        mine(handle, Kind::Key).await;
         tokio::time::timeout_at(deadline(), async {
             while !pooled(handle, settle.hash()).await {
                 tokio::task::yield_now().await;
@@ -1105,6 +1112,8 @@ async fn snapshot_close(
         .await
         .unwrap();
         signed_history(&b.handle, Tag::Settle, &settle, true).await;
+        let log = solo_history(&b.handle, 10, &["rcv"], &["signed", "channel_unlocked"]).await;
+        assert_unlock_history(&log, database, channel, slash_block, &slash);
     }
     mine(handle, Kind::Micro).await;
     report(b_client, "channel_closed", &settle).await;
@@ -1121,6 +1130,72 @@ async fn snapshot_close(
     assert_eq!(stopped.round, 3.into());
     assert_eq!(stopped.state_hash, state.hash());
 }
+async fn assert_no_unlock(owner: &service::Handle) {
+    let log = solo_history(owner, 1, &["rcv"], &["channel_unlocked"]).await;
+    assert!(log.entries().is_empty());
+}
+
+fn assert_unlock_history(
+    log: &ae_node::channels::client::HistorySnapshot,
+    database: &ae_storage::Database,
+    channel: [u8; 32],
+    slash_block: Hash256,
+    slash: &Signed,
+) {
+    use ae_node::channels::client::HistoryValue;
+    let rows = log.entries();
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.entry.tag == "channel_unlocked")
+            .count(),
+        1,
+        "one receipt per completed unlock watch"
+    );
+    let [unlock, signed, ..] = rows else {
+        panic!("missing settlement history")
+    };
+    assert_eq!(unlock.entry.tag, "channel_unlocked");
+    assert!(matches!(
+        signed.entry.value.as_ref(),
+        HistoryValue::Signature {
+            tag: Tag::Settle,
+            ..
+        }
+    ));
+    let HistoryValue::ChannelUnlocked {
+        channel_id,
+        channel: raw,
+        block,
+        changed,
+        latest,
+    } = unlock.entry.value.as_ref()
+    else {
+        panic!("missing unlock status");
+    };
+    let view = database.view().unwrap();
+    let top = view.status().tip.unwrap();
+    let height = view.require_header(top).unwrap().common().height;
+    let state = ae_chain::channel::Reader::new(&view, Default::default())
+        .unwrap()
+        .query_at(channel, top)
+        .unwrap();
+    assert_eq!(*channel_id, channel);
+    assert_eq!(*block, top);
+    assert_eq!(state.locked_until, (height - 1).into());
+    assert_eq!(raw.as_ref(), state.serialize().unwrap());
+    assert!(*changed);
+    let (latest_block, transaction) = latest.as_ref().expect("latest slash");
+    assert_eq!(*latest_block, slash_block);
+    assert_ne!(*latest_block, top);
+    assert_eq!(transaction.as_ref(), slash.encode());
+    // The native formatter cannot render the nested watcher status map.
+    let json: serde_json::Value = serde_json::from_slice(&log.json(1 << 20).unwrap()).unwrap();
+    assert_eq!(json[0]["type"], "receive");
+    assert_eq!(json[0]["tag"], "channel_unlocked");
+    assert_eq!(json[0]["info"], "encode_error");
+    assert_eq!(json[1]["info"]["tx_type"], "settle_tx");
+}
+
 async fn cancelled_settlement(
     handle: &node::Handle,
     network: &ae_protocol::NetworkProfile,

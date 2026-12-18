@@ -69,6 +69,15 @@ pub enum HistoryValue {
         transaction_hash: ae_types::Hash256,
         transaction: Arc<[u8]>,
     },
+    // The unlock block and the last channel transaction can be on
+    // different blocks. Version and lock fields follow from the channel.
+    ChannelUnlocked {
+        channel_id: [u8; 32],
+        channel: Arc<[u8]>,
+        block: ae_types::Hash256,
+        changed: bool,
+        latest: Option<(ae_types::Hash256, Arc<[u8]>)>,
+    },
     DroppedDepth {
         channel_id: [u8; 32],
         transaction: Option<ae_types::Hash256>,
@@ -426,6 +435,41 @@ impl Session {
             }
             _ => unreachable!("only closed watch outcomes"),
         }
+    }
+
+    pub(in crate::channels) fn log_channel_unlocked(
+        &mut self,
+        unlocked: &ae_chain::channel::report::Unlocked,
+    ) -> Result<(), Error> {
+        self.check_owner()?;
+        let status = &unlocked.status;
+        if status.channel.state_hash.len() > MESSAGE {
+            return Err(Error::Capacity);
+        }
+        let channel = status.channel.serialize().map_err(|_| Error::Binding)?;
+        let mut bytes = 512 + channel.len();
+        let latest = if let Some(latest) = &status.latest {
+            let Payload::Signed(transaction) = signed_payload(&latest.transaction)? else {
+                unreachable!()
+            };
+            bytes += transaction.len();
+            Some((latest.block, transaction))
+        } else {
+            None
+        };
+        if bytes > MESSAGE {
+            return Err(Error::Capacity);
+        }
+        let value = HistoryValue::ChannelUnlocked {
+            channel_id: unlocked.channel_id,
+            channel: channel.into(),
+            block: unlocked.block,
+            changed: status.changed,
+            latest,
+        };
+        let row = self.prepare_history("rcv", "channel_unlocked", value, bytes)?;
+        self.commit_history(row);
+        Ok(())
     }
 
     fn watcher_change(
