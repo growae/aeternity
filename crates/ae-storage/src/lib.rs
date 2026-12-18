@@ -19,6 +19,7 @@ pub mod events;
 pub mod gc;
 pub mod hyperchain;
 pub mod maintenance;
+pub mod mnesia;
 pub mod parent_posts;
 pub mod peers;
 pub mod pinning_agent;
