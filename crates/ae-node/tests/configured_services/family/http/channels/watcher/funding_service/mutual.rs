@@ -273,6 +273,169 @@ async fn passive_drops(
     assert_eq!(handle.status().round, 1.into());
 }
 
+async fn close_history(
+    owner: &service::Handle,
+    tags: &[&str],
+) -> ae_node::channels::client::HistorySnapshot {
+    let query = ae_node::channels::client::HistoryQuery::new(
+        64,
+        Some(vec!["rcv".into(), "rpt".into()]),
+        Some(tags.iter().map(|s| (*s).into()).collect()),
+    )
+    .unwrap();
+    let service::Reply::History(history) = owner
+        .history(query, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("close history")
+    };
+    history
+}
+
+async fn received_close(owner: &service::Handle, expected: codec::Message<'_>, report: Payload) {
+    use ae_node::channels::client::HistoryValue;
+    let history = close_history(owner, &[expected.name(), "info", "on_chain_tx"]).await;
+    let rows = history.entries();
+    let mut seen = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.entry.operation == "rcv" && row.entry.tag == expected.name());
+    let (index, row) = seen.next().unwrap();
+    assert!(seen.next().is_none());
+    let HistoryValue::Peer(peer) = row.entry.value.as_ref() else {
+        panic!("received cooperative close")
+    };
+    assert_eq!(peer.message().unwrap(), expected);
+    assert_eq!(
+        peer.encoded().unwrap(),
+        expected.encode(Default::default()).unwrap()
+    );
+    assert_eq!(
+        rows[index - 1].entry.value.as_report().unwrap().info,
+        report
+    );
+}
+
+async fn watched_close(owner: &service::Handle, signed: &SignedTransaction<ae_tx::Transaction>) {
+    use ae_codec::api::{ApiType, encode};
+    use ae_node::channels::client::HistoryValue;
+    let snapshot = close_history(owner, &["channel_closed", "on_chain_tx"]).await;
+    let rows = snapshot.entries();
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.entry.tag == "channel_closed")
+            .count(),
+        1
+    );
+    assert!(matches!(&rows[0].entry.value.as_report().unwrap().info,
+        Payload::OnChain { transaction, info, .. } if info == "channel_closed" && transaction.as_ref() == signed.encode()));
+    let row = &rows[1].entry;
+    assert_eq!(
+        (row.operation.as_str(), row.tag.as_str()),
+        ("rcv", "channel_closed")
+    );
+    let HistoryValue::ChannelClosed {
+        fields,
+        closed_at,
+        transaction,
+    } = row.value.as_ref()
+    else {
+        panic!("watcher event")
+    };
+    assert_eq!(fields.transaction_hash, signed.hash());
+    assert_eq!(
+        fields.transaction_type,
+        ae_tx::TransactionKind::ChannelCloseMutual
+    );
+    assert!(closed_at.is_none());
+    assert_eq!(transaction.as_ref(), signed.encode());
+    let json: serde_json::Value = serde_json::from_slice(&snapshot.json(65536).unwrap()).unwrap();
+    let twice = |kind, bytes: &[u8]| encode(kind, encode(kind, bytes).as_bytes());
+    assert_eq!(json[1]["type"], "receive");
+    assert_eq!(json[1]["tag"], "channel_closed");
+    assert_eq!(
+        json[1]["info"],
+        serde_json::json!({
+            "tx_type": "channel_close_mutual_tx",
+            "tx_hash": twice(ApiType::TxHash, &signed.hash().0),
+            "block_hash": twice(ApiType::MicroBlockHash, &fields.block.0),
+            "tx": twice(ApiType::Transaction, &signed.encode()),
+            "height": fields.height.to_u64().unwrap(),
+        })
+    );
+}
+
+async fn terminal(client: &mut Receiver, channel: [u8; 32], timeout: Option<&str>) {
+    use ae_node::channels::client::{self, Event, ExitReason, HistoryValue};
+
+    let silent = timeout == Some("mutual_closed");
+    let confirmation = if !silent {
+        let received = client.recv(deadline()).await.unwrap();
+        assert_eq!(received.message.tag, "info");
+        assert_eq!(received.message.channel, Some(channel));
+        assert_eq!(
+            received.message.info,
+            Payload::Info(
+                if timeout.is_some() {
+                    "timeout"
+                } else {
+                    "closed_confirmed"
+                }
+                .into()
+            )
+        );
+        Some(received.message)
+    } else {
+        None
+    };
+    let died = client.recv(deadline()).await.unwrap();
+    assert_eq!(died.message.channel, Some(channel));
+    assert_eq!(
+        died.message.info,
+        Payload::Died(ExitReason::Atom(
+            if silent { "timeout" } else { "normal" }.into()
+        ))
+    );
+    let debug = client.recv(deadline()).await.unwrap();
+    assert_eq!(debug.message.tag, "debug");
+    assert_eq!(debug.message.channel, Some(channel));
+    let Payload::Log(entries) = &debug.message.info else {
+        panic!("missing terminal history")
+    };
+    let mut rows = entries.iter().map(|logged| &logged.entry);
+    if let Some(report) = confirmation {
+        let info = rows.next().unwrap();
+        assert_eq!(
+            (info.operation.as_str(), info.tag.as_str()),
+            ("rpt", "info")
+        );
+        assert_eq!(info.value.as_report(), Some(&report));
+    }
+    let close = rows.next().unwrap();
+    assert_eq!(
+        (close.operation.as_str(), close.tag.as_str()),
+        ("evt", "close")
+    );
+    let reason = match timeout {
+        None => Event::CloseAtom("closed_confirmed".into()),
+        Some("mutual_closed") => Event::CloseAtom("timeout".into()),
+        Some(state) => Event::CloseTimeout(state.into()),
+    };
+    assert_eq!(close.value.as_ref(), &HistoryValue::Event(reason));
+    assert!(rows.all(|entry| entry.value != close.value));
+    assert!(entries.iter().all(|logged| !matches!(
+        logged.entry.value.as_ref(),
+        HistoryValue::Report(report) if matches!(report.info, Payload::Died(_) | Payload::Log(_))
+    )));
+    assert!(matches!(
+        client.recv(deadline()).await,
+        Err(client::Error::Closed)
+    ));
+}
+
 pub(super) async fn run(
     handle: &ae_node::runtime::Handle,
     network: &ae_protocol::NetworkProfile,
@@ -280,8 +443,9 @@ pub(super) async fn run(
     b: Established,
     mut ac: Receiver,
     mut bc: Receiver,
-    closing: bool,
+    case: Case,
 ) {
+    let closing = matches!(case, Case::MutualClosing);
     let channel = a.channel.id();
     let peer = b.channel.sender().unwrap().clone();
     let mut a = handle.start_channel_updates(a, Default::default()).unwrap();
@@ -313,7 +477,7 @@ pub(super) async fn run(
         phase(&b.handle, Phase::Closing).await;
         passive_drops(&a.handle, &mut ac, &peer, &channel, Phase::Closing).await;
     }
-    if !closing {
+    if matches!(case, Case::MutualClose) {
         let r = request(&a.handle, &mut ac, None, 0).await;
         let invalid = SignedTransaction::new(r.signed().transaction().clone(), vec![]);
         assert!(
@@ -344,6 +508,12 @@ pub(super) async fn run(
         conflict(&mut ac, 1).await;
         open(&a.handle, 1).await;
         open(&b.handle, 1).await;
+        assert!(
+            close_history(&b.handle, &["shutdown"])
+                .await
+                .entries()
+                .is_empty()
+        );
         // A rejected countersignature reaches the initiator as ShutdownError.
         // Code 5 has its own native callback and synthetic deposit_error entry.
         for code in [1, 5] {
@@ -429,7 +599,8 @@ pub(super) async fn run(
         r.signed().transaction().view().nonce(),
         (if closing { 3 } else { 2 }).into()
     );
-    submit(&a.handle, Tag::Shutdown, sign(&r, network, false)).await;
+    let half = sign(&r, network, false);
+    submit(&a.handle, Tag::Shutdown, half.clone()).await;
     info(&mut bc, "shutdown").await;
     let r = signing(&mut bc, Tag::ShutdownAck).await;
     let signed = sign(&r, network, true);
@@ -457,8 +628,48 @@ pub(super) async fn run(
             info(c, "closing").await;
         }
     }
+    if matches!(case, Case::MutualTimeout) {
+        terminal(&mut ac, channel, Some("mutual_closed")).await;
+        assert!(matches!(
+            a.finish(deadline()).await,
+            Err(service::Error::EventTimeout(state)) if state == "mutual_closed"
+        ));
+        phase(&b.handle, Phase::MutualClosed).await;
+        b.stop();
+        assert!(matches!(
+            b.finish(deadline()).await,
+            Err(service::Error::Stopped)
+        ));
+        return;
+    }
     phase(&a.handle, Phase::MutualClosed).await;
     phase(&b.handle, Phase::MutualClosed).await;
+    if matches!(case, Case::MutualDepthTimeout) {
+        received_close(
+            &b.handle,
+            codec::Message::Shutdown(codec::Signed {
+                channel_id: &channel,
+                block_hash: r.block_hash(),
+                tx: &half.encode(),
+            }),
+            Payload::Info("shutdown".into()),
+        )
+        .await;
+        received_close(
+            &a.handle,
+            codec::Message::ShutdownAck(codec::Signed {
+                channel_id: &channel,
+                block_hash: r.block_hash(),
+                tx: &signed.encode(),
+            }),
+            Payload::OnChain {
+                transaction: signed.encode().into(),
+                transaction_type: "channel_close_mutual_tx".into(),
+                info: "close_mutual".into(),
+            },
+        )
+        .await;
+    }
     for (id, notice) in [
         (channel, "tx_already_on_chain"),
         ([0xff; 32], "chain_id_mismatch"),
@@ -483,14 +694,29 @@ pub(super) async fn run(
     for c in [&mut ac, &mut bc] {
         onchain(c, "channel_closed", &signed).await;
     }
-    phase(&a.handle, Phase::Closed).await;
     phase(&b.handle, Phase::Closed).await;
+    watched_close(&b.handle, &signed).await;
+    if matches!(case, Case::MutualDepthTimeout) {
+        terminal(&mut ac, channel, Some("channel_closed")).await;
+        assert!(matches!(
+            a.finish(deadline()).await,
+            Err(service::Error::EventTimeout(state)) if state == "channel_closed"
+        ));
+        b.stop();
+        assert!(matches!(
+            b.finish(deadline()).await,
+            Err(service::Error::Stopped)
+        ));
+        return;
+    }
+    phase(&a.handle, Phase::Closed).await;
+    watched_close(&a.handle, &signed).await;
     if closing {
         passive_drops(&a.handle, &mut ac, &peer, &channel, Phase::Closed).await;
     }
     mine(handle, Kind::Key).await;
     for c in [&mut ac, &mut bc] {
-        info(c, "closed_confirmed").await;
+        terminal(c, channel, None).await;
     }
     for result in [a.finish(deadline()).await, b.finish(deadline()).await] {
         let service::Outcome::Stopped(s) = result.unwrap() else {

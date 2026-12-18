@@ -98,6 +98,20 @@ impl Term {
         }
     }
 }
+// Each history pass base58-encodes the ID and includes its checksum.
+fn id_work(value: &[u8]) -> usize {
+    value
+        .len()
+        .saturating_add(4)
+        .saturating_pow(2)
+        .saturating_add(
+            value
+                .len()
+                .saturating_mul(2)
+                .saturating_add(32)
+                .saturating_pow(2),
+        )
+}
 fn peer_work(message: &codec::Message<'_>, work: &mut usize) -> Result<(), FormatError> {
     use codec::Message::*;
     let mut cost = 0usize;
@@ -134,15 +148,7 @@ fn peer_work(message: &codec::Message<'_>, work: &mut usize) -> Result<(), Forma
     }
     // Both native encode_info passes encode these fields with base58/checksum.
     let mut id = |value: &[u8]| {
-        cost = cost
-            .saturating_add(value.len().saturating_add(4).saturating_pow(2))
-            .saturating_add(
-                value
-                    .len()
-                    .saturating_mul(2)
-                    .saturating_add(32)
-                    .saturating_pow(2),
-            );
+        cost = cost.saturating_add(id_work(value));
     };
     match message {
         ChannelOpen(m) => {
@@ -493,6 +499,45 @@ pub(super) fn entry(logged: &Logged, work: &mut usize) -> Result<Option<Value>, 
             | HistoryValue::Event(Event::PeerDisconnected),
         ) => {
             return Err(FormatError::NativeCase);
+        }
+        (
+            "rcv",
+            HistoryValue::ChannelClosed {
+                fields,
+                closed_at,
+                transaction,
+            },
+        ) => {
+            let mut cost = id_work(&fields.transaction_hash.0)
+                .saturating_add(id_work(&fields.block.0))
+                .saturating_add(fields.height.as_bytes().len().saturating_pow(2));
+            if let Some(at) = closed_at {
+                cost = cost.saturating_add(at.height.as_bytes().len().saturating_pow(2));
+            }
+            *work = work.checked_sub(cost).ok_or(FormatError::Capacity)?;
+            let height = |n: &Unsigned| number(num_bigint::BigUint::from_bytes_be(n.as_bytes()));
+            let mut info = BTreeMap::from([
+                ("tx".into(), Term::Signed(transaction.to_vec())),
+                (
+                    "tx_type".into(),
+                    atom(fields.transaction_type.native_name()),
+                ),
+                ("tx_hash".into(), binary(fields.transaction_hash.0)),
+                ("block_hash".into(), binary(fields.block.0)),
+                ("height".into(), height(&fields.height)),
+            ]);
+            if let Some(at) = closed_at {
+                // The watcher merges the previous request's closed_at map.
+                // Only data and info maps receive recursive encoding.
+                info.insert(
+                    "closed_at".into(),
+                    map([
+                        ("height", height(&at.height)),
+                        ("block_hash", binary(at.block.0)),
+                    ]),
+                );
+            }
+            ("receive", Term::Map(info).encode_info())
         }
         ("rpt", HistoryValue::Report(message)) => ("report", report(message, work)?),
         ("rcv", HistoryValue::Signature { tag, transaction }) => (

@@ -142,6 +142,8 @@ enum Case {
     SoloRejections,
     MutualClose,
     MutualClosing,
+    MutualTimeout,
+    MutualDepthTimeout,
     MutualWrongChannel,
     MutualQueued,
     MutualDeadline,
@@ -319,6 +321,14 @@ async fn mutual_close_owns_signing_rejection_peer_errors_pool_and_confirmation()
 #[tokio::test]
 async fn mutual_close_completes_after_unilateral_closing() {
     run(Case::MutualClosing).await;
+}
+#[tokio::test]
+async fn mutual_close_timeout_retains_close_atom_without_timeout_report() {
+    run(Case::MutualTimeout).await;
+}
+#[tokio::test]
+async fn mutual_close_history_precedes_reports_and_depth_timeout() {
+    run(Case::MutualDepthTimeout).await;
 }
 #[tokio::test]
 async fn mutual_close_postpones_second_caller_through_signing_and_ack() {
@@ -517,6 +527,10 @@ async fn run(case: Case) {
         case,
         Case::Termination(_)
             | Case::FundingTermination(_)
+            | Case::MutualClose
+            | Case::MutualClosing
+            | Case::MutualTimeout
+            | Case::MutualDepthTimeout
             | Case::Leave(
                 leave::Case::Pair(_)
                     | leave::Case::Simultaneous
@@ -623,6 +637,19 @@ async fn run(case: Case) {
     } else {
         let mut initiator_config = config.clone();
         let mut responder_config = config;
+        if matches!(case, Case::MutualTimeout | Case::MutualDepthTimeout) {
+            let timer = if matches!(case, Case::MutualDepthTimeout) {
+                "channel_closed"
+            } else {
+                "mutual_closed"
+            };
+            initiator_config.timeouts =
+                ae_channels::timers::Policy::normalize(std::collections::BTreeMap::from([(
+                    timer.into(),
+                    ae_channels::timers::Value::Milliseconds(0.into()),
+                )]))
+                .unwrap();
+        }
         if let Case::FundingTimer(which) = case {
             which.configure(&mut initiator_config, &mut responder_config);
         }
@@ -745,6 +772,8 @@ async fn run(case: Case) {
             | Case::SoloRejections
             | Case::MutualClose
             | Case::MutualClosing
+            | Case::MutualTimeout
+            | Case::MutualDepthTimeout
             | Case::MutualQueued
             | Case::MutualDeadline
             | Case::MutualWrongChannel => {
@@ -993,17 +1022,14 @@ async fn run(case: Case) {
                     mutual::queued_deadline(&handle, &network, a, b, a_client, b_client).await;
                 } else if matches!(case, Case::MutualWrongChannel) {
                     mutual::wrong_channel(&handle, a, b).await;
-                } else if matches!(case, Case::MutualClose | Case::MutualClosing) {
-                    mutual::run(
-                        &handle,
-                        &network,
-                        a,
-                        b,
-                        a_client,
-                        b_client,
-                        matches!(case, Case::MutualClosing),
-                    )
-                    .await;
+                } else if matches!(
+                    case,
+                    Case::MutualClose
+                        | Case::MutualClosing
+                        | Case::MutualTimeout
+                        | Case::MutualDepthTimeout
+                ) {
+                    mutual::run(&handle, &network, a, b, a_client, b_client, case).await;
                 } else if matches!(case, Case::UpdateTimeout) {
                     update_service::timeout(&handle, &network, a, b, a_client, b_client).await;
                 } else {

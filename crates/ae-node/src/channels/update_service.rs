@@ -1153,21 +1153,33 @@ impl Driver {
                         .mutual_timeout_closing(clear, self.deadline())
                         .await
                         .map_err(|e| Error::Round(Box::new(e)))?,
-                    flow::Timeout::CloseSilent => return Err(Error::EventTimeout(name)),
+                    flow::Timeout::CloseSilent => {
+                        // mutual_closed closes with the bare timeout atom.
+                        // There is no info/timeout report before termination.
+                        self.session
+                            .reports()
+                            .log_closed_timeout(None)
+                            .map_err(|e| {
+                                Error::Round(Box::new(round::Error::Client(Box::new(e))))
+                            })?;
+                        return Err(Error::EventTimeout(name));
+                    }
                     flow::Timeout::Recover { respond } => self
                         .session
                         .timeout_recovery(3, respond, PeerKind::Update, self.deadline())
                         .map_err(|e| Error::Round(Box::new(e)))?,
                     flow::Timeout::Keep => tokio::task::yield_now().await,
                     flow::Timeout::Close => {
-                        if state == State::AwaitingLeaveAck {
-                            self.session
-                                .reports()
-                                .log_close_timeout(&name)
-                                .map_err(|e| {
-                                    Error::Round(Box::new(round::Error::Client(Box::new(e))))
-                                })?;
-                        }
+                        let logged = match state {
+                            State::Closed => self.session.reports().log_closed_timeout(Some(&name)),
+                            State::AwaitingLeaveAck => {
+                                self.session.reports().log_close_timeout(&name)
+                            }
+                            _ => Ok(()),
+                        };
+                        logged.map_err(|e| {
+                            Error::Round(Box::new(round::Error::Client(Box::new(e))))
+                        })?;
                         self.report("info", client::Payload::Info("timeout".into()))
                             .await?;
                         return Err(Error::EventTimeout(name));

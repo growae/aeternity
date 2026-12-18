@@ -51,6 +51,11 @@ impl PeerMessage {
 pub enum HistoryValue {
     NoiseConnected,
     SnapshotSolo,
+    ChannelClosed {
+        fields: Box<ae_chain::channel::report::ClosedFields>,
+        closed_at: Option<Box<ae_chain::channel::report::ClosedAt>>,
+        transaction: Arc<[u8]>,
+    },
     ClientReconnect(Reattachment),
     Signature {
         tag: signing::Tag,
@@ -265,6 +270,65 @@ impl Session {
         let peer = PeerMessage::new(message)?;
         let weight = peer.logical.retained_bytes();
         self.prepare_history("snd", tag, HistoryValue::Peer(peer), weight)
+    }
+
+    pub(in crate::channels) fn log_channel_closed(
+        &mut self,
+        report: &ae_chain::channel::report::Closed<()>,
+    ) -> Result<(), Error> {
+        let Payload::Signed(transaction) = signed_payload(&report.transaction)? else {
+            unreachable!()
+        };
+        let bytes = transaction.len()
+            + 512
+            + report.fields.height.as_bytes().len()
+            + report
+                .closed_at
+                .as_ref()
+                .map_or(0, |at| at.height.as_bytes().len());
+        if bytes > MESSAGE {
+            return Err(Error::Capacity);
+        }
+        let prepared = self.prepare_history(
+            "rcv",
+            "channel_closed",
+            HistoryValue::ChannelClosed {
+                fields: Box::new(report.fields.clone()),
+                closed_at: report.closed_at.clone().map(Box::new),
+                transaction,
+            },
+            bytes,
+        )?;
+        self.commit_history(prepared);
+        Ok(())
+    }
+
+    // An expired close timer is terminal. The local byte cap must not turn it
+    // into a client failure. Keep the newest rows and reserve space for the
+    // close event, optional info/timeout, died and the final debug snapshot.
+    pub(in crate::channels) fn log_closed_timeout(
+        &mut self,
+        state: Option<&str>,
+    ) -> Result<(), Error> {
+        self.check_owner()?;
+        let event = 256 + state.unwrap_or("timeout").len();
+        let notice = if state.is_some() {
+            256 + "info".len() + "timeout".len()
+        } else {
+            0
+        };
+        let died = 256 + "info".len() + 64 + "timeout".len();
+        let debug = 256 + "debug".len() + 64;
+        // The timeout report can be in both the mailbox and the snapshot.
+        let reserve = event + 2 * notice + died + debug;
+        let mut bytes = self.log.iter().map(|row| row.bytes).sum::<usize>();
+        while bytes + reserve > BYTES {
+            bytes -= self.log.pop_oldest().ok_or(Error::Capacity)?.bytes;
+        }
+        match state {
+            Some(name) => self.log_close_timeout(name),
+            None => self.log_close_atom("timeout"),
+        }
     }
 
     pub(in crate::channels) fn log_close_atom(&mut self, reason: &str) -> Result<(), Error> {

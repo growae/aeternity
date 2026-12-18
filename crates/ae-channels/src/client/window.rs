@@ -43,6 +43,9 @@ impl<T> Window<T> {
         }
         self.a.push_front(item);
     }
+    pub fn pop_oldest(&mut self) -> Option<T> {
+        self.b.pop_back().or_else(|| self.a.pop_back())
+    }
     pub fn pop(&mut self) -> Option<T> {
         self.a.pop_front().or_else(|| self.b.pop_front())
     }

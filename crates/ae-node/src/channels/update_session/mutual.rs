@@ -382,6 +382,10 @@ impl Session {
         }
         let request = signing::Request::new(signing::Tag::ShutdownAck, &signed, &[], block.0)
             .map_err(|_| Error::Capacity)?;
+        self.log_peer(
+            client::Direction::Received,
+            &codec::Message::Shutdown(message.clone()),
+        )?;
         self.pending = None;
         self.solo = None;
         self.adjustment = None;
@@ -413,6 +417,10 @@ impl Session {
         core::expected(&signed, self.channel).map_err(Error::Validation)?;
         self.mutual_auth(signed.clone(), self.other, true, deadline)
             .await?;
+        self.log_peer(
+            client::Direction::Received,
+            &codec::Message::ShutdownAck(message.clone()),
+        )?;
         let p = self.mutual.as_mut().unwrap();
         p.signed = Some(signed);
         p.stage = Stage::Submit;

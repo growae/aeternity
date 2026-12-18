@@ -448,6 +448,15 @@ impl Session {
             {
                 self.established.reports.last_change(Some(hash));
             }
+            // close(closed_confirmed, D) logs the atom before the info
+            // report. Advance the stage before awaiting mailbox capacity so
+            // resuming a pending confirmation cannot append it twice.
+            if matches!(plan, Plan::Stop(Stop::ClosedConfirmed)) {
+                self.established
+                    .reports
+                    .log_close_atom(Stop::ClosedConfirmed.report())
+                    .map_err(|e| Error::Client(Box::new(e)))?;
+            }
             self.chain_pending.as_mut().unwrap().step = 1;
         }
         match plan {
@@ -469,14 +478,26 @@ impl Session {
                 self.enter_lifecycle(true, deadline).await?;
             }
             Plan::Closed { signed } => {
-                self.chain_watch(&signed, "closed", deadline).await?;
-                self.established
-                    .channel
-                    .depth_state
-                    .set_watch(ae_channels::assume_depth::Watch {
-                        tag: ae_channels::assume_depth::Tag::Closed,
-                        transaction: signed.hash(),
-                    });
+                if self.chain_pending.as_ref().unwrap().step == 1 {
+                    self.chain_watch(&signed, "closed", deadline).await?;
+                    let pending = self.chain_pending.as_mut().unwrap();
+                    let watcher::Notification::Closed { report, .. } = &pending.event else {
+                        return Err(Error::Binding);
+                    };
+                    self.established
+                        .reports
+                        .log_channel_closed(report)
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    self.established.channel.depth_state.set_watch(
+                        ae_channels::assume_depth::Watch {
+                            tag: ae_channels::assume_depth::Tag::Closed,
+                            transaction: signed.hash(),
+                        },
+                    );
+                    // The client report can wait for mailbox space. Its retry must
+                    // not log the watcher callback or install the watch twice.
+                    pending.step = 2;
+                }
                 self.chain_report(&signed, "channel_closed", false, deadline)
                     .await?;
                 self.leave = None;

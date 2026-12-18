@@ -1,5 +1,71 @@
 use super::*;
 
+#[tokio::test]
+async fn closed_timers_keep_the_newest_history_and_deliver_terminal_reports_at_capacity() {
+    let deadline = Instant::now() + std::time::Duration::from_secs(3);
+    for state in [None, Some("channel_closed")] {
+        let mut policy = Policy {
+            log_keep: 4,
+            ..Default::default()
+        };
+        policy.flags.set("debug", true).unwrap();
+        let (mut session, mut receiver) = Session::new(policy, None).unwrap();
+        // Fill both lists using synthetic byte weights. The oldest row is the
+        // only one that needs to go to admit all terminal messages.
+        for i in 0..5 {
+            session.log.add(Logged {
+                entry: Entry {
+                    operation: "evt".into(),
+                    tag: "close".into(),
+                    timestamp: (1, 0, i),
+                    value: Arc::new(HistoryValue::Event(Event::CloseAtom(format!("old-{i}")))),
+                },
+                bytes: if i == 0 { 2048 } else { (BYTES - 2048) / 4 },
+            });
+        }
+        session.log_closed_timeout(state).unwrap();
+        if state.is_some() {
+            session
+                .report("info", Payload::Info("timeout".into()), None, deadline)
+                .await
+                .unwrap();
+        }
+        let reason = ExitReason::Atom(if state.is_some() { "normal" } else { "timeout" }.into());
+        session.terminate(reason.clone(), deadline).await.unwrap();
+        if state.is_some() {
+            assert_eq!(
+                receiver.recv(deadline).await.unwrap().message.info,
+                Payload::Info("timeout".into())
+            );
+        }
+        assert_eq!(
+            receiver.recv(deadline).await.unwrap().message.info,
+            Payload::Died(reason)
+        );
+        let snapshot = receiver.recv(deadline).await.unwrap();
+        let Payload::Log(entries) = &snapshot.message.info else {
+            panic!("terminal log")
+        };
+        let mut rows = entries.iter().map(|logged| logged.entry.value.as_ref());
+        if state.is_some() {
+            assert!(rows.next().unwrap().as_report().is_some());
+        }
+        let event = match state {
+            Some(state) => Event::CloseTimeout(state.into()),
+            None => Event::CloseAtom("timeout".into()),
+        };
+        assert_eq!(rows.next(), Some(&HistoryValue::Event(event)));
+        for i in (1..5).rev() {
+            assert_eq!(
+                rows.next(),
+                Some(&HistoryValue::Event(Event::CloseAtom(format!("old-{i}"))))
+            );
+        }
+        assert!(rows.next().is_none());
+        assert!(matches!(receiver.recv(deadline).await, Err(Error::Closed)));
+    }
+}
+
 #[test]
 fn client_down_retains_the_prior_window_if_the_complete_transition_cannot_fit() {
     for may_disconnect in [false, true] {
