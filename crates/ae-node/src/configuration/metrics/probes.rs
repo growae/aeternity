@@ -111,6 +111,15 @@ fn name(term: &Term) -> Result<Name, Reason> {
         .collect()
 }
 impl Selection {
+    pub(super) fn includes_monitor(&self) -> bool {
+        let mut selected = false;
+        // Leave validation failures and provider calls to ordered installation.
+        let result = self.visit(|_, module| {
+            selected |= module == "aec_monitor_metrics_probe";
+            Ok(())
+        });
+        result.is_ok() && selected
+    }
     pub fn install(
         &self,
         store: &Arc<registry::Store>,

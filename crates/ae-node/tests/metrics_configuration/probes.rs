@@ -416,3 +416,99 @@ fn probe_selection_uses_the_captured_generation_and_typed_input_without_eager_pr
         Err(Error::Resolution(_))
     ));
 }
+
+#[test]
+fn selected_monitor_allows_mixed_datapoint_rules_before_the_first_probe_report() {
+    let input = Input::new("[].");
+    let user = json!({"metrics":{"port":0, "rules":[
+        {"name":"ae.epoch.aecore.**","datapoints":"value,unknownpoint","actions":"none"},
+        {"name":"ae.epoch.aecore.**","datapoints":"value,updates","actions":"log"},
+        {"actions":"send"}
+    ]}});
+    let height = routing::Key {
+        name: registry::predefined::name("chain.height"),
+        datapoint: routing::Part::atom("value"),
+    };
+    let monitor = routing::Key {
+        name: registry::predefined::name("custom"),
+        datapoint: routing::Part::atom("updates"),
+    };
+    for (text, selected) in [
+        ("[].", false),
+        ("[{aecore,[{metrics_probes,[]}]}].", false),
+        (
+            "[{aecore,[{metrics_probes,[{[ae,epoch,aecore,custom],aec_chain_metrics_probe}]}]}].",
+            false,
+        ),
+        (
+            "[{aecore,[{metrics_probes,[{[pool],aec_tx_pool_metrics_probe},{[ae,epoch,aecore,custom],aec_monitor_metrics_probe}]}]}].",
+            true,
+        ),
+    ] {
+        input.write(text);
+        let metrics = super::operator::resolved(&input.capture(), user.clone()).unwrap();
+        let mut routing = None;
+        metrics
+            .apply(&mut routing, &mut observe::Config::default())
+            .unwrap();
+        let setup = routing.unwrap();
+        let mut engine = routing::Engine::new(setup.config, setup.entries, setup.atoms).unwrap();
+        let action = if selected { "log" } else { "send" };
+        let expected = Some(vec![action.to_owned()]);
+        assert_eq!(engine.destinations(&height).unwrap(), expected, "{text}");
+        if selected {
+            engine
+                .register(vec![routing::Entry {
+                    name: monitor.name.clone(),
+                    kind: "probe".into(),
+                    enabled: true,
+                }])
+                .unwrap();
+            assert_eq!(engine.destinations(&monitor).unwrap(), expected);
+            assert_eq!(engine.cached(&height).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn monitor_datapoint_obeys_the_existing_atom_quota_before_publication() {
+    let input = Input::new("[{aecore,[{metrics_probes,[]}]}].");
+    let mut observer = observe::Config::default();
+    let mut routing = None;
+    super::operator::resolved(&input.capture(), json!({}))
+        .unwrap()
+        .apply(&mut routing, &mut observer)
+        .unwrap();
+    let setup = routing.as_mut().unwrap();
+    let mut known = setup.atoms.clone();
+    for entry in &setup.entries {
+        known.insert(entry.kind.clone());
+        for part in &entry.name {
+            if let routing::Part::Atom(atom) = part {
+                known.insert(atom.clone());
+            }
+        }
+    }
+    assert!(!known.contains("updates"));
+    setup.config.limits.atoms = known.len();
+    observer.interval = Duration::from_secs(29);
+    input.write("[{aecore,[{metrics_probes,[{[eper],aec_monitor_metrics_probe}]}]}].");
+    let metrics = super::operator::resolved(
+        &input.capture(),
+        json!({"metrics":{"rules":[
+            {"datapoints":"value,updates","actions":"log"}
+        ]}}),
+    )
+    .unwrap();
+    assert!(matches!(
+        metrics.apply(&mut routing, &mut observer),
+        Err(Error::Routing(routing::Error::Limit))
+    ));
+    let setup = routing.as_mut().unwrap();
+    assert!(!setup.atoms.contains("updates"));
+    assert!(setup.config.rules.is_empty());
+    assert_eq!(observer.interval, Duration::from_secs(29));
+    setup.config.limits.atoms += 1;
+    metrics.apply(&mut routing, &mut observer).unwrap();
+    assert!(routing.unwrap().atoms.contains("updates"));
+}

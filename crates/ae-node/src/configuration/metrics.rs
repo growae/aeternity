@@ -130,6 +130,11 @@ impl Metrics {
         output.validate().map_err(Error::Output)?;
         let mut setup = routing.clone().unwrap_or_default();
         setup.config.rules = self.rules.clone();
+        // aecore loads the monitor module before checking destinations. A
+        // value,updates rule must parse even if a gauge reports first.
+        if self.probes.includes_monitor() {
+            setup.atoms.insert("updates".to_owned());
+        }
         for entry in observe::registry::predefined::entries()
             .into_iter()
             .chain(crate::http::jobs::metrics::entries())
