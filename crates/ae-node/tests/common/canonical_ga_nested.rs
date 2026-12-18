@@ -1,7 +1,8 @@
 // Original nested mutable GA authorization, sponsorship and inner-result accounting.
 use super::*;
-use ae_state::calls::ga_call_id;
-use ae_sync::chain::query::transactions::{Reply, Request};
+use ae_chain::transaction_info::{Error, Ga, Info, Lookup, repository::Reader};
+use ae_state::calls::{Call, ga_call_id};
+use ae_sync::chain::query::transactions::{self as queries, Reply, Request};
 use ae_tx::{TransactionLeaf, Wrapper};
 use ae_vm_fate::value::Value;
 
@@ -75,6 +76,65 @@ pub(super) fn stage(db: &ae_storage::Database, fixture: &J, step: &J) {
         Value::Integer(integer(&step["counter"]))
     );
 }
+// After the final reopen, read each layer by owner and auth ID against the
+// historical block. Calls accumulate within a generation and clear at its key.
+pub(super) fn historical_call(
+    db: &ae_storage::Database,
+    rows: &[J],
+    row: &J,
+    meta: &ae_tx::GaMeta,
+    native: &J,
+) -> Result<Ga, Error> {
+    let view = db.view().unwrap();
+    let mut reader = Reader::new(&view, Default::default()).unwrap();
+    let mut read = |block: &J| reader.ga(meta.account, meta.auth_id(), hash(block));
+    assert_eq!(read(&row["previous"]), Err(Error::CallNotFound));
+    let expected = if native.is_null() {
+        Err(Error::CallNotFound)
+    } else {
+        // aec_chain:get_ga_call projects the stored call and uses its ID.
+        let id = hash(&native["id"]);
+        let call = Call::deserialize(id.0, &bytes(&native["encoded"])).unwrap();
+        assert_eq!(
+            ae_node::http::transaction::calls::call(&call, Default::default()).unwrap(),
+            native["public"]
+        );
+        Ok(Ga {
+            caller: call.caller,
+            call_id: id,
+            height: call.height,
+            gas_price: call.gas_price,
+            gas_used: call.gas_used,
+            return_type: call.return_type,
+            return_value: call.return_value,
+        })
+    };
+    let start = rows.iter().position(|r| r["hash"] == row["hash"]).unwrap();
+    for block in &rows[start..] {
+        let actual = read(&block["hash"]);
+        if block["kind"] == "key" {
+            assert_eq!(actual, Err(Error::CallNotFound));
+            return expected;
+        }
+        assert_eq!(actual, expected, "block {}", block["hash"]);
+    }
+    panic!("missing closing key for {}", row["hash"]);
+}
+
+pub(super) fn mined_info(
+    db: &ae_storage::Database,
+    signed: &SignedTransaction<Transaction>,
+    expected: Result<Info, Error>,
+) {
+    let request = Request::Info(signed.hash());
+    let reply = queries::read(db.view().unwrap(), request).unwrap();
+    let Reply::Info { kind, info } = reply else {
+        panic!("expected mined transaction info: {reply:?}");
+    };
+    assert_eq!(kind, signed.transaction().view().kind());
+    assert_eq!(info, expected, "transaction {:?}", signed.hash());
+}
+
 fn observations(db: &ae_storage::Database, fixture: &J) {
     let view = db.view().unwrap();
     let data = &fixture["ga_nested"];
@@ -121,6 +181,7 @@ fn observations(db: &ae_storage::Database, fixture: &J) {
         assert_eq!(expected_layers.len(), 2);
         let mut auth_hashes = Vec::new();
         let mut ids = Vec::new();
+        let mut receipts = Vec::new();
         let mut gas_fee = BigInt::ZERO;
         for (depth, expected) in expected_layers.iter().enumerate() {
             let layer = current.layer().unwrap();
@@ -153,11 +214,14 @@ fn observations(db: &ae_storage::Database, fixture: &J) {
             assert_eq!(id, hash(&expected["call_id"]));
             ids.push(id);
             let call = trees.calls.lookup(&owner.0, id.0).unwrap();
+            let historical = historical_call(db, rows, row, meta, &expected["call"]);
             if index == 3 && depth == 1 {
+                assert_eq!(historical, Err(Error::CallNotFound));
                 assert!(expected["call"].is_null());
                 assert!(call.is_none());
             } else {
                 let call = call.unwrap();
+                receipts.push(historical.unwrap());
                 let native = &expected["call"];
                 assert_eq!(hash(&native["tree_prefix"]).0, owner.0);
                 assert_eq!(hash(&native["id"]), id);
@@ -193,6 +257,20 @@ fn observations(db: &ae_storage::Database, fixture: &J) {
             }
             current = inner;
         }
+        // A failed spend still has both receipts. A failed inner authorization
+        // leaves only the outer receipt, whose inner type is GA meta.
+        let mut info = Info::Type(if index == 3 {
+            TransactionKind::GaMeta
+        } else {
+            TransactionKind::Spend
+        });
+        for call in receipts.into_iter().rev() {
+            info = Info::Ga {
+                call,
+                inner: Box::new(info),
+            };
+        }
+        mined_info(db, &signed, Ok(info));
         assert_ne!(ids[0], ids[1]);
         assert_ne!(auth_hashes[0], auth_hashes[1]);
         assert!(current.layers().is_empty());
@@ -282,7 +360,6 @@ fn observations(db: &ae_storage::Database, fixture: &J) {
 }
 
 pub(super) fn ga_info(reply: Reply) -> J {
-    use ae_chain::transaction_info::Info;
     let Reply::Info {
         info: Ok(Info::Ga { call, inner }),
         ..

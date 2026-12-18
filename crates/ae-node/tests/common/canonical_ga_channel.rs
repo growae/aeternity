@@ -560,6 +560,7 @@ fn observations(db: &ae_storage::Database, fixture: &J) {
                 ae_node::http::transaction::calls::call(&call, Default::default()).unwrap(),
                 expected["public"]
             );
+            ga_nested::historical_call(db, rows, row, meta, expected).unwrap();
             gas += call.gas_used.to_u64().unwrap();
             current = inner;
         }

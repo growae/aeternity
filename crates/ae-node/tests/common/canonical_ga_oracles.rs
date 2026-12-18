@@ -202,6 +202,7 @@ async fn transaction_lookup(handle: &node::Handle, step: &J) {
     assert_eq!(within(ticket.wait()).await.unwrap(), step["lookup"]);
 }
 fn observations(db: &ae_storage::Database, fixture: &J) {
+    use ae_chain::transaction_info::{Error, Info};
     let view = db.view().unwrap();
     let data = &fixture["ga_oracles"];
     let rows = data["blocks"].as_array().unwrap();
@@ -248,7 +249,7 @@ fn observations(db: &ae_storage::Database, fixture: &J) {
             assert_eq!(p.nonce, number(&after["sponsor"]["nonce"]));
         }
         let mut gas = BigInt::ZERO;
-        if let Some(meta) = meta {
+        let expected_info = if let Some(meta) = meta {
             counter += 1;
             assert_eq!(counter, after["counter"].as_u64().unwrap());
             assert_eq!(meta.ttl, None);
@@ -296,9 +297,22 @@ fn observations(db: &ae_storage::Database, fixture: &J) {
                     values: vec![Value::Bytes(auth_hash.0.to_vec())]
                 }
             );
+            let kind = match i {
+                0 | 15 => TransactionKind::OracleRegister,
+                7 | 13 | 14 => TransactionKind::OracleQuery,
+                11 => TransactionKind::OracleResponse,
+                12 => TransactionKind::OracleExtend,
+                _ => panic!("unexpected GA oracle step {i}"),
+            };
+            Ok(Info::Ga {
+                call: ga_nested::historical_call(db, rows, row, meta, receipt).unwrap(),
+                inner: Box::new(Info::Type(kind)),
+            })
         } else {
             assert!(step["authorization"].is_null());
-        }
+            Err(Error::WithoutInfo)
+        };
+        ga_nested::mined_info(db, &signed, expected_info);
         assert_eq!(after["counter"], counter);
         assert_eq!(after["owner"]["nonce"], 1);
         assert_eq!(
