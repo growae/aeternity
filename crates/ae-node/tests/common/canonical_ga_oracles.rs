@@ -1,5 +1,7 @@
 // Original GA oracle registration, named queries, responses and expiry refunds.
 use super::*;
+#[path = "canonical_ga_oracle_http.rs"]
+mod wire;
 use ae_state::{
     calls::ga_call_id,
     oracles::{ga_query_id, query_id},
@@ -495,6 +497,8 @@ pub(super) async fn replay(lab: &Lab, specification: &Specification, fixture: &J
     let mut changes = Vec::new();
     let mut status = None;
     let mut checked = 0;
+    let mut reopened = 0;
+    let mut requests = 0;
     let mut transactions_checked = 0;
     let mut old_events: Option<(ae_storage::events::Reader, ae_storage::events::Cursor)> = None;
     for end in ends {
@@ -527,30 +531,100 @@ pub(super) async fn replay(lab: &Lab, specification: &Specification, fixture: &J
                 Some(change)
             );
         }
-        let running = prepared
+        let mut running = prepared
             .launch(settings, || Ok(Default::default()))
             .unwrap();
         let mut handle = running.handle();
-        let outcome=AssertUnwindSafe(async {
-            ready(&mut handle).await;assert!(handle.connections().is_none());
-            let pool=handle.pow().unwrap().workers().unwrap().bindings().admission.current().unwrap().client;
-            assert!(within(pool.peek(4,None,None).unwrap()).await.unwrap().is_empty());
-            if start>0 {if let Some(step)=stages.iter().find(|s|s["hash"]==rows[start-1]["hash"]) {stage(&db,fixture,step);live_queries(&handle,&db,step).await;}}
-            for row in &rows[start..=end] {
-                if let Block::Micro(micro)=block(row) {
-                    assert_eq!(micro.transactions.len(),1);let tx=Arc::new(micro.transactions[0].clone());let id=tx.hash();
-                    let pushed=within(pool.push(tx,ae_mempool::pool::Event::Created,false).unwrap()).await.unwrap();
-                    assert!(matches!(pushed.outcome,PushOutcome::Accepted{hash,inserted:true,..}if hash==id));assert_eq!(db.pool_view().unwrap().location(id).unwrap(),Location::Pool);
+        let mut listener = None;
+        let outcome = AssertUnwindSafe(async {
+            ready(&mut handle).await;
+            assert!(handle.connections().is_none());
+            listener = Some(wire::Client::start(&mut running).await);
+            let http = listener.as_mut().unwrap();
+            let pool = handle
+                .pow()
+                .unwrap()
+                .workers()
+                .unwrap()
+                .bindings()
+                .admission
+                .current()
+                .unwrap()
+                .client;
+            assert!(
+                within(pool.peek(4, None, None).unwrap())
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            if start > 0
+                && let Some(step) = stages.iter().find(|s| s["hash"] == rows[start - 1]["hash"])
+            {
+                stage(&db, fixture, step);
+                live_queries(&handle, &db, step).await;
+                http.stage(step).await;
+                reopened += 1;
+                if let Some(tx) = steps.iter().find(|tx| tx["hash"] == step["hash"]) {
+                    http.transaction(tx).await;
                 }
-                let change=import(&handle,&db,row).await;assert!(change.detached.is_empty()&&change.requeue.is_empty());
-                changes.push((db.view().unwrap().status().revision,change));
-                within(async {while !pool.peek(4,None,None).unwrap().await.unwrap().is_empty(){tokio::time::sleep(Duration::from_millis(2)).await;}}).await;
-                for step in stages.iter().filter(|s|s["hash"]==row["hash"]) {stage(&db,fixture,step);live_queries(&handle,&db,step).await;checked+=1;}
-                for step in steps.iter().filter(|s|s["hash"]==row["hash"]) {transaction_lookup(&handle,step).await;transactions_checked+=1;}
             }
-            assert!(db.pool_view().unwrap().members(4).unwrap().is_empty());status=Some(db.view().unwrap().status());
-        }).catch_unwind().await;
+            for row in &rows[start..=end] {
+                if let Block::Micro(micro) = block(row) {
+                    assert_eq!(micro.transactions.len(), 1);
+                    let tx = Arc::new(micro.transactions[0].clone());
+                    let id = tx.hash();
+                    let pushed = within(
+                        pool.push(tx, ae_mempool::pool::Event::Created, false)
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                    assert!(matches!(
+                        pushed.outcome,
+                        PushOutcome::Accepted { hash, inserted: true, .. } if hash == id
+                    ));
+                    assert_eq!(
+                        db.pool_view().unwrap().location(id).unwrap(),
+                        Location::Pool
+                    );
+                }
+                let change = import(&handle, &db, row).await;
+                assert!(change.detached.is_empty() && change.requeue.is_empty());
+                changes.push((db.view().unwrap().status().revision, change));
+                within(async {
+                    while !pool.peek(4, None, None).unwrap().await.unwrap().is_empty() {
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                    }
+                })
+                .await;
+                for step in stages.iter().filter(|s| s["hash"] == row["hash"]) {
+                    stage(&db, fixture, step);
+                    live_queries(&handle, &db, step).await;
+                    http.stage(step).await;
+                    checked += 1;
+                }
+                for step in steps.iter().filter(|s| s["hash"] == row["hash"]) {
+                    transaction_lookup(&handle, step).await;
+                    http.transaction(step).await;
+                    transactions_checked += 1;
+                }
+            }
+            if end + 1 == rows.len() {
+                // Query and oracle expiry must not erase the mined transactions.
+                for step in steps {
+                    http.transaction(step).await;
+                }
+            }
+            http.settle().await;
+            assert!(db.pool_view().unwrap().members(4).unwrap().is_empty());
+            status = Some(db.view().unwrap().status());
+        })
+        .catch_unwind()
+        .await;
         let exit = within(running.shutdown()).await.unwrap();
+        if let Some(http) = listener {
+            requests += http.joined();
+        }
         let terminal = exit.status();
         let events = db.events();
         let cursor = events.cursor();
@@ -568,6 +642,9 @@ pub(super) async fn replay(lab: &Lab, specification: &Specification, fixture: &J
         start = end + 1;
     }
     assert_eq!(checked, 39);
+    assert_eq!(reopened, 17);
+    // Per version: 112 metadata, 280 queries, 518 lists and 37 transactions.
+    assert_eq!(requests, 2 * (112 + 280 + 518 + 37));
     assert_eq!(transactions_checked, 16);
     assert_eq!(changes.len(), 215);
     let (opened, _) = prepared(lab, Protocol::Ceres, specification);
