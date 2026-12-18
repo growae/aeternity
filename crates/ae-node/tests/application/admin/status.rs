@@ -1,5 +1,88 @@
 use super::*;
 
+fn modes(path: &std::path::Path, offline: bool, maintenance: bool) {
+    for (mode, enabled) in [("offline", offline), ("maintenance", maintenance)] {
+        let output = command(path, &[mode, "status"]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty());
+        let expected: &[u8] = if enabled { b"on\n" } else { b"off\n" };
+        assert_eq!(output.stdout, expected, "{mode}");
+    }
+}
+
+#[test]
+fn mode_status_follows_active_generation_through_cache_updates_and_reload() {
+    use crate::reload::{control, ready};
+    let lab = Lab::new("on_demand", true);
+    let mut config = lab.config();
+    config["chain"]["persist"] = json!(false);
+    config["system"]["offline_mode"] = json!(true);
+    lab.write("node.json", &config);
+    let directory = socket::Directory::new();
+    let path = directory.path();
+    let release = path.with_file_name("control");
+    let mut cmd = lab.command();
+    cmd.arg("--admin-socket")
+        .arg(&path)
+        .arg("--control-socket")
+        .arg(&release);
+    let mut process = Process::spawn(&lab, cmd, "mode-status");
+    let initial = ready(&process);
+    modes(&path, true, false);
+    for args in [
+        vec!["offline", "status", "-t", "0"],
+        vec!["offline", "-t", "10", "status"],
+        vec!["offline", "status", "-t0"],
+    ] {
+        let output = command(&path, &args);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"on\n");
+    }
+    for args in [
+        vec!["maintenance", "status", "-t", "-1"],
+        vec!["offline", "status", "-t"],
+        vec!["maintenance", "status", "-t0", "-t1"],
+        vec!["offline", "status", "status"],
+        vec!["offline", "unknown"],
+    ] {
+        assert_eq!(command(&path, &args).status.code(), Some(2));
+    }
+    // The cached configuration has changed, but the active services have not.
+    let patch = command(
+        &path,
+        &[
+            "config",
+            "update",
+            r#"{"system":{"maintenance_mode":true}}"#,
+        ],
+    );
+    assert!(patch.status.success(), "{patch:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&patch.stdout).unwrap()["stored"],
+        true
+    );
+    modes(&path, true, false);
+    config["system"]["maintenance_mode"] = json!(true);
+    lab.write("node.json", &config);
+    assert_eq!(control(&release, "reload")["result"], "applied");
+    assert_eq!(ready(&process)["genesis"], initial["genesis"]);
+    modes(&path, false, true);
+    let mut rejected = config.clone();
+    rejected["system"]["maintenance_mode"] = json!(false);
+    rejected["mining"]["micro_block_cycle"] = json!(37);
+    lab.write("node.json", &rejected);
+    assert_eq!(control(&release, "reload")["result"], "rejected");
+    modes(&path, false, true);
+    config["system"]["maintenance_mode"] = json!(false);
+    config["system"]["offline_mode"] = json!(false);
+    lab.write("node.json", &config);
+    assert_eq!(control(&release, "reload")["result"], "applied");
+    assert_eq!(ready(&process)["genesis"], initial["genesis"]);
+    modes(&path, false, false);
+    assert_eq!(control(&release, "stop")["ok"], true);
+    process.wait(true);
+}
+
 #[test]
 fn status_cli_has_native_rows_and_error_exit_streams_in_normal_and_development_modes() {
     for normal in [true, false] {
@@ -55,6 +138,7 @@ fn status_cli_has_native_rows_and_error_exit_streams_in_normal_and_development_m
                 break;
             }
         }
+        modes(&path, false, false);
         let result = command(&path, &["status"]);
         assert!(result.status.success(), "{result:?}");
         assert!(result.stderr.is_empty());

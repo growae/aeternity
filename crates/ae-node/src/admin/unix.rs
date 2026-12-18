@@ -190,6 +190,8 @@ async fn serve(
                     "Configuration cache unavailable"
                 } else if matches!(request.operation, Operation::Peer(_)) {
                     "Peer network unavailable"
+                } else if matches!(request.operation, Operation::ModeStatus(_)) {
+                    "Application mode unavailable"
                 } else if matches!(request.operation, Operation::Status) {
                     "Status not available {error,unavailable}"
                 } else if matches!(request.operation, Operation::SplitCheck(_)) {
@@ -228,6 +230,20 @@ async fn serve(
                 }
                 if *stopped.borrow() || !parent.status().ready || cancel.cancelled() {
                     return Err(Response::error(unavailable));
+                }
+                if let Operation::ModeStatus(expected) = request.operation {
+                    // Cached settings can change independently of a live generation.
+                    let text = if parent.mode() == expected {
+                        "on\n"
+                    } else {
+                        "off\n"
+                    };
+                    return Ok((
+                        Pending::Reply(Response::ok(text.into())),
+                        request.timeout,
+                        mutates,
+                        outcome,
+                    ));
                 }
                 if let Operation::Console(filter) = request.operation {
                     if request.timeout.is_zero() {
