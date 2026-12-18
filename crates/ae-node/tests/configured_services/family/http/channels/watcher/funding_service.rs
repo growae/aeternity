@@ -140,6 +140,7 @@ enum Case {
     MutualClosing,
     MutualWrongChannel,
     MutualQueued,
+    MutualDeadline,
     ClientDrop,
     Timeout,
     KeepRunning,
@@ -314,6 +315,10 @@ async fn mutual_close_completes_after_unilateral_closing() {
 #[tokio::test]
 async fn mutual_close_postpones_second_caller_through_signing_and_ack() {
     run(Case::MutualQueued).await;
+}
+#[tokio::test]
+async fn mutual_close_replay_skips_expired_command_and_signs_after_receipt_drop() {
+    run(Case::MutualDeadline).await;
 }
 #[tokio::test]
 async fn mutual_close_wrong_outer_channel_stops_without_recovery() {
@@ -709,6 +714,7 @@ async fn run(case: Case) {
             | Case::MutualClose
             | Case::MutualClosing
             | Case::MutualQueued
+            | Case::MutualDeadline
             | Case::MutualWrongChannel => {
                 let invalid =
                     SignedTransaction::new(request.signed().transaction().clone(), vec![]);
@@ -912,6 +918,8 @@ async fn run(case: Case) {
                         .await;
                 } else if matches!(case, Case::MutualQueued) {
                     mutual::queued(&handle, &network, a, b, a_client, b_client).await;
+                } else if matches!(case, Case::MutualDeadline) {
+                    mutual::queued_deadline(&handle, &network, a, b, a_client, b_client).await;
                 } else if matches!(case, Case::MutualWrongChannel) {
                     mutual::wrong_channel(&handle, a, b).await;
                 } else if matches!(case, Case::MutualClose | Case::MutualClosing) {

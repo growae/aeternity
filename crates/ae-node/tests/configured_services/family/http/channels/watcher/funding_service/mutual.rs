@@ -478,6 +478,82 @@ pub(super) async fn queued(
     super::update_service::finish(a, b, 1).await;
 }
 
+pub(super) async fn queued_deadline(
+    handle: &ae_node::runtime::Handle,
+    network: &ae_protocol::NetworkProfile,
+    a: Established,
+    b: Established,
+    mut ac: Receiver,
+    mut bc: Receiver,
+) {
+    use ae_channels::signing::abort::Code;
+
+    let a = handle.start_channel_updates(a, Default::default()).unwrap();
+    let b = handle.start_channel_updates(b, Default::default()).unwrap();
+    let first = request(&a.handle, &mut ac, None, 999).await;
+    assert_eq!(first.signed().transaction().view().ttl(), Some(&999.into()));
+
+    // Keep both requests queued behind the local signature. Only the first
+    // queued command has a short deadline. Each ticket wait expires earlier.
+    tokio::time::pause();
+    let delay = Duration::from_secs(1);
+    let mut short = a
+        .handle
+        .mutual_close(
+            Options {
+                ttl: ae_channels::mutual::Ttl::Absolute(998.into()),
+                ..Default::default()
+            },
+            Block::Hash(Hash256::ZERO),
+            Instant::now() + delay,
+        )
+        .unwrap();
+    let mut live = a
+        .handle
+        .mutual_close(Default::default(), Block::Hash(Hash256::ZERO), deadline())
+        .unwrap();
+    still_waiting(&a.handle, &mut short).await;
+    still_waiting(&a.handle, &mut live).await;
+    drop(live);
+    tokio::time::advance(delay).await;
+    tokio::time::resume();
+
+    a.handle
+        .abort_signature(Some(Tag::Shutdown), Code::Integer(42), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    info(&mut ac, "aborted_update").await;
+    assert!(matches!(
+        short.wait(deadline()).await,
+        Err(service::CommandError::Timeout)
+    ));
+    // Only delivery of the owner's final answer consumes the ticket.
+    assert!(matches!(
+        short.wait(deadline()).await,
+        Err(service::CommandError::Completed)
+    ));
+    let message = ac.recv(deadline()).await.unwrap();
+    let Payload::Sign(replayed) = &message.message.info else {
+        panic!("expected one replayed shutdown")
+    };
+    assert_eq!(replayed.tag, Tag::Shutdown);
+    assert_eq!(replayed.signed().transaction().view().ttl(), None);
+    submit(&a.handle, Tag::Shutdown, sign(replayed, network, false)).await;
+    info(&mut bc, "shutdown").await;
+    let ack = signing(&mut bc, Tag::ShutdownAck).await;
+    let signed = sign(&ack, network, true);
+    submit(&b.handle, Tag::ShutdownAck, signed.clone()).await;
+    for client in [&mut ac, &mut bc] {
+        onchain(client, "close_mutual", &signed).await;
+        info(client, "closing").await;
+    }
+    phase(&a.handle, Phase::MutualClosed).await;
+    phase(&b.handle, Phase::MutualClosed).await;
+    super::update_service::finish(a, b, 1).await;
+}
+
 pub(super) async fn wrong_channel(
     handle: &ae_node::runtime::Handle,
     a: Established,
