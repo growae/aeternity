@@ -138,7 +138,7 @@ async fn retained_history(handle: &service::Handle, channel: [u8; 32]) {
     assert_eq!(json[0]["tag"], "leave");
 }
 
-async fn fill_history(reports: &mut client::Session, receiver: &mut Receiver) {
+pub(super) async fn fill_history(reports: &mut client::Session, receiver: &mut Receiver) {
     // Rotate away the funding window, then fill the older list with 16
     // large reports. A keep change can release it on the next insertion.
     reports.change_log_keep(1).unwrap();

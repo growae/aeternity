@@ -1,4 +1,12 @@
 use super::*;
+use ae_channels::{
+    codec::{self, Message},
+    noise::session::Sender,
+};
+use ae_node::channels::{
+    client::{HistoryQuery, HistoryValue},
+    update_session::Phase,
+};
 use ae_node::channels::{funding_service as funding, update_service as service, updates::Block};
 #[derive(Clone, Copy)]
 pub(super) enum Case {
@@ -7,6 +15,16 @@ pub(super) enum Case {
     Timer,
     RetainedInvalid,
     RetainedCapacity,
+    LatePeer,
+    DiscardCapacity,
+}
+#[tokio::test]
+async fn late_peer_casts_keep_original_owners_and_replay_once_after_update() {
+    super::run(super::Case::Inbox(Case::LatePeer)).await;
+}
+#[tokio::test]
+async fn peer_discard_capacity_hands_off_and_resumes_original_frame_once() {
+    super::run(super::Case::Inbox(Case::DiscardCapacity)).await;
 }
 #[tokio::test]
 async fn handoff_retains_original_handles_status_and_cross_api_command_order() {
@@ -89,6 +107,16 @@ pub(super) async fn run(
     funding_handle: funding::Handle,
     signed: ae_execution::channels::state::Signed,
 ) {
+    if matches!(case, Case::LatePeer | Case::DiscardCapacity) {
+        continuity(
+            node,
+            network,
+            (a, b, ac, bc),
+            matches!(case, Case::DiscardCapacity),
+        )
+        .await;
+        return;
+    }
     let mut a = node.start_channel_updates(a, Default::default()).unwrap();
     let original = a.handle.clone();
     if matches!(case, Case::Timer) {
@@ -232,7 +260,6 @@ pub(super) async fn run(
         ));
         // The two earlier casts replay in mailbox order after entering open.
         // History returns the newest first, preserving the original payloads.
-        use ae_node::channels::client::HistoryValue;
         let log = dropped(&original).await;
         assert_eq!(log.entries().len(), 2);
         assert_eq!(
@@ -255,4 +282,205 @@ pub(super) async fn run(
         original.history(query(), deadline()),
         Err(service::CommandError::Closed)
     ));
+}
+
+fn sent(owner: &funding::Established, tag: &str) -> Vec<u8> {
+    let rows = owner
+        .reports
+        .history(1, Some(&["snd".into()]), Some(&[tag.into()]));
+    let HistoryValue::Peer(peer) = rows[0].entry.value.as_ref() else {
+        panic!("funding peer message")
+    };
+    peer.encoded().unwrap()
+}
+
+async fn send(sender: &Sender, message: &Message<'_>) {
+    sender
+        .try_send(message, deadline())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+}
+
+async fn barrier(sender: &Sender, receiver: &mut Receiver, channel: &[u8; 32], to_initiator: bool) {
+    let (from, to) = if to_initiator {
+        (responder().public_key(), payer().public_key())
+    } else {
+        (payer().public_key(), responder().public_key())
+    };
+    send(
+        sender,
+        &Message::Inband {
+            channel_id: channel,
+            from: from.as_ref(),
+            to: to.as_ref(),
+            info: b"still open",
+        },
+    )
+    .await;
+    let report = receiver.recv(deadline()).await.unwrap();
+    assert!(
+        matches!(&report.message.info, Payload::Message { info, .. } if info.as_ref() == b"still open")
+    );
+}
+
+async fn peer_history(owner: &service::Handle, expected: &[Message<'_>]) {
+    let query = HistoryQuery::new(
+        64,
+        Some(vec!["drop".into()]),
+        Some(expected.iter().map(|m| m.name().into()).collect()),
+    )
+    .unwrap();
+    let service::Reply::History(history) = owner
+        .history(query, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("peer discard history")
+    };
+    assert_eq!(history.entries().len(), expected.len());
+    for (entry, message) in history.entries().iter().zip(expected.iter().rev()) {
+        assert_eq!(entry.entry.operation, "drop");
+        assert_eq!(entry.entry.tag, message.name());
+        let HistoryValue::Peer(peer) = entry.entry.value.as_ref() else {
+            panic!("typed peer history")
+        };
+        assert_eq!(&peer.message().unwrap(), message);
+        assert_eq!(
+            peer.encoded().unwrap(),
+            message.encode(Default::default()).unwrap()
+        );
+    }
+    assert_eq!(history.json(4096).unwrap(), b"[]");
+}
+
+async fn continuity(
+    node: &ae_node::runtime::Handle,
+    network: &ae_protocol::NetworkProfile,
+    (mut a, b, mut ac, mut bc): (
+        funding::Established,
+        funding::Established,
+        Receiver,
+        Receiver,
+    ),
+    pressure: bool,
+) {
+    let channel = a.channel.id();
+    let from_a = a.channel.sender().unwrap();
+    let from_b = b.channel.sender().unwrap();
+    let negotiation = a.channel.negotiation();
+    let mut offer = opening::Negotiation::new(
+        Setup {
+            chain_hash: *negotiation.chain_hash(),
+            terms: negotiation.terms().unwrap().clone(),
+            minimum_depth: Default::default(),
+        },
+        ae_channels::noise::Role::Initiator,
+    )
+    .unwrap();
+    let open = offer.open(negotiation.temporary_id().unwrap()).unwrap();
+    let accept = b
+        .channel
+        .negotiation()
+        .accept()
+        .unwrap()
+        .encode(Default::default())
+        .unwrap();
+    let created = sent(&a, "funding_created");
+    let locked = sent(&a, "funding_locked");
+    let signed = sent(&b, "funding_signed");
+    if pressure {
+        leave::fill_history(&mut a.reports, &mut ac).await;
+    }
+    let mut a = node.start_channel_updates(a, Default::default()).unwrap();
+    let original = a.handle.clone();
+    let b = node.start_channel_updates(b, Default::default()).unwrap();
+    let mut to_initiator = vec![Message::Error(codec::Data {
+        channel_id: &channel,
+        data: b"channel_id_mismatch",
+    })];
+    send(&from_b, &to_initiator[0]).await;
+    if pressure {
+        let mut handoff = a.finish(deadline()).await.unwrap().into_handoff().unwrap();
+        let service::Reason::Operational {
+            error: ae_node::channels::update_session::Error::Client(error),
+            event: Some(ae_node::channels::funding::Event::Peer(frame)),
+        } = &handoff.reason
+        else {
+            panic!("paused history reservation")
+        };
+        assert!(matches!(
+            error.as_ref(),
+            ae_node::channels::client::Error::Capacity
+        ));
+        assert_eq!(frame.message().unwrap(), to_initiator[0]);
+        let reports = handoff.session.reports();
+        assert!(reports.history(1, Some(&["drop".into()]), None).is_empty());
+        // Rotate the full older list and keep the replayed frame through
+        // the two entries generated by the following in-band message.
+        reports.change_log_keep(2).unwrap();
+        a = node
+            .resume_channel_updates(handoff, Default::default())
+            .unwrap();
+    } else {
+        // Replay the same handshake fields and the actual funding frames.
+        let requests = [
+            open,
+            codec::decode(&created, Default::default()).unwrap(),
+            codec::decode(&locked, Default::default()).unwrap(),
+        ];
+        for request in &requests {
+            send(&from_a, request).await;
+        }
+        barrier(&from_a, &mut bc, &channel, false).await;
+        peer_history(&b.handle, &requests).await;
+        for raw in [&accept, &signed] {
+            let msg = codec::decode(raw, Default::default()).unwrap();
+            send(&from_b, &msg).await;
+            to_initiator.push(msg);
+        }
+    }
+    barrier(&from_b, &mut ac, &channel, true).await;
+    peer_history(&original, &to_initiator).await;
+    assert_eq!(original.status().phase, Phase::Open);
+    assert_eq!(original.status().round, 1.into());
+    if pressure {
+        original
+            .change_log_keep(64, deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap();
+    }
+    original
+        .update(
+            update_service::transfer(),
+            Block::Hash(ae_types::Hash256::ZERO),
+            deadline(),
+        )
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let request = signing(&mut ac, Tag::Update).await;
+    if !pressure {
+        // The signing and acknowledgement callbacks postpone unhandled casts.
+        // Only the transition back to open may record this second error.
+        let pending = Message::Error(codec::Data {
+            channel_id: &[22; 32],
+            data: b"unexpected_tx_on_chain",
+        });
+        send(&from_b, &pending).await;
+        barrier(&from_b, &mut ac, &channel, true).await;
+        assert_eq!(original.status().phase, Phase::AwaitingSignature);
+        peer_history(&original, &to_initiator).await;
+        to_initiator.push(pending);
+    }
+    transfer(network, &original, &b.handle, &mut ac, &mut bc, request).await;
+    peer_history(&original, &to_initiator).await;
+    assert_eq!(original.status(), a.handle.status());
+    update_service::finish(a, b, 2).await;
 }

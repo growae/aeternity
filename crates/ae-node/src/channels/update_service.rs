@@ -1702,14 +1702,15 @@ impl Driver {
                                 self.postpone(state, Input::Peer(frame))?;
                                 continue;
                             }
-                            flow::PeerUpdate::Discard => continue,
                             flow::PeerUpdate::Conflict => {
                                 self.session
                                     .stage_recovery(2, true, kind, self.deadline())
                                     .map_err(|e| Error::Round(Box::new(e)))?;
                                 continue;
                             }
-                            _ => (),
+                            // Passive channels keep the discarded peer message
+                            // in history via the common callback below.
+                            flow::PeerUpdate::Accept | flow::PeerUpdate::Discard => (),
                         }
                     }
                     let shutdown = matches!(message, codec::Message::Shutdown(_));
@@ -1853,7 +1854,7 @@ impl Driver {
                             continue;
                         }
                     }
-                    let update = kind == Some(PeerKind::Update);
+                    let update = state == State::Open && kind == Some(PeerKind::Update);
                     let ack = matches!(message, codec::Message::UpdateAck(_));
                     let rejection = matches!(message, codec::Message::UpdateError(_));
                     if update || state == State::AwaitingAck && (ack || rejection) {
@@ -1888,8 +1889,6 @@ impl Driver {
                         return Err(Error::ProtocolError);
                     }
                     // Only the closing responder handles a reestablishment request.
-                    // Other late requests and acknowledgements use the same
-                    // discard history as non-conflict errors.
                     if state == State::Closing
                         && self.role == Role::Responder
                         && matches!(message, codec::Message::ChannelReestablish(_))
@@ -1899,47 +1898,21 @@ impl Driver {
                             .map_err(|e| Error::Round(Box::new(e)))?;
                         continue;
                     }
-                    if (state == State::Open || state.passive())
-                        && matches!(
-                            message,
-                            codec::Message::ShutdownError(_)
-                                | codec::Message::UpdateError(_)
-                                | codec::Message::DepositError(_)
-                                | codec::Message::WithdrawError(_)
-                                | codec::Message::LeaveAck { .. }
-                                | codec::Message::ChannelReestablish(_)
-                                | codec::Message::ChannelReestablishAck(_)
-                        )
-                    {
-                        self.session
-                            .reports()
-                            .log_dropped_peer(&message)
-                            .map_err(|e| {
-                                Error::Round(Box::new(round::Error::Client(Box::new(e))))
-                            })?;
-                        continue;
-                    }
-                    if state.passive() {
-                        continue;
-                    }
-                    if state != State::Open {
+                    // aesc_fsm routes every remaining cast in open, channel_closing
+                    // and channel_closed to discard. A late generic error must not
+                    // park the owner or replay indefinitely after a handoff.
+                    if state == State::Open || state.passive() {
+                        if let Err(error) = self.session.reports().log_dropped_peer(&message) {
+                            // No history entry was committed. Retain the exact
+                            // frame so the owner can retry after releasing space.
+                            return Ok(Exit::Handoff(Reason::Operational {
+                                error: round::Error::Client(Box::new(error)),
+                                event: Some(funding::Event::Peer(frame)),
+                            }));
+                        }
+                    } else {
                         self.postpone(state, Input::Peer(frame))?;
-                        continue;
                     }
-                    if matches!(
-                        message,
-                        codec::Message::UpdateAck(_)
-                            | codec::Message::ShutdownAck(_)
-                            | codec::Message::DepositSigned(_)
-                            | codec::Message::WithdrawSigned(_)
-                            | codec::Message::DepositLocked(_)
-                            | codec::Message::WithdrawLocked(_)
-                            | codec::Message::FundingLocked { .. }
-                            | codec::Message::FundingSigned(_)
-                    ) {
-                        continue;
-                    }
-                    return Ok(Exit::Handoff(Reason::Event(funding::Event::Peer(frame))));
                 }
             }
         }

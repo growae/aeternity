@@ -86,7 +86,7 @@ async fn passive_drops(
     channel: &[u8; 32],
     expected: Phase,
 ) {
-    use ae_channels::codec::{Message, Reestablish, Rejected};
+    use ae_channels::codec::{Created, Data, Message, Reestablish, Rejected, Signed};
     use ae_node::channels::client::{HistoryQuery, HistoryValue};
     handle
         .change_log_keep(64, deadline())
@@ -118,6 +118,21 @@ async fn passive_drops(
         chain_hash: &[7; 32],
         tx: b"late",
     };
+    let late = Created {
+        channel_id: channel,
+        block_hash: &[7; 32],
+        tx: b"late",
+        updates: vec![],
+    };
+    let signed = Signed {
+        channel_id: channel,
+        block_hash: &[7; 32],
+        tx: b"late",
+    };
+    let lock = Data {
+        channel_id: channel,
+        data: &[8; 32],
+    };
     let cases = [
         (Message::UpdateError(conflict.clone()), false),
         (Message::DepositError(conflict.clone()), false),
@@ -139,6 +154,35 @@ async fn passive_drops(
         (Message::ShutdownError(conflict), true),
         (Message::ChannelReestablishAck(reestablish.clone()), true),
         (Message::ChannelReestablish(reestablish), true),
+        (
+            Message::Leave {
+                channel_id: channel,
+            },
+            true,
+        ),
+        (Message::LeaveAck { channel_id: &other }, true),
+        (
+            Message::Error(Data {
+                channel_id: channel,
+                data: b"channel_id_mismatch",
+            }),
+            true,
+        ),
+        (Message::Update(late.clone()), true),
+        (Message::DepositCreated(late.clone()), true),
+        (Message::WithdrawCreated(late), true),
+        (
+            Message::UpdateAck(Data {
+                channel_id: channel,
+                data: b"late",
+            }),
+            true,
+        ),
+        (Message::DepositSigned(signed.clone()), true),
+        (Message::WithdrawSigned(signed.clone()), true),
+        (Message::ShutdownAck(signed), true),
+        (Message::DepositLocked(lock.clone()), true),
+        (Message::WithdrawLocked(lock), true),
     ];
     for (message, _) in &cases {
         sender
