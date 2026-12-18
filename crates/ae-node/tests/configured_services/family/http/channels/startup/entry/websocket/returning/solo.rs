@@ -621,6 +621,37 @@ async fn solo_websocket_snapshot_stale_close_slash_and_delayed_settle_complete_a
     world.stop().await;
 }
 
+async fn repeated_history_filters(socket: &mut Client) {
+    let method = "channels.history.fetch";
+    let filters = json!({"n":1,"type":["req","rpt"],"tag":["debug","info"]});
+    let baseline = request(socket, method, filters).await;
+    assert_eq!(baseline["result"][0]["tag"], "info", "{baseline}");
+    assert_eq!(baseline["result"][0]["type"], "report");
+
+    // The matching type and tag both occur only after the first 64 entries.
+    // Invalid final entries must still be rejected, even after a valid match.
+    let mut types = vec!["req"; 64];
+    types.push("rpt");
+    let mut tags = vec!["debug"; 64];
+    tags.push("info");
+    let repeated = json!({"n":1,"type":types,"tag":tags});
+    for (key, bad) in [("type", "evt"), ("tag", "close")] {
+        let mut invalid = repeated.clone();
+        invalid[key].as_array_mut().unwrap().push(json!(bad));
+        let reply = request(socket, method, invalid.clone()).await;
+        assert_eq!(reply["error"]["code"], -32603, "{reply}");
+        assert_eq!(reply["error"]["request"]["params"], invalid);
+    }
+    let reply = request(socket, method, repeated).await;
+    assert_eq!(reply["result"], baseline["result"]);
+    // Selecting the rejected snapshot atom still takes the implicit
+    // acknowledgement path rather than producing an empty history.
+    let received = request(socket, method, json!({"type":vec!["rcv";65]})).await;
+    assert_eq!(received["result"], "ok");
+    let empty = request(socket, method, json!({"tag":[]})).await;
+    assert_eq!(empty["result"], json!([]));
+}
+
 #[tokio::test]
 async fn solo_websocket_raw_pricing_and_snapshot_errors_preserve_stable_state() {
     let mut world = World::with_options(false, "&ttl=0").await;
@@ -652,6 +683,7 @@ async fn solo_websocket_raw_pricing_and_snapshot_errors_preserve_stable_state() 
         .await["result"]
             .is_array()
     );
+    repeated_history_filters(&mut world.a).await;
     for params in [
         json!({"fee":"-1"}),
         json!({"nonce":"-1"}),

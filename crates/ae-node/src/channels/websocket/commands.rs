@@ -125,7 +125,7 @@ impl Session {
             (M::History, _) => {
                 let params = request.get("params").ok_or(Error::Report)?;
                 let query =
-                    client::HistoryQuery::from_params(params).map_err(|_| Error::Capacity)?;
+                    client::HistoryQuery::from_websocket(params).map_err(|_| Error::Capacity)?;
                 commands.history(query, deadline)
             }
             (M::PruneCalls, []) => commands.prune_local_calls(deadline),
