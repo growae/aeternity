@@ -74,6 +74,7 @@ struct Fixture {
     key: Hash256,
     heights: BTreeMap<u64, Hash256>,
     generations: BTreeMap<Hash256, Hash256>,
+    transaction: Hash256,
     location: Option<Location>,
     reads: Vec<&'static str>,
 }
@@ -128,12 +129,15 @@ impl Fixture {
             "missing" => None,
             _ => panic!("location"),
         };
+        let mut tx = [0; 32];
+        tx[31] = 42;
         Self {
             headers,
             top,
             key,
             heights,
             generations,
+            transaction: Hash256(tx),
             location,
             reads: vec![],
         }
@@ -170,9 +174,11 @@ impl Reader for Fixture {
     }
     fn transaction(&mut self, hash: Hash256) -> Result<Option<Location>, chain::Error> {
         self.reads.push("transaction");
-        let mut tx = [0; 32];
-        tx[31] = 42;
-        Ok(if hash.0 == tx { self.location } else { None })
+        Ok(if hash == self.transaction {
+            self.location
+        } else {
+            None
+        })
     }
 }
 fn run(mut flow: Flow, reader: &mut Fixture, now: i64) -> Outcome {
@@ -189,6 +195,166 @@ fn fixture() -> Value {
         "../../../tests/fixtures/erlang_http_cache_callbacks.json"
     ))
     .unwrap()
+}
+
+#[test]
+fn roma_call_age_uses_erlang_comparison_and_live_overrides() {
+    use crate::configuration::{runtime, updates::Owner};
+    use ae_chain::block::Block;
+    use ae_sync::resilience;
+
+    let checkpoint: Value = serde_json::from_str(include_str!(
+        "../../../../ae-storage/tests/fixtures/mainnet_checkpoint_7150.json"
+    ))
+    .unwrap();
+    let block = |index: usize| {
+        let bytes = hex::decode(checkpoint["rows"][index]["block"].as_str().unwrap()).unwrap();
+        Block::decode(&bytes, Default::default()).unwrap()
+    };
+    let (start, mined, end) = (block(20), block(21), block(38));
+    let (key, micro, top) = (
+        start.hash().unwrap(),
+        mined.hash().unwrap(),
+        end.hash().unwrap(),
+    );
+    let Block::Micro(body) = &mined else {
+        panic!("7139 microblock")
+    };
+    assert_eq!(body.transactions.len(), 1);
+    let transaction = body.transactions[0].hash();
+    let tx = api::encode(ApiType::TxHash, &transaction.0);
+    assert_eq!(tx, "th_2jxG8XWsJoUq1BmgNUAxrmktCjdunjvUzdzUQNX8cs1ksPCamv");
+    let mh = api::encode(ApiType::MicroBlockHash, &micro.0);
+    let mut reader = Fixture {
+        headers: BTreeMap::from([
+            (key, start.header()),
+            (micro, mined.header()),
+            (top, end.header()),
+        ]),
+        top,
+        key: top,
+        heights: BTreeMap::from([(7139, key), (7150, top)]),
+        generations: BTreeMap::from([(key, micro), (top, top)]),
+        transaction,
+        location: Some(Location::Block(micro)),
+        reads: vec![],
+    };
+    let mut config = Config::default();
+    config.groups.insert("transaction".into());
+    // At key 7150 the call is 1592 seconds old, its generation key is 2184.
+    const NOW: i64 = 1_544_630_855;
+    const NEXT: &str = "Wed, 12 Dec 2018 16:10:35 GMT";
+    const AGED: &str = "Wed, 12 Dec 2018 16:07:59 GMT";
+    const TAG: &str = "3B3792B5A6AEC384096DB8AE585826FA";
+    for (age, after, generation) in [
+        (json!(1592.5), AGED, "Wed, 12 Dec 2018 16:07:58 GMT"),
+        (json!("later"), NEXT, NEXT),
+    ] {
+        // These are application values. User configuration requires integers.
+        assert!(
+            Configuration::from_value(json!({"http":{"cache":{"aged_blocks_time":age}}})).is_err()
+        );
+        let mut context = Context::new(Directories {
+            home: "/cache-fixture".into(),
+            data: "data".into(),
+            log: "log".into(),
+        })
+        .unwrap();
+        context
+            .set(
+                "aehttp".into(),
+                "cache".into(),
+                json!([
+                    ["enabled", true],
+                    ["aged_blocks_time", age],
+                    ["aged_blocks_cache_time", 23]
+                ]),
+            )
+            .unwrap();
+        let initial = Configuration::empty();
+        let db = ae_storage::Database::open_in_memory(
+            ae_chain::repository::Identity::new(
+                &ae_protocol::NetworkProfile::mainnet(),
+                Hash256::ZERO,
+                Hash256::ZERO,
+            ),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+        let parent = resilience::Parent::new(
+            Arc::new(db),
+            resilience::Config {
+                initial: runtime::resilience(&initial.resolve(&context).unwrap()).unwrap(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let owner = Owner::new(initial, Arc::new(context), parent.source()).unwrap();
+        let client = owner.client();
+        let check = |reader: &mut Fixture, path: &str, now, tag: &str, expires: &str| {
+            let (_, operation) = crate::http::response::route(path, &config).unwrap();
+            let mut flow = Flow::new(Endpoint::of(&operation), "GET", &Headers::new());
+            flow.policy = Some(client.http_cache_policy().unwrap());
+            let Outcome::Continue(headers) = run(flow, reader, now) else {
+                panic!("{path}")
+            };
+            assert_eq!(headers["etag"], format!("\"{tag}\""), "{path}");
+            assert_eq!(headers["expires"], expires, "{path} at {now}");
+        };
+        reader.top = top;
+        reader.key = top;
+        for version in ["v2", "v3"] {
+            for suffix in ["", "/info"] {
+                let path = format!("/{version}/transactions/{tx}{suffix}");
+                check(&mut reader, &path, NOW - 1, TAG, NEXT);
+                check(&mut reader, &path, NOW, TAG, NEXT);
+                check(&mut reader, &path, NOW + 1, TAG, after);
+            }
+        }
+        check(
+            &mut reader,
+            &format!("/v3/micro-blocks/hash/{mh}/header"),
+            NOW + 1,
+            &mh,
+            after,
+        );
+        check(
+            &mut reader,
+            "/v3/generations/height/7139",
+            NOW,
+            "55EC2E67BAAFC71063F4B8274529771AF4D8E99FDAFC715F74CE08912FEBD214",
+            generation,
+        );
+        let update = |patch: Value| {
+            let patch = Configuration::from_value(json!({"http":{"cache":patch}})).unwrap();
+            client.update(patch, false, None, || true).unwrap();
+        };
+        update(json!({"aged_blocks_time":1592}));
+        let path = format!("/v3/transactions/{tx}/info");
+        check(&mut reader, &path, NOW, TAG, NEXT);
+        check(&mut reader, &path, NOW + 1, TAG, AGED);
+        update(json!({"aged_blocks_cache_time":49}));
+        check(&mut reader, &path, NOW, TAG, NEXT);
+        update(json!({"aged_blocks_time":1591}));
+        check(
+            &mut reader,
+            &path,
+            NOW,
+            TAG,
+            "Wed, 12 Dec 2018 16:08:24 GMT",
+        );
+        // Restoring the call's generation to the tip bypasses age entirely.
+        reader.key = key;
+        reader.top = micro;
+        check(
+            &mut reader,
+            &path,
+            NOW,
+            TAG,
+            "Wed, 12 Dec 2018 15:41:06 GMT",
+        );
+    }
 }
 
 #[test]

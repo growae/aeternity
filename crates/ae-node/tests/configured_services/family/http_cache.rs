@@ -99,9 +99,8 @@ fn date_seconds(value: &str) -> i64 {
         .assume_utc()
         .unix_timestamp()
 }
-async fn request(address: SocketAddr, method: &str, path: &str, extra: &str, body: &str) -> Reply {
+async fn exchange(address: SocketAddr, method: &str, path: &str, extra: &str, body: &str) -> Reply {
     within(async {
-        let before = clock();
         let mut socket = TcpStream::connect(address).await.unwrap();
         let raw = format!(
             "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{extra}\r\n{body}"
@@ -109,14 +108,19 @@ async fn request(address: SocketAddr, method: &str, path: &str, extra: &str, bod
         socket.write_all(raw.as_bytes()).await.unwrap();
         let mut bytes = vec![];
         socket.read_to_end(&mut bytes).await.unwrap();
-        let after = clock();
         let (reply, end) = parse(&bytes);
         assert_eq!(end, bytes.len());
-        assert_eq!(reply.1["server"], "aeternity");
-        assert!((before..=after).contains(&date_seconds(&reply.1["date"])));
         reply
     })
     .await
+}
+async fn request(address: SocketAddr, method: &str, path: &str, extra: &str, body: &str) -> Reply {
+    let before = clock();
+    let reply = exchange(address, method, path, extra, body).await;
+    let after = clock();
+    assert_eq!(reply.1["server"], "aeternity");
+    assert!((before..=after).contains(&date_seconds(&reply.1["date"])));
+    reply
 }
 async fn get(address: SocketAddr, path: &str, extra: &str) -> Reply {
     request(address, "GET", path, extra, "").await
@@ -162,7 +166,19 @@ async fn cache_headers_follow_real_key_micro_transaction_and_reorg_state() {
     // Source-derived signed-height callback guards precede v2 schema checks.
     for path in ["/v2/key-blocks/height/-1", "/v2/generations/height/-1"] {
         for condition in ["", "If-None-Match: \"ordinary-other-validator\"\r\n"] {
-            assert_eq!(get(address, path, condition).await.0, 500);
+            // Callback failures use the empty stream response, without
+            // application headers. Ordinary schema errors still use request().
+            let (status, headers, body) = exchange(address, "GET", path, condition, "").await;
+            assert_eq!(status, 500, "{path}");
+            assert!(body.is_empty());
+            assert_eq!(
+                headers,
+                BTreeMap::from([
+                    ("connection".into(), "close".into()),
+                    ("content-length".into(), "0".into()),
+                ]),
+                "{path}"
+            );
         }
     }
     assert!(

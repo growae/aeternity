@@ -253,23 +253,20 @@ impl Input {
         )
     }
     pub(crate) fn older_than(&self, seconds: &BigInt) -> Result<bool, Error> {
-        match self.selected()? {
-            Selected::Legacy(value) => {
-                let threshold = value
-                    .as_number()
-                    .and_then(|v| v.as_str().parse::<BigInt>().ok())
-                    .ok_or(Error::Field("http_cache_integer"))?;
-                Ok(seconds > &threshold)
-            }
-            Selected::Native(Term::Integer(value)) => Ok(seconds > &value),
-            Selected::Native(Term::Float(bits)) => {
-                let value = BigInt::from_f64(f64::from_bits(bits).floor())
-                    .ok_or(Error::Field("http_cache_integer"))?;
-                Ok(seconds > &value)
-            }
+        let threshold = match self.selected()? {
+            Selected::Legacy(Value::Number(number)) => match number.as_str().parse::<BigInt>() {
+                Ok(integer) => return Ok(seconds > &integer),
+                Err(_) => number.as_f64().ok_or(Error::Field("http_cache_integer"))?,
+            },
+            Selected::Native(Term::Integer(value)) => return Ok(seconds > &value),
+            Selected::Native(Term::Float(bits)) => f64::from_bits(bits),
             // Numbers precede every other Erlang term in ordinary comparison.
-            Selected::Native(_) => Ok(false),
-        }
+            _ => return Ok(false),
+        };
+        // Diff is integral. Keep it exact even beyond floating-point precision.
+        let floor =
+            BigInt::from_f64(threshold.floor()).ok_or(Error::Field("http_cache_integer"))?;
+        Ok(seconds > &floor)
     }
 }
 pub(crate) fn native_json(term: &Term) -> Result<Value, Error> {
