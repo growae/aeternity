@@ -13,7 +13,7 @@ macro_rules! segment {
     };
 }
 
-const SEGMENTS: [(&str, &str); 19] = [
+const SEGMENTS: [(&str, &str); 20] = [
     segment!(
         "erlang_mainnet_rewards",
         "96819f7daa555628d5b5119ce4559ce9b1777cf8e4921dd62520fbe7a826740d"
@@ -90,6 +90,10 @@ const SEGMENTS: [(&str, &str); 19] = [
         "mainnet_checkpoint_7102",
         "5109330afc1d5ce94b49ade4760e38d5630a58ee21050c9e8dc5a99e455b010b"
     ),
+    segment!(
+        "mainnet_checkpoint_7106",
+        "11eb3a07399e116d46a16071a89a9b541d39e18e7c1234736c960a41f419db18"
+    ),
 ];
 
 // The recovery suffix starts at key 7014, regardless of later extensions.
@@ -143,7 +147,7 @@ fn check_stored(view: &repo::View<Snapshot<'_>>, row: &J, expected: &Block) {
 }
 
 #[test]
-fn roma_genesis_to_key_7102_commits_and_reopens_one_history_without_checkpoint_seeds() {
+fn roma_genesis_to_key_7106_commits_and_reopens_one_history_without_checkpoint_seeds() {
     let profile = NetworkProfile::mainnet();
     let genesis = genesis::header(Network::Mainnet).unwrap();
     let identity = Identity::new(&profile, genesis.hash().unwrap(), execution::fingerprint());
@@ -261,11 +265,11 @@ fn roma_genesis_to_key_7102_commits_and_reopens_one_history_without_checkpoint_s
         }
         db
     });
-    assert_eq!((keys, micros, txs.len()), (7103, 3950, 34178));
+    assert_eq!((keys, micros, txs.len()), (7107, 4105, 41994));
     assert_eq!(
         counts,
         HashMap::from([
-            (Spend, 33954),
+            (Spend, 41770),
             (NamePreclaim, 188),
             (NameClaim, 9),
             (NameUpdate, 9),
@@ -283,8 +287,8 @@ fn roma_genesis_to_key_7102_commits_and_reopens_one_history_without_checkpoint_s
     let mut seen = BTreeSet::new();
     let mut counts = [0usize; 8];
     let mut leaf_digest = [0u8; 32];
-    assert_eq!(view.status().revision, 11053);
-    assert_eq!(view.canonical_key(7102).unwrap(), view.status().tip);
+    assert_eq!(view.status().revision, 11212);
+    assert_eq!(view.canonical_key(7106).unwrap(), view.status().tip);
     for (index, (raw, digest)) in SEGMENTS.into_iter().enumerate() {
         if index == AFTER_7013 {
             // Keep the previous public prefix independently checked.
@@ -335,6 +339,14 @@ fn roma_genesis_to_key_7102_commits_and_reopens_one_history_without_checkpoint_s
                 "bd2d69777ab3712b0d4e2bcc5db7f892d4fafd8daffd637f15693ac11b1af674"
             );
         }
+        if index == AFTER_7013 + 6 {
+            assert_eq!(seen.len(), 11_027);
+            assert_eq!(counts, [10_695_379, 5, 1, 24, 995, 59, 1_400, 144]);
+            assert_eq!(
+                hex::encode(leaf_digest),
+                "91bf3cfe79b37ed58bb6b20225eb6dfe8f7c19dd7a1f7716f7cc49bc695b21c3"
+            );
+        }
         let data = checked_json(raw, digest);
         for row in data["rows"].as_array().unwrap() {
             check_stored(&view, row, &block(row));
@@ -379,13 +391,13 @@ fn roma_genesis_to_key_7102_commits_and_reopens_one_history_without_checkpoint_s
         }
     }
 
-    assert_eq!(seen.len(), 11_027);
-    assert_eq!(counts, [10_695_379, 5, 1, 24, 995, 59, 1_400, 144]);
+    assert_eq!(seen.len(), 11_186);
+    assert_eq!(counts, [11_000_818, 5, 1, 24, 995, 59, 1_400, 144]);
     assert_eq!(
         hex::encode(leaf_digest),
-        "91bf3cfe79b37ed58bb6b20225eb6dfe8f7c19dd7a1f7716f7cc49bc695b21c3"
+        "6cbe87179433d166e6324ea5951b70a81e852750f22426877fb77e824b66be59"
     );
-    // Replay across contract creation at 7048 and the dense spend generations through 7101.
+    // Replay across contract creation at 7048 and the dense spend generations through 7102.
     let mut tail = Vec::new();
     for &(raw, digest) in &SEGMENTS[AFTER_7013..] {
         let mut data = checked_json(raw, digest);
