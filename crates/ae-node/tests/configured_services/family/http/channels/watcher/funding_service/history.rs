@@ -98,3 +98,65 @@ pub(super) fn check(
     }
     assert_eq!(json!(actual), expected["history"], "{role}");
 }
+
+pub(super) fn funding_receipt(
+    established: &Established,
+    database: &ae_storage::Database,
+    signed: &ae_execution::channels::state::Signed,
+) {
+    use ae_codec::api::{ApiType, encode};
+    use ae_node::channels::client::HistoryQuery;
+    let id = established.channel.id();
+    let tx = signed.hash();
+    let view = database.view().unwrap();
+    let micro = view.location(tx).unwrap().unwrap();
+    let channel = ae_chain::channel::Reader::new(&view, Default::default())
+        .unwrap()
+        .query_at(id, micro)
+        .unwrap();
+    let entries = established.reports.history(100, None, None);
+    let mut matching = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.entry.operation == "rcv" && row.entry.tag == "channel_changed");
+    let (index, receipt) = matching.next().expect("funding change receipt");
+    assert!(matching.next().is_none());
+    assert_eq!(
+        receipt.entry.value.as_ref(),
+        &HistoryValue::ChannelChanged {
+            channel_id: id,
+            channel: channel.serialize().unwrap().into(),
+            transaction: signed.encode().into(),
+            block: micro,
+            transaction_hash: tx,
+        }
+    );
+    let change = entries[index - 1]
+        .entry
+        .value
+        .as_report()
+        .expect("funding report");
+    assert!(
+        matches!(&change.info,Payload::OnChain{info,transaction,transaction_type}
+        if info=="channel_changed" && transaction.as_ref()==signed.encode() && transaction_type=="channel_create_tx")
+    );
+    assert!(
+        entries[..index - 1]
+            .iter()
+            .any(|row| matches!(row.entry.value.as_ref(),
+        HistoryValue::Report(r) if r.info==Payload::Info("own_funding_locked".into())))
+    );
+    // The peer lock is the only later receive before handoff.
+    let query = HistoryQuery::from_params(&json!({"n":2,"type":["rcv"]})).unwrap();
+    let snapshot = established.reports.history_snapshot(&query).unwrap();
+    let json: Value = serde_json::from_slice(&snapshot.json(1 << 20).unwrap()).unwrap();
+    assert_eq!(json[0]["tag"], "funding_locked");
+    assert_eq!(json[1]["tag"], "channel_changed");
+    let twice = |tag, b: &[u8]| encode(tag, encode(tag, b).as_bytes());
+    let info = &json[1]["info"];
+    assert_eq!(info["chan_id"], twice(ApiType::Channel, &id));
+    assert_eq!(info["block_hash"], twice(ApiType::MicroBlockHash, &micro.0));
+    assert_eq!(info["tx_hash"], twice(ApiType::TxHash, &tx.0));
+    assert_eq!(info["tx"], twice(ApiType::Transaction, &signed.encode()));
+    assert_eq!(info["channel"]["id"], encode(ApiType::Channel, &id));
+}

@@ -139,6 +139,7 @@ enum Case {
     AdjustmentFailure(adjustment_flow::Failure),
     ImmediateSettlement,
     CancelledSettlement,
+    RejectedUnlock,
     SoloRejections,
     MutualClose,
     MutualClosing,
@@ -377,6 +378,10 @@ async fn unilateral_preparation_uses_real_nonce_pool_pin_and_bounded_reads() {
 #[tokio::test]
 async fn unilateral_commands_submit_immediate_settlement_after_unlock_height() {
     run(Case::ImmediateSettlement).await;
+}
+#[tokio::test]
+async fn delayed_settlement_rejection_records_one_unlock_and_allows_a_fresh_settlement() {
+    run(Case::RejectedUnlock).await;
 }
 #[tokio::test]
 async fn unilateral_settlement_retains_accepted_pool_and_watch_work_after_cancellation() {
@@ -783,6 +788,7 @@ async fn run_inner(case: Case) {
             | Case::UnilateralPreparation
             | Case::ImmediateSettlement
             | Case::CancelledSettlement
+            | Case::RejectedUnlock
             | Case::SoloRejections
             | Case::MutualClose
             | Case::MutualClosing
@@ -908,6 +914,10 @@ async fn run_inner(case: Case) {
                         | Case::SignatureMailbox
                         | Case::Inbox(_)
                 ) {
+                    if matches!(case, Case::Complete) {
+                        history::funding_receipt(&a, &database, &signed);
+                        history::funding_receipt(&b, &database, &signed);
+                    }
                     history::check(&a, "initiator", &one_signed, &signed, block_hash);
                     history::check(&b, "responder", &one_signed, &signed, block_hash);
                 }

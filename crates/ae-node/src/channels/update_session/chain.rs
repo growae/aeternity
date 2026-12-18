@@ -1,6 +1,6 @@
 use super::*;
 use crate::channels::{client, watcher};
-use ae_chain::channel::report::ChangeKind;
+use ae_chain::channel::report::{Change, ChangeKind};
 use ae_channels::lifecycle::{self, ClosedEvent};
 use ae_channels::{chain_events as policy, funding::depth, opening::Strategy};
 use ae_storage::pool::worker;
@@ -73,6 +73,32 @@ fn inner(signed: &Signed) -> TransactionRef<'_> {
 fn watcher_error(e: watcher::Error) -> Error {
     Error::Funding(Box::new(funding::Error::Watcher(e)))
 }
+
+fn postpone_force(
+    phase: Phase,
+    change: &Change,
+    reports: &mut client::Session,
+) -> Result<bool, Error> {
+    // channel_closed handles channel_changed itself (duplicate or zombie).
+    // Only channel_closing goes through its common force-progress handler.
+    let blocked = match phase {
+        Phase::Closed => change.kind == ChangeKind::Closing,
+        Phase::MutualClosed | Phase::AdjustmentDepth => true,
+        _ => false,
+    };
+    if !blocked || inner(&change.latest.transaction).kind() != TransactionKind::ChannelForceProgress
+    {
+        return Ok(false);
+    }
+    // aesc_fsm logs the cast and updates last_channel_change before
+    // postponing. Redelivery after a state change is a new callback.
+    reports
+        .log_channel_change(change)
+        .map_err(|e| Error::Client(Box::new(e)))?;
+    reports.last_change(Some(change.transaction_hash().0));
+    Ok(true)
+}
+
 impl Session {
     pub fn assume_minimum_depth(
         &mut self,
@@ -106,13 +132,20 @@ impl Session {
         matches!(event, watcher::Notification::MinimumDepth { transaction: Some(hash), tag, .. }
             if tag != "snapshot_solo" && self.established.channel.depth_state.was_assumed(*hash))
     }
-    pub(in crate::channels) fn postpone_chain(&self, event: &watcher::Notification) -> bool {
-        (self.phase() == Phase::AwaitingSignature
+    pub(in crate::channels) fn postpone_chain(
+        &mut self,
+        event: &watcher::Notification,
+    ) -> Result<bool, Error> {
+        if let watcher::Notification::Change(change) = event {
+            if change.channel_id != self.channel && !matches!(self.lifecycle, Lifecycle::Closed(_))
+            {
+                return Ok(false);
+            }
+            return postpone_force(self.phase(), change, &mut self.established.reports);
+        }
+        Ok(self.phase() == Phase::AwaitingSignature
             && !self.assumed_event(event)
             && matches!(event,watcher::Notification::MinimumDepth{tag,..} if tag=="deposit"||tag=="withdraw"))
-            || (matches!(self.lifecycle, Lifecycle::Closed(_))
-                || self.phase() == Phase::MutualClosed)
-                && matches!(event, watcher::Notification::Change(c) if c.kind == ChangeKind::Closing && inner(&c.latest.transaction).kind() == TransactionKind::ChannelForceProgress)
     }
     pub(in crate::channels) fn begin_chain(
         &mut self,
@@ -451,7 +484,7 @@ impl Session {
                 watcher::Notification::Change(c) => {
                     // Closed-state duplicates are silent. A zombie records its
                     // change after reporting. Unexpected changes discard the
-                    // tentative receive, and a postponed force is not consumed.
+                    // tentative receive. Postponed forces log at dispatch.
                     let closed = matches!(self.lifecycle, Lifecycle::Closed(_))
                         && c.kind == ChangeKind::Changed;
                     if !closed
@@ -782,4 +815,122 @@ fn native_execution_failure(e: &updates::Error) -> bool {
                 | ae_chain::channel::execution::Error::NativeException
         ))
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::channels::inbox::Replay;
+    use ae_chain::channel::{Channel, report::Latest};
+    use serde_json::Value;
+
+    fn callback() -> Change {
+        // Combine a native force-progress envelope with an independent
+        // channel record. Only the watcher callback is exercised here.
+        let events: Value = serde_json::from_str(include_str!(
+            "../../../../ae-channels/tests/fixtures/erlang_channel_chain_events.json"
+        ))
+        .unwrap();
+        let row = events["force"].as_array().unwrap().last().unwrap();
+        assert_eq!(row["mode"], "channel_closed");
+        assert_eq!(row["result"]["postpone"], true);
+        let signed =
+            Signed::decode(&hex::decode(row["signed"].as_str().unwrap()).unwrap()).unwrap();
+        let TransactionLeaf::Channel(tx) = signed.transaction().leaf() else {
+            panic!("force progress")
+        };
+        let channel_id = tx.operation().channel().unwrap();
+        let channels: Value = serde_json::from_str(include_str!(
+            "../../../../ae-chain/tests/fixtures/erlang_http_channels.json"
+        ))
+        .unwrap();
+        let bytes = channels["dispatcher"][0]["channels"][0][1]
+            .as_str()
+            .unwrap();
+        let mut channel = Channel::deserialize(channel_id, &hex::decode(bytes).unwrap()).unwrap();
+        channel.locked_until = row["locked_until"].as_u64().unwrap().into();
+        Change {
+            kind: ChangeKind::Closing,
+            channel_id,
+            channel: Arc::new(channel),
+            latest: Latest {
+                block: Hash256([42; 32]),
+                transaction: Arc::new(signed),
+            },
+        }
+    }
+
+    #[test]
+    fn postponed_force_records_each_callback_only_on_state_redelivery() {
+        let (mut reports, _rx) = client::Session::new(Default::default(), None).unwrap();
+        reports.change_log_keep(8).unwrap();
+        let mut queue = Replay::<Change>::default();
+        let closing = callback();
+        let mut changed = closing.clone();
+        changed.kind = ChangeKind::Changed;
+        Arc::make_mut(&mut changed.channel).locked_until = 0.into();
+        for change in [&closing, &changed] {
+            assert!(postpone_force(Phase::MutualClosed, change, &mut reports).unwrap());
+            queue.postpone("mutual_closed", change.clone()).unwrap();
+        }
+        assert!(queue.replay("mutual_closed").is_none());
+        assert_eq!(reports.history(8, None, None).len(), 2);
+
+        let first = queue.replay("channel_closed").unwrap();
+        assert!(postpone_force(Phase::Closed, &first, &mut reports).unwrap());
+        queue.postpone("channel_closed", first).unwrap();
+        let next = queue.replay("channel_closed").unwrap();
+        // Duplicate/zombie handling owns the second cast in channel_closed.
+        assert!(!postpone_force(Phase::Closed, &next, &mut reports).unwrap());
+        assert!(queue.replay("channel_closed").is_none());
+        assert_eq!(queue.len(), 1);
+        let rows = reports.history(8, None, None);
+        assert_eq!(rows.len(), 3);
+        let expected = [("channel_closing", closing), ("channel_changed", changed)];
+        for (row, (tag, change)) in rows.iter().zip(expected.iter().cycle()) {
+            assert_eq!(row.entry.operation, "rcv");
+            assert_eq!(row.entry.tag, *tag);
+            assert_eq!(
+                *row.entry.value,
+                client::HistoryValue::ChannelChanged {
+                    channel_id: change.channel_id,
+                    channel: change.channel.serialize().unwrap().into(),
+                    block: change.latest.block,
+                    transaction_hash: change.transaction_hash(),
+                    transaction: change.latest.transaction.encode().into(),
+                }
+            );
+        }
+        assert_eq!(
+            reports.recovery_marker(),
+            Some(expected[0].1.transaction_hash().0)
+        );
+    }
+
+    #[test]
+    fn postponed_force_keeps_adjustment_depth_receipts_and_marker_atomic() {
+        let (mut reports, _rx) = client::Session::new(Default::default(), None).unwrap();
+        reports.change_log_keep(8).unwrap();
+        let mut change = callback();
+        for phase in [Phase::Open, Phase::Closing, Phase::AdjustmentLocked] {
+            assert!(!postpone_force(phase, &change, &mut reports).unwrap());
+        }
+        assert!(reports.history(8, None, None).is_empty());
+        assert_eq!(reports.recovery_marker(), None);
+        assert!(postpone_force(Phase::AdjustmentDepth, &change, &mut reports).unwrap());
+        change.kind = ChangeKind::Changed;
+        Arc::make_mut(&mut change.channel).locked_until = 0.into();
+        assert!(postpone_force(Phase::AdjustmentDepth, &change, &mut reports).unwrap());
+        assert_eq!(reports.recovery_marker(), Some(change.transaction_hash().0));
+        reports.last_change(None);
+        Arc::make_mut(&mut change.channel)
+            .state_hash
+            .resize((1 << 20) + 1, 0);
+        assert!(matches!(
+            postpone_force(Phase::AdjustmentDepth, &change, &mut reports),
+            Err(Error::Client(e)) if matches!(*e, client::Error::Capacity)
+        ));
+        assert_eq!(reports.history(8, None, None).len(), 2);
+        assert_eq!(reports.recovery_marker(), None);
+    }
 }

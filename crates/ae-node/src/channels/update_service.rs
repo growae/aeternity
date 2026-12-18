@@ -1632,11 +1632,15 @@ impl Driver {
                     }
                 }
                 Input::Event(funding::Event::Chain(event)) => {
-                    if self.session.postpone_chain(&event) {
-                        self.postpone(state, Input::Event(funding::Event::Chain(event)))?;
-                        continue;
-                    }
-                    match self.session.begin_chain(event.clone(), self.deadline()) {
+                    let started = match self.session.postpone_chain(&event) {
+                        Ok(true) => {
+                            self.postpone(state, Input::Event(funding::Event::Chain(event)))?;
+                            continue;
+                        }
+                        Ok(false) => self.session.begin_chain(event.clone(), self.deadline()),
+                        Err(error) => Err(error),
+                    };
+                    match started {
                         Ok(true) => (),
                         Ok(false) => {
                             return Ok(Exit::Handoff(Reason::Event(funding::Event::Chain(event))));

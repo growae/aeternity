@@ -249,7 +249,10 @@ pub(super) async fn run(
             take(a).await.session.shutdown().await;
             take(b).await.session.shutdown().await;
         }
-        Case::ChainEvents | Case::ImmediateSettlement | Case::CancelledSettlement => {
+        Case::ChainEvents
+        | Case::ImmediateSettlement
+        | Case::CancelledSettlement
+        | Case::RejectedUnlock => {
             boxed_case(|| {
                 snapshot_close(
                     handle,
@@ -772,13 +775,12 @@ async fn rejected_history(owner: &service::Handle, tag: Tag, signed: &Signed, er
 
 // An ordinary client-supplied nonce of zero reaches the local pool with
 // the expected operation and participant. A fresh request can then proceed.
-async fn reject_nonce(
+async fn submit_zero_nonce(
     owner: &service::Handle,
     client: &mut Receiver,
     network: &ae_protocol::NetworkProfile,
     kind: Solo,
-    round: u64,
-) {
+) -> Arc<Signed> {
     let request = command_request_with_nonce(owner, client, kind, Some(0)).await;
     assert_eq!(request.signed().transaction().view().nonce(), 0.into());
     let tx = request.signed().transaction().clone();
@@ -792,6 +794,18 @@ async fn reject_nonce(
     };
     let signed = Signed::new(tx, vec![signature]);
     command_signature(owner, kind, &signed).await;
+    Arc::new(signed)
+}
+
+async fn reject_nonce(
+    owner: &service::Handle,
+    client: &mut Receiver,
+    network: &ae_protocol::NetworkProfile,
+    kind: Solo,
+    round: u64,
+) {
+    let signed = submit_zero_nonce(owner, client, network, kind).await;
+    let closing = matches!(kind, Solo::Slash | Solo::Settle);
     conflict(client, 5, round).await;
     phase(owner, if closing { Phase::Closing } else { Phase::Open }).await;
     rejected_history(
@@ -1079,7 +1093,16 @@ async fn snapshot_close(
     if matches!(case, Case::ImmediateSettlement) {
         reject_nonce(&b.handle, b_client, network, Solo::Settle, 3).await;
     }
-    let settle = if matches!(case, Case::CancelledSettlement) {
+    // Observe only this owner's settlement window. A missing pool entry
+    // alone cannot distinguish rejection from a missing unlock callback.
+    let observed = matches!(case, Case::RejectedUnlock).then(|| {
+        let pushes = Arc::new(SettlementPushes::default());
+        let binding = database.instrumentation().bind(pushes.clone()).unwrap();
+        (pushes, binding)
+    });
+    let mut settle = if observed.is_some() {
+        submit_zero_nonce(&b.handle, b_client, network, Solo::Settle).await
+    } else if matches!(case, Case::CancelledSettlement) {
         let (resumed, signed) = cancelled_settlement(handle, network, b, b_client).await;
         b = resumed;
         signed
@@ -1103,10 +1126,19 @@ async fn snapshot_close(
         }
         assert!(!pooled(handle, settle.hash()).await);
         assert_no_unlock(&b.handle).await;
+        if let Some((pushes, _)) = &observed {
+            assert_eq!(pushes.counts(), [0, 0, 0], "still locked at equality");
+        }
         mine(handle, Kind::Key).await;
         tokio::time::timeout_at(deadline(), async {
-            while !pooled(handle, settle.hash()).await {
-                tokio::task::yield_now().await;
+            if let Some((pushes, _)) = &observed {
+                while pushes.counts() == [0, 0, 0] {
+                    tokio::task::yield_now().await;
+                }
+            } else {
+                while !pooled(handle, settle.hash()).await {
+                    tokio::task::yield_now().await;
+                }
             }
         })
         .await
@@ -1114,6 +1146,23 @@ async fn snapshot_close(
         signed_history(&b.handle, Tag::Settle, &settle, true).await;
         let log = solo_history(&b.handle, 10, &["rcv"], &["signed", "channel_unlocked"]).await;
         assert_unlock_history(&log, database, channel, slash_block, &slash);
+        drop(log);
+        if let Some((pushes, _)) = &observed {
+            let rejected = settle.hash();
+            assert_rejected_unlock(&b.handle, b_client, database, pushes, rejected).await;
+            // A further key must not cause another push or emit a conflict.
+            mine(handle, Kind::Key).await;
+            assert_rejected_unlock(&b.handle, b_client, database, pushes, rejected).await;
+            settle = owned_unilateral(&b.handle, b_client, network, Solo::Settle, true, 2).await;
+            assert_ne!(settle.hash(), rejected);
+            assert!(pooled(handle, settle.hash()).await);
+            signed_history(&b.handle, Tag::Settle, &settle, true).await;
+            assert_eq!(
+                pushes.counts(),
+                [1, 0, 1],
+                "only the fresh request succeeds"
+            );
+        }
     }
     mine(handle, Kind::Micro).await;
     report(b_client, "channel_closed", &settle).await;
@@ -1129,7 +1178,96 @@ async fn snapshot_close(
     assert_eq!(stopped.reason, Stop::ClosedConfirmed);
     assert_eq!(stopped.round, 3.into());
     assert_eq!(stopped.state_hash, state.hash());
+    if let Some((pushes, _)) = observed {
+        assert_eq!(pushes.counts(), [1, 0, 1], "no replay before confirmation");
+    }
 }
+
+// Pool admission observations exclude reads, worker maintenance and
+// chain updates. Count submissions, ignores and policy errors separately.
+#[derive(Default)]
+struct SettlementPushes([std::sync::atomic::AtomicU64; 3]);
+
+impl SettlementPushes {
+    fn counts(&self) -> [u64; 3] {
+        self.0
+            .each_ref()
+            .map(|n| n.load(std::sync::atomic::Ordering::SeqCst))
+    }
+}
+
+impl ae_chain::instrumentation::Sink for SettlementPushes {
+    fn event(&self, event: ae_chain::instrumentation::Event) {
+        use ae_chain::instrumentation::{Counter, Event};
+        let Event::Counter(counter, value) = event else {
+            return;
+        };
+        let index = match counter {
+            Counter::PoolPush => 0,
+            Counter::PoolPushIgnore => 1,
+            Counter::PoolPushError => 2,
+            _ => return,
+        };
+        self.0[index].fetch_add(value, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn start(
+        &self,
+        _: ae_chain::instrumentation::Stage,
+    ) -> Option<Box<dyn ae_chain::instrumentation::Span>> {
+        None
+    }
+}
+
+async fn assert_rejected_unlock(
+    owner: &service::Handle,
+    client: &mut Receiver,
+    database: &ae_storage::Database,
+    pushes: &SettlementPushes,
+    rejected: Hash256,
+) {
+    // Serialize this read through the owner after the pool receipt. The
+    // original direct unlock push ignores rejection without entering recovery.
+    let log = solo_history(
+        owner,
+        10,
+        &["rcv", "rpt", "snd"],
+        &[
+            "channel_unlocked",
+            "signed",
+            "error",
+            "conflict",
+            "update_error",
+        ],
+    )
+    .await;
+    let rows = log.entries();
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.entry.tag == "channel_unlocked")
+            .count(),
+        1
+    );
+    assert_eq!(rows[0].entry.tag, "channel_unlocked");
+    assert_eq!(rows[1].entry.tag, "signed");
+    assert_eq!(pushes.counts(), [0, 0, 1]);
+    assert_eq!(
+        database
+            .pool_view()
+            .unwrap()
+            .client_location(rejected)
+            .unwrap(),
+        ae_mempool::pool::Location::Unknown
+    );
+    let status = owner.status();
+    assert_eq!(status.phase, Phase::Closing);
+    assert_eq!(status.round, 3.into());
+    assert!(status.connected);
+    assert!(matches!(
+        client.recv(Instant::now()).await,
+        Err(ae_node::channels::client::Error::Timeout)
+    ));
+}
+
 async fn assert_no_unlock(owner: &service::Handle) {
     let log = solo_history(owner, 1, &["rcv"], &["channel_unlocked"]).await;
     assert!(log.entries().is_empty());
@@ -1407,22 +1545,35 @@ async fn closed(
         );
         assert_eq!(rows[info_index].value.as_report(), Some(&info));
         assert_eq!(rows.iter().filter(|row| row.tag == "close").count(), 1);
-        assert_eq!(
-            rows.iter()
-                .filter(|row| row.tag == "channel_changed")
-                .count(),
-            usize::from(zombie)
+        // A rollback to the creation microblock delivers the original
+        // watcher change again. Both histories retain the funding receipt.
+        let changes: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| (row.tag == "channel_changed").then_some(i))
+            .collect();
+        assert_eq!(changes.len(), 1 + usize::from(zombie));
+        let funding = *changes.last().unwrap();
+        assert!(funding >= expected.len());
+        assert!(
+            rows[..funding]
+                .iter()
+                .any(|row| row.tag == "funding_locked" && row.operation == "rcv")
         );
         if zombie {
+            assert_eq!(changes[0], 1);
+        }
+        for index in changes {
+            assert_eq!(rows[index].operation, "rcv");
             let HistoryValue::ChannelChanged {
                 channel_id,
                 channel: raw,
                 block,
                 transaction_hash,
                 transaction,
-            } = rows[1].value.as_ref()
+            } = rows[index].value.as_ref()
             else {
-                panic!("missing rollback watcher payload")
+                panic!("missing channel change payload")
             };
             let prior = state.latest_signed().unwrap().1;
             assert_eq!(*channel_id, channel);

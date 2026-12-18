@@ -907,6 +907,9 @@ impl Driver {
                     if change.transaction_hash() != signed.hash() {
                         return Err(Error::UnexpectedChainChange);
                     }
+                    self.reports
+                        .log_channel_change(&change)
+                        .map_err(|e| Error::Client(Box::new(e)))?;
                     self.reports.last_change(Some(change.transaction_hash().0));
                     self.reports
                         .report_funding_transaction(signed, "channel_changed", self.deadline())
