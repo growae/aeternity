@@ -194,9 +194,31 @@ pub fn process_with_signed_source<A: NodeWriter + Clone, C: NodeWriter + Clone, 
     config: &Config<'_, O>,
     source: Option<&SignedTransaction<Transaction>>,
 ) -> Result<Receipt, Error<A, C>> {
+    check_candidate(tx, config)?;
+    let mut candidate = trees.clone();
+    let receipt = process_staged(tx, &mut candidate, context, config, source)?;
+    *trees = candidate;
+    Ok(receipt)
+}
+
+fn check_candidate<A, C, O>(tx: &Transaction, config: &Config<'_, O>) -> Result<(), Error<A, C>> {
+    config.check()?;
+    if tx.layers().len() > config.signature_limits.max_layers {
+        return Err(SignatureError::ResourceLimit.into());
+    }
+    Ok(())
+}
+
+// The caller owns the rollback boundary and discards this state on failure.
+fn process_staged<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
+    tx: &Transaction,
+    trees: &mut Trees<A, C>,
+    context: &Context,
+    config: &Config<'_, O>,
+    source: Option<&SignedTransaction<Transaction>>,
+) -> Result<Receipt, Error<A, C>> {
     // Bind trusted execution configuration before wrappers and VM invocation;
     // an incoming transaction context cannot replace this chain setting.
-    config.check()?;
     let fate = config.fate.map(|f| f.with_control(config.control));
     let aevm = config.aevm.map(|base| {
         let mut vm = base.clone();

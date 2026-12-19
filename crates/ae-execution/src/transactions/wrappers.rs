@@ -235,18 +235,14 @@ fn finish_meta<A: NodeWriter + Clone, C: NodeWriter + Clone>(
 
 pub(super) fn process<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     tx: &Transaction,
-    trees: &mut Trees<A, C>,
+    next: &mut Trees<A, C>,
     context: &Context,
     config: &Config<'_, O>,
     source: Option<&SignedTransaction<Transaction>>,
 ) -> Result<Receipt, Error<A, C>> {
-    if tx.layers().len() > config.signature_limits.max_layers {
-        return Err(SignatureError::ResourceLimit.into());
-    }
     let mut budget = Budget {
         bytes: config.signature_limits.max_encoded_bytes,
     };
-    let mut next = trees.clone();
     let mut env = Environment {
         context: context.clone(),
         ids: context.ga_authenticated.iter().copied().collect(),
@@ -256,10 +252,10 @@ pub(super) fn process<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>
     let mut result = loop {
         config.check()?;
         let Some(layer) = current.layer() else {
-            break process_leaf(current.leaf(), &mut next, &env.context, config, source);
+            break process_leaf(current.leaf(), next, &env.context, config, source);
         };
         match layer.wrapper() {
-            Wrapper::PayingFor(_) => match payer(current, &mut next, &mut env, config) {
+            Wrapper::PayingFor(_) => match payer(current, next, &mut env, config) {
                 Ok(frame) => stack.push(frame),
                 Err(e) => break Err(e),
             },
@@ -270,7 +266,7 @@ pub(super) fn process<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>
                 if let Err(e) = budget.authentication::<A, C>(current, &mut env, config.network) {
                     break Err(e);
                 }
-                let receipt = match authenticate(current, &mut next, &env.context, config) {
+                let receipt = match authenticate(current, next, &env.context, config) {
                     Ok(r) => r,
                     Err(e) => break Err(e),
                 };
@@ -301,7 +297,7 @@ pub(super) fn process<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>
                     receipt,
                 }));
                 if let Err(e) = verified {
-                    break finish_meta(frame, Err(e.into()), &mut next, &mut env);
+                    break finish_meta(frame, Err(e.into()), next, &mut env);
                 }
                 stack.push(frame);
             }
@@ -316,11 +312,10 @@ pub(super) fn process<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>
                 r.events.extend(events);
                 Ok(r)
             }),
-            frame => finish_meta(frame, result, &mut next, &mut env),
+            frame => finish_meta(frame, result, next, &mut env),
         };
     }
     let result = result?;
     config.check()?;
-    *trees = next;
     Ok(result)
 }

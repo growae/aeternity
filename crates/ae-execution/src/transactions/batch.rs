@@ -97,6 +97,18 @@ pub fn apply<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     options: &Options,
 ) -> Result<Receipt<A, C>, Error<A, C>> {
     let mut next = trees.clone();
+    let receipt = apply_staged(transactions, &mut next, context, config, options)?;
+    *trees = next;
+    Ok(receipt)
+}
+
+fn apply_staged<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
+    transactions: &[SignedTransaction<Transaction>],
+    next: &mut Trees<A, C>,
+    context: &Context,
+    config: &Config<'_, O>,
+    options: &Options,
+) -> Result<Receipt<A, C>, Error<A, C>> {
     let mut result = Receipt {
         accepted: vec![],
         rejected: vec![],
@@ -108,7 +120,10 @@ pub fn apply<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
         remaining_gas: options.gas_limit.clone(),
     };
     for (index, signed) in transactions.iter().enumerate() {
-        let mut candidate = next.clone();
+        // Strict batches discard the entire working state on any error.
+        // SkipInvalid needs a separate rollback boundary per transaction.
+        let mut fork = (options.mode == Mode::SkipInvalid).then(|| next.clone());
+        let candidate = fork.as_mut().unwrap_or(next);
         let attempt = (|| {
             config
                 .check()
@@ -129,9 +144,11 @@ pub fn apply<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
             }
             // Reuse the original context for every transaction. update_env
             // carries only events forward, never payer or GA authentication.
-            let mut receipt = process_with_signed_source(
+            check_candidate(signed.transaction(), config)
+                .map_err(|e| Failure::Transaction(Box::new(e)))?;
+            let mut receipt = process_staged(
                 signed.transaction(),
-                &mut candidate,
+                candidate,
                 context,
                 config,
                 Some(signed),
@@ -142,7 +159,7 @@ pub fn apply<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
                     signed.transaction().view(),
                     &receipt.context.height.into(),
                     receipt.context.protocol,
-                    &candidate,
+                    candidate,
                 )
                 .map_err(Failure::Accounting)?;
                 if &used > remaining {
@@ -182,7 +199,9 @@ pub fn apply<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
                         }));
                 }
                 result.accepted.push((index, receipt));
-                next = candidate;
+                if let Some(accepted) = fork {
+                    *next = accepted;
+                }
             }
             Err(failure) if options.mode == Mode::Strict || failure.is_operational() => {
                 return Err(Error { index, failure });
@@ -201,7 +220,6 @@ pub fn apply<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
         index: transactions.len().saturating_sub(1),
         failure: Failure::Transaction(Box::new(e)),
     })?;
-    *trees = next;
     Ok(result)
 }
 
@@ -244,7 +262,7 @@ pub fn apply_micro_observed<A: NodeWriter + Clone, C: NodeWriter + Clone, O: Map
     completed: impl FnOnce(&Result<Receipt<A, C>, Error<A, C>>),
 ) -> Result<MicroReceipt<A, C>, Error<A, C>> {
     let mut next = trees.clone();
-    let receipt = apply(
+    let receipt = apply_staged(
         transactions,
         &mut next,
         context,

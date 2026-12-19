@@ -115,3 +115,153 @@ fn signature_failure_and_signed_success_have_atomic_state_and_hash() {
         &100.into()
     );
 }
+
+mod batches {
+    use super::*;
+    use ae_execution::transactions::{self, Config, batch};
+    use ae_state::Trees;
+    use ae_trie::Overlay;
+    use ae_tx::{Transaction, TransactionLeaf};
+    use num_bigint::BigInt;
+
+    #[derive(Debug, Default)]
+    struct Counted(Rc<Cell<usize>>);
+
+    impl Clone for Counted {
+        fn clone(&self) -> Self {
+            self.0.set(self.0.get() + 1);
+            Self(self.0.clone())
+        }
+    }
+
+    impl NodeReader for Counted {
+        fn node(&self, _: &Hash256) -> Result<Option<Vec<u8>>, ae_trie::Error> {
+            Ok(None)
+        }
+    }
+
+    type State = Trees<Overlay<Counted>, Overlay<Counted>>;
+
+    fn initial(key: &Ed25519SecretKey) -> State {
+        let store = Overlay::new(Counted::default(), Default::default());
+        let mut trees = Trees::from_roots_lazy(&Default::default(), None, None, store);
+        trees
+            .accounts
+            .enter(&Account::new(key.public_key(), 100_000_000.into()))
+            .unwrap();
+        trees
+    }
+
+    fn payment(key: &Ed25519SecretKey, nonce: u8, extra: usize) -> SignedTransaction<Transaction> {
+        let mut spend = Spend::new(key.public_key(), Id::new(IdTag::Account, [nonce; 32])).unwrap();
+        spend.set_nonce(u64::from(nonce).into());
+        spend.set_amount(if extra == 0 { 100.into() } else { 101.into() });
+        spend.set_fee(100_000.into());
+        spend.set_payload(vec![1; extra]);
+        let tx = Transaction::new(TransactionLeaf::Spend(spend));
+        let mut payload = NetworkProfile::mainnet().signing_prefix(false);
+        payload.extend_from_slice(&tx.encode());
+        SignedTransaction::new(tx, vec![key.sign(&payload)])
+    }
+
+    #[test]
+    fn strict_payments_share_one_working_state_and_rollback_on_last_gas_check() {
+        let key = Ed25519SecretKey::from_seed(&[7; 32]);
+        let network = NetworkProfile::mainnet();
+        let config = Config::primitives(&network);
+        let context = Context::transaction(7839, Protocol::Roma);
+        let signed: Vec<_> = (1..=99).map(|n| payment(&key, n, 0)).collect();
+        let mut trees = initial(&key);
+        let mut expected = trees.clone();
+        let mut gas = BigInt::from(0);
+        for tx in &signed {
+            let receipt =
+                transactions::execute_signed(tx, &mut expected, &context, &config).unwrap();
+            gas += BigInt::from_bytes_be(num_bigint::Sign::Plus, receipt.gas.as_bytes());
+        }
+
+        let before = trees.clone();
+        let clones = trees.accounts.tree().store().base().0.clone();
+        clones.set(0);
+        let error = batch::apply_micro(&signed, &mut trees, &context, &config, &gas - 1, 7.into())
+            .unwrap_err();
+        assert_eq!(error.index, 98);
+        assert!(matches!(error.failure, batch::Failure::GasLimitExceeded));
+        assert_eq!(trees.roots(), before.roots());
+        assert_eq!(
+            trees.accounts.tree().store().pending(),
+            before.accounts.tree().store().pending()
+        );
+        let batch_clones = clones.get();
+
+        clones.set(0);
+        let result =
+            batch::apply_micro(&signed, &mut trees, &context, &config, gas, 7.into()).unwrap();
+        assert_eq!(clones.get(), batch_clones);
+        clones.set(0);
+        let _snapshot = before.clone();
+        assert_eq!(batch_clones, clones.get());
+        assert_eq!(result.transactions.accepted.len(), 99);
+        assert_eq!(result.transactions.remaining_gas, Some(0.into()));
+        assert_eq!(result.fees, BigInt::from(9_900_007));
+        assert_eq!(trees.roots(), expected.roots());
+        assert_eq!(
+            trees.accounts.tree().store().pending(),
+            expected.accounts.tree().store().pending()
+        );
+    }
+
+    #[test]
+    fn rejected_spend_leaves_no_nodes_or_events_before_same_nonce_retry() {
+        let key = Ed25519SecretKey::from_seed(&[7; 32]);
+        let network = NetworkProfile::mainnet();
+        let config = Config::primitives(&network);
+        let context = Context::transaction(7839, Protocol::Roma);
+        let first = payment(&key, 1, 0);
+        let second = payment(&key, 2, 0);
+        let oversized = payment(&key, 2, 128);
+        let mut trees = initial(&key);
+        let mut expected = trees.clone();
+        let limit = BigInt::from(6_000_000);
+        let good = batch::apply_micro(
+            &[first.clone(), second.clone()],
+            &mut expected,
+            &context,
+            &config,
+            limit.clone(),
+            0.into(),
+        )
+        .unwrap();
+        let gas = limit - good.transactions.remaining_gas.unwrap();
+        let options = batch::Options {
+            mode: batch::Mode::SkipInvalid,
+            ..batch::Options::strict_block(gas)
+        };
+        let receipt = batch::apply(
+            &[first, oversized, second],
+            &mut trees,
+            &context,
+            &config,
+            &options,
+        )
+        .unwrap();
+        assert!(matches!(
+            receipt.rejected.as_slice(),
+            [(
+                1,
+                batch::Rejection::Failure(batch::Failure::GasLimitExceeded)
+            )]
+        ));
+        assert_eq!(
+            receipt.accepted.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+            [0, 2]
+        );
+        assert_eq!(receipt.remaining_gas, Some(0.into()));
+        assert_eq!(receipt.events, good.transactions.events);
+        assert_eq!(trees.roots(), expected.roots());
+        assert_eq!(
+            trees.accounts.tree().store().pending(),
+            expected.accounts.tree().store().pending()
+        );
+    }
+}
