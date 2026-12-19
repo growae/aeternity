@@ -1,0 +1,39 @@
+[
+  {
+    "end": 7359,
+    "digest": "48e9fb060389dd08b781b004847966f244b9fc87f3385899a819ed179c19b7ff",
+    "tip": "8e11e653459d3fcf9d1a9f8c63ef8a3bfdb02d214c15cf783a07731e3793dd53",
+    "state": "2b23e78b503803203c92d4fe116ddfc67e86c8fed5de7961cd76ab85212e7a42",
+    "leaf_digest": "2b2462c47ff06c2fc57616413c00fab8a1a2d4c1fae425f1d671c183db5d2899",
+    "micros_by_height": [
+      72,
+      80,
+      1,
+      1,
+      1,
+      0
+    ],
+    "spends_by_height": [
+      75,
+      100,
+      10,
+      1,
+      11,
+      0
+    ],
+    "spends": 197,
+    "amount": "39253245800000000000000",
+    "fees": 1050000004067040,
+    "delayed": 17000,
+    "changes": 368,
+    "touched": 203,
+    "visits": 326078,
+    "accounts": 2038,
+    "total": {
+      "keys": 7360,
+      "micros": 4941,
+      "transactions": 65855,
+      "roots": 12281
+    }
+  }
+]

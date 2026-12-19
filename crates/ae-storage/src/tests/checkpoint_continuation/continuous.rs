@@ -6,6 +6,7 @@ mod anchored;
 mod gas;
 mod receipts;
 mod recovery;
+mod spend_windows;
 
 macro_rules! segment {
     ($file:literal, $digest:literal) => {
@@ -194,7 +195,7 @@ fn check_stored<'db>(
 }
 
 #[test]
-fn roma_genesis_to_key_7353_commits_and_reopens_one_history_without_checkpoint_seeds() {
+fn roma_genesis_through_spend_windows_commits_and_reopens_without_checkpoint_seeds() {
     let profile = NetworkProfile::mainnet();
     let genesis = genesis::header(Network::Mainnet).unwrap();
     let identity = Identity::new(&profile, genesis.hash().unwrap(), execution::fingerprint());
@@ -577,5 +578,8 @@ fn roma_genesis_to_key_7353_commits_and_reopens_one_history_without_checkpoint_s
     }
     recovery::check_accounts(&view, &tail, tail_accounts);
     drop(view);
-    recovery::rollback_and_reapply(db, &directory, identity, &tail);
+    let db = spend_windows::extend(db, &directory, &identity, |rolled| {
+        recovery::rollback_and_reapply(rolled, &directory, identity.clone(), &tail)
+    });
+    spend_windows::check_final(&db);
 }

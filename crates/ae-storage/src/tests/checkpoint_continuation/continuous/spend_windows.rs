@@ -1,0 +1,170 @@
+use super::*;
+use repo::rollback::Target;
+
+const START: u64 = 7353;
+const FIRST_DIGEST: &str = "48e9fb060389dd08b781b004847966f244b9fc87f3385899a819ed179c19b7ff";
+const PREVIOUS_LEAVES: &str = "4c1e64f6e737c418d993d528b2eb5d145d790dafd961f8361e8cb8fa15a0a2e3";
+
+// Keep the large block bodies out of the test executable. Each window
+// begins after the previous key and ends on a key, with no injected state.
+fn windows() -> Vec<J> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/mainnet_spend_windows.json");
+    let windows: Vec<J> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(windows[0]["digest"], FIRST_DIGEST);
+    assert_eq!(windows[0]["end"], 7359);
+    windows
+}
+
+fn rows(window: &J) -> Vec<J> {
+    let end = window["end"].as_u64().unwrap();
+    let file = format!("tests/fixtures/mainnet_checkpoint_{end}.json");
+    let mut data = checked_json(&file, window["digest"].as_str().unwrap());
+    let rows = data["rows"].as_array_mut().unwrap();
+    let last = rows.last().unwrap();
+    assert_eq!(last["height"], end);
+    assert_eq!(last["kind"], "key");
+    assert_eq!(last["hash"], window["tip"]);
+    assert_eq!(last["state"], window["state"]);
+    std::mem::take(rows)
+}
+
+// Run the previous rollback suite at its own tip, then reapply the removed
+// suffix. This keeps the initial import continuous from either starting point.
+pub(super) fn extend(
+    mut db: Database,
+    directory: &Temp,
+    identity: &Identity,
+    earlier: impl FnOnce(Database) -> Database,
+) -> Database {
+    let mut earlier = Some(earlier);
+    let (file, digest) = *SEGMENTS.last().unwrap();
+    let mut parent = checked_json(file, digest)["rows"]
+        .as_array_mut()
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(parent["height"], START);
+    let mut leaf_digest = PREVIOUS_LEAVES.to_owned();
+    for window in windows() {
+        let start = parent["height"].as_u64().unwrap();
+        let mut ledger = vec![parent];
+        ledger.extend(rows(&window));
+        let blocks: Vec<_> = ledger.iter().map(block).collect();
+        let opening = hash(&ledger[0]["hash"]);
+        let (balances, revision) = {
+            let view = db.view().unwrap();
+            assert_eq!(view.status().tip, Some(opening));
+            let state = check_stored(&view, &ledger[0], &blocks[0]);
+            (
+                BTreeMap::from_iter(continuation::entries(state.accounts.tree())),
+                view.status().revision,
+            )
+        };
+        execution::configured(|config| {
+            for (row, candidate) in ledger.iter().zip(&blocks).skip(1) {
+                anchored::insert(&db, config, row, candidate);
+                continuation::verify_history(&db, 0);
+            }
+        });
+        let status = db.view().unwrap().status();
+        assert_eq!(status.revision, revision + (ledger.len() - 1) as u64);
+        drop(db);
+        db = Database::open(&directory.0, identity.clone()).unwrap();
+        assert_eq!(db.view().unwrap().status(), status);
+        let verify = |db: &Database| {
+            db.view().unwrap().verify_tip().unwrap();
+            anchored::verify_window(
+                db,
+                &ledger,
+                &blocks,
+                &balances,
+                Some((&leaf_digest, &window)),
+            )
+        };
+        let expected = verify(&db);
+        if start == START {
+            // 7355 contains 80 micros. Keeping 79 requires 80 ancestors
+            // despite detaching only eight blocks. By height the original
+            // keeps all 80 off chain until the next key is reinserted.
+            assert_eq!(ledger[74]["kind"], "key");
+            assert_eq!(ledger[74]["height"], 7355);
+            assert_eq!(ledger[154]["height"], 7355);
+            assert_eq!(ledger[155]["height"], 7356);
+            for (target, split) in [
+                (Target::Micro(hash(&ledger[153]["hash"])), (154, 0, 23)),
+                (Target::Height(7355), (75, 80, 22)),
+            ] {
+                let (rolled, change) = recovery::rollback(
+                    db, directory, identity, &ledger, &blocks, target, split, 122,
+                );
+                db = recovery::restore(rolled, directory, identity, &ledger, &blocks, &change);
+                assert_eq!(verify(&db), expected);
+            }
+        }
+        let spends = usize::try_from(window["spends"].as_u64().unwrap()).unwrap();
+        let (rolled, change) = recovery::rollback(
+            db,
+            directory,
+            identity,
+            &ledger,
+            &blocks,
+            Target::Key(opening),
+            (1, 0, spends),
+            spends,
+        );
+        let rolled = match earlier.take() {
+            Some(check) => check(rolled),
+            None => rolled,
+        };
+        db = recovery::restore(rolled, directory, identity, &ledger, &blocks, &change);
+        assert_eq!(verify(&db), expected);
+        leaf_digest = window["leaf_digest"].as_str().unwrap().to_owned();
+        parent = ledger.pop().unwrap();
+    }
+    assert!(earlier.is_none());
+    db
+}
+
+// Read every block and transaction location again from the final database.
+// Check global uniqueness across window boundaries, including the old prefix.
+pub(super) fn check_final(db: &Database) {
+    let view = db.view().unwrap();
+    let mut heights = 0;
+    let mut micros = 0;
+    let mut transactions = BTreeSet::new();
+    let mut roots = BTreeSet::new();
+    let windows = windows();
+    let previous = SEGMENTS.into_iter().map(|(path, digest)| {
+        std::mem::take(checked_json(path, digest)["rows"].as_array_mut().unwrap())
+    });
+    for group in previous.chain(windows.iter().map(rows)) {
+        for row in group {
+            let candidate = block(&row);
+            check_stored(&view, &row, &candidate);
+            match candidate {
+                Block::Key(k) => {
+                    assert_eq!(k.common.height, heights);
+                    heights += 1;
+                }
+                Block::Micro(m) => {
+                    micros += 1;
+                    for tx in m.transactions {
+                        assert!(transactions.insert(tx.hash()));
+                    }
+                }
+            }
+            for (i, root) in row["roots"].as_array().unwrap().iter().enumerate() {
+                if root != "" {
+                    roots.insert((i, hash(root)));
+                }
+            }
+        }
+    }
+    let total = &windows.last().unwrap()["total"];
+    assert_eq!(total["keys"], heights);
+    assert_eq!(total["micros"], micros);
+    assert_eq!(total["transactions"], transactions.len());
+    assert_eq!(total["roots"], roots.len());
+    assert_eq!(view.canonical_key(heights - 1).unwrap(), view.status().tip);
+}

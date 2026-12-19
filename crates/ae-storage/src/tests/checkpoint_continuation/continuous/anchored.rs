@@ -54,7 +54,7 @@ fn prefix(db: &Database, config: &transactions::Config<'_>, boundary: usize) -> 
     (last, balances)
 }
 
-fn insert(db: &Database, config: &transactions::Config<'_>, row: &J, candidate: &Block) {
+pub(super) fn insert(db: &Database, config: &transactions::Config<'_>, row: &J, candidate: &Block) {
     let id = hash(&row["hash"]);
     let old = db.view().unwrap();
     let before = old.status();
@@ -122,7 +122,13 @@ fn reopen(db: Database, directory: &Temp, identity: &Identity, revision: u64) ->
     db
 }
 
-fn verify_window(db: &Database, rows: &[J], blocks: &[Block], boundary: &Balances) -> Balances {
+pub(super) fn verify_window(
+    db: &Database,
+    rows: &[J],
+    blocks: &[Block],
+    boundary: &Balances,
+    extension: Option<(&str, &J)>,
+) -> Balances {
     let view = db.view().unwrap();
     assert_eq!(view.status().tip, Some(hash(&rows.last().unwrap()["hash"])));
     let mut before = check_stored(&view, &rows[0], &blocks[0]).accounts;
@@ -139,7 +145,7 @@ fn verify_window(db: &Database, rows: &[J], blocks: &[Block], boundary: &Balance
         7278 => "a7967675c4218c1f7a8b3610ebb7d96c6ed28dee3032fb4acf9ae534f42806f5",
         7316 => "4e8f2d1742418dbc404db89c8830d3c1b8d5006bf395f5f31ce311ce08533a66",
         7344 => "a9b9ed186a37bcb04e416112f2c45adaad45fe3cf52850ad5ddf8fdf2581a7fc",
-        _ => panic!("unexpected anchor {start}"),
+        _ => extension.expect("missing spend window").0,
     })
     .unwrap();
     let mut visits = 0;
@@ -192,7 +198,15 @@ fn verify_window(db: &Database, rows: &[J], blocks: &[Block], boundary: &Balance
         digest = ae_crypto::blake2b_256(&digest).0.to_vec();
         before = after;
     }
-    if start == 7214 {
+    if let Some((_, window)) = extension {
+        assert_eq!(window["spends"], spends);
+        assert_eq!(window["changes"], changes);
+        assert_eq!(window["touched"], touched.len());
+        assert_eq!(window["visits"], visits);
+        assert_eq!(window["accounts"], balances.len());
+        assert_eq!(window["leaf_digest"], hex::encode(digest));
+        recovery::check_spend_window(&view, &rows[1..], window, start);
+    } else if start == 7214 {
         assert_eq!(micros, [7244, 7277]);
         assert_eq!((spends, changes, touched.len()), (2, 71, 8));
         assert_eq!((visits, balances.len()), (129_492, 1962));
@@ -235,7 +249,7 @@ fn verify_window(db: &Database, rows: &[J], blocks: &[Block], boundary: &Balance
 }
 
 #[test]
-fn roma_through_key_7353_executes_from_checked_6998_anchor_and_reopens() {
+fn roma_spend_windows_execute_from_checked_6998_anchor_and_reopen() {
     let directory = Temp::new();
     let checked = seed::Checked::fixture_6998();
     let identity = checked.identity().clone();
@@ -289,7 +303,7 @@ fn roma_through_key_7353_executes_from_checked_6998_anchor_and_reopens() {
                 }
             });
             let db = reopen(db, &directory, &identity, revision);
-            let next = verify_window(&db, &rows, &blocks, &balances);
+            let next = verify_window(&db, &rows, &blocks, &balances, None);
             (db, next)
         };
         let (applied, expected) = extend(db, first);
@@ -311,6 +325,9 @@ fn roma_through_key_7353_executes_from_checked_6998_anchor_and_reopens() {
         balances = actual;
         parent = rows.pop().unwrap();
     }
+    let db = spend_windows::extend(db, &directory, &identity, |rolled| rolled);
+    continuation::verify_boundary(&db, 6998);
+    continuation::verify_history(&db, 6742);
     for change in changes {
         assert_eq!(
             db.view().unwrap().event(change.revision).unwrap(),

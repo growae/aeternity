@@ -303,8 +303,6 @@ pub(super) fn check_rewards(
 // Derive every payment from the preceding block so that multiple spends
 // from one sender in a single micro use the updated balance and nonce.
 pub(super) fn check_payments(view: &repo::View<Snapshot<'_>>, rows: &[J]) {
-    use ae_types::{AccountPublicKey, IdTag};
-
     let first = rows[0]["height"].as_u64().unwrap();
     match first {
         7279 => {
@@ -321,18 +319,54 @@ pub(super) fn check_payments(view: &repo::View<Snapshot<'_>>, rows: &[J]) {
         }
         _ => panic!("unexpected payment window {first}"),
     }
+    check_spend_balances(view, rows, first, None);
+}
+
+pub(super) fn check_spend_window(
+    view: &repo::View<Snapshot<'_>>,
+    rows: &[J],
+    window: &J,
+    start: u64,
+) {
+    let keys = window["end"].as_u64().unwrap() - start;
+    check_rewards(
+        view,
+        rows,
+        keys,
+        window["fees"].as_u64().unwrap(),
+        window["delayed"].as_u64().unwrap(),
+    );
+    // A previous checkpoint can end on a key with micros still to come.
+    let first = rows[0]["height"].as_u64().unwrap();
+    assert!(first == start || first == start + 1);
+    check_spend_balances(view, rows, first, Some(window));
+}
+
+fn check_spend_balances(
+    view: &repo::View<Snapshot<'_>>,
+    rows: &[J],
+    first: u64,
+    window: Option<&J>,
+) {
+    use ae_types::{AccountPublicKey, IdTag};
     let mut transfers = 0;
     let mut total = Unsigned::from(0u64);
     let mut self_payments = Vec::new();
     let mut zero_payments = Vec::new();
-    let mut micros_by_height = [0usize; 9];
-    let mut spends_by_height = [0usize; 9];
+    let heights = rows.last().unwrap()["height"]
+        .as_u64()
+        .unwrap()
+        .checked_sub(first)
+        .unwrap()
+        + 1;
+    let mut micros_by_height = vec![0usize; usize::try_from(heights).unwrap()];
+    let mut spends_by_height = vec![0usize; micros_by_height.len()];
     for row in rows.iter().filter(|r| r["kind"] == "micro") {
         let id = hash(&row["hash"]);
         let Block::Micro(micro) = view.require_block(id).unwrap() else {
             panic!()
         };
-        if first == 7345 {
+        if first == 7345 || window.is_some() {
             let index = usize::try_from(micro.header.common.height - first).unwrap();
             micros_by_height[index] += 1;
             spends_by_height[index] += micro.transactions.len();
@@ -382,6 +416,20 @@ pub(super) fn check_payments(view: &repo::View<Snapshot<'_>>, rows: &[J]) {
             assert_eq!(actual.balance(), &balance);
             assert_eq!(actual.nonce(), &nonce);
         }
+    }
+    if let Some(window) = window {
+        assert_eq!(window["spends"], transfers);
+        assert_eq!(total, number(&window["amount"]));
+        assert!(self_payments.is_empty() && zero_payments.is_empty());
+        assert_eq!(
+            serde_json::json!(micros_by_height),
+            window["micros_by_height"]
+        );
+        assert_eq!(
+            serde_json::json!(spends_by_height),
+            window["spends_by_height"]
+        );
+        return;
     }
     if first == 7345 {
         assert_eq!(transfers, 352);
@@ -882,7 +930,13 @@ fn check_transfers(view: &repo::View<Snapshot<'_>>, rows: &[J], blocks: &[Block]
     }
 }
 
-pub(super) fn rollback_and_reapply(db: Database, directory: &Temp, identity: Identity, rows: &[J]) {
+pub(super) fn rollback_and_reapply(
+    db: Database,
+    directory: &Temp,
+    identity: Identity,
+    rows: &[J],
+) -> Database {
+    let initial = db.view().unwrap().status().revision;
     // Only the expected fixture is shared. Each database view still
     // decodes and compares the blocks and transactions it reads.
     let blocks: Vec<_> = rows.iter().map(block).collect();
@@ -930,7 +984,8 @@ pub(super) fn rollback_and_reapply(db: Database, directory: &Temp, identity: Ide
         extension.revision + 49 + 13_064
     );
     let db = reapply(db, directory, &identity, rows, &blocks, &extension);
-    assert_eq!(db.view().unwrap().status().revision, 25_571);
+    assert_eq!(db.view().unwrap().status().revision, initial + 52 + 13_379);
+    db
 }
 
 fn through_7344(
@@ -1283,6 +1338,8 @@ pub(super) fn rollback(
         assert_eq!((suffix.len(), ancestry), (3, 7));
     } else if matches!(target, Target::Micro(_)) && keep.last().unwrap()["height"] == 7348 {
         assert_eq!((suffix.len(), kept_depth, ancestry), (21, 80, 80));
+    } else if matches!(target, Target::Micro(_)) && keep.last().unwrap()["height"] == 7355 {
+        assert_eq!((suffix.len(), kept_depth, ancestry), (8, 80, 80));
     } else {
         assert_eq!(ancestry, suffix.len());
     }
@@ -1457,6 +1514,26 @@ fn reapply(
     blocks: &[Block],
     change: &repo::Change,
 ) -> Database {
+    let db = restore(db, directory, identity, rows, blocks, change);
+    let view = db.view().unwrap();
+    let checked = rows
+        .iter()
+        .zip(blocks)
+        .map(|(row, expected)| check_stored(&view, row, expected).accounts)
+        .collect();
+    check_accounts(&view, rows, checked);
+    drop(view);
+    db
+}
+
+pub(super) fn restore(
+    db: Database,
+    directory: &Temp,
+    identity: &Identity,
+    rows: &[J],
+    blocks: &[Block],
+    change: &repo::Change,
+) -> Database {
     let rolled = db.view().unwrap().status();
     assert_eq!(rolled.tip, Some(change.new_tip));
     let canonical = rows.len() - change.detached.len();
@@ -1513,12 +1590,6 @@ fn reapply(
         }
     }
     continuation::verify_history(&db, 0);
-    let checked = rows
-        .iter()
-        .zip(blocks)
-        .map(|(row, expected)| check_stored(&view, row, expected).accounts)
-        .collect();
-    check_accounts(&view, rows, checked);
     drop(view);
     db
 }
