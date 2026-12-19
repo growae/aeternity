@@ -353,6 +353,7 @@ fn check_spend_balances(
     let mut total = Unsigned::from(0u64);
     let mut self_payments = Vec::new();
     let mut zero_payments = Vec::new();
+    let mut zero_positions = Vec::new();
     let heights = rows.last().unwrap()["height"]
         .as_u64()
         .unwrap()
@@ -383,7 +384,7 @@ fn check_spend_balances(
                 })
         };
         let mut expected = BTreeMap::new();
-        for tx in &micro.transactions {
+        for (tx_index, tx) in micro.transactions.iter().enumerate() {
             let ae_tx::TransactionLeaf::Spend(p) = tx.transaction().view().leaf() else {
                 panic!()
             };
@@ -400,13 +401,25 @@ fn check_spend_balances(
                 self_payments.push((micro.header.common.height, p.nonce().to_u64().unwrap()));
             }
             if p.amount() == &0u64.into() {
-                assert_eq!(
-                    micro.header.common.height,
-                    if first == 7279 { 7295 } else { 7334 }
-                );
+                let height = micro.header.common.height;
                 let recipient = before.lookup(dst).unwrap().unwrap();
                 assert_eq!(after.lookup(dst).unwrap(), Some(recipient));
-                zero_payments.push((p.nonce().to_u64().unwrap(), p.fee().to_u64().unwrap()));
+                let nonce = p.nonce().to_u64().unwrap();
+                let fee = p.fee().to_u64().unwrap();
+                if window.is_some() {
+                    let index = usize::try_from(height - first).unwrap();
+                    zero_positions.push(serde_json::json!({
+                        "height": height,
+                        "micro": micros_by_height[index] - 1,
+                        "index": tx_index,
+                        "nonce": nonce,
+                        "fee": fee,
+                        "ttl": p.ttl().to_u64().unwrap()
+                    }));
+                } else {
+                    assert_eq!(height, if first == 7279 { 7295 } else { 7334 });
+                    zero_payments.push((nonce, fee));
+                }
             }
             total = total.add(p.amount());
             transfers += 1;
@@ -420,7 +433,8 @@ fn check_spend_balances(
     if let Some(window) = window {
         assert_eq!(window["spends"], transfers);
         assert_eq!(total, number(&window["amount"]));
-        assert!(self_payments.is_empty() && zero_payments.is_empty());
+        assert!(self_payments.is_empty());
+        assert_eq!(serde_json::json!(zero_positions), window["zero_payments"]);
         assert_eq!(
             serde_json::json!(micros_by_height),
             window["micros_by_height"]

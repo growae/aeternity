@@ -34,6 +34,52 @@
       "micros": 4941,
       "transactions": 65855,
       "roots": 12281
-    }
+    },
+    "zero_payments": []
+  },
+  {
+    "end": 7363,
+    "digest": "c06f10f4a1ab439ce141fba367cb52a9bb0ce3a63b8936422b8630ec87b52e51",
+    "tip": "1eeb84b3c660814972e0bf18e0dff865d961d5707d32e70c088f2ecc8acc5738",
+    "state": "31c2140a409a3eac78fe9ee9ba025e347279b0a45443895b1481cb3fec42c574",
+    "leaf_digest": "4f3165b0cb1f4969772ab39c1a81535381d37481ba4589109c2d6236c8af4870",
+    "micros_by_height": [
+      120,
+      1,
+      1,
+      40,
+      0
+    ],
+    "spends_by_height": [
+      133,
+      15,
+      37,
+      54,
+      0
+    ],
+    "spends": 239,
+    "amount": "61263803900000000000000",
+    "fees": 1370000004928460,
+    "delayed": 17000,
+    "changes": 417,
+    "touched": 245,
+    "visits": 340477,
+    "accounts": 2064,
+    "total": {
+      "keys": 7364,
+      "micros": 5103,
+      "transactions": 66094,
+      "roots": 12447
+    },
+    "zero_payments": [
+      {
+        "fee": 18080,
+        "height": 7359,
+        "index": 1,
+        "micro": 58,
+        "nonce": 8,
+        "ttl": 10000
+      }
+    ]
   }
 ]

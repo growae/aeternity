@@ -250,9 +250,29 @@ pub(super) fn verify_window(
 
 #[test]
 fn roma_spend_windows_execute_from_checked_6998_anchor_and_reopen() {
-    let directory = Temp::new();
+    const READER: &str = "AE_STORAGE_REOPEN_ROMA_ANCHOR";
+    const VERIFIED: &str = "Reopened 1738 blocks and 48433 transactions after key 6998";
     let checked = seed::Checked::fixture_6998();
     let identity = checked.identity().clone();
+    if std::env::var_os(READER).is_some() {
+        // Only the writer owns the temporary directory and removes it.
+        let path = std::env::current_dir().unwrap();
+        assert!(path.join("CURRENT").is_file());
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("ae-store-unit-")
+        );
+        let db = Database::open(path, identity).unwrap();
+        continuation::verify_history(&db, 6742);
+        continuation::verify_boundary(&db, 6998);
+        spend_windows::check_reopened_anchor(&db);
+        println!("{VERIFIED}");
+        return;
+    }
+    let directory = Temp::new();
     checked.write_new(&directory.0);
     let db = Database::open(&directory.0, identity.clone()).unwrap();
     checked.verify(&db);
@@ -334,4 +354,21 @@ fn roma_spend_windows_execute_from_checked_6998_anchor_and_reopen() {
             Some(change)
         );
     }
+
+    // Drop the writer before a new process reads the persisted indexes.
+    drop(db);
+    let test = "tests::checkpoint_continuation::continuous::anchored::roma_spend_windows_execute_from_checked_6998_anchor_and_reopen";
+    let reader = std::process::Command::new(std::env::current_exe().unwrap())
+        .current_dir(&directory.0)
+        .env(READER, "1")
+        .args([test, "--exact", "--test-threads=1", "--nocapture"])
+        .output()
+        .unwrap();
+    let output = String::from_utf8_lossy(&reader.stdout);
+    assert!(
+        reader.status.success() && output.matches(VERIFIED).count() == 1,
+        "{output} {}",
+        String::from_utf8_lossy(&reader.stderr)
+    );
+    println!("{VERIFIED}");
 }

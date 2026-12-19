@@ -2,7 +2,16 @@ use super::*;
 use repo::rollback::Target;
 
 const START: u64 = 7353;
-const FIRST_DIGEST: &str = "48e9fb060389dd08b781b004847966f244b9fc87f3385899a819ed179c19b7ff";
+const CHECKPOINTS: [(u64, &str); 2] = [
+    (
+        7359,
+        "48e9fb060389dd08b781b004847966f244b9fc87f3385899a819ed179c19b7ff",
+    ),
+    (
+        7363,
+        "c06f10f4a1ab439ce141fba367cb52a9bb0ce3a63b8936422b8630ec87b52e51",
+    ),
+];
 const PREVIOUS_LEAVES: &str = "4c1e64f6e737c418d993d528b2eb5d145d790dafd961f8361e8cb8fa15a0a2e3";
 
 // Keep the large block bodies out of the test executable. Each window
@@ -11,8 +20,11 @@ fn windows() -> Vec<J> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/mainnet_spend_windows.json");
     let windows: Vec<J> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    assert_eq!(windows[0]["digest"], FIRST_DIGEST);
-    assert_eq!(windows[0]["end"], 7359);
+    assert_eq!(windows.len(), CHECKPOINTS.len());
+    for (window, (height, digest)) in windows.iter().zip(CHECKPOINTS) {
+        assert_eq!(window["end"], height);
+        assert_eq!(window["digest"], digest);
+    }
     windows
 }
 
@@ -83,7 +95,7 @@ pub(super) fn extend(
             )
         };
         let expected = verify(&db);
-        if start == START {
+        let (targets, budget) = if start == START {
             // 7355 contains 80 micros. Keeping 79 requires 80 ancestors
             // despite detaching only eight blocks. By height the original
             // keeps all 80 off chain until the next key is reinserted.
@@ -91,16 +103,34 @@ pub(super) fn extend(
             assert_eq!(ledger[74]["height"], 7355);
             assert_eq!(ledger[154]["height"], 7355);
             assert_eq!(ledger[155]["height"], 7356);
-            for (target, split) in [
-                (Target::Micro(hash(&ledger[153]["hash"])), (154, 0, 23)),
-                (Target::Height(7355), (75, 80, 22)),
-            ] {
-                let (rolled, change) = recovery::rollback(
-                    db, directory, identity, &ledger, &blocks, target, split, 122,
-                );
-                db = recovery::restore(rolled, directory, identity, &ledger, &blocks, &change);
-                assert_eq!(verify(&db), expected);
-            }
+            (
+                [
+                    (Target::Micro(hash(&ledger[153]["hash"])), (154, 0, 23)),
+                    (Target::Height(7355), (75, 80, 22)),
+                ],
+                122,
+            )
+        } else {
+            // Stop immediately after the zero-amount payment, then test
+            // retaining all 120 micros off chain by selecting the height.
+            assert_eq!(start, 7359);
+            assert_eq!(ledger[59]["kind"], "micro");
+            assert_eq!(ledger[120]["height"], 7359);
+            assert_eq!(ledger[121]["height"], 7360);
+            (
+                [
+                    (Target::Micro(hash(&ledger[59]["hash"])), (60, 0, 169)),
+                    (Target::Height(7359), (1, 120, 106)),
+                ],
+                239,
+            )
+        };
+        for (target, split) in targets {
+            let (rolled, change) = recovery::rollback(
+                db, directory, identity, &ledger, &blocks, target, split, budget,
+            );
+            db = recovery::restore(rolled, directory, identity, &ledger, &blocks, &change);
+            assert_eq!(verify(&db), expected);
         }
         let spends = usize::try_from(window["spends"].as_u64().unwrap()).unwrap();
         let (rolled, change) = recovery::rollback(
@@ -129,13 +159,44 @@ pub(super) fn extend(
 // Read every block and transaction location again from the final database.
 // Check global uniqueness across window boundaries, including the old prefix.
 pub(super) fn check_final(db: &Database) {
+    let windows = windows();
+    let total = &windows.last().unwrap()["total"];
+    let (keys, micros, transactions, roots) = check_chain(db, &windows, &SEGMENTS, 0);
+    assert_eq!(total["keys"], keys);
+    assert_eq!(total["micros"], micros);
+    assert_eq!(total["transactions"], transactions);
+    assert_eq!(total["roots"], roots);
+    assert_eq!(db.view().unwrap().status().revision, 26_399);
+}
+
+pub(super) fn check_reopened_anchor(db: &Database) {
+    let windows = windows();
     let view = db.view().unwrap();
-    let mut heights = 0;
+    view.verify_tip().unwrap();
+    assert_eq!(
+        view.status().tip,
+        Some(hash(&windows.last().unwrap()["tip"]))
+    );
+    assert_eq!(view.status().revision, 2655);
+    let suffix = &SEGMENTS[AFTER_7013 - 1..];
+    assert_eq!(
+        check_chain(db, &windows, suffix, 6999),
+        (365, 1373, 48_433, 1757)
+    );
+}
+
+fn check_chain(
+    db: &Database,
+    windows: &[J],
+    segments: &[(&str, &str)],
+    first_key: u64,
+) -> (u64, usize, usize, usize) {
+    let view = db.view().unwrap();
+    let mut heights = first_key;
     let mut micros = 0;
     let mut transactions = BTreeSet::new();
     let mut roots = BTreeSet::new();
-    let windows = windows();
-    let previous = SEGMENTS.into_iter().map(|(path, digest)| {
+    let previous = segments.iter().map(|&(path, digest)| {
         std::mem::take(checked_json(path, digest)["rows"].as_array_mut().unwrap())
     });
     for group in previous.chain(windows.iter().map(rows)) {
@@ -161,10 +222,6 @@ pub(super) fn check_final(db: &Database) {
             }
         }
     }
-    let total = &windows.last().unwrap()["total"];
-    assert_eq!(total["keys"], heights);
-    assert_eq!(total["micros"], micros);
-    assert_eq!(total["transactions"], transactions.len());
-    assert_eq!(total["roots"], roots.len());
     assert_eq!(view.canonical_key(heights - 1).unwrap(), view.status().tip);
+    (heights - first_key, micros, transactions.len(), roots.len())
 }
