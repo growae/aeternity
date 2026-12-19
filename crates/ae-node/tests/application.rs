@@ -605,6 +605,8 @@ mod configuration_updates;
 mod cors_reload;
 #[path = "application/http_cache.rs"]
 mod http_cache;
+#[path = "application/http_policy.rs"]
+mod http_policy;
 #[path = "application/http_specification.rs"]
 mod http_specification;
 #[path = "application/policy_reload.rs"]

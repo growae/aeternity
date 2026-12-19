@@ -33,7 +33,7 @@ struct State {
     peers: crate::configuration::network::registry::Policy,
     connection: crate::configuration::network::connection::Policy,
     monitoring: Arc<crate::configuration::monitor::Policy>,
-    http_cache: Arc<crate::configuration::http::cache::Policy>,
+    http: http::Policies,
 }
 struct Shared {
     height_identity: ae_chain::gossip::height::Identity,
@@ -151,7 +151,7 @@ impl Owner {
         let peers = peers::project(&configuration, &context)?;
         let connection = connection::project(&configuration, &context)?;
         let monitoring = monitor::project(&configuration, &context)?;
-        let http_cache = http::project(&configuration, &context)?;
+        let http = http::project(&configuration, &context, None)?;
         // Native aeutils_app claims the failure-settings table during startup.
         // Configuration publication and service replacement retain this owner.
         let resolved = configuration
@@ -180,7 +180,7 @@ impl Owner {
                 peers,
                 connection,
                 monitoring,
-                http_cache,
+                http,
             }),
         })))
     }
@@ -207,7 +207,9 @@ impl Owner {
         let configuration = peers::reflect(configuration, &context, &state.peers)?;
         let configuration = state.connection.reflect(configuration, &context)?;
         let configuration = state.monitoring.reflect(configuration, &context)?;
-        let configuration = state.http_cache.reflect(configuration, &context)?;
+        let configuration = state.http.cache.reflect(configuration, &context)?;
+        let http = http::project(&configuration, &context, Some(state.http.cache.clone()))?;
+        state.http = http;
         state.configuration = configuration;
         state.context = context;
         state.source = source;
@@ -329,6 +331,7 @@ impl Shared {
         accepting: impl FnOnce() -> bool,
     ) -> Result<Accepted, Error> {
         let revision = state.revision.checked_add(1).ok_or(Error::Revision)?;
+        let updates_cors = patch.get(&["http", "cors"]).is_some();
         let update = state
             .configuration
             .update(patch, notify)
@@ -343,7 +346,10 @@ impl Shared {
         let peers = peers::project(update.configuration(), &state.context)?;
         let connection = connection::project(update.configuration(), &state.context)?;
         let monitoring = monitor::project(update.configuration(), &state.context)?;
-        let http_cache = http::project(update.configuration(), &state.context)?;
+        let http = http::project(update.configuration(), &state.context, None)?;
+        if updates_cors {
+            http.cors()?;
+        }
         if !accepting() {
             return Err(Error::Closed);
         }
@@ -360,7 +366,7 @@ impl Shared {
         state.peers = peers;
         state.connection = connection;
         state.monitoring = monitoring;
-        state.http_cache = http_cache;
+        state.http = http;
         state.source = publication.configuration;
         state.revision = revision;
         Ok(Accepted {

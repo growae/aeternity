@@ -133,7 +133,16 @@ impl Response {
         );
         response
     }
+    #[cfg(test)]
     pub fn stamp(&mut self, config: &Config, request: &Headers, height: Option<u64>) {
+        self.stamp_cors(Some(&config.cors), request, height);
+    }
+    pub(super) fn stamp_cors(
+        &mut self,
+        cors: Option<&Cors>,
+        request: &Headers,
+        height: Option<u64>,
+    ) {
         if !self.application_headers {
             return;
         }
@@ -141,7 +150,9 @@ impl Response {
             self.headers
                 .insert("x-ae-height".into(), height.to_string());
         }
-        config.cors.apply(request, &mut self.headers);
+        if let Some(cors) = cors {
+            cors.apply(request, &mut self.headers);
+        }
     }
     pub(super) fn stamp_standard(&mut self) -> std::io::Result<()> {
         if self.application_headers {

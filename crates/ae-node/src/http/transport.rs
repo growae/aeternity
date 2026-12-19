@@ -645,7 +645,16 @@ async fn respond(
     // a read-work slot, so preflight and overload responses keep their marker.
     let captured = parent.importer().filter(|_| parent.status().ready);
     let mut height = captured.as_ref().and_then(|i| i.cached_height());
-    let (preplan, request, http11) = match request {
+    // Like aehttp_cors_middleware, read the current user policy once per
+    // Origin request, before any asynchronous handler work. Independent
+    // services keep the policy explicitly supplied to their listener.
+    let live = request
+        .as_ref()
+        .ok()
+        .filter(|read| read.request.headers.contains_key("origin"))
+        .and_then(|_| parent.information.configuration.as_ref())
+        .map(|client| client.http_cors_policy());
+    let (mut preplan, request, http11) = match request {
         Ok(Read {
             request, http11, ..
         }) => (
@@ -665,6 +674,14 @@ async fn respond(
             },
             false,
         ),
+    };
+    let cors = match &live {
+        Some(Ok(policy)) => Some(policy.as_ref()),
+        Some(Err(_)) => {
+            preplan = Err(Response::unavailable(false));
+            None
+        }
+        None => Some(&config.cors),
     };
     if height.is_none() {
         // This is only the pre-handler height marker, not the Current payload.
@@ -1122,7 +1139,7 @@ async fn respond(
     drop(update_lease);
     let mut response = rendered.unwrap_or_else(|| dispatch(plan, result));
     response.cache_headers(cache_headers);
-    response.stamp(config, &headers, height);
+    response.stamp_cors(cors, &headers, height);
     close |= response.status == 408;
     let written = matches!(
         tokio::time::timeout(config.timeout, async {
