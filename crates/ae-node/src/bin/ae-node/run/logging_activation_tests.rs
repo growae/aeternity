@@ -119,3 +119,66 @@ async fn activated_logs_both_opted_in_components_only_at_debug_level() {
             .all(|row| row["origin"]["pid"] == std::process::id())
     );
 }
+
+#[tokio::test]
+async fn public_beneficiary_overrides_log_once_per_explicit_list() {
+    use ae_node::operational_log::{Limits, Owner, Settings, Sink};
+    let fixture = Fixture::new();
+    let root = fixture.0.join("log");
+    let owner = Owner::open(
+        Settings {
+            root: root.clone(),
+            level: None,
+            hwm: None,
+            history_layout: None,
+        },
+        Limits::default(),
+    )
+    .unwrap();
+    let log = owner.handle();
+    let mut expected = Vec::new();
+    for (network, warning) in [
+        (
+            "ae_mainnet",
+            Some(r#"Protocol beneficiaries cannot be set for <<"ae_mainnet">>"#),
+        ),
+        (
+            "ae_uat",
+            Some(r#"Protocol beneficiaries cannot be set for <<"ae_uat">>"#),
+        ),
+        ("custom", None),
+    ] {
+        for chain in [
+            json!({}),
+            json!({"protocol_beneficiaries_enabled":false}),
+            json!({"protocol_beneficiaries_enabled":true}),
+            json!({"protocol_beneficiaries":[]}),
+            json!({"protocol_beneficiaries_enabled":false,"protocol_beneficiaries":[]}),
+            json!({"protocol_beneficiaries_enabled":false,"protocol_beneficiaries":["recipient:700::"]}),
+            json!({"protocol_beneficiaries_enabled":true,"protocol_beneficiaries":["recipient:700::"]}),
+        ] {
+            let before = log.status().accepted;
+            logging::warn_immutable_beneficiaries(
+                &log,
+                network.as_bytes(),
+                &json!({"chain":chain}),
+            );
+            let message = warning.filter(|_| chain.get("protocol_beneficiaries").is_some());
+            assert_eq!(log.status().accepted - before, u64::from(message.is_some()));
+            expected.extend(message);
+        }
+    }
+    let status = within(owner.shutdown()).await.unwrap();
+    assert!(status.joined && status.failure.is_none());
+    let rows: Vec<Value> = std::fs::read_to_string(root.join(Sink::General.filename()))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 8);
+    assert_eq!(rows.len(), expected.len());
+    for (row, message) in rows.iter().zip(expected) {
+        assert_eq!(row["level"], "warning");
+        assert_eq!(row["message"], message);
+    }
+}

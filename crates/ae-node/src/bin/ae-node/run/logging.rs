@@ -35,8 +35,30 @@ pub(super) fn prepare(
             .map_err(|_| Error::Worker)?;
         *owner = Some(next);
     }
+    if let Some(log) = launch.logging.get() {
+        warn_immutable_beneficiaries(
+            log,
+            plan.auxiliary().network(),
+            plan.configuration().resolved().user_map(),
+        );
+    }
     Ok(())
 }
+
+// aec_dev_reward:immutable_beneficiaries/1 checks presence, even for an
+// empty list. Changing just the enable flag does not produce a warning.
+pub(super) fn warn_immutable_beneficiaries(log: &Handle, network: &[u8], user: &serde_json::Value) {
+    if user.pointer("/chain/protocol_beneficiaries").is_none() {
+        return;
+    }
+    let message = match network {
+        b"ae_mainnet" => r#"Protocol beneficiaries cannot be set for <<"ae_mainnet">>"#,
+        b"ae_uat" => r#"Protocol beneficiaries cannot be set for <<"ae_uat">>"#,
+        _ => return,
+    };
+    let _ = log.record(Sink::General, Level::Warning, message);
+}
+
 pub(super) fn check(launch: &Launch, settings: &Settings) -> std::result::Result<(), Error> {
     if launch
         .logging
