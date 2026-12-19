@@ -26,6 +26,7 @@ pub(super) const SAVED_PROLOGUE: &[u8] = b"saved channel connection";
 pub(super) enum Case {
     Owned(owned::Case),
     Pair,
+    ConflictBeforeAck,
     DelayedPeer,
     CachedPrologue,
     CachedTimeout,
@@ -40,6 +41,11 @@ pub(super) enum Case {
     DecodeAck,
     BadRequest,
     Rollback,
+}
+
+#[tokio::test]
+async fn reestablish_ack_consumes_matching_conflicts_and_preserves_other_errors_in_order() {
+    super::run(super::Case::Reconnect(Case::ConflictBeforeAck)).await;
 }
 
 pub(super) async fn recovered(
@@ -272,7 +278,57 @@ pub(super) async fn run(
         page_results: 1,
         ..Default::default()
     };
-    if matches!(case, Case::Rollback) {
+    if matches!(case, Case::ConflictBeforeAck) {
+        boxed_case(|| async {
+            // Of seven ordinary peer errors only four should survive to
+            // open. The waiting queue has exactly that much room.
+            let config = owner::Config {
+                maximum_postponed: 4,
+                ..config
+            };
+            let mut running = handle
+                .start_channel_reconnect(a, peer, at.clone(), config, deadline())
+                .unwrap();
+            up(&mut ac, &at).await;
+            let (transport, request) = listener.wait(deadline()).await.unwrap();
+            assert!(matches!(
+                request.message().unwrap(),
+                codec::Message::ChannelReestablish(m) if m.tx == raw
+            ));
+            let sender = transport.sender();
+            for (error, _) in initial_funding::signed_errors(&binding.channel) {
+                initial_funding::send(&sender, &error).await;
+            }
+            let ack = codec::Message::ChannelReestablishAck(codec::Reestablish {
+                chain_hash: &binding.chain,
+                channel_id: &binding.channel,
+                tx: &raw,
+            });
+            initial_funding::send(&sender, &ack).await;
+            let mut session = connected(&mut running).await;
+            reports(&mut ac, &raw).await;
+            history::check(&mut session, "restart_initiator", binding, &raw);
+            let mut established = session.into_established().ok().unwrap();
+            initial_funding::signed_handoff(&mut established);
+            assert_eq!(
+                established
+                    .channel
+                    .cache()
+                    .fetch(deadline())
+                    .await
+                    .unwrap()
+                    .state
+                    .serialize(Default::default())
+                    .unwrap(),
+                before
+            );
+            drop(sender);
+            drop(request);
+            drop(b);
+            tokio::join!(established.shutdown(), transport.shutdown());
+        })
+        .await;
+    } else if matches!(case, Case::Rollback) {
         boxed_case(|| async {
             let created = database
                 .view()

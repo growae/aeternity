@@ -22,7 +22,7 @@ fn early() -> Message<'static> {
     })
 }
 
-async fn send(sender: &Sender, message: &Message<'_>) {
+pub(super) async fn send(sender: &Sender, message: &Message<'_>) {
     sender
         .try_send(message, deadline())
         .unwrap()
@@ -143,7 +143,7 @@ async fn signed_funding_consumes_matching_conflicts_before_open_handoff() {
 }
 
 // True means the frame must be postponed to the next owner.
-fn signed_errors(channel: &[u8; 32]) -> [(Message<'_>, bool); 7] {
+pub(super) fn signed_errors(channel: &[u8; 32]) -> [(Message<'_>, bool); 7] {
     let error = |code: u16| Rejected {
         channel_id: channel,
         round: 999.into(),

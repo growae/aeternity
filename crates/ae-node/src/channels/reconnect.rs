@@ -1034,7 +1034,17 @@ impl Session {
             self.stage = Stage::Validate;
             return Ok(());
         }
-        if let codec::Message::Inband {
+        // aesc_fsm:handle_common_event_ consumes a straggling conflict before
+        // the reconnect state's postpone rule. No operation is waiting for
+        // this reply. Keep the normal event timer rearm at the end.
+        if matches!(&message,
+            codec::Message::UpdateError(m)
+            | codec::Message::DepositError(m)
+            | codec::Message::WithdrawError(m)
+                if m.channel_id == self.binding.channel && m.error_code == 2.into()
+        ) {
+            self.frame = None;
+        } else if let codec::Message::Inband {
             channel_id,
             from,
             to,
