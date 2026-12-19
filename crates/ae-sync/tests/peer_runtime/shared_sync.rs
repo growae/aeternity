@@ -209,7 +209,7 @@ async fn shared_downloads(scenario: Scenario, count: usize) {
         assert!(node.db.view().unwrap().resilience().state.synchronized());
         assert_eq!(
             node.db.view().unwrap().resilience().state.active_depth(),
-            Some(100)
+            Some(20)
         );
         // Exhausted coordinated tasks do not set the initial-fetch latch.
         assert!(!status.lifecycle.last_generation_in_sync);

@@ -10,6 +10,13 @@ use tokio::sync::watch;
 pub use crate::owned::{Fault, Limits as QueueLimits};
 pub type Info = owned::Info<Error>;
 pub type Ticket<T> = owned::Ticket<T, Error>;
+
+// aec_resilience reads both defaults from the sync configuration schema.
+pub(crate) const DEFAULT_POLICY: policy::Config = policy::Config {
+    depth: 20,
+    from_start: false,
+};
+
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
     pub initial: policy::Config,
@@ -18,10 +25,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            initial: policy::Config {
-                depth: 100,
-                from_start: false,
-            },
+            initial: DEFAULT_POLICY,
             queue: Default::default(),
         }
     }

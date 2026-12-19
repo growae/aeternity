@@ -2,6 +2,47 @@ use super::*;
 use policy::configuration::{Operational, Source, Unavailable};
 use std::sync::Mutex;
 
+#[test]
+fn standalone_peer_selection_retries_at_the_original_millisecond_boundaries() {
+    use discovery::{Pool, Selection, Target};
+
+    let connections = crate::runtime::connection::Config::default();
+    assert_eq!(connections.gossip.policy.max_peers, 16);
+    let defaults = connections.network.registry.policy.pool;
+    assert_eq!(defaults.maximum_update_lapse, 10_800_000);
+    assert_eq!(defaults.verified_probability, 1.0);
+    assert_eq!(defaults.maximum_rejections, 7);
+    let mut custom = defaults.clone();
+    custom.standby_times = vec![2, 5];
+    custom.maximum_rejections = 3;
+
+    for (settings, delays) in [
+        (
+            defaults,
+            vec![5_000, 15_000, 30_000, 60_000, 120_000, 300_000, 600_000],
+        ),
+        (custom, vec![2, 5, 5]),
+    ] {
+        let mut pool = Pool::new(settings).unwrap();
+        let peer = peer(1, false);
+        let mut now = 0;
+        pool.update(now, peer.clone()).unwrap();
+        let select =
+            |pool: &mut Pool, time| pool.random_select(time, Target::Both, |_| true).unwrap();
+        assert_eq!(select(&mut pool, now), Selection::Selected(peer.clone()));
+        for delay in delays {
+            pool.reject(now, peer.id).unwrap();
+            assert_eq!(select(&mut pool, now), Selection::Wait(delay));
+            now += delay;
+            assert_eq!(select(&mut pool, now - 1), Selection::Wait(1));
+            assert_eq!(select(&mut pool, now), Selection::Selected(peer.clone()));
+        }
+        pool.reject(now, peer.id).unwrap();
+        assert_eq!(select(&mut pool, now), Selection::Unavailable);
+        assert!(pool.find(peer.id).is_none());
+    }
+}
+
 struct Wall {
     now: Mutex<num_bigint::BigInt>,
     reads: std::sync::atomic::AtomicUsize,

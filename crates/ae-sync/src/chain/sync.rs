@@ -73,10 +73,7 @@ impl Default for Config {
             chain_hints: 4096,
             queued_headers: 8192,
             forward_chunks: 15,
-            resilience: ae_chain::resilience::Config {
-                depth: 100,
-                from_start: false,
-            },
+            resilience: crate::resilience::DEFAULT_POLICY,
             refresh_interval: Duration::from_secs(1),
             block_jobs: 8,
             block_bytes: 256 << 20,

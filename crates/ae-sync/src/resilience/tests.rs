@@ -7,6 +7,81 @@ fn snapshot(client: &Client) -> Snapshot {
 }
 
 #[test]
+fn standalone_defaults_apply_distinct_sync_and_gossip_height_windows() {
+    use ae_chain::repository::ledger::{Origin, Policy};
+
+    let connections = crate::runtime::connection::Config::default();
+    let config = crate::runtime::workers::Config::default()
+        .resilience
+        .unwrap();
+    assert_eq!(config.initial, connections.sync.resilience);
+    assert_eq!(config.initial.depth, 20);
+    assert!(!config.initial.from_start);
+    let node = Node::new();
+    let owner = Owner::new(node.db.clone(), config).unwrap();
+    let worker = owner.start().unwrap();
+    let client = worker.client();
+    let sync = connections.importer.ledger.policy;
+    let gossip = Policy {
+        origin: Origin::Gossip,
+        ..sync
+    };
+
+    let before = snapshot(&client).policy.state;
+    assert_eq!(before.configured_depth(), Some(20));
+    assert_eq!(before.recorded_active(), None);
+    assert!(sync.allows(79, 100, before, None));
+    assert!(!sync.allows(79, 100, before, Some(79)));
+    assert!(sync.allows(80, 100, before, Some(79)));
+    assert_eq!(owner.source().notify_sync_done(), Delivery::Accepted);
+    let active = snapshot(&client).policy.state;
+    assert_eq!(active.active_depth(), Some(20));
+    assert!(!sync.allows(79, 100, active, None));
+    assert!(sync.allows(80, 100, active, None));
+    assert_eq!(active.key_top_finalized(100), Some(79));
+    for state in [before, active] {
+        assert!(!gossip.allows(94, 100, state, None));
+        assert!(gossip.allows(95, 100, state, None));
+    }
+    worker.shutdown().unwrap();
+}
+
+#[test]
+fn restoring_the_default_depth_keeps_recorded_disablement_until_sync() {
+    // The original configuration publication traces replace the whole
+    // configuration without a depth key, then restart the worker.
+    let node = Node::new();
+    let owner = Owner::new(node.db.clone(), Config::default()).unwrap();
+    let source = owner.source();
+    let worker = owner.start().unwrap();
+    assert_eq!(source.notify_sync_done(), Delivery::Accepted);
+    let client = worker.client();
+    assert!(snapshot(&client).policy.state.synchronized());
+    let disabled = source.configure(policy::Config::default()).unwrap();
+    assert_eq!(disabled.delivery, Delivery::Accepted);
+    assert_eq!(snapshot(&client).policy.state.recorded_active(), Some(0));
+    let restored = source
+        .publish(disabled.configuration, Config::default().initial, false)
+        .unwrap();
+    assert_eq!(restored.delivery, None);
+    let silent = snapshot(&client);
+    assert_eq!(silent.configuration.value.depth, 20);
+    assert_eq!(silent.policy.state.configured_depth(), None);
+    assert_eq!(silent.policy.state.recorded_active(), Some(0));
+    worker.shutdown().unwrap();
+
+    let worker = owner.start().unwrap();
+    let client = worker.client();
+    let restarted = snapshot(&client);
+    assert!(restarted.sync_subscribed);
+    assert_eq!(restarted.policy.state.configured_depth(), Some(20));
+    assert_eq!(restarted.policy.state.recorded_active(), Some(0));
+    assert_eq!(source.notify_sync_done(), Delivery::Accepted);
+    assert_eq!(snapshot(&client).policy.state.active_depth(), Some(20));
+    worker.shutdown().unwrap();
+}
+
+#[test]
 fn silent_publication_and_revision_conflicts_preserve_callback_boundaries() {
     let node = Node::new();
     let owner = Owner::new(node.db.clone(), Config::default()).unwrap();

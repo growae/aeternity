@@ -61,7 +61,7 @@ async fn resilience_restart_keeps_encrypted_connections_and_group_recreation_kee
     })
     .await;
     let cached = generation.sync.status().lifecycle.policy.unwrap().state;
-    assert_eq!(cached.configured_depth(), Some(100));
+    assert_eq!(cached.configured_depth(), Some(20));
     assert_eq!(cached.recorded_active(), None);
     let (remote, _events, driver) = connection_owner::remote(&node, &generation).await;
     response(&remote, &ping(&node, 1, false)).await;
