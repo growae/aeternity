@@ -1,10 +1,12 @@
 use super::*;
-use ae_channels::adjustment::Kind as Change;
+use ae_channels::{adjustment::Kind as Change, noise::Role};
 use ae_node::channels::{
     adjustment::Command, funding_service::Established, update_service as service,
     update_session::Phase, updates::Block,
 };
 
+#[path = "adjustment_flow/after_lock.rs"]
+mod after_lock;
 #[path = "adjustment_flow/protocol.rs"]
 mod protocol;
 #[path = "adjustment_flow/shutdown_ack.rs"]
@@ -355,7 +357,15 @@ pub(super) enum Trigger {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum CoSign {
+    Missing,
+    Automatic,
+    Attached,
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Follow {
+    PeerLock { role: Role, signing: CoSign },
     PeerUpdate,
     PeerDeposit,
     PeerWithdraw,
@@ -785,6 +795,22 @@ pub(super) async fn failure(
 ) {
     use ae_channels::codec;
     let channel = a.channel.id();
+    let reversed = matches!(
+        case,
+        Failure::ShutdownAck {
+            action: Follow::PeerLock {
+                role: Role::Responder,
+                ..
+            },
+            ..
+        }
+    );
+    let (a, b) = if reversed {
+        std::mem::swap(&mut ac, &mut bc);
+        (b, a)
+    } else {
+        (a, b)
+    };
     let temporary = matches!(case, Failure::DelayedFunding(_))
         .then(|| b.channel.negotiation().temporary_id().unwrap());
     let delayed = temporary.as_ref().map(|id| codec::Message::FundingLocked {
@@ -1001,7 +1027,15 @@ pub(super) async fn failure(
                 late_errors(&a.handle, &mut ac, &from_b, &channel, None).await;
             }
             let r = prepare(&a.handle, &mut ac, kind, None).await;
-            submit(&a.handle, kind.tag(), sign(&r, network, false)).await;
+            let half = if reversed {
+                let tx = r.signed().transaction().clone();
+                let mut bytes = network.signing_prefix(false);
+                bytes.extend(tx.encode());
+                SignedTransaction::new(tx, vec![responder().sign(&bytes)])
+            } else {
+                sign(&r, network, false)
+            };
+            submit(&a.handle, kind.tag(), half).await;
             let frame = peer(&mut b).await;
             match (kind, frame.message().unwrap()) {
                 (Change::Deposit, codec::Message::DepositCreated(m))
@@ -1118,7 +1152,21 @@ pub(super) async fn failure(
                     assert_eq!(lock.channel_id, channel);
                     assert_eq!(lock.data, signed.hash().0);
                 }
-                if let Failure::ShutdownAck { action, .. } = case {
+                if let Failure::ShutdownAck {
+                    action: Follow::PeerLock { role, signing },
+                    ..
+                } = case
+                {
+                    Box::pin(after_lock::check(
+                        handle,
+                        network,
+                        (role, kind, signing),
+                        (a, ac),
+                        (&mut b, &from_b),
+                        (channel, signed),
+                    ))
+                    .await;
+                } else if let Failure::ShutdownAck { action, .. } = case {
                     Box::pin(shutdown_ack::recover(
                         network, &mut a, &mut b, &mut ac, &from_b, &channel, action,
                     ))

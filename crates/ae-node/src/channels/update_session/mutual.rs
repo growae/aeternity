@@ -240,7 +240,7 @@ impl Session {
             self.mutual.as_mut().unwrap().info_reported = true;
         }
         let request = self.mutual.as_ref().unwrap().request.clone();
-        let action = self
+        let action = match self
             .established
             .reports
             .request_signature(
@@ -253,7 +253,24 @@ impl Session {
                 deadline,
             )
             .await
-            .map_err(|e| Error::Client(Box::new(e)))?;
+        {
+            Ok(action) => action,
+            Err(error) => {
+                // aesc_fsm:shutdown_msg_received keeps the data from before
+                // the signature request if the client cannot co-sign.
+                if matches!(
+                    &error,
+                    client::Error::Signing(signing::Error::ClientDisconnected)
+                ) {
+                    if self.mutual.as_ref().unwrap().after_adjustment_lock {
+                        self.adjustment.as_mut().ok_or(Error::Phase)?.active = true;
+                    }
+                    self.mutual = None;
+                }
+                return Err(Error::Client(Box::new(error)));
+            }
+        };
+        self.adjustment = None;
         self.mutual.as_mut().unwrap().action = Some(action);
         Ok(Prepared {
             request,
@@ -412,7 +429,11 @@ impl Session {
         let after_adjustment_lock = self.phase() == Phase::AdjustmentLocked;
         self.pending = None;
         self.solo = None;
-        self.adjustment = None;
+        // Suspend the lock across preparation retries. Only a staged
+        // or automatic signing action replaces the unfinished adjustment.
+        if let Some(locked) = self.adjustment.as_mut() {
+            locked.active = false;
+        }
         self.mutual = Some(Pending {
             after_adjustment_lock,
             ..Pending::new(request, None)
@@ -424,7 +445,6 @@ impl Session {
                     client::Error::Signing(signing::Error::ClientDisconnected)
                 ) =>
             {
-                self.mutual = None;
                 Ok(())
             }
             result => result.map(|_| ()),
