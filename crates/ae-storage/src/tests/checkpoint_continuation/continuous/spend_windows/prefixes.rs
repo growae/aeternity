@@ -47,6 +47,15 @@ pub(super) fn check(view: &repo::View<Snapshot<'_>>, blocks: &[Block]) {
         "tests/fixtures/mainnet_payment_prefixes_7534.json",
         "f6f250bd7a7e8b8bd9554255cf53458acc1fa4a39d82ca30d697f0fb5f9aea0f",
     );
+    check_window(view, blocks, &expected, (233, 332, 1154));
+}
+
+pub(super) fn check_window(
+    view: &repo::View<Snapshot<'_>>,
+    blocks: &[Block],
+    expected: &J,
+    expected_counts: (usize, usize, usize),
+) {
     let mut rows = expected.as_array().unwrap().iter();
     let mut counts = (0, 0, 0);
     execution::configured(|config| {
@@ -117,5 +126,5 @@ pub(super) fn check(view: &repo::View<Snapshot<'_>>, blocks: &[Block]) {
         }
     });
     assert!(rows.next().is_none());
-    assert_eq!(counts, (233, 332, 1154));
+    assert_eq!(counts, expected_counts);
 }

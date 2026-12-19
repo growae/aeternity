@@ -10,7 +10,7 @@ const CHUNK: (&str, &str) = (
     "cac8b38117e34e85719f0feb0d8db11b139c51d6d93825557c46f213cde9b0e8",
 );
 
-fn ledger() -> (Vec<J>, Vec<Block>) {
+pub(super) fn ledger() -> (Vec<J>, Vec<Block>) {
     let mut rows = vec![spend_windows::last_key()];
     rows.append(
         checked_json(CHUNK.0, CHUNK.1)["rows"]
