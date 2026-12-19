@@ -10,6 +10,8 @@ use std::sync::Arc;
 
 mod model;
 #[cfg(test)]
+mod presentation_tests;
+#[cfg(test)]
 mod tests;
 
 pub(super) fn valid_response(body: &Value, v3: bool) -> bool {
@@ -31,6 +33,14 @@ fn key_failure(error: keys::Error) -> Response {
 fn pool_failure(error: pool::Error) -> Response {
     failure(error == pool::Error::Saturated)
 }
+// GetStatus emits build files as Erlang binaries through JSX. Keep its
+// replacement rules for legacy labels, including grouped non-UTF-8 bytes.
+fn present(status: &mut Value, version: &[u8], revision: &[u8], elapsed_ms: u128) {
+    status["node_version"] = super::text::binary(version).into();
+    status["node_revision"] = super::text::binary(revision).into();
+    status["uptime"] = model::uptime(elapsed_ms).into();
+}
+
 async fn body(parent: &runtime::Handle) -> Result<Value, Response> {
     let importer = parent.importer().ok_or_else(Response::internal)?;
     let key = importer
@@ -66,7 +76,7 @@ async fn body(parent: &runtime::Handle) -> Result<Value, Response> {
         },
         None => return Err(Response::internal()),
     };
-    let uptime = model::uptime(information.started.elapsed().as_millis());
+    let elapsed_ms = information.started.elapsed().as_millis();
     let protocols = model::protocols(
         key.network
             .activations()
@@ -159,18 +169,24 @@ async fn body(parent: &runtime::Handle) -> Result<Value, Response> {
         return Err(Response::internal());
     }
     let text = |b: &[u8]| String::from_utf8(b.to_vec()).map_err(|_| Response::internal());
-    Ok(json!({
+    let mut status = json!({
         "genesis_key_block_hash":api::encode(ApiType::KeyBlockHash, key.genesis.as_ref()),
         "solutions":0, "difficulty":difficulty, "hashrate":hashrate,
-        "syncing":progress.syncing, "sync_progress":progress.percent, "uptime":uptime,
+        "syncing":progress.syncing, "sync_progress":progress.percent,
         "listening":true, "protocols":protocols,
-        "node_version":text(&information.build.version)?, "node_revision":text(&information.build.revision)?,
         "peer_count":peers, "peer_connections":{"inbound":inbound,"outbound":outbound},
         "pending_transactions_count":pending, "network_id":text(key.network.network_id())?,
         "peer_pubkey":api::encode(ApiType::PeerPubkey, peer_key.as_ref()),
         "top_key_block_hash":api::encode(ApiType::KeyBlockHash, selected.key.as_ref()),
         "top_block_height":selected.height,
-    }))
+    });
+    present(
+        &mut status,
+        &information.build.version,
+        &information.build.revision,
+        elapsed_ms,
+    );
+    Ok(status)
 }
 pub(super) async fn query(parent: &runtime::Handle, config: &Config) -> Result<Value, Response> {
     if !parent.status().ready {
