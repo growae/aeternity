@@ -1,14 +1,15 @@
 // Fixed startup choices, assembled before a database or worker is opened.
 use super::{
     consensus::{self, Checked, Kind},
-    protocols,
+    presets, protocols,
     resolution::Resolved,
 };
 use ae_chain::repository::Identity;
 use ae_codec::headers::{CommonHeader, Header, KeyHeader};
+use ae_hyperchain::consensus_contract::Contracts;
 use ae_protocol::{ConsensusAlgorithm, NetworkProfile};
 use ae_types::Hash256;
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 mod beneficiaries;
 mod child_timing;
@@ -39,6 +40,7 @@ pub struct Settings {
     consensus: Checked,
     genesis_time: u64,
     child_timing: child_timing::Input,
+    hyperchain_contracts: Option<Arc<Result<Contracts, presets::Error>>>,
     expected_mine_rate: mine_rate::Input,
     retarget_rate: ae_consensus::target::MineRate,
     micro_cycle_ms: u64,
@@ -54,6 +56,7 @@ impl PartialEq for Settings {
             && self.consensus == other.consensus
             && self.genesis_time == other.genesis_time
             && self.child_timing == other.child_timing
+            && self.hyperchain_contracts == other.hyperchain_contracts
             && self.expected_mine_rate == other.expected_mine_rate
             && self.micro_cycle_ms == other.micro_cycle_ms
             && self.reward_delay == other.reward_delay
@@ -112,6 +115,10 @@ impl Settings {
         } else {
             child_timing::Input::default()
         };
+        // Keep user IDs with the selected chain for execution and rebind.
+        // Defer errors to the contract consumer so preset error ordering stays intact.
+        let hyperchain_contracts = (consensus.genesis().kind() == Kind::Hyperchain)
+            .then(|| Arc::new(presets::hyperchain::configured_contracts(resolved)));
         let expected_mine_rate = mine_rate::Input::select(resolved);
         let retarget_rate = expected_mine_rate.retarget();
         Ok(Self {
@@ -121,6 +128,7 @@ impl Settings {
             consensus,
             genesis_time,
             child_timing,
+            hyperchain_contracts,
             reward_delay: beneficiary_reward_delay(resolved)?,
             micro_cycle_ms: micro_block_cycle(resolved)
                 .map_err(Error::Resolution)?
@@ -138,6 +146,9 @@ impl Settings {
     }
     pub fn consensus(&self) -> &Checked {
         &self.consensus
+    }
+    pub(crate) fn hyperchain_contracts(&self) -> Result<Option<Contracts>, presets::Error> {
+        self.hyperchain_contracts.as_deref().cloned().transpose()
     }
     pub fn expected_mine_rate(&self) -> Result<mine_rate::Value, super::resolution::Error> {
         self.expected_mine_rate.read()

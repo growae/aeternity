@@ -646,6 +646,59 @@ fn configured_hyperchain_genesis_matches_original_contract_roots_and_reopens() {
             profile_hash
         );
         drop(configured);
+        // The plugin schedule can be supplied independently of the user
+        // genesis contract IDs and validator registrations.
+        let mut user = cfg.user_map().clone();
+        user["chain"]["consensus"]["0"]["config"]["child_block_time"] = json!(3000);
+        let user = Configuration::from_value(user).unwrap();
+        let mut override_ctx = tmp.context();
+        override_ctx
+            .set(
+                "aecore".into(),
+                "consensus".into(),
+                json!({"0":{
+                    "type":"hyperchain","config":{
+                        "parent_chain":{"parent_epoch_length":37},
+                        "election_contract":api::encode(ApiType::ContractPubkey,&[55;32]),
+                        "initial_validators":[{}]
+                    }
+                }}),
+            )
+            .unwrap();
+        let resolved = user.resolve(&override_ctx).unwrap();
+        let ids = presets::hyperchain::Settings::resolve(&resolved, Default::default())
+            .unwrap()
+            .contracts;
+        let mixed = bootstrap::configured::Prepared::load(
+            &resolved,
+            Some(b"ae_hc_reference"),
+            &tmp.0,
+            &initial,
+            &specification,
+            Default::default(),
+            &6_000_000.into(),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            hex::encode(mixed.genesis().trees().roots().hash().0),
+            expected["state_root"]
+        );
+        let execution = mixed.hyperchain_config(Default::default()).unwrap();
+        assert_eq!(execution.profile.contracts, ids);
+        assert_eq!(execution.rules.consensus.parent_epoch_length, 37u64.into());
+        let open = mixed
+            .open(tmp.0.join("configured-db"), Default::default())
+            .unwrap();
+        let prepared =
+            bootstrap::configured::hyperchain::Prepared::new(open, Default::default()).unwrap();
+        assert_eq!(prepared.execution().profile.contracts, ids);
+        assert_eq!(
+            prepared.runtime().eoe.eoe.host.election_contract,
+            ids.election
+        );
+        drop(prepared);
         assert_eq!(
             hex::encode(initial.roots().hash().0),
             row["initial"]["state_root"]

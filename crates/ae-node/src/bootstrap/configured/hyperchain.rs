@@ -63,15 +63,21 @@ fn build(
         return Err(Error::Binding);
     }
     let specification = recipe.settings.consensus().genesis();
-    let mut plugin = specification.hyperchain().map_err(Error::Consensus)?;
+    // Genesis consumed the user validator list. The application-selected
+    // plugin can supply a different config and does not own these IDs.
+    let contracts = recipe
+        .settings
+        .hyperchain_contracts()
+        .map_err(Error::Presets)?
+        .ok_or(Error::Binding)?;
+    let mut plugin = specification
+        .configured_hyperchain(contracts.election)
+        .map_err(Error::Consensus)?;
     plugin.child_block_time = recipe
         .settings
         .child_block_time()
         .map_err(Error::Field)?
         .into();
-    let presets =
-        presets::hyperchain::Settings::from_value(specification.config(), Default::default())
-            .map_err(Error::Presets)?;
     let mut rules = Rules::new(
         identity.genesis,
         block::Config {
@@ -114,7 +120,7 @@ fn build(
         let fate = base.fate.expect("configured execution retains FATE");
         (
             Arc::new(Profile {
-                contracts: presets.contracts,
+                contracts,
                 network: base.network.clone(),
                 context: fate.context.clone(),
                 order: fate.order.clone(),

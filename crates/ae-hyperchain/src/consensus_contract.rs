@@ -27,7 +27,7 @@ pub enum Contract {
     Staking,
     Rewards,
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Contracts {
     pub owner: AccountPublicKey,
     pub election: [u8; 32],

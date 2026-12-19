@@ -83,6 +83,25 @@ impl Specification {
         let bytes = Zeroizing::new(serde_json::to_vec(&self.config).map_err(|_| Error::Shape)?);
         hyperchain::configuration::Configuration::parse(&bytes).map_err(Error::Hyperchain)
     }
+    pub(crate) fn configured_hyperchain(
+        &self,
+        election: [u8; 32],
+    ) -> Result<hyperchain::configuration::Configuration, Error> {
+        use ae_codec::api::{self, ApiType};
+        let Some(config) = self.config.as_object() else {
+            return self.hyperchain();
+        };
+        // Only the election ID consumed by the plugin comes from the
+        // height-zero contract settings. Preserve the raw schedule.
+        let id = Value::String(api::encode(ApiType::ContractPubkey, &election));
+        if self.kind != Kind::Hyperchain || config.get("election_contract") == Some(&id) {
+            return self.hyperchain();
+        }
+        let mut fields: BTreeMap<_, _> = config.iter().map(|(k, v)| (k.as_str(), v)).collect();
+        fields.insert("election_contract", &id);
+        let bytes = Zeroizing::new(serde_json::to_vec(&fields).map_err(|_| Error::Shape)?);
+        hyperchain::configuration::Configuration::parse(&bytes).map_err(Error::Hyperchain)
+    }
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Schedule {

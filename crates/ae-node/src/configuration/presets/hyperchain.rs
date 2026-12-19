@@ -10,6 +10,9 @@ use ae_types::AccountPublicKey;
 use num_bigint::BigInt;
 use serde_json::{Map, Value};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub contracts: Contracts,
@@ -51,24 +54,34 @@ fn array<'a>(
     }
     Ok(values)
 }
+// The native accessors deliberately read the user height-zero subtree.
+fn configured<'a>(resolved: &'a Resolved<'_>) -> Result<&'a Value, Error> {
+    resolved
+        .get(&["chain", "consensus", "0", "config"])
+        .map_err(Error::Resolution)?
+        .ok_or(Error::Configuration("consensus config"))
+}
+fn contracts(m: &Map<String, Value>) -> Result<Contracts, Error> {
+    Ok(Contracts {
+        owner: AccountPublicKey(public(m, "contract_owner", ApiType::AccountPubkey)?),
+        election: public(m, "election_contract", ApiType::ContractPubkey)?,
+        staking: public(m, "staking_contract", ApiType::ContractPubkey)?,
+        rewards: public(m, "rewards_contract", ApiType::ContractPubkey)?,
+    })
+}
+pub(in crate::configuration) fn configured_contracts(
+    resolved: &Resolved<'_>,
+) -> Result<Contracts, Error> {
+    contracts(object(configured(resolved)?, "consensus config")?)
+}
 impl Settings {
     pub fn resolve(resolved: &Resolved<'_>, limits: Limits) -> Result<Self, Error> {
-        // The native accessors deliberately read the user height-zero subtree.
-        let cfg = resolved
-            .get(&["chain", "consensus", "0", "config"])
-            .map_err(Error::Resolution)?
-            .ok_or(Error::Configuration("consensus config"))?;
-        Self::from_value(cfg, limits)
+        Self::from_value(configured(resolved)?, limits)
     }
     pub fn from_value(cfg: &Value, limits: Limits) -> Result<Self, Error> {
         super::super::budget(cfg).map_err(|_| Error::Limit)?;
         let m = object(cfg, "consensus config")?;
-        let contracts = Contracts {
-            owner: AccountPublicKey(public(m, "contract_owner", ApiType::AccountPubkey)?),
-            election: public(m, "election_contract", ApiType::ContractPubkey)?,
-            staking: public(m, "staking_contract", ApiType::ContractPubkey)?,
-            rewards: public(m, "rewards_contract", ApiType::ContractPubkey)?,
-        };
+        let contracts = contracts(m)?;
         let epoch_length = protocols::integer(field(m, "child_epoch_length")?)
             .ok_or(Error::Configuration("child_epoch_length"))?;
         let pin_reward = m
