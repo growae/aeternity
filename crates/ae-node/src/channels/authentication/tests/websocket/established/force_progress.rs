@@ -6,6 +6,8 @@ use ae_state::{
 use ae_tx::channels::Update;
 use ae_types::Unsigned;
 
+mod same_height;
+
 fn socket(world: &mut Established, owner: u64) -> &mut Socket {
     if owner == 1 {
         &mut world.world.a
@@ -332,12 +334,16 @@ pub(super) async fn cooperate(world: &mut Established, row: &J) {
     contracts::state_matches(world, &row["state"]).await;
 }
 
-async fn sequences(mixed: bool) {
-    let native: J = serde_json::from_str(include_str!(concat!(
+fn open_cases() -> J {
+    serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../ae-execution/tests/fixtures/erlang_channel_ga_force_progress.json"
     )))
-    .unwrap();
+    .unwrap()
+}
+
+async fn sequences(mixed: bool) {
+    let native = open_cases();
     assert_eq!(native["cases"].as_array().unwrap().len(), 8);
     let mut count = 0;
     for row in native["cases"].as_array().unwrap() {
@@ -360,9 +366,11 @@ async fn sequences(mixed: bool) {
         .await;
         contracts::state_matches(&mut world, &row["initial"]).await;
         contracts::update(&mut world, &row["create"]).await;
+        let anchor = world.world.fixture.database().view().unwrap().status();
         for step in row["steps"].as_array().unwrap() {
             force(&mut world, step, false).await;
         }
+        same_height::check_replay(&world, row, anchor);
         let record = world.world.fixture.record();
         cooperate(&mut world, &row["continuation"]).await;
         assert_eq!(world.world.fixture.record(), record);
