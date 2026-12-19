@@ -1176,7 +1176,9 @@ impl Driver {
                     flow::Timeout::Keep => tokio::task::yield_now().await,
                     flow::Timeout::Close => {
                         let logged = match state {
-                            State::Closed => self.session.reports().log_closed_timeout(Some(&name)),
+                            State::Closing | State::Closed => {
+                                self.session.reports().log_closed_timeout(Some(&name))
+                            }
                             State::AwaitingLeaveAck => {
                                 self.session.reports().log_close_timeout(&name)
                             }

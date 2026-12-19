@@ -284,7 +284,7 @@ pub(super) async fn run(
             .await
         }
         Case::Closed
-        | Case::ClosedAdjustmentDepth
+        | Case::ClosedAdjustmentDepth { .. }
         | Case::ClosedZombie
         | Case::MissingAtSignature(_) => {
             boxed_case(|| {
@@ -698,6 +698,12 @@ async fn solo_history(
     let strings = |items: &[&str]| Some(items.iter().map(|s| (*s).to_owned()).collect());
     let query = ae_node::channels::client::HistoryQuery::new(n, strings(operations), strings(tags))
         .unwrap();
+    read_history(owner, query).await
+}
+async fn read_history(
+    owner: &service::Handle,
+    query: ae_node::channels::client::HistoryQuery,
+) -> ae_node::channels::client::HistorySnapshot {
     let service::Reply::History(log) = owner
         .history(query, deadline())
         .unwrap()
@@ -705,7 +711,7 @@ async fn solo_history(
         .await
         .unwrap()
     else {
-        panic!("unilateral history")
+        panic!("expected channel history")
     };
     log
 }
@@ -1498,56 +1504,67 @@ async fn missing_at_signature(
     b.shutdown().await;
 }
 
-async fn late_adjustment_depth(
+async fn retained_history(owner: &service::Handle) -> ae_node::channels::client::HistorySnapshot {
+    let query = ae_node::channels::client::HistoryQuery::new(128, None, None).unwrap();
+    read_history(owner, query).await
+}
+
+async fn late_adjustment_depths(
     handle: &node::Handle,
-    running: service::Running,
+    mut running: service::Running,
     channel: [u8; 32],
-    tag: &str,
-    transaction: Hash256,
+    sequence: &[LateDepth],
 ) -> service::Running {
     use ae_node::channels::{
         client::{HistoryQuery, HistoryValue},
         funding::Event,
         watcher::Notification,
     };
-    // Resume puts this synthetic watcher callback ahead of the next command.
-    // The original close watch stays live for the actual key block.
-    let mut handoff = take(running).await;
-    handoff.reason = service::Reason::Event(Event::Chain(Notification::MinimumDepth {
-        channel,
-        transaction: Some(transaction),
-        tag: tag.into(),
-    }));
-    let running = handle
-        .resume_channel_updates(handoff, Default::default())
-        .unwrap();
-    let query = HistoryQuery::new(
-        2,
-        Some(vec!["drop".into()]),
-        Some(vec!["minimum_depth_achieved".into()]),
-    )
-    .unwrap();
-    let service::Reply::History(history) = running
-        .handle
-        .history(query, deadline())
-        .unwrap()
-        .wait(deadline())
-        .await
-        .unwrap()
-    else {
-        panic!("expected raw watcher history")
-    };
-    assert_eq!(running.handle.status().phase, Phase::Closed);
-    assert_eq!(history.entries().len(), 1);
-    assert_eq!(
-        history.entries()[0].entry.value.as_ref(),
-        &HistoryValue::DroppedDepth {
-            channel_id: channel,
-            transaction: Some(transaction),
-            tag: tag.into(),
+    // Compare the entire retained prefix after each callback, including
+    // the empty control. No late callback may consume the real close watch.
+    let prior = retained_history(&running.handle).await;
+    for count in 0..=sequence.len() {
+        if count > 0 {
+            let (tag, transaction) = sequence[count - 1];
+            let mut handoff = take(running).await;
+            handoff.reason = service::Reason::Event(Event::Chain(Notification::MinimumDepth {
+                channel,
+                transaction: Some(transaction),
+                tag: tag.into(),
+            }));
+            running = handle
+                .resume_channel_updates(handoff, Default::default())
+                .unwrap();
         }
-    );
-    assert_eq!(history.json(4096).unwrap(), b"[]");
+        let query = HistoryQuery::new(
+            3,
+            Some(vec!["drop".into()]),
+            Some(vec!["minimum_depth_achieved".into()]),
+        )
+        .unwrap();
+        let history = read_history(&running.handle, query).await;
+        assert_eq!(running.handle.status().phase, Phase::Closed);
+        assert_eq!(history.entries().len(), count);
+        for (row, &(tag, transaction)) in
+            history.entries().iter().zip(sequence[..count].iter().rev())
+        {
+            assert_eq!(
+                row.entry.value.as_ref(),
+                &HistoryValue::DroppedDepth {
+                    channel_id: channel,
+                    transaction: Some(transaction),
+                    tag: tag.into(),
+                }
+            );
+        }
+        assert_eq!(history.json(4096).unwrap(), b"[]");
+        if count > 0 {
+            let current = retained_history(&running.handle).await;
+            let (drops, rest) = current.entries().split_at(count);
+            assert_eq!(drops, history.entries());
+            assert_eq!(rest, prior.entries());
+        }
+    }
     running
 }
 
@@ -1598,10 +1615,18 @@ async fn closed(
     report(b_client, "channel_closed", &close).await;
     phase(&a.handle, Phase::Closed).await;
     phase(&b.handle, Phase::Closed).await;
-    if matches!(case, Case::ClosedAdjustmentDepth) {
-        a = late_adjustment_depth(handle, a, channel, "deposit", Hash256([71; 32])).await;
-        b = late_adjustment_depth(handle, b, channel, "withdraw", Hash256([72; 32])).await;
-    }
+    let (report_info, report_debug) = if let Case::ClosedAdjustmentDepth {
+        sequences: [initiator, responder],
+        info,
+        debug,
+    } = case
+    {
+        a = late_adjustment_depths(handle, a, channel, initiator).await;
+        b = late_adjustment_depths(handle, b, channel, responder).await;
+        (info, debug)
+    } else {
+        (true, true)
+    };
     assert!(matches!(
         a.finish(Instant::now() + Duration::from_millis(10)).await,
         Err(service::Error::Timeout)
@@ -1620,6 +1645,14 @@ async fn closed(
     assert!(
         matches!(&b_client.recv(deadline()).await.unwrap().message.info,Payload::Message{info,..}if info.as_ref()==b"closed connection")
     );
+    let earlier = if report_debug && matches!(case, Case::ClosedAdjustmentDepth { .. }) {
+        [
+            Some(retained_history(&a.handle).await),
+            Some(retained_history(&b.handle).await),
+        ]
+    } else {
+        [None, None]
+    };
     let reason = if zombie {
         database
             .rollback(
@@ -1632,17 +1665,33 @@ async fn closed(
         mine(handle, Kind::Key).await;
         Stop::ClosedConfirmed
     };
-    for client in [a_client, b_client] {
+    for (client, earlier) in [a_client, b_client].into_iter().zip(earlier) {
         use ae_node::channels::client::{Event, HistoryValue};
-        let info = client.recv(deadline()).await.unwrap().message;
-        assert_eq!(info.channel, Some(channel));
-        assert_eq!(info.info, Payload::Info(reason.report().into()));
-        assert_eq!(
-            client.recv(deadline()).await.unwrap().message.info,
-            Payload::Died(ae_node::channels::client::ExitReason::Atom(
-                if zombie { "zombie_channel" } else { "normal" }.into()
-            ))
-        );
+        let info = if report_info {
+            let info = client.recv(deadline()).await.unwrap().message;
+            assert_eq!(info.channel, Some(channel));
+            assert_eq!(info.tag, "info");
+            assert_eq!(info.info, Payload::Info(reason.report().into()));
+            let died = client.recv(deadline()).await.unwrap().message;
+            assert_eq!(died.channel, Some(channel));
+            assert_eq!(died.tag, "info");
+            assert_eq!(
+                died.info,
+                Payload::Died(ae_node::channels::client::ExitReason::Atom(
+                    if zombie { "zombie_channel" } else { "normal" }.into()
+                ))
+            );
+            Some(info)
+        } else {
+            None
+        };
+        if !report_debug {
+            assert!(matches!(
+                client.recv(deadline()).await,
+                Err(ae_node::channels::client::Error::Closed)
+            ));
+            continue;
+        }
         let debug = client.recv(deadline()).await.unwrap().message;
         assert_eq!(debug.tag, "debug");
         assert_eq!(debug.channel, Some(channel));
@@ -1656,8 +1705,10 @@ async fn closed(
                 ("rcv", "channel_changed"),
                 ("rpt", "info"),
             ]
-        } else {
+        } else if report_info {
             &[("rpt", "info"), ("evt", "close")]
+        } else {
+            &[("evt", "close")]
         };
         assert_eq!(
             rows.iter()
@@ -1666,20 +1717,22 @@ async fn closed(
                 .collect::<Vec<_>>(),
             expected
         );
-        let (close_index, info_index) = if zombie { (0, 2) } else { (1, 0) };
+        let close_index = usize::from(!zombie && report_info);
         assert_eq!(
             rows[close_index].value.as_ref(),
             &HistoryValue::Event(Event::CloseAtom(reason.report().into()))
         );
-        assert_eq!(rows[info_index].value.as_report(), Some(&info));
-        assert_eq!(rows.iter().filter(|row| row.tag == "close").count(), 1);
-        if matches!(case, Case::ClosedAdjustmentDepth) {
+        if let Some(info) = info {
             assert_eq!(
-                rows.iter()
-                    .filter(|row| row.operation == "drop" && row.tag == "minimum_depth_achieved")
-                    .count(),
-                1
+                rows[if zombie { 2 } else { 0 }].value.as_report(),
+                Some(&info)
             );
+        }
+        assert_eq!(rows.iter().filter(|row| row.tag == "close").count(), 1);
+        if let Some(earlier) = earlier {
+            // The debug snapshot predates the death report. It retains every
+            // earlier entry, including any dropped depths, newest first.
+            assert_eq!(&entries[expected.len()..], earlier.entries());
         }
         // A rollback to the creation microblock delivers the original
         // watcher change again. Both histories retain the funding receipt.

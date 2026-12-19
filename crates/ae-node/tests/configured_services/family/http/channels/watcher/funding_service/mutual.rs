@@ -431,6 +431,95 @@ async fn received_close(owner: &service::Handle, expected: codec::Message<'_>, r
     );
 }
 
+async fn closing_depths(
+    handle: &ae_node::runtime::Handle,
+    mut owner: service::Running,
+    channel: [u8; 32],
+) -> service::Running {
+    use ae_node::channels::{
+        client::{HistoryQuery, HistoryValue},
+        funding::Event,
+        watcher::Notification,
+    };
+    let mut other = channel;
+    other[0] ^= 1;
+    let mut expected = Vec::new();
+    for (channel_id, tag, transaction) in [
+        (channel, "deposit", Some(Hash256([75; 32]))),
+        (channel, "withdraw", Some(Hash256([76; 32]))),
+        (other, "deposit", Some(Hash256([75; 32]))),
+        (channel, "closed", Some(Hash256([94; 32]))),
+        (channel, "closed", None),
+    ] {
+        let mut handoff = super::chain_events::take(owner).await;
+        handoff.reason = service::Reason::Event(Event::Chain(Notification::MinimumDepth {
+            channel: channel_id,
+            transaction,
+            tag: tag.into(),
+        }));
+        owner = handle
+            .resume_channel_updates(handoff, Default::default())
+            .unwrap();
+        expected.push(HistoryValue::DroppedDepth {
+            channel_id,
+            transaction,
+            tag: tag.into(),
+        });
+    }
+    let query = HistoryQuery::new(
+        6,
+        Some(vec!["drop".into()]),
+        Some(vec!["minimum_depth_achieved".into()]),
+    )
+    .unwrap();
+    let history = read_close_history(&owner.handle, query).await;
+    assert_eq!(owner.handle.status().phase, Phase::Closing);
+    assert_eq!(history.entries().len(), expected.len());
+    for (row, expected) in history.entries().iter().zip(expected.iter().rev()) {
+        assert_eq!(row.entry.value.as_ref(), expected);
+    }
+    assert_eq!(history.json(4096).unwrap(), b"[]");
+    owner
+}
+
+async fn unmatched_unlock(
+    handle: &ae_node::runtime::Handle,
+    owner: service::Running,
+    callback: &ae_chain::channel::report::Unlocked,
+    expected: Phase,
+) -> service::Running {
+    use ae_node::channels::{
+        client::{HistoryQuery, HistoryValue},
+        funding::Event,
+        watcher::Notification,
+    };
+    let mut handoff = super::chain_events::take(owner).await;
+    handoff.reason = service::Reason::Event(Event::Chain(Notification::Unlocked(Box::new(
+        callback.clone(),
+    ))));
+    let resumed = handle
+        .resume_channel_updates(handoff, Default::default())
+        .unwrap();
+    let query = HistoryQuery::new(2, None, Some(vec!["channel_unlocked".into()])).unwrap();
+    let history = read_close_history(&resumed.handle, query).await;
+    assert_eq!(resumed.handle.status().phase, expected);
+    assert_eq!(history.entries().len(), 1);
+    let row = &history.entries()[0].entry;
+    assert_eq!(row.operation, "drop");
+    assert_eq!(
+        row.value.as_ref(),
+        &HistoryValue::ChannelUnlocked {
+            channel_id: callback.channel_id,
+            block: callback.block,
+            channel: callback.status.channel.serialize().unwrap().into(),
+            changed: false,
+            latest: None,
+        }
+    );
+    assert_eq!(history.json(4096).unwrap(), b"[]");
+    resumed
+}
+
 async fn watched_close(owner: &service::Handle, signed: &SignedTransaction<ae_tx::Transaction>) {
     use ae_codec::api::{ApiType, encode};
     use ae_node::channels::client::HistoryValue;
@@ -562,6 +651,7 @@ pub(super) async fn run(
     let peer = b.channel.sender().unwrap().clone();
     let mut a = handle.start_channel_updates(a, Default::default()).unwrap();
     let mut b = handle.start_channel_updates(b, Default::default()).unwrap();
+    let mut late_unlock = None;
     if closing {
         a.handle
             .unilateral(
@@ -587,6 +677,35 @@ pub(super) async fn run(
         }
         phase(&a.handle, Phase::Closing).await;
         phase(&b.handle, Phase::Closing).await;
+        // Neither participant has requested a settlement. Replay the same
+        // unlock against each owner at a different stage of the close.
+        let callback = {
+            use ae_chain::channel::{
+                Channel,
+                report::{Previous, Status, Unlocked, Version},
+            };
+            use ae_node::channels::client::HistoryValue;
+            let log = close_history(&b.handle, &["channel_closing"]).await;
+            let HistoryValue::ChannelChanged {
+                channel_id,
+                channel: bytes,
+                ..
+            } = log.entries()[0].entry.value.as_ref()
+            else {
+                panic!("missing closing watcher record")
+            };
+            assert_eq!(*channel_id, channel);
+            let record = Arc::new(Channel::deserialize(channel, bytes).unwrap());
+            let previous = Previous::Version(Version::of(&record));
+            Unlocked {
+                channel_id: channel,
+                block: Hash256([0xc1; 32]),
+                status: Status::basic(record, &previous),
+            }
+        };
+        b = closing_depths(handle, b, channel).await;
+        b = unmatched_unlock(handle, b, &callback, Phase::Closing).await;
+        late_unlock = Some(callback);
         passive_drops(&a.handle, &mut ac, &peer, &channel, Phase::Closing).await;
     }
     if matches!(case, Case::MutualClose) {
@@ -893,7 +1012,8 @@ pub(super) async fn run(
     }
     phase(&a.handle, Phase::Closed).await;
     watched_close(&a.handle, &signed).await;
-    if closing {
+    if let Some(callback) = late_unlock {
+        a = unmatched_unlock(handle, a, &callback, Phase::Closed).await;
         passive_drops(&a.handle, &mut ac, &peer, &channel, Phase::Closed).await;
     }
     mine(handle, Kind::Key).await;

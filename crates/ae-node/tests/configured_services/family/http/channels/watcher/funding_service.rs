@@ -7,6 +7,8 @@ mod adjustment;
 mod adjustment_flow;
 #[path = "funding_service/chain_events.rs"]
 mod chain_events;
+#[path = "funding_service/closing_timeout.rs"]
+mod closing_timeout;
 #[path = "funding_service/funding_termination.rs"]
 mod funding_termination;
 #[path = "funding_service/history.rs"]
@@ -102,6 +104,9 @@ fn sign(
     }
     SignedTransaction::new(transaction, signatures)
 }
+
+type LateDepth = (&'static str, Hash256);
+
 #[derive(Clone, Copy)]
 enum Case {
     Abort(abort::Case),
@@ -123,7 +128,12 @@ enum Case {
     ForceProgress,
     ForceProgressClosing,
     Closed,
-    ClosedAdjustmentDepth,
+    ClosingTimeout,
+    ClosedAdjustmentDepth {
+        sequences: [&'static [LateDepth]; 2],
+        info: bool,
+        debug: bool,
+    },
     ClosedZombie,
     MissingAtSignature(bool),
     UnilateralPreparation,
@@ -378,7 +388,28 @@ async fn update_service_registers_close_confirmation_before_handoff() {
 }
 #[tokio::test]
 async fn update_service_discards_late_adjustment_depth_before_close_confirmation() {
-    run(Case::ClosedAdjustmentDepth).await;
+    const DEPOSIT: LateDepth = ("deposit", Hash256([71; 32]));
+    const WITHDRAW: LateDepth = ("withdraw", Hash256([72; 32]));
+    // Each owner sees all five original sequences under every report policy.
+    const PAIRS: [[&[LateDepth]; 2]; 5] = [
+        [&[], &[]],
+        [&[DEPOSIT], &[WITHDRAW]],
+        [&[WITHDRAW], &[DEPOSIT]],
+        [&[DEPOSIT, WITHDRAW], &[WITHDRAW, DEPOSIT]],
+        [&[WITHDRAW, DEPOSIT], &[DEPOSIT, WITHDRAW]],
+    ];
+    for sequences in PAIRS {
+        for info in [true, false] {
+            for debug in [true, false] {
+                run(Case::ClosedAdjustmentDepth {
+                    sequences,
+                    info,
+                    debug,
+                })
+                .await;
+            }
+        }
+    }
 }
 #[tokio::test]
 async fn late_solo_reply_records_missing_channel_before_error_report() {
@@ -564,7 +595,7 @@ async fn run_inner(case: Case) {
             | Case::AdjustmentFailure(adjustment_flow::Failure::Fatal { .. })
             | Case::FundingTermination(_)
             | Case::Closed
-            | Case::ClosedAdjustmentDepth
+            | Case::ClosingTimeout
             | Case::ClosedZombie
             | Case::MutualClose
             | Case::MutualClosing
@@ -579,6 +610,11 @@ async fn run_inner(case: Case) {
             )
     ) {
         config.reports.flags.set("debug", true).unwrap();
+        config.reports.log_keep = 64;
+    }
+    if let Case::ClosedAdjustmentDepth { info, debug, .. } = case {
+        config.reports.flags.set("info", info).unwrap();
+        config.reports.flags.set("debug", debug).unwrap();
         config.reports.log_keep = 64;
     }
     if let Case::MissingAtSignature(report_error)
@@ -682,12 +718,13 @@ async fn run_inner(case: Case) {
     } else {
         let mut initiator_config = config.clone();
         let mut responder_config = config;
-        if matches!(case, Case::MutualTimeout | Case::MutualDepthTimeout) {
-            let timer = if matches!(case, Case::MutualDepthTimeout) {
-                "channel_closed"
-            } else {
-                "mutual_closed"
-            };
+        let timer = match case {
+            Case::ClosingTimeout => Some("channel_closing"),
+            Case::MutualDepthTimeout => Some("channel_closed"),
+            Case::MutualTimeout => Some("mutual_closed"),
+            _ => None,
+        };
+        if let Some(timer) = timer {
             initiator_config.timeouts =
                 ae_channels::timers::Policy::normalize(std::collections::BTreeMap::from([(
                     timer.into(),
@@ -799,7 +836,8 @@ async fn run_inner(case: Case) {
             | Case::ForceProgress
             | Case::ForceProgressClosing
             | Case::Closed
-            | Case::ClosedAdjustmentDepth
+            | Case::ClosingTimeout
+            | Case::ClosedAdjustmentDepth { .. }
             | Case::ClosedZombie
             | Case::MissingAtSignature(_)
             | Case::ReestablishChecks
@@ -999,7 +1037,11 @@ async fn run_inner(case: Case) {
                             _ => (),
                         }
                     }
-                    assert_eq!(infos, vec!["own_funding_locked", "funding_locked", "open"]);
+                    if matches!(case, Case::ClosedAdjustmentDepth { info: false, .. }) {
+                        assert!(infos.is_empty());
+                    } else {
+                        assert_eq!(infos, vec!["own_funding_locked", "funding_locked", "open"]);
+                    }
                 }
                 let channel = a.channel.id();
                 if let Case::Abort(which) = case {
@@ -1123,6 +1165,11 @@ async fn run_inner(case: Case) {
                             (a_client, b_client),
                             funding_error,
                         )
+                    })
+                    .await;
+                } else if matches!(case, Case::ClosingTimeout) {
+                    boxed_case(|| {
+                        closing_timeout::run(&handle, &network, a, b, a_client, b_client)
                     })
                     .await;
                 } else if matches!(case, Case::MutualQueued) {

@@ -153,15 +153,42 @@ impl Session {
         deadline: Instant,
     ) -> Result<bool, Error> {
         self.check(deadline)?;
-        if let watcher::Notification::Unlocked(unlocked) = &event
-            && self.begin_unlock(unlocked)?
-        {
-            return Ok(true);
+        if let watcher::Notification::Unlocked(unlocked) = &event {
+            if self.begin_unlock(unlocked)? {
+                return Ok(true);
+            }
+            // Both closing callbacks discard an unmatched unlock. Keep the
+            // raw cast in history without submitting a settlement.
+            if matches!(self.phase(), Phase::Closing | Phase::Closed) {
+                self.established
+                    .reports
+                    .log_dropped_unlock(unlocked)
+                    .map_err(|e| Error::Client(Box::new(e)))?;
+                return Ok(true);
+            }
         }
         if self.begin_adjustment_depth(&event)? {
             return Ok(true);
         }
-        if !self.assumed_event(&event)
+        let assumed = self.assumed_event(&event);
+        // channel_closing discards stragglers, including callbacks for a
+        // different channel. The snapshot and assumed-depth paths report.
+        if !assumed
+            && self.phase() == Phase::Closing
+            && let watcher::Notification::MinimumDepth {
+                channel,
+                transaction,
+                tag,
+            } = &event
+            && tag != "snapshot_solo"
+        {
+            self.established
+                .reports
+                .log_dropped_depth(*channel, *transaction, tag.clone())
+                .map_err(|e| Error::Client(Box::new(e)))?;
+            return Ok(true);
+        }
+        if !assumed
             && matches!(&event,watcher::Notification::MinimumDepth{tag,..} if tag=="deposit"||tag=="withdraw")
         {
             match self.phase() {
@@ -175,7 +202,6 @@ impl Session {
             }
         }
         let mode = self.flow().ok_or(Error::Phase)?.name();
-        let assumed = self.assumed_event(&event);
         let channel = match &event {
             watcher::Notification::MinimumDepth { channel, .. } if assumed => *channel,
             watcher::Notification::Change(c) => c.channel_id,

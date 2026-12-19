@@ -358,7 +358,7 @@ impl Session {
         Ok(())
     }
 
-    // In the closed state an unmatched depth cast stays in the raw log.
+    // During closure an unmatched depth cast stays in the raw log.
     // The public history formatter omits drop entries.
     pub(in crate::channels) fn log_dropped_depth(
         &mut self,
@@ -442,6 +442,31 @@ impl Session {
         unlocked: &ae_chain::channel::report::Unlocked,
     ) -> Result<(), Error> {
         self.check_owner()?;
+        let (value, bytes) = Self::watcher_unlock(unlocked)?;
+        let row = self.prepare_history("rcv", "channel_unlocked", value, bytes)?;
+        self.commit_history(row);
+        Ok(())
+    }
+
+    pub(in crate::channels) fn log_dropped_unlock(
+        &mut self,
+        unlocked: &ae_chain::channel::report::Unlocked,
+    ) -> Result<(), Error> {
+        self.check_owner()?;
+        let (value, bytes) = match Self::watcher_unlock(unlocked) {
+            // A discarded callback must not interrupt the active close watch.
+            Err(Error::Capacity) => return Ok(()),
+            result => result?,
+        };
+        self.reserve_log_space(bytes)?;
+        let row = self.prepare_history("drop", "channel_unlocked", value, bytes)?;
+        self.commit_history(row);
+        Ok(())
+    }
+
+    fn watcher_unlock(
+        unlocked: &ae_chain::channel::report::Unlocked,
+    ) -> Result<(HistoryValue, usize), Error> {
         let status = &unlocked.status;
         if status.channel.state_hash.len() > MESSAGE {
             return Err(Error::Capacity);
@@ -467,9 +492,7 @@ impl Session {
             changed: status.changed,
             latest,
         };
-        let row = self.prepare_history("rcv", "channel_unlocked", value, bytes)?;
-        self.commit_history(row);
-        Ok(())
+        Ok((value, bytes))
     }
 
     fn watcher_change(

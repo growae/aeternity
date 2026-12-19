@@ -590,6 +590,37 @@ fn channel_unlocked_keeps_nested_status_and_formats_native_receive_fallback() {
 }
 
 #[test]
+fn discarded_unlock_preserves_the_watcher_payload_and_stays_out_of_json() {
+    for changed in [false, true] {
+        let mut callback = unlock_callback(changed);
+        let (mut session, _receiver) = Session::new(Policy::default(), None).unwrap();
+        session.change_log_keep(4).unwrap();
+        session.log_channel_unlocked(&callback).unwrap();
+        session.log_dropped_unlock(&callback).unwrap();
+        let rows = session.history(3, None, None);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].entry.operation, "drop");
+        assert_eq!(rows[0].entry.tag, "channel_unlocked");
+        assert_eq!(rows[1].entry.operation, "rcv");
+        assert_eq!(rows[0].entry.value, rows[1].entry.value);
+        assert_eq!(rows[0].bytes, rows[1].bytes);
+        let query = Query::new(2, Some(vec!["drop".into()]), None).unwrap();
+        let snapshot = session.history_snapshot(&query).unwrap();
+        assert_eq!(snapshot.entries().len(), 1);
+        assert_eq!(snapshot.json(4096).unwrap(), b"[]");
+
+        // An oversized diagnostic cannot displace an earlier valid entry.
+        let prior = session.history(3, None, None)[0].clone();
+        Arc::make_mut(&mut callback.status.channel)
+            .state_hash
+            .resize(MESSAGE + 1, 0);
+        session.log_dropped_unlock(&callback).unwrap();
+        assert_eq!(session.history(3, None, None)[0], &prior);
+        assert_eq!(session.log.len(), 2);
+    }
+}
+
+#[test]
 fn channel_unlocked_counts_the_latest_transaction_and_fails_atomically() {
     let mut callback = unlock_callback(true);
     let status = &callback.status;

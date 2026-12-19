@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn closed_timers_keep_the_newest_history_and_deliver_terminal_reports_at_capacity() {
     let deadline = Instant::now() + std::time::Duration::from_secs(3);
-    for state in [None, Some("channel_closed")] {
+    for state in [None, Some("channel_closing"), Some("channel_closed")] {
         let mut policy = Policy {
             log_keep: 4,
             ..Default::default()
