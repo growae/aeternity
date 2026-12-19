@@ -943,9 +943,7 @@ impl Driver {
                 Input::Peer(frame) | Input::Event(funding::Event::Peer(frame)) => {
                     let message = frame.message().map_err(Error::Codec)?;
                     if matches!(message, codec::Message::Inband { .. }) {
-                        if phase == Phase::Signed {
-                            self.incoming_message(funding.exchange(), &frame).await?;
-                        }
+                        self.incoming_message(funding.exchange(), &frame).await?;
                         funding
                             .client_event()
                             .map_err(|e| Error::Funding(Box::new(e)))?;
@@ -1001,17 +999,26 @@ impl Driver {
                                 .log_dropped_peer(&message)
                                 .map_err(|e| Error::Client(Box::new(e)))?;
                         }
-                        // signed has the on-chain ID. A straggling conflict on
-                        // this channel is consumed without a drop or replay.
+                        // The watch already has the on-chain ID. Consume a
+                        // matching straggler before applying the phase fallback.
                         codec::Message::UpdateError(m)
                         | codec::Message::DepositError(m)
                         | codec::Message::WithdrawError(m)
-                            if phase == Phase::Signed
-                                && m.error_code == 2.into()
+                            if m.error_code == 2.into()
                                 && funding
                                     .exchange()
                                     .channel()
                                     .is_some_and(|id| m.channel_id == id) => {}
+                        // Like an early funding lock, adjustment locks wait
+                        // for a phase change. Other unexpected casts close in
+                        // awaiting_locked and are postponed in signed.
+                        codec::Message::DepositLocked(_) | codec::Message::WithdrawLocked(_) => {
+                            self.postpone(phase, Input::Peer(frame))?;
+                        }
+                        _ if phase == Phase::AwaitingLocked => {
+                            let _ = self.reports.log_protocol_error();
+                            return Err(Error::Opening(ae_channels::opening::Error::Protocol));
+                        }
                         _ => self.postpone(phase, Input::Peer(frame))?,
                     }
                     funding

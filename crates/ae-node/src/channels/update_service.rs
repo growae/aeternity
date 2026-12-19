@@ -840,10 +840,17 @@ impl Driver {
                     {
                         Some(reason) => client::ExitReason::Error(reason.into()),
                         None => {
-                            if self.session.phase() == Phase::MutualClosing {
-                                // The bare atom sends no peer error. Keep the
-                                // original stop reason even if ownership ended.
-                                let _ = self.session.reports().log_mutual_protocol_error();
+                            if matches!(
+                                self.session.phase(),
+                                Phase::MutualClosing
+                                    | Phase::AdjustmentHalf
+                                    | Phase::AdjustmentDepth
+                                    | Phase::AdjustmentLocked
+                            ) {
+                                // These callbacks close with a bare protocol_error.
+                                // The close event precedes termination even when
+                                // client reports are disabled. No peer reply is sent.
+                                let _ = self.session.reports().log_protocol_error();
                             }
                             client::ExitReason::Atom("protocol_error".into())
                         }

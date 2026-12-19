@@ -5,6 +5,9 @@ use ae_node::channels::{
     update_session::Phase, updates::Block,
 };
 
+#[path = "adjustment_flow/protocol.rs"]
+mod protocol;
+
 async fn phase(h: &service::Handle, expected: Phase) {
     within(async {
         while h.status().phase != expected {
@@ -351,6 +354,12 @@ pub(super) enum Failure {
         kind: Change,
         mismatch: Mismatch,
         report_error: bool,
+    },
+    Protocol {
+        kind: Change,
+        during: Phase,
+        debug: bool,
+        other_channel: bool,
     },
     AssumeDepth(Change),
     LateErrors(Change),
@@ -938,6 +947,7 @@ pub(super) async fn failure(
             ));
         }
         Failure::Fatal { kind, .. }
+        | Failure::Protocol { kind, .. }
         | Failure::AssumeDepth(kind)
         | Failure::LateErrors(kind)
         | Failure::DelayedFunding(kind) => {
@@ -959,6 +969,17 @@ pub(super) async fn failure(
                     assert_eq!(m.channel_id, channel);
                 }
                 _ => panic!("unexpected adjustment proposal"),
+            }
+            if matches!(
+                case,
+                Failure::Protocol {
+                    during: Phase::AdjustmentHalf,
+                    ..
+                }
+            ) {
+                protocol::terminal(&mut a, &mut b, &mut ac, &from_b, &channel, case).await;
+                b.shutdown().await;
+                return;
             }
             let mut other = channel;
             other[0] ^= 1;
@@ -1036,6 +1057,25 @@ pub(super) async fn failure(
             assert_eq!(received.block_hash, &[255; 32]);
             assert_eq!(received.tx, bytes.as_slice());
             drop(log);
+            if let Failure::Protocol { during, .. } = case {
+                if during == Phase::AdjustmentLocked {
+                    mine(handle, Kind::Micro).await;
+                    onchain(&mut ac, "channel_changed", &signed).await;
+                    mine(handle, Kind::Key).await;
+                    info(&mut ac, &format!("own_{}_locked", kind.name())).await;
+                    let frame = peer(&mut b).await;
+                    let lock = match (kind, frame.message().unwrap()) {
+                        (Change::Deposit, codec::Message::DepositLocked(lock))
+                        | (Change::Withdraw, codec::Message::WithdrawLocked(lock)) => lock,
+                        _ => panic!("expected local adjustment lock"),
+                    };
+                    assert_eq!(lock.channel_id, channel);
+                    assert_eq!(lock.data, signed.hash().0);
+                }
+                protocol::terminal(&mut a, &mut b, &mut ac, &from_b, &channel, case).await;
+                b.shutdown().await;
+                return;
+            }
             if matches!(case, Failure::LateErrors(_)) {
                 late_errors(&a.handle, &mut ac, &from_b, &channel, Some(kind)).await;
             }

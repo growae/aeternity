@@ -119,6 +119,7 @@ enum Case {
     Termination(termination::Case),
     Complete,
     InitialFundingErrors,
+    InitialProtocol(initial_funding::Protocol),
     SignedFundingErrors(ae_channels::noise::Role),
     FundingHistoryBackpressure,
     FundingTimer(timers::Case),
@@ -586,7 +587,7 @@ async fn run_inner(case: Case) {
     let responder = responder.unwrap();
     let responder_sender = matches!(
         case,
-        Case::SignedFundingErrors(ae_channels::noise::Role::Initiator)
+        Case::SignedFundingErrors(ae_channels::noise::Role::Initiator) | Case::InitialProtocol(_)
     )
     .then(|| responder.sender());
     let mut config = Config::default();
@@ -612,6 +613,10 @@ async fn run_inner(case: Case) {
             )
     ) {
         config.reports.flags.set("debug", true).unwrap();
+        config.reports.log_keep = 64;
+    }
+    if let Case::AdjustmentFailure(adjustment_flow::Failure::Protocol { debug, .. }) = case {
+        config.reports.flags.set("debug", debug).unwrap();
         config.reports.log_keep = 64;
     }
     if let Case::ClosedAdjustmentDepth { info, debug, .. } = case {
@@ -642,6 +647,10 @@ async fn run_inner(case: Case) {
             )]))
             .unwrap();
         config.reports.flags.set("debug", true).unwrap();
+        config.reports.log_keep = 64;
+    }
+    if let Case::InitialProtocol(which) = case {
+        config.reports.flags.set("debug", which.debug).unwrap();
         config.reports.log_keep = 64;
     }
     if matches!(case, Case::FundingTermination(_)) {
@@ -772,6 +781,19 @@ async fn run_inner(case: Case) {
                     request,
                 )
                 .await
+            }
+            Case::InitialProtocol(which) => {
+                boxed_case(|| {
+                    initial_funding::protocol(
+                        which,
+                        &handle,
+                        &network,
+                        (initiator, a_client, responder, b_client),
+                        request,
+                        (initiator_sender, responder_sender.unwrap()),
+                    )
+                })
+                .await;
             }
             Case::FundingTermination(which) => {
                 funding_termination::run(
@@ -990,7 +1012,7 @@ async fn run_inner(case: Case) {
                         ae_channels::noise::Role::Initiator => &mut a,
                         ae_channels::noise::Role::Responder => &mut b,
                     };
-                    initial_funding::signed_handoff(owner);
+                    initial_funding::signed_funding_handoff(owner);
                 }
                 if matches!(
                     case,

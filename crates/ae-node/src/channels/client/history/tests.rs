@@ -1,6 +1,61 @@
 use super::*;
 
 #[tokio::test]
+async fn protocol_error_logs_before_optional_terminal_reports() {
+    let deadline = Instant::now() + std::time::Duration::from_secs(3);
+    for (info, debug) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut policy = Policy {
+            log_keep: 4,
+            ..Default::default()
+        };
+        policy.flags.set("info", info).unwrap();
+        policy.flags.set("debug", debug).unwrap();
+        let (mut session, mut receiver) = Session::new(policy, None).unwrap();
+        // Fill the history budget. Only its oldest entry needs to go.
+        for (i, bytes) in [(0, 2048), (1, BYTES - 2048)] {
+            session.log.add(Logged {
+                entry: Entry {
+                    operation: "evt".into(),
+                    tag: "close".into(),
+                    timestamp: (1, 0, i),
+                    value: Arc::new(HistoryValue::Event(Event::CloseAtom(format!("old-{i}")))),
+                },
+                bytes,
+            });
+        }
+        session.log_protocol_error().unwrap();
+        let expected: Vec<_> = session.log.iter().cloned().collect();
+        assert_eq!(expected.len(), 2);
+        for (row, reason) in expected.iter().zip(["protocol_error", "old-1"]) {
+            assert_eq!(
+                (row.entry.operation.as_str(), row.entry.tag.as_str()),
+                ("evt", "close")
+            );
+            assert_eq!(
+                row.entry.value.as_ref(),
+                &HistoryValue::Event(Event::CloseAtom(reason.into()))
+            );
+        }
+        let reason = ExitReason::Atom("protocol_error".into());
+        session.terminate(reason.clone(), deadline).await.unwrap();
+        if info {
+            assert_eq!(
+                receiver.recv(deadline).await.unwrap().message.info,
+                Payload::Died(reason)
+            );
+        }
+        if debug {
+            let report = receiver.recv(deadline).await.unwrap().message;
+            let Payload::Log(log) = &report.info else {
+                panic!("missing history")
+            };
+            assert_eq!(log.as_ref(), expected.as_slice());
+        }
+        assert!(matches!(receiver.recv(deadline).await, Err(Error::Closed)));
+    }
+}
+
+#[tokio::test]
 async fn closed_timers_keep_the_newest_history_and_deliver_terminal_reports_at_capacity() {
     let deadline = Instant::now() + std::time::Duration::from_secs(3);
     for state in [None, Some("channel_closing"), Some("channel_closed")] {

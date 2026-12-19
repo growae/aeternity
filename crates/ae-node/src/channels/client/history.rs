@@ -561,7 +561,7 @@ impl Session {
         self.log_close_atom(reason)
     }
 
-    pub(in crate::channels) fn log_mutual_protocol_error(&mut self) -> Result<(), Error> {
+    pub(in crate::channels) fn log_protocol_error(&mut self) -> Result<(), Error> {
         self.check_owner()?;
         let reason = "protocol_error";
         self.reserve_log_space(256 + reason.len() + self.close_delivery_bytes(0, reason))?;

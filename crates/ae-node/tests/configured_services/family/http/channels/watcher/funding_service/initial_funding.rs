@@ -1,11 +1,11 @@
 use super::*;
 use ae_channels::{
-    codec::{Message, Rejected},
+    codec::{Data, Message, Rejected},
     noise::{Role, session::Sender},
 };
 use ae_node::channels::{
-    client::{HistoryQuery, HistorySnapshot, HistoryValue},
-    funding_service::Established,
+    client::{self, Event, ExitReason, HistoryQuery, HistorySnapshot, HistoryValue},
+    funding_service::{Established, Running},
     update_service::Reply,
 };
 
@@ -203,6 +203,9 @@ pub(super) async fn signed_wait(
     };
     assert_eq!(history.entries().len(), 1);
     // The peer's actual lock will follow these frames on the same stream.
+    for frame in signed_extra(&channel) {
+        send(sender, &frame).await;
+    }
     for (frame, _) in signed_errors(&channel) {
         send(sender, &frame).await;
     }
@@ -219,4 +222,329 @@ pub(super) fn signed_handoff(owner: &mut Established) {
         assert_eq!(frame.message().unwrap(), expected);
     }
     assert_eq!(owner.pending_inputs(), 0);
+}
+
+// These are specific to the funding lock waits. The reconnect test shares
+// signed_errors and signed_handoff without this extra set of frames.
+fn signed_extra(channel: &[u8; 32]) -> [Message<'_>; 5] {
+    let [deposit, withdraw] = adjustment_locks(channel);
+    [
+        Trigger::OtherChannel.frame(channel),
+        Trigger::Generic.frame(channel),
+        Trigger::Leave.frame(channel),
+        deposit,
+        withdraw,
+    ]
+}
+
+fn adjustment_locks(channel: &[u8; 32]) -> [Message<'_>; 2] {
+    [
+        Message::DepositLocked(Data {
+            channel_id: channel,
+            data: &[6; 32],
+        }),
+        Message::WithdrawLocked(Data {
+            channel_id: channel,
+            data: &[7; 32],
+        }),
+    ]
+}
+
+pub(super) fn signed_funding_handoff(owner: &mut Established) {
+    let channel = owner.channel.id();
+    for expected in signed_extra(&channel) {
+        let frame = owner.take_postponed_peer().unwrap().unwrap();
+        assert_eq!(frame.message().unwrap(), expected);
+    }
+    signed_handoff(owner);
+}
+
+#[derive(Clone, Copy)]
+enum Trigger {
+    Update,
+    OtherChannel,
+    Shutdown,
+    Generic,
+    Leave,
+}
+
+impl Trigger {
+    fn frame(self, channel: &[u8; 32]) -> Message<'_> {
+        let error = |code: u16| Rejected {
+            channel_id: channel,
+            round: 999.into(),
+            error_code: code.into(),
+        };
+        match self {
+            Self::Update => Message::UpdateError(error(42)),
+            Self::OtherChannel => Message::UpdateError(Rejected {
+                channel_id: &[9; 32],
+                ..error(2)
+            }),
+            Self::Shutdown => Message::ShutdownError(error(2)),
+            Self::Generic => Message::Error(Data {
+                channel_id: channel,
+                data: b"error",
+            }),
+            Self::Leave => Message::Leave {
+                channel_id: channel,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Protocol {
+    role: Role,
+    trigger: Trigger,
+    pub(super) debug: bool,
+}
+
+#[tokio::test]
+async fn initiator_before_depth_handles_direct_messages_and_protocol_closure() {
+    before_depth(Role::Initiator).await;
+}
+
+#[tokio::test]
+async fn responder_before_depth_handles_direct_messages_and_protocol_closure() {
+    before_depth(Role::Responder).await;
+}
+
+async fn before_depth(role: Role) {
+    for debug in [true, false] {
+        for trigger in [
+            Trigger::Update,
+            Trigger::OtherChannel,
+            Trigger::Shutdown,
+            Trigger::Generic,
+            Trigger::Leave,
+        ] {
+            super::run(Case::InitialProtocol(Protocol {
+                role,
+                trigger,
+                debug,
+            }))
+            .await;
+        }
+    }
+}
+
+async fn history(commands: &ae_node::channels::update_service::Commands) -> HistorySnapshot {
+    let Reply::History(history) = commands
+        .history(HistoryQuery::new(64, None, None).unwrap(), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("missing funding history")
+    };
+    history
+}
+
+async fn before_depth_messages(
+    node: &node::Handle,
+    role: Role,
+    channel: [u8; 32],
+    sender: &Sender,
+    client: &mut Receiver,
+) -> HistorySnapshot {
+    let (from, to, opposite) = match role {
+        Role::Initiator => (
+            responder().public_key().0,
+            payer().public_key().0,
+            Role::Responder,
+        ),
+        Role::Responder => (
+            payer().public_key().0,
+            responder().public_key().0,
+            Role::Initiator,
+        ),
+    };
+    let commands = node
+        .channel_by_role([9; 32], role)
+        .unwrap()
+        .unwrap()
+        .commands;
+    let peer = node
+        .channel_by_role([9; 32], opposite)
+        .unwrap()
+        .unwrap()
+        .commands;
+    let before = history(&commands).await;
+    for lock in adjustment_locks(&channel) {
+        send(sender, &lock).await;
+    }
+    send(
+        sender,
+        &Message::FundingLocked {
+            temporary_channel_id: &[9; 32],
+            channel_id: &channel,
+        },
+    )
+    .await;
+    send(
+        sender,
+        &Message::UpdateError(Rejected {
+            channel_id: &channel,
+            round: 999.into(),
+            error_code: 2.into(),
+        }),
+    )
+    .await;
+    send(
+        sender,
+        &Message::Inband {
+            channel_id: &[9; 32],
+            from: &from,
+            to: &to,
+            info: b"temporary",
+        },
+    )
+    .await;
+    // The command uses the same ordered session as the preceding casts.
+    // It must select the final channel ID before either side confirms.
+    let reply = peer
+        .message(
+            None,
+            Arc::from(to.as_slice()),
+            Arc::from(&b"before depth"[..]),
+            deadline(),
+        )
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Done));
+    let direct = client.recv(deadline()).await.unwrap().message;
+    assert_eq!(direct.channel, Some(channel));
+    assert_eq!(direct.tag, "message");
+    assert_eq!(direct.notice.as_deref(), Some("direct"));
+    assert_eq!(
+        direct.info,
+        Payload::Message {
+            from: Arc::from(from.as_slice()),
+            to: Arc::from(to.as_slice()),
+            info: Arc::from(&b"before depth"[..]),
+        }
+    );
+    let after = history(&commands).await;
+    let [report, received, earlier @ ..] = after.entries() else {
+        panic!("missing direct message history")
+    };
+    assert_eq!(
+        (report.entry.operation.as_str(), report.entry.tag.as_str()),
+        ("rpt", "message")
+    );
+    assert_eq!(report.entry.value.as_report(), Some(&direct));
+    assert_eq!(
+        (
+            received.entry.operation.as_str(),
+            received.entry.tag.as_str()
+        ),
+        ("rcv", "inband_msg")
+    );
+    let HistoryValue::Peer(frame) = received.entry.value.as_ref() else {
+        panic!("missing direct message frame")
+    };
+    assert_eq!(
+        frame.message().unwrap(),
+        Message::Inband {
+            channel_id: &channel,
+            from: &from,
+            to: &to,
+            info: b"before depth",
+        }
+    );
+    assert_eq!(earlier, before.entries());
+    after
+}
+
+pub(super) async fn protocol(
+    case: Protocol,
+    node: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    (mut a, mut ac, mut b, mut bc): (Running, Receiver, Running, Receiver),
+    request: Arc<ae_channels::signing::Request>,
+    (from_a, from_b): (Sender, Sender),
+) {
+    a.handle
+        .submit_signature(SignTag::Create, sign(&request, network, false), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let request = signing(&mut bc, Tag::FundingCreated).await;
+    let signed = sign(&request, network, true);
+    let channel = ae_execution::channels::channel_key(&signed).unwrap();
+    assert_ne!(channel, [9; 32]);
+    b.handle
+        .submit_signature(SignTag::FundingCreated, signed.clone(), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    assert_eq!(
+        transaction_report(&mut ac, "funding_signed").await,
+        signed.encode()
+    );
+    assert_eq!(
+        transaction_report(&mut bc, "funding_created").await,
+        signed.encode()
+    );
+    let (owner, client, peer, other_client, sender) = match case.role {
+        Role::Initiator => (&mut a, &mut ac, &mut b, &mut bc, &from_b),
+        Role::Responder => (&mut b, &mut bc, &mut a, &mut ac, &from_a),
+    };
+    let before = before_depth_messages(node, case.role, channel, sender, client).await;
+    sender
+        .post(&case.trigger.frame(&channel), deadline())
+        .unwrap();
+    let died = client.recv(deadline()).await.unwrap().message;
+    assert_eq!(died.channel, Some(channel));
+    assert_eq!(died.tag, "info");
+    assert_eq!(
+        died.info,
+        Payload::Died(ExitReason::Atom("protocol_error".into()))
+    );
+    if case.debug {
+        let report = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(report.channel, Some(channel));
+        assert_eq!(report.tag, "debug");
+        let Payload::Log(log) = &report.info else {
+            panic!("missing terminal history")
+        };
+        let (last, earlier) = log.split_first().unwrap();
+        assert_eq!(
+            (last.entry.operation.as_str(), last.entry.tag.as_str()),
+            ("evt", "close")
+        );
+        assert_eq!(
+            last.entry.value.as_ref(),
+            &HistoryValue::Event(Event::CloseAtom("protocol_error".into()))
+        );
+        assert_eq!(earlier, before.entries());
+    }
+    assert!(matches!(
+        client.recv(deadline()).await,
+        Err(client::Error::Closed)
+    ));
+    assert!(matches!(
+        owner.finish(deadline()).await,
+        Err(Error::Opening(ae_channels::opening::Error::Protocol))
+    ));
+    // A peer error reply would itself cause a protocol close on this side.
+    assert!(matches!(
+        peer.finish(deadline()).await,
+        Err(Error::Funding(error)) if matches!(error.as_ref(), ae_node::channels::funding::Error::Closed)
+    ));
+    assert_eq!(
+        other_client.recv(deadline()).await.unwrap().message.info,
+        Payload::Died(ExitReason::Atom("disconnect".into()))
+    );
+    assert!(!sender.is_running());
+    for role in [Role::Initiator, Role::Responder] {
+        assert!(node.channel_by_role(channel, role).unwrap().is_none());
+        assert!(node.channel_by_role([9; 32], role).unwrap().is_none());
+    }
 }
