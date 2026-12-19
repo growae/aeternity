@@ -52,6 +52,8 @@ mod ga_reorg;
 pub mod ga_switch;
 #[path = "canonical_ga.rs"]
 mod generalized;
+#[path = "canonical_lima_rollback.rs"]
+mod lima_rollback;
 #[path = "canonical_minerva_rollback.rs"]
 mod minerva_rollback;
 #[path = "canonical_mutable.rs"]

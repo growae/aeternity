@@ -1,5 +1,5 @@
-// Revert the canonical private chain to the last Roma microblock, then
-// import the original Minerva suffix again from the reopened database.
+// Reopen a captured private chain, roll back to its final pre-fork
+// microblock, then import the original suffix from the reopened database.
 use super::*;
 use ae_chain::repository::rollback::Target;
 use ae_storage::Database;
@@ -7,7 +7,13 @@ use ae_storage::Database;
 const ROMA: usize = 182;
 const TIP: usize = 189;
 
-fn check_history(db: &Database, rows: &[J], last: usize, changes: &[repo::Change]) {
+fn check_history(
+    db: &Database,
+    rows: &[J],
+    boundary: usize,
+    last: usize,
+    changes: &[repo::Change],
+) {
     let view = db.view().unwrap();
     view.verify_tip().unwrap();
     assert_eq!(view.status().tip, Some(hash(&rows[last]["hash"])));
@@ -15,7 +21,7 @@ fn check_history(db: &Database, rows: &[J], last: usize, changes: &[repo::Change
     for change in changes {
         assert_eq!(view.event(change.revision).unwrap().as_ref(), Some(change));
     }
-    for (i, row) in rows.iter().enumerate().skip(ROMA - 1) {
+    for (i, row) in rows.iter().enumerate().skip(boundary - 1) {
         let id = hash(&row["hash"]);
         let present = i <= last;
         assert_eq!(view.is_canonical(id).unwrap(), present);
@@ -41,6 +47,11 @@ fn check_history(db: &Database, rows: &[J], last: usize, changes: &[repo::Change
             );
         }
     }
+}
+
+fn minerva_contracts(db: &Database, fixture: &J, last: usize) {
+    let rows = &fixture["blocks"];
+    let view = db.view().unwrap();
     let trees = view
         .trees(hash(&rows[last]["hash"]), Default::default())
         .unwrap();
@@ -55,23 +66,26 @@ fn check_history(db: &Database, rows: &[J], last: usize, changes: &[repo::Change
     }
 }
 
-fn rollback(db: &Database, rows: &[J]) -> repo::Change {
+fn rollback(db: &Database, rows: &[J], boundary: usize) -> repo::Change {
     let old = db.view().unwrap();
-    let target = hash(&rows[ROMA]["hash"]);
-    let suffix = &rows[ROMA + 1..];
+    let target = hash(&rows[boundary]["hash"]);
+    let suffix = &rows[boundary + 1..];
     let mut removed: Vec<_> = suffix.iter().map(|row| hash(&row["hash"])).collect();
     let detached = removed.iter().copied().rev().collect();
     removed.sort_unstable();
-    let mut discarded: Vec<_> = [184usize, 185, 187]
-        .map(|i| hash(&rows[i]["receipts"][0]["transaction_hash"]))
-        .into();
+    let mut discarded: Vec<_> = suffix
+        .iter()
+        .flat_map(|row| row["receipts"].as_array().unwrap())
+        .map(|receipt| hash(&receipt["transaction_hash"]))
+        .collect();
+    let tip = rows.last().unwrap();
     discarded.sort_unstable();
     let change = repo::Change {
         revision: old.status().revision + 1,
         inserted: None,
         removed,
         discarded,
-        old_tip: Some(hash(&rows[TIP]["hash"])),
+        old_tip: Some(hash(&tip["hash"])),
         new_tip: target,
         ancestor: Some(target),
         detached,
@@ -84,7 +98,7 @@ fn rollback(db: &Database, rows: &[J]) -> repo::Change {
         .unwrap();
     assert_eq!(committed.change(), &change);
     assert!(old.event(change.revision).unwrap().is_none());
-    // The old reader still observes all seven blocks and the second VM.
+    // The old reader still observes the complete pre-rollback state.
     for row in suffix {
         let id = hash(&row["hash"]);
         assert!(old.is_canonical(id).unwrap());
@@ -93,10 +107,8 @@ fn rollback(db: &Database, rows: &[J]) -> repo::Change {
             hash(&row["state"])
         );
     }
-    let before = old
-        .trees(hash(&rows[TIP]["hash"]), Default::default())
-        .unwrap();
-    snapshot(&before, &rows[TIP]["snapshot"]);
+    let before = old.trees(hash(&tip["hash"]), Default::default()).unwrap();
+    snapshot(&before, &tip["snapshot"]);
     change
 }
 
@@ -128,10 +140,39 @@ async fn roma_micro_rollback_reapplies_minerva_once_and_restores_aevm_receipts()
         assert_eq!(number(&row["preset"]["balance"]), once);
     }
 
+    assert_eq!(
+        (ROMA + 1..=TIP)
+            .filter(|&i| rows[i]["kind"] == "micro")
+            .collect::<Vec<_>>(),
+        [184, 185, 187]
+    );
+    replay_suffix(
+        (lab, specification, fixture),
+        Protocol::Minerva,
+        ROMA,
+        1,
+        minerva_contracts,
+    )
+    .await;
+}
+
+pub(super) async fn replay_suffix(
+    (lab, specification, fixture): (Lab, Specification, J),
+    protocol: Protocol,
+    boundary: usize,
+    expected_refusals: usize,
+    check_contracts: fn(&Database, &J, usize),
+) {
+    let rows = fixture["blocks"].as_array().unwrap();
+    let tip = rows.len() - 1;
+    let check = |db: &Database, last, changes: &[repo::Change]| {
+        check_history(db, rows, boundary, last, changes);
+        check_contracts(db, &fixture, last);
+    };
     let mut changes = Vec::new();
     let mut status = None;
     for restoring in [false, true] {
-        let (prepared, settings) = prepared(&lab, Protocol::Minerva, &specification);
+        let (prepared, settings) = prepared(&lab, protocol, &specification);
         let db = prepared.configured().chain().database().clone();
         let weak = Arc::downgrade(&db);
         let execution = prepared.configured().execution().execution().clone();
@@ -139,7 +180,7 @@ async fn roma_micro_rollback_reapplies_minerva_once_and_restores_aevm_receipts()
             assert_eq!(db.view().unwrap().status(), previous);
         }
         assert_eq!(db.events().info().records, 0);
-        check_history(&db, rows, if restoring { ROMA } else { TIP }, &changes);
+        check(&db, if restoring { boundary } else { tip }, &changes);
         let running = prepared
             .launch(settings, || Ok(Default::default()))
             .unwrap();
@@ -148,7 +189,23 @@ async fn roma_micro_rollback_reapplies_minerva_once_and_restores_aevm_receipts()
             ready(&mut handle).await;
             assert!(handle.connections().is_none());
             if restoring {
-                for (i, row) in rows.iter().enumerate().skip(ROMA + 1) {
+                // Check direct execution on both sides of the same fork.
+                // These rejected transactions never enter the pool.
+                let mut refusals = 0;
+                let mut check_versions = |row: &J| {
+                    let extra = fixture["additional_negatives"]
+                        .as_array()
+                        .into_iter()
+                        .flatten();
+                    for negative in std::iter::once(&fixture["negative"]).chain(extra) {
+                        if negative["after_hash"] == row["hash"] {
+                            refused(&db, &execution, negative);
+                            refusals += 1;
+                        }
+                    }
+                };
+                check_versions(&rows[boundary]);
+                for row in &rows[boundary + 1..] {
                     let change = import(&handle, &db, row).await;
                     assert!(change.detached.is_empty() && change.requeue.is_empty());
                     let id = hash(&row["hash"]);
@@ -161,15 +218,14 @@ async fn roma_micro_rollback_reapplies_minerva_once_and_restores_aevm_receipts()
                         .collect();
                     assert_eq!(change.confirm, confirmed);
                     changes.push(change);
-                    if i == 184 {
-                        refused(&db, &execution, &fixture["negative"]);
-                    }
+                    check_versions(row);
                 }
+                assert_eq!(refusals, expected_refusals);
             } else {
                 // The configured owner closes the writer during shutdown.
-                changes.push(rollback(&db, rows));
+                changes.push(rollback(&db, rows, boundary));
             }
-            check_history(&db, rows, if restoring { TIP } else { ROMA }, &changes);
+            check(&db, if restoring { tip } else { boundary }, &changes);
         })
         .catch_unwind()
         .await;
@@ -187,10 +243,10 @@ async fn roma_micro_rollback_reapplies_minerva_once_and_restores_aevm_receipts()
             std::panic::resume_unwind(panic);
         }
     }
-    assert_eq!(changes.len(), 8);
-    let (reopened, _) = prepared(&lab, Protocol::Minerva, &specification);
+    assert_eq!(changes.len(), rows.len() - boundary);
+    let (reopened, _) = prepared(&lab, protocol, &specification);
     let db = reopened.configured().chain().database();
     assert_eq!(db.view().unwrap().status(), status.unwrap());
     assert_eq!(db.events().info().records, 0);
-    check_history(db, rows, TIP, &changes);
+    check(db, tip, &changes);
 }
