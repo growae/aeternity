@@ -23,8 +23,8 @@
     ],
     "spends": 197,
     "amount": "39253245800000000000000",
-    "fees": 1050000004067040,
-    "delayed": 17000,
+    "fees": "1050000004067040",
+    "delayed": "17000",
     "changes": 368,
     "touched": 203,
     "visits": 326078,
@@ -60,8 +60,8 @@
     ],
     "spends": 239,
     "amount": "61263803900000000000000",
-    "fees": 1370000004928460,
-    "delayed": 17000,
+    "fees": "1370000004928460",
+    "delayed": "17000",
     "changes": 417,
     "touched": 245,
     "visits": 340477,
@@ -74,7 +74,7 @@
     },
     "zero_payments": [
       {
-        "fee": 18080,
+        "fee": "18080",
         "height": 7359,
         "index": 1,
         "micro": 58,
@@ -82,7 +82,29 @@
         "ttl": 10000
       }
     ],
-    "self_payments": []
+    "self_payments": [],
+    "prefix_states": [
+      "4da483da3017a60e3e6c6d151255e889f4cb63fd61ce53c39eaf53bddeb21e3f",
+      "7f3c43d044f5192423f84494e1ebcf9c9fb34cf6d0d0fcd00519e97c4a944629",
+      "ac2ba98a00c949cc3931e1373125290875723727f250d98819053a8c716c7e6d"
+    ],
+    "prefix_accounts": [
+      {
+        "fees": "0",
+        "sender": "cd0a010789308d76e30f69f551a0",
+        "recipient": "cd0a0101896ae50f0f7c83307a32"
+      },
+      {
+        "fees": "21000",
+        "sender": "cd0a010789308d76e30f69f551a0",
+        "recipient": "cd0a0101896ae50f0f7c83307a32"
+      },
+      {
+        "fees": "39080",
+        "sender": "cd0a010889308d76e30f69f50b00",
+        "recipient": "cd0a0101896ae50f0f7c83307a32"
+      }
+    ]
   },
   {
     "end": 7406,
@@ -184,8 +206,8 @@
     ],
     "spends": 168,
     "amount": "236017871700000001080004",
-    "fees": 11570000002598390,
-    "delayed": 70610,
+    "fees": "11570000002598390",
+    "delayed": "70610",
     "changes": 347,
     "touched": 123,
     "visits": 303051,
@@ -198,7 +220,7 @@
     },
     "zero_payments": [
       {
-        "fee": 17870,
+        "fee": "17870",
         "height": 7400,
         "index": 2,
         "micro": 0,
@@ -225,6 +247,259 @@
       "7b8352c91d96e1960a1302936d9762279a38167186674f01e39b63691c7dbf94",
       "227c9d211526ecd4f96291972c2918a591bbae839f1e8048954e693286996e50",
       "85f34e7397217ced95618365b4fc8d57367a3a1cba6034cffdc1f1f28ca7df77"
+    ],
+    "prefix_accounts": [
+      {
+        "fees": "0",
+        "sender": "cd0a01078912fcac481abceb175e",
+        "recipient": "cd0a0100890ad78ebc5ac6200000"
+      },
+      {
+        "fees": "17870",
+        "sender": "cd0a01078912fcac481abceb175e",
+        "recipient": "cd0a0100890ad78ebc5ac6200000"
+      },
+      {
+        "fees": "840000000017870",
+        "sender": "cd0a01078912fcac481abceb175e",
+        "recipient": "cd0a0100890ad78ebc5ac6200000"
+      },
+      {
+        "fees": "840000000035740",
+        "sender": "cd0a01088912fcac481abcead190",
+        "recipient": "cd0a0100890ad78ebc5ac6200000"
+      },
+      {
+        "fees": "840000000053610",
+        "sender": "cd0a0109890d90e4e9ed59da8bc2",
+        "recipient": "cd0a0100891043561a8829300000"
+      },
+      {
+        "fees": "840000000071480",
+        "sender": "cd0a010a8908251d8bbff6ca45f4",
+        "recipient": "cd0a01008915af1d78b58c400000"
+      },
+      {
+        "fees": "840000000089350",
+        "sender": "cd0a010b8902b9562d9293ba0026",
+        "recipient": "cd0a0100891b1ae4d6e2ef500000"
+      },
+      {
+        "fees": "840000000107220",
+        "sender": "cd0a010b8902b9562d9293ba0026",
+        "recipient": "cd0a0100891b1ae4d6e2ef500000"
+      }
+    ]
+  },
+  {
+    "end": 7468,
+    "digest": "fbaf8c20928a7dde0060f9802ed5f5adb485a2626f8cd93eab6186612bf53dfe",
+    "tip": "eb627d2163deff1d209a89ba03f2bb3ae9e8d634ee3cb09a36f6348aa93cd6cc",
+    "state": "daf28ba0bec91813af3925d7d35f91f233e1f0d8def4d0002b0d9ee959a851bf",
+    "leaf_digest": "8e51929448e412af1217610122534f67506e7c7994cdcf1bfed48c162be06a37",
+    "micros_by_height": [
+      0,
+      3,
+      0,
+      0,
+      1,
+      4,
+      0,
+      1,
+      4,
+      1,
+      0,
+      3,
+      0,
+      2,
+      0,
+      3,
+      0,
+      1,
+      0,
+      1,
+      1,
+      8,
+      6,
+      40,
+      0,
+      1,
+      0,
+      18,
+      1,
+      4,
+      3,
+      1,
+      3,
+      1,
+      0,
+      0,
+      1,
+      0,
+      0,
+      10,
+      1,
+      0,
+      0,
+      7,
+      0,
+      5,
+      0,
+      4,
+      0,
+      0,
+      3,
+      5,
+      0,
+      1,
+      0,
+      0,
+      6,
+      0,
+      1,
+      2,
+      10,
+      0
+    ],
+    "spends_by_height": [
+      0,
+      8,
+      0,
+      0,
+      1,
+      4,
+      0,
+      4,
+      7,
+      1,
+      0,
+      3,
+      0,
+      2,
+      0,
+      5,
+      0,
+      1,
+      0,
+      1,
+      1,
+      16,
+      6,
+      51,
+      0,
+      36,
+      0,
+      57,
+      1,
+      4,
+      8,
+      1,
+      3,
+      1,
+      0,
+      0,
+      10,
+      0,
+      0,
+      19,
+      1,
+      0,
+      0,
+      24,
+      0,
+      15,
+      0,
+      4,
+      0,
+      0,
+      8,
+      8,
+      0,
+      2,
+      0,
+      0,
+      6,
+      0,
+      7,
+      2,
+      15,
+      0
+    ],
+    "spends": 343,
+    "amount": "194020322092429991842838",
+    "fees": "184018596000005574208",
+    "delayed": "9950000000124920",
+    "changes": 622,
+    "touched": 282,
+    "visits": 484014,
+    "accounts": 2142,
+    "total": {
+      "keys": 7469,
+      "micros": 5373,
+      "transactions": 66605,
+      "roots": 12822
+    },
+    "zero_payments": [
+      {
+        "fee": "184000000000000017870",
+        "height": 7408,
+        "index": 2,
+        "micro": 0,
+        "nonce": 1,
+        "ttl": 10000
+      }
+    ],
+    "self_payments": [
+      [
+        7416,
+        3
+      ]
+    ],
+    "prefix_states": [
+      "3127900c04f80a3894f8aab2f0be6700f4d42772553b2cda27fe1d2732de5854",
+      "655c5f3b188ec8f825b3bff23d1e1167a4658102775cb7ad4ae9b3bacbcd6a70",
+      "d9cfb01ae92d9e6b8d7322f2de601ec5bef5b6971bf134e6559eb8cac0955202",
+      "3e62a76cd58b4ae6aaeef18c8f5b5ef6079cda0a54e81e140f1460b67fed5c60",
+      "62afea32830a9fa704fdb73c953c4ca6245662e8c837bc652fe8d7d28c565fb4",
+      "3d628eea310f2631e1212c76632e3a3dbb59dcc177867a170379d16d1dc20055",
+      "586b14aa11fc77ffb89c7294ef099ba162b3f096f89a2e75f0765679345f0613"
+    ],
+    "prefix_accounts": [
+      {
+        "fees": "0",
+        "sender": "cd0a0100890f6d563161d33b4000",
+        "recipient": "cd0a010189f6609b5b25eb447a32"
+      },
+      {
+        "fees": "20000",
+        "sender": "cd0a0100890f6d563161d33b4000",
+        "recipient": "cd0a010189f6609b5b25eb447a32"
+      },
+      {
+        "fees": "40000",
+        "sender": "cd0a0100890f6d563161d33b4000",
+        "recipient": "cd0a010189f6609b5b25eb447a32"
+      },
+      {
+        "fees": "184000000000000057870",
+        "sender": "cd0a0101890573d2e041835afa32",
+        "recipient": "cd0a010189f6609b5b25eb447a32"
+      },
+      {
+        "fees": "184000000000000075740",
+        "sender": "cd0a0101890573d2e041835afa32",
+        "recipient": "cd0a010189f6609b5b25eb447a32"
+      },
+      {
+        "fees": "184000000000000093820",
+        "sender": "cd0a0101890573d2e041835afa32",
+        "recipient": "cd0a010189f6609b5b25eb447a32"
+      },
+      {
+        "fees": "184000210000000093820",
+        "sender": "cd0a0101890573d2e041835afa32",
+        "recipient": "cd0a010189f6609b5b25eb447a32"
+      }
     ]
   }
 ]

@@ -156,16 +156,22 @@ pub(super) fn check_accounts<'db>(
     }
     if rows.len() >= THROUGH_7278 {
         let (first, second) = rows[THROUGH_7214..THROUGH_7278].split_at(33);
-        check_rewards(view, first, 32, 17_000, 4_000_047_802_975);
-        check_rewards(view, second, 32, 18_080, 165_527_520);
+        check_rewards(
+            view,
+            first,
+            32,
+            17_000u64.into(),
+            4_000_047_802_975u64.into(),
+        );
+        check_rewards(view, second, 32, 18_080u64.into(), 165_527_520u64.into());
     }
     if rows.len() >= THROUGH_7214 {
         check_rewards(
             view,
             &rows[THROUGH_7182..THROUGH_7214],
             32,
-            87_610,
-            3_000_177_197_745,
+            87_610u64.into(),
+            3_000_177_197_745u64.into(),
         );
         check_preclaim_expiry(view);
     }
@@ -174,8 +180,8 @@ pub(super) fn check_accounts<'db>(
             view,
             &rows[THROUGH_7150..THROUGH_7182],
             32,
-            84_304_328,
-            6_366_148,
+            84_304_328u64.into(),
+            6_366_148u64.into(),
         );
     }
     // The same Roma owner creates three distinct contracts. Only the
@@ -210,8 +216,8 @@ pub(super) fn check_rewards(
     view: &repo::View<Snapshot<'_>>,
     rows: &[J],
     keys: u64,
-    charged: u64,
-    delayed: u64,
+    charged: Unsigned,
+    delayed: Unsigned,
 ) {
     let coinbase = Unsigned::from(470u64).mul_u64(1_000_000_000_000_000_000);
     let mut fees = Unsigned::from(0u64);
@@ -296,8 +302,8 @@ pub(super) fn check_rewards(
         assert_eq!(credit, coinbase.add(&settled), "reward at {height}");
         rewards = rewards.add(&credit);
     }
-    assert_eq!(fees, charged.into());
-    assert_eq!(rewards, coinbase.mul_u64(keys).add(&delayed.into()));
+    assert_eq!(fees, charged);
+    assert_eq!(rewards, coinbase.mul_u64(keys).add(&delayed));
 }
 
 // Derive every payment from the preceding block so that multiple spends
@@ -307,15 +313,33 @@ pub(super) fn check_payments(view: &repo::View<Snapshot<'_>>, rows: &[J]) {
     match first {
         7279 => {
             assert_eq!(rows.len(), 74);
-            check_rewards(view, rows, 38, 13_520_000_000_683_050, 948_867_893);
+            check_rewards(
+                view,
+                rows,
+                38,
+                13_520_000_000_683_050u64.into(),
+                948_867_893u64.into(),
+            );
         }
         7317 => {
             assert_eq!(rows.len(), 80);
-            check_rewards(view, rows, 28, 6_090_000_001_187_880, 93_428_227);
+            check_rewards(
+                view,
+                rows,
+                28,
+                6_090_000_001_187_880u64.into(),
+                93_428_227u64.into(),
+            );
         }
         7345 => {
             assert_eq!(rows.len(), 191);
-            check_rewards(view, rows, 9, 5_990_000_007_074_530, 137_164);
+            check_rewards(
+                view,
+                rows,
+                9,
+                5_990_000_007_074_530u64.into(),
+                137_164u64.into(),
+            );
         }
         _ => panic!("unexpected payment window {first}"),
     }
@@ -333,8 +357,8 @@ pub(super) fn check_spend_window(
         view,
         rows,
         keys,
-        window["fees"].as_u64().unwrap(),
-        window["delayed"].as_u64().unwrap(),
+        number(&window["fees"]),
+        number(&window["delayed"]),
     );
     // A previous checkpoint can end on a key with micros still to come.
     let first = rows[0]["height"].as_u64().unwrap();
@@ -402,28 +426,24 @@ fn check_spend_balances(
             }
             if p.amount() == &0u64.into() {
                 let height = micro.header.common.height;
-                if height == 7400 {
-                    assert_eq!(tx_index, 2);
-                    expiry::payment_prefixes(view, &micro, window.unwrap());
-                } else {
-                    let recipient = before.lookup(dst).unwrap().unwrap();
-                    assert_eq!(after.lookup(dst).unwrap(), Some(recipient));
-                }
                 let nonce = p.nonce().to_u64().unwrap();
-                let fee = p.fee().to_u64().unwrap();
-                if window.is_some() {
+                if let Some(window) = window {
+                    expiry::payment_prefixes(view, &micro, window, tx_index);
+                    let fee = num_bigint::BigUint::from_bytes_be(p.fee().as_bytes());
                     let index = usize::try_from(height - first).unwrap();
                     zero_positions.push(serde_json::json!({
                         "height": height,
                         "micro": micros_by_height[index] - 1,
                         "index": tx_index,
                         "nonce": nonce,
-                        "fee": fee,
+                        "fee": fee.to_string(),
                         "ttl": p.ttl().to_u64().unwrap()
                     }));
                 } else {
                     assert_eq!(height, if first == 7279 { 7295 } else { 7334 });
-                    zero_payments.push((nonce, fee));
+                    let recipient = before.lookup(dst).unwrap().unwrap();
+                    assert_eq!(after.lookup(dst).unwrap(), Some(recipient));
+                    zero_payments.push((nonce, p.fee().clone()));
                 }
             }
             total = total.add(p.amount());
@@ -468,7 +488,7 @@ fn check_spend_balances(
             Unsigned::from_decimal("180938759666666000000000").unwrap()
         );
         assert!(self_payments.is_empty());
-        assert_eq!(zero_payments, [(1, 18_080)]);
+        assert_eq!(zero_payments, [(1, Unsigned::from(18_080u64))]);
         return;
     }
     assert_eq!(transfers, 52);
@@ -479,7 +499,10 @@ fn check_spend_balances(
     assert_eq!(self_payments, [(7293, 1), (7294, 2), (7295, 3)]);
     assert_eq!(
         zero_payments,
-        [(3, 840_000_000_000_000), (4, 210_000_000_000_000)]
+        [
+            (3, Unsigned::from(840_000_000_000_000u64)),
+            (4, Unsigned::from(210_000_000_000_000u64)),
+        ]
     );
 }
 

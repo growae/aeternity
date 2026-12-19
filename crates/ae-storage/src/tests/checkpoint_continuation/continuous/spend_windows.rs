@@ -2,7 +2,7 @@ use super::*;
 use repo::rollback::Target;
 
 const START: u64 = 7353;
-const CHECKPOINTS: [(u64, &str); 3] = [
+const CHECKPOINTS: [(u64, &str); 4] = [
     (
         7359,
         "48e9fb060389dd08b781b004847966f244b9fc87f3385899a819ed179c19b7ff",
@@ -14,6 +14,10 @@ const CHECKPOINTS: [(u64, &str); 3] = [
     (
         7406,
         "869fc244187b6b95125049bd2603df9f0b4d28920e709b4da30c6d619bebbc75",
+    ),
+    (
+        7468,
+        "fbaf8c20928a7dde0060f9802ed5f5adb485a2626f8cd93eab6186612bf53dfe",
     ),
 ];
 const PREVIOUS_LEAVES: &str = "4c1e64f6e737c418d993d528b2eb5d145d790dafd961f8361e8cb8fa15a0a2e3";
@@ -121,10 +125,9 @@ pub(super) fn extend(
                 (Target::Micro(hash(&ledger[59]["hash"])), (60, 0, 169), 239),
                 (Target::Height(7359), (1, 120, 106), 239),
             ]
-        } else {
+        } else if start == 7363 {
             // Roll back across oracle expiry and then retain the first
             // post-expiry micro off chain with its seven client locations.
-            assert_eq!(start, 7363);
             assert_eq!(ledger[128]["height"], 7398);
             assert_eq!(ledger[128]["kind"], "micro");
             assert_eq!(ledger[130]["height"], 7400);
@@ -132,6 +135,18 @@ pub(super) fn extend(
             [
                 (Target::Micro(hash(&ledger[128]["hash"])), (129, 0, 16), 17),
                 (Target::Height(7400), (131, 1, 9), 16),
+            ]
+        } else {
+            // Keep the microblock carrying the large fee, then retain all
+            // three micros off chain by rolling back to the same height.
+            assert_eq!(start, 7406);
+            assert_eq!(ledger[2]["height"], 7408);
+            assert_eq!(ledger[2]["kind"], "key");
+            assert_eq!(ledger[3]["kind"], "micro");
+            assert_eq!(ledger[6]["height"], 7409);
+            [
+                (Target::Micro(hash(&ledger[3]["hash"])), (4, 0, 337), 343),
+                (Target::Height(7408), (3, 3, 335), 343),
             ]
         };
         for (target, split, budget) in targets {
@@ -147,6 +162,17 @@ pub(super) fn extend(
                     expiry::boundary(&view);
                     expiry::oracle(&view, hash(&ledger[131]["hash"]), false);
                 }
+            }
+            if start == 7406 {
+                let view = rolled.view().unwrap();
+                let first = hash(&ledger[3]["hash"]);
+                let carried = view.require_record(first).unwrap().fees;
+                assert_eq!(carried, number(&ledger[3]["fees"]));
+                assert!(carried > Unsigned::from(u64::MAX));
+                let Block::Micro(micro) = &blocks[3] else {
+                    panic!("expected first microblock after key 7408")
+                };
+                expiry::payment_prefixes(&view, micro, &window, 2);
             }
             db = recovery::restore(rolled, directory, identity, &ledger, &blocks, &change);
             assert_eq!(verify(&db), expected);
@@ -188,7 +214,7 @@ pub(super) fn check_final(db: &Database) {
     assert_eq!(total["micros"], micros);
     assert_eq!(total["transactions"], transactions);
     assert_eq!(total["roots"], roots);
-    assert_eq!(db.view().unwrap().status().revision, 26_727);
+    assert_eq!(db.view().unwrap().status().revision, 27_638);
 }
 
 pub(super) fn check_reopened_anchor(db: &Database) {
@@ -199,11 +225,11 @@ pub(super) fn check_reopened_anchor(db: &Database) {
         view.status().tip,
         Some(hash(&windows.last().unwrap()["tip"]))
     );
-    assert_eq!(view.status().revision, 2983);
+    assert_eq!(view.status().revision, 3894);
     let suffix = &SEGMENTS[AFTER_7013 - 1..];
     assert_eq!(
         check_chain(db, &windows, suffix, 6999),
-        (408, 1476, 48_601, 1903)
+        (470, 1643, 48_944, 2132)
     );
 }
 

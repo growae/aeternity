@@ -221,8 +221,20 @@ pub(super) fn verify_window(
             hex::encode(digest),
             "a7967675c4218c1f7a8b3610ebb7d96c6ed28dee3032fb4acf9ae534f42806f5"
         );
-        recovery::check_rewards(&view, &rows[1..34], 32, 17_000, 4_000_047_802_975);
-        recovery::check_rewards(&view, &rows[34..], 32, 18_080, 165_527_520);
+        recovery::check_rewards(
+            &view,
+            &rows[1..34],
+            32,
+            17_000u64.into(),
+            4_000_047_802_975u64.into(),
+        );
+        recovery::check_rewards(
+            &view,
+            &rows[34..],
+            32,
+            18_080u64.into(),
+            165_527_520u64.into(),
+        );
     } else if start == 7278 {
         assert_eq!((micros.len(), spends), (36, 52));
         assert_eq!((changes, touched.len()), (138, 62));
@@ -258,7 +270,7 @@ pub(super) fn verify_window(
 #[test]
 fn roma_spend_windows_execute_from_checked_6998_anchor_and_reopen() {
     const READER: &str = "AE_STORAGE_REOPEN_ROMA_ANCHOR";
-    const VERIFIED: &str = "Reopened 1884 blocks and 48601 transactions after key 6998";
+    const VERIFIED: &str = "Reopened 2113 blocks and 48944 transactions after key 6998";
     let checked = seed::Checked::fixture_6998();
     let identity = checked.identity().clone();
     if std::env::var_os(READER).is_some() {

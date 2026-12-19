@@ -40,35 +40,34 @@ pub(super) fn boundary(view: &repo::View<Snapshot<'_>>) {
     oracle(view, after, false);
 }
 
-// The zero transfer is followed by three more payments to the same account.
-// Its recipient is unchanged at prefix three, but not at the end of the block.
+// Start every prefix from the same pre-microblock state. Following spends
+// can pay the zero transfer's recipient before the block commits.
 pub(super) fn payment_prefixes(
     view: &repo::View<Snapshot<'_>>,
     micro: &ae_chain::block::MicroBlock,
     window: &J,
+    tx_index: usize,
 ) {
     let parent = Hash256(micro.header.common.previous_hash);
-    assert_eq!(view.canonical_key(7400).unwrap(), Some(parent));
+    let height = micro.header.common.height;
     let transactions = &micro.transactions;
-    assert_eq!(transactions.len(), 7);
-    let ae_tx::TransactionLeaf::Spend(payment) = transactions[2].transaction().view().leaf() else {
+    let ae_tx::TransactionLeaf::Spend(payment) = transactions[tx_index].transaction().view().leaf()
+    else {
         panic!("expected zero payment")
     };
     assert_eq!(payment.amount(), &0u64.into());
     let sender = payment.sender();
     let recipient = AccountPublicKey(payment.recipient().value);
-    let expected = window["prefix_states"].as_array().unwrap();
-    assert_eq!(expected.len(), transactions.len() + 1);
+    assert_ne!(sender, recipient);
+    let states = window["prefix_states"].as_array().unwrap();
+    let accounts = window["prefix_accounts"].as_array().unwrap();
+    assert_eq!(states.len(), transactions.len() + 1);
+    assert_eq!(accounts.len(), states.len());
     let original = view.trees(parent, Default::default()).unwrap();
-    let opening = original.accounts.lookup(recipient).unwrap().unwrap();
-    let source = original.accounts.lookup(sender).unwrap().unwrap();
-    assert_eq!(source.nonce(), &7u64.into());
-    let unit = Unsigned::from_decimal("100000000000000000000").unwrap();
-    assert_eq!(opening.balance(), &unit.mul_u64(2));
-    let context = Context::transaction(7400, ae_protocol::Protocol::Roma);
+    let context = Context::transaction(height, ae_protocol::Protocol::Roma);
     execution::configured(|config| {
         let mut fees = Unsigned::from(0u64);
-        for (len, commitment) in expected.iter().enumerate() {
+        for (len, row) in accounts.iter().enumerate() {
             let mut current = original.clone();
             if len > 0 {
                 fees = fees.add(transactions[len - 1].transaction().view().fee());
@@ -83,26 +82,25 @@ pub(super) fn payment_prefixes(
                 .unwrap();
                 assert_eq!(
                     receipt.fees,
-                    num_bigint::BigInt::from(fees.to_u64().unwrap())
+                    num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Plus, fees.as_bytes())
                 );
             }
-            assert_eq!(current.roots().hash(), hash(commitment));
-            let received = current.accounts.lookup(recipient).unwrap().unwrap();
-            let paid = u64::try_from(len.saturating_sub(3).min(3)).unwrap();
-            assert_eq!(received.balance(), &unit.mul_u64(2 + paid));
-            assert_eq!(received.nonce(), opening.nonce());
-            if len <= 3 {
-                assert_eq!(received, opening);
-            }
+            assert_eq!(fees, number(&row["fees"]));
+            assert_eq!(current.roots().hash(), hash(&states[len]));
             let sent = current.accounts.lookup(sender).unwrap().unwrap();
-            let count = u64::try_from(len.saturating_sub(2).min(4)).unwrap();
-            assert_eq!(sent.nonce(), &(7 + count).into());
-            let debit = unit.mul_u64(paid).add(&Unsigned::from(17_870 * count));
-            assert_eq!(
-                sent.balance(),
-                &source.balance().checked_sub(&debit).unwrap()
-            );
+            let received = current.accounts.lookup(recipient).unwrap().unwrap();
+            assert_eq!(sent.serialize().unwrap(), bytes(&row["sender"]));
+            assert_eq!(received.serialize().unwrap(), bytes(&row["recipient"]));
+            if len == tx_index + 1 {
+                let prior = &accounts[tx_index];
+                assert_eq!(row["recipient"], prior["recipient"]);
+                assert_eq!(sent.nonce(), payment.nonce());
+                assert_eq!(fees, number(&prior["fees"]).add(payment.fee()));
+            }
         }
     });
-    assert_eq!(hash(&expected[7]).0, micro.header.common.state_hash);
+    assert_eq!(
+        hash(states.last().unwrap()).0,
+        micro.header.common.state_hash
+    );
 }
