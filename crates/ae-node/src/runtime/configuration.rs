@@ -584,3 +584,6 @@ mod height_tests;
 
 #[cfg(test)]
 mod interval_tests;
+
+#[cfg(test)]
+mod tx_pool_push_tests;
