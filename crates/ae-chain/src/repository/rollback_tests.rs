@@ -246,6 +246,103 @@ fn original_rollback_boundaries_match_and_surviving_shared_transactions_remain_r
     );
 }
 #[test]
+fn rollback_reuses_scanned_survivors_and_still_loads_their_transactions() {
+    // This height-one micro is below the height-two rollback. Only the
+    // reference scan needs its block and its unique transaction.
+    let row = &ROLLBACK["rows"][2];
+    let survivor = decode_block(&row["blocks"][2]["block"]);
+    let hash = survivor.hash().unwrap();
+    let Block::Micro(m) = &survivor else { panic!() };
+    assert_eq!(m.header.common.height, 1);
+    let block = key(BLOCKS, hash.0);
+    let tx = key(TRANSACTIONS, m.transactions[0].hash().0);
+    let mut db = setup(row);
+    let pinned = View::load(db.clone()).unwrap();
+    let target = Target::Height(2);
+    let expected = rollback::prepare(&pinned, target, Default::default()).unwrap();
+    let count = set(&row["before"]["headers"]).len();
+    for legacy in [false, true] {
+        if legacy {
+            Arc::make_mut(&mut db.kv).insert(block.clone(), survivor.encode().unwrap());
+        }
+        let trace = ReadTrace::default();
+        db.reads = Some(trace.clone());
+        let view = View::load(db.clone()).unwrap();
+        let prepare = |reference_scan| {
+            rollback::prepare(
+                &view,
+                target,
+                rollback::Limits {
+                    reference_scan,
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(
+            prepare(count - 1).unwrap_err(),
+            Failure::Repository(Error::ResourceLimit)
+        );
+        trace.lock().unwrap().clear();
+        let plan = prepare(count).unwrap();
+        let reads = trace.lock().unwrap();
+        assert!(!reads.contains(&block));
+        assert_eq!(reads.iter().filter(|k| **k == tx).count(), 1);
+        assert_eq!(plan.change, expected.change);
+        assert_eq!(plan.writes, expected.writes);
+    }
+}
+
+#[test]
+fn rollback_checks_scanned_block_bytes_and_preserves_failure_order() {
+    let row = &ROLLBACK["rows"][2];
+    let survivor = decode_block(&row["blocks"][2]["block"]);
+    let hash = survivor.hash().unwrap();
+    let Block::Micro(m) = &survivor else { panic!() };
+    // The first row is a survivor. Its error takes precedence over
+    // exhaustion when the scan tries to advance to the second row.
+    assert_eq!(set(&row["before"]["headers"]).first(), Some(&hash));
+    let block = key(BLOCKS, hash.0);
+    let tx = key(TRANSACTIONS, m.transactions[0].hash().0);
+    let mut db = setup(row);
+    let pinned = View::load(db.clone()).unwrap();
+    let failure = |db: &Memory, reference_scan| {
+        let view = View::load_with_config(
+            db.clone(),
+            ReadConfig {
+                max_block_bytes: 1024,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let error = view.require_block(hash).unwrap_err();
+        assert_eq!(
+            rollback::prepare(
+                &view,
+                Target::Height(2),
+                rollback::Limits {
+                    reference_scan,
+                    ..Default::default()
+                }
+            )
+            .unwrap_err(),
+            Failure::Repository(error.clone())
+        );
+        error
+    };
+    Arc::make_mut(&mut db.kv).remove(&tx);
+    assert_eq!(failure(&db, 1), Error::Corrupt("missing transaction"));
+    Arc::make_mut(&mut db.kv).insert(block.clone(), survivor.encode().unwrap());
+    assert_eq!(failure(&db, 1), Error::Corrupt("missing transaction"));
+    let other = decode_block(&row["blocks"][3]["block"]);
+    Arc::make_mut(&mut db.kv).insert(block.clone(), other.encode().unwrap());
+    assert_eq!(failure(&db, 1), Error::Corrupt("block identity"));
+    Arc::make_mut(&mut db.kv).insert(block, vec![0; 1025]);
+    assert_eq!(failure(&db, usize::MAX), Error::ResourceLimit);
+    assert_eq!(pinned.require_block(hash).unwrap(), survivor);
+    rollback::prepare(&pinned, Target::Height(2), Default::default()).unwrap();
+}
+
+#[test]
 fn rollback_limits_old_events_and_malformed_events_leave_inputs_unchanged() {
     let row = &ROLLBACK["rows"][2];
     let db = setup(row);

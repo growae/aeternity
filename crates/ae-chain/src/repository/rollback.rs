@@ -309,10 +309,10 @@ pub fn prepare<S: Read>(view: &View<S>, target: Target, limits: Limits) -> Resul
             &[BLOCKS],
             &[BLOCKS + 1],
             limits.reference_scan,
-            &mut |k, _| {
+            &mut |k, bytes| {
                 let h = fixed_hash(&k[1..])?;
                 if !removed.contains_key(&h)
-                    && let Block::Micro(m) = view.require_block(h)?
+                    && let Block::Micro(m) = view.block_from_record(h, bytes)?
                 {
                     for tx in m.transactions {
                         transactions.remove(&tx.hash());
