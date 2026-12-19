@@ -3,7 +3,7 @@ use ae_types::AccountPublicKey;
 
 const OPENING_DIGEST: &str = "b1f334de062185addc067f5e58821e1582a20b36c669a1991371b395859566bf";
 
-fn window() -> J {
+pub(super) fn window() -> J {
     let data = checked_json(
         "tests/fixtures/mainnet_spend_window_7867.json",
         "032674a00db27b7c1ac879b2f3c3f9b42103ebe547f82b62c7ffe6b2ef3995d8",
@@ -211,13 +211,18 @@ pub(in super::super) fn extend(
     db
 }
 
-pub(in super::super) fn check_reopened(db: &Database, anchor: bool) {
-    let window = window();
+pub(super) fn through_7867(window: &J) -> Vec<J> {
     let (mut suffix, _) = mixed::ledger();
     suffix.remove(0);
     suffix.extend(rows(&after_mixed::window()));
     suffix.extend(rows(&payouts::window()));
-    suffix.extend(rows(&window));
+    suffix.extend(rows(window));
+    suffix
+}
+
+pub(in super::super) fn check_reopened(db: &Database, anchor: bool) {
+    let window = window();
+    let suffix = through_7867(&window);
     let view = db.view().unwrap();
     view.verify_tip().unwrap();
     assert_eq!(view.status().revision, if anchor { 8609 } else { 32_353 });
