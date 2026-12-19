@@ -836,6 +836,7 @@ impl Driver {
                         .failed_reconnect_reason()
                         .or_else(|| self.session.failed_leave_reason())
                         .or_else(|| self.session.update_close_reason())
+                        .or_else(|| self.session.failed_adjustment_reason())
                     {
                         Some(reason) => client::ExitReason::Error(reason.into()),
                         None => client::ExitReason::Atom("protocol_error".into()),

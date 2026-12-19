@@ -523,11 +523,22 @@ impl Session {
         }
         Ok(false)
     }
+    pub(in crate::channels) fn failed_adjustment_reason(&self) -> Option<&'static str> {
+        self.adjustment
+            .as_ref()
+            .filter(|p| p.stage == Stage::Fail && p.error_sent)
+            .and_then(|p| p.failure)
+    }
     async fn fail_adjustment(
         &mut self,
         reason: &'static str,
         deadline: Instant,
     ) -> Result<(), Error> {
+        // Native close/2 logs once before the resumable error report and peer send.
+        self.established
+            .reports
+            .log_close_error(reason)
+            .map_err(|e| Error::Client(Box::new(e)))?;
         let p = self.adjustment.as_mut().unwrap();
         p.failure = Some(reason);
         p.stage = Stage::Fail;

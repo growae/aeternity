@@ -1134,6 +1134,7 @@ pub(super) async fn failure(
                 },
             )
             .await;
+            use ae_node::channels::client::{self, ExitReason, HistoryValue};
             let reason = if wrong_channel {
                 "channel_id_mismatch"
             } else if kind == Change::Deposit {
@@ -1141,7 +1142,10 @@ pub(super) async fn failure(
             } else {
                 "withdraw_tx_hash_mismatch"
             };
-            info(&mut ac, reason).await;
+            let error = ac.recv(deadline()).await.unwrap();
+            assert_eq!(error.message.channel, Some(channel));
+            assert_eq!(error.message.tag, "error");
+            assert_eq!(error.message.info, Payload::Info(reason.into()));
             assert!(matches!(
                 peer(&mut b).await.message().unwrap(),
                 codec::Message::DepositLocked(_) | codec::Message::WithdrawLocked(_)
@@ -1153,6 +1157,50 @@ pub(super) async fn failure(
             assert!(matches!(
                 a.finish(deadline()).await,
                 Err(service::Error::ProtocolError)
+            ));
+            let died = ac.recv(deadline()).await.unwrap();
+            assert_eq!(died.message.channel, Some(channel));
+            assert_eq!(died.message.tag, "info");
+            assert_eq!(
+                died.message.info,
+                Payload::Died(ExitReason::Error(reason.into()))
+            );
+            let debug = ac.recv(deadline()).await.unwrap();
+            assert_eq!(debug.message.channel, Some(channel));
+            assert_eq!(debug.message.tag, "debug");
+            let Payload::Log(entries) = &debug.message.info else {
+                panic!("terminal adjustment history")
+            };
+            let rows: Vec<_> = entries
+                .iter()
+                .map(|l| (l.entry.operation.as_str(), l.entry.tag.as_str()))
+                .collect();
+            let tag = if kind == Change::Deposit {
+                "deposit_locked"
+            } else {
+                "withdraw_locked"
+            };
+            assert_eq!(
+                &rows[..4],
+                &[
+                    ("rpt", "error"),
+                    ("evt", "close"),
+                    ("snd", tag),
+                    ("rpt", "info")
+                ]
+            );
+            assert_eq!(entries[0].entry.value.as_report(), Some(&error.message));
+            assert!(matches!(entries[1].entry.value.as_ref(),
+                HistoryValue::Event(client::Event::CloseError(r)) if r == reason));
+            assert_eq!(
+                entries[3].entry.value.as_report().unwrap().info,
+                Payload::Info(format!("own_{tag}"))
+            );
+            assert!(!rows.contains(&("rcv", tag)));
+            assert!(!rows.contains(&("snd", "error")));
+            assert!(matches!(
+                ac.recv(deadline()).await,
+                Err(client::Error::Closed)
             ));
         }
         Failure::Rejections => unreachable!(),

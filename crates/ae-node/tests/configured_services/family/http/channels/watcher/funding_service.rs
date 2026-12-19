@@ -549,6 +549,7 @@ async fn run_inner(case: Case) {
     if matches!(
         case,
         Case::Termination(_)
+            | Case::AdjustmentFailure(adjustment_flow::Failure::Lock(..))
             | Case::FundingTermination(_)
             | Case::Closed
             | Case::ClosedZombie
