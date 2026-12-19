@@ -228,6 +228,79 @@ fn mixed_stratum_application_defers_manual_beneficiary_errors_and_restarts_foreg
     }
 }
 
+fn mixed_archive(case: &Value) -> (Lab, Manifest) {
+    let switch = case["switch_height"].as_u64().unwrap();
+    let lab = Lab::new("pow_cuckoo", true);
+    let mut config = lab.config();
+    config["fork_management"]["network_id"] = case["network"].clone();
+    config["chain"]["hard_forks"] = json!({"1":0});
+    config["chain"]["consensus"][switch.to_string()] = json!({"type":"on_demand"});
+    lab.write("node.json", &config);
+    std::fs::write(
+        lab.0.join("alloc.json"),
+        include_str!("../../../../ae-state/data/uat_accounts.json"),
+    )
+    .unwrap();
+    let archive = lab.0.join("archive");
+    std::fs::create_dir(&archive).unwrap();
+    let manifest = hex::decode(case["manifest"].as_str().unwrap()).unwrap();
+    std::fs::write(archive.join("manifest.rlp"), &manifest).unwrap();
+    let manifest = Manifest::decode(&manifest, Default::default()).unwrap();
+    for (i, chunk) in case["chunks"].as_array().unwrap().iter().enumerate() {
+        std::fs::write(
+            archive.join(format!("{i:08}.rlp")),
+            hex::decode(chunk.as_str().unwrap()).unwrap(),
+        )
+        .unwrap();
+    }
+    (lab, manifest)
+}
+
+#[test]
+fn checkpoint_enforcement_stops_at_the_on_demand_switch() {
+    use ae_codec::api::{self, ApiType};
+    let native: Value = serde_json::from_str(include_str!(
+        "../../../../ae-chain/tests/fixtures/erlang_consensus_switch.json"
+    ))
+    .unwrap();
+    let case = &native["cases"][0];
+    assert_eq!(case["switch_height"], 2);
+    let (lab, manifest) = mixed_archive(case);
+    let file = "resources/aecore/.block_whitelist_test.json";
+    let key = hex::decode(case["blocks"][1]["hash"].as_str().unwrap()).unwrap();
+    let good = api::encode(ApiType::KeyBlockHash, &key);
+    let wrong = api::encode(ApiType::KeyBlockHash, manifest.genesis.as_ref());
+    lab.write(file, &json!({"1":wrong,"2":wrong}));
+    let prepared = prepare(&lab, Default::default()).unwrap();
+    assert_eq!(
+        prepared.identity().algorithm_at(1),
+        ConsensusAlgorithm::Cuckoo
+    );
+    assert_eq!(
+        prepared.identity().algorithm_at(2),
+        ConsensusAlgorithm::OnDemand
+    );
+    let mut replay = prepared.start().unwrap();
+    let genesis = replay.step(1, now()).unwrap();
+    assert_eq!(genesis.blocks, 1);
+    let mismatch = replay.step(1, now()).unwrap_err();
+    assert_eq!(mismatch.phase, "import execution");
+    assert!(mismatch.detail().contains("Checkpoint"), "{mismatch:?}");
+    assert_eq!(replay.progress(), &genesis);
+    drop(replay);
+
+    // Correct only the Cuckoo checkpoint. The mismatched entry at the
+    // first on-demand key must remain inert after the switch.
+    lab.write(file, &json!({"1":good,"2":wrong}));
+    let mut resumed = prepare(&lab, Default::default()).unwrap().start().unwrap();
+    assert_eq!(resumed.progress(), &genesis);
+    assert_eq!(resumed.step(1, now()).unwrap().blocks, 2);
+    assert_eq!(resumed.step(1, now()).unwrap().blocks, 3);
+    drop(resumed);
+    let reopened = prepare(&lab, Default::default()).unwrap().start().unwrap();
+    assert_eq!(reopened.progress().blocks, 3);
+}
+
 #[test]
 fn native_mixed_archive_cli_resumes_and_rejects_changed_activation() {
     let native: Value = serde_json::from_str(include_str!(
@@ -236,29 +309,8 @@ fn native_mixed_archive_cli_resumes_and_rejects_changed_activation() {
     .unwrap();
     for case in native["cases"].as_array().unwrap() {
         let switch = case["switch_height"].as_u64().unwrap();
-        let lab = Lab::new("pow_cuckoo", true);
+        let (lab, manifest) = mixed_archive(case);
         let mut config = lab.config();
-        config["fork_management"]["network_id"] = case["network"].clone();
-        config["chain"]["hard_forks"] = json!({"1":0});
-        config["chain"]["consensus"][switch.to_string()] = json!({"type":"on_demand"});
-        lab.write("node.json", &config);
-        std::fs::write(
-            lab.0.join("alloc.json"),
-            include_str!("../../../../ae-state/data/uat_accounts.json"),
-        )
-        .unwrap();
-        let archive = lab.0.join("archive");
-        std::fs::create_dir(&archive).unwrap();
-        let manifest = hex::decode(case["manifest"].as_str().unwrap()).unwrap();
-        std::fs::write(archive.join("manifest.rlp"), &manifest).unwrap();
-        let manifest = Manifest::decode(&manifest, Default::default()).unwrap();
-        for (i, chunk) in case["chunks"].as_array().unwrap().iter().enumerate() {
-            std::fs::write(
-                archive.join(format!("{i:08}.rlp")),
-                hex::decode(chunk.as_str().unwrap()).unwrap(),
-            )
-            .unwrap();
-        }
         let original = source(&lab);
         let prepared = prepare(&lab, Default::default()).unwrap();
         let identity = prepared.identity().clone();

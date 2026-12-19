@@ -97,7 +97,14 @@ async fn http_status_observers_settle_after_requests_and_join_on_shutdown() {
 
 #[tokio::test]
 async fn staged_inputs_survive_replacement_and_reopen_with_the_bound_execution() {
-    let lab = Lab::new("on_demand", false);
+    for kind in ["on_demand", "pow_cuckoo"] {
+        check_staged_inputs(kind).await;
+    }
+}
+
+async fn check_staged_inputs(kind: &str) {
+    // The development producer only supports on-demand consensus.
+    let lab = Lab::new(kind, kind == "pow_cuckoo");
     let account = ae_codec::api::encode(ae_codec::api::ApiType::AccountPubkey, &[71; 32]);
     let checkpoint = ae_types::Hash256([91; 32]);
     lab.write("alloc.json", &json!({account.clone():12345}));
@@ -117,8 +124,10 @@ async fn staged_inputs_survive_replacement_and_reopen_with_the_bound_execution()
         .auxiliary()
         .inputs()
         .iter()
-        .map(|input| input.hash.unwrap())
+        .map(|input| input.hash)
         .collect::<Vec<_>>();
+    assert_eq!(inputs[0].is_some(), kind == "pow_cuckoo");
+    assert!(inputs[1].is_some());
     assert_eq!(plan.database(), lab.0.join("chain"));
     assert!(!plan.database().exists());
     assert!(!lab.0.join("keys").exists());
@@ -150,16 +159,20 @@ async fn staged_inputs_survive_replacement_and_reopen_with_the_bound_execution()
             configured.chain().genesis().common.state_hash,
             roots.hash().0
         );
-        assert_eq!(
-            configured.checkpoints(),
-            BTreeMap::from([(100, checkpoint)])
-        );
+        if kind == "pow_cuckoo" {
+            assert_eq!(
+                configured.checkpoints(),
+                BTreeMap::from([(100, checkpoint)])
+            );
+        } else {
+            assert!(configured.checkpoints().is_empty());
+        }
         assert_eq!(
             configured
                 .auxiliary()
                 .inputs()
                 .iter()
-                .map(|i| i.hash.unwrap())
+                .map(|i| i.hash)
                 .collect::<Vec<_>>(),
             inputs
         );

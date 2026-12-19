@@ -452,3 +452,89 @@ fn archive_import_binds_the_disk_profile_before_resuming_or_opening_the_chain() 
         assert_eq!(original, source(&lab));
     }
 }
+
+#[test]
+fn public_archive_checkpoints_use_network_defaults_and_resume_after_a_mismatch() {
+    use ae_codec::api::{self, ApiType};
+    for (index, file) in [
+        (0, ".block_whitelist.json"),
+        (1, ".block_whitelist_uat.json"),
+    ] {
+        let (lab, manifest) = fixture(index);
+        let path = format!("resources/aecore/{file}");
+        let mut config = lab.config();
+        // Public networks keep Cuckoo regardless of this local choice.
+        config["chain"]["consensus"]["0"]["type"] = json!("on_demand");
+        lab.write("node.json", &config);
+        let encoded = |key: ae_types::Hash256| api::encode(ApiType::KeyBlockHash, key.as_ref());
+        let original = source(&lab);
+        for invalid in ["", "["] {
+            std::fs::write(lab.0.join(&path), invalid).unwrap();
+            let error = prepare(&lab, Default::default()).err().unwrap();
+            assert_eq!(error.phase, "genesis and execution");
+            assert!(error.detail().contains("Auxiliary(Json)"), "{error:?}");
+        }
+
+        // An explicit missing file does not fall back to a malformed default.
+        config["sync"]["whitelist_file"] = json!("missing.json");
+        lab.write("node.json", &config);
+        let missing = prepare(&lab, Default::default()).unwrap();
+        assert_eq!(
+            missing.identity().algorithm_at(1),
+            ae_protocol::ConsensusAlgorithm::Cuckoo
+        );
+        drop(missing);
+        config["sync"]["whitelist_file"] = json!("");
+        lab.write("node.json", &config);
+        let blank = prepare(&lab, Default::default()).err().unwrap();
+        assert_eq!(blank.phase, "genesis and execution");
+        assert!(blank.detail().contains("IsADirectory"), "{blank:?}");
+        assert!(!lab.0.join("chain").exists());
+
+        // Capture the mismatch and replace it on disk before replay. The
+        // old plan must still reject the key and retain the accepted prefix.
+        config["sync"]["whitelist_file"] = json!("./selected.json");
+        lab.write("node.json", &config);
+        lab.write(
+            "selected.json",
+            &json!({manifest.height.to_string():encoded(manifest.genesis)}),
+        );
+        let prepared = prepare(&lab, Default::default()).unwrap();
+        let identity = prepared.identity().clone();
+        lab.write(
+            "selected.json",
+            &json!({manifest.height.to_string():encoded(manifest.anchor_key)}),
+        );
+        let mut replay = prepared.start().unwrap();
+        assert_eq!(manifest.anchor, manifest.anchor_key);
+        for _ in 1..manifest.blocks {
+            replay.step(1, now()).unwrap();
+        }
+        let previous = replay.progress().clone();
+        assert_eq!(previous.blocks, manifest.blocks - 1);
+        let mismatch = replay.step(1, now()).unwrap_err();
+        assert_eq!(mismatch.phase, "import execution");
+        assert!(mismatch.detail().contains("Checkpoint"), "{mismatch:?}");
+        assert_eq!(replay.progress(), &previous);
+        drop(replay);
+
+        let corrected = prepare(&lab, Default::default()).unwrap();
+        assert_eq!(corrected.identity(), &identity);
+        let mut replay = corrected.start().unwrap();
+        assert_eq!(replay.progress(), &previous);
+        for _ in 0..128 {
+            if replay.progress().phase == Phase::Complete {
+                break;
+            }
+            replay.step(1, now()).unwrap();
+        }
+        let db = replay.finish().unwrap();
+        let view = db.view().unwrap();
+        assert_eq!(view.status().tip, Some(manifest.anchor));
+        assert_eq!(
+            view.require_record(manifest.anchor).unwrap().roots,
+            manifest.roots
+        );
+        assert_eq!(source(&lab), original);
+    }
+}

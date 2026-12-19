@@ -1,6 +1,6 @@
 // aec_fork_block_settings, aeternity fa2a6d7. Copyright (c) Aeternity.
 // ISC: repository LICENSE. Filesystem IO stays outside deterministic execution.
-use super::{presets, resolution::Resolved};
+use super::{chain::Settings, consensus::Kind, presets, resolution::Resolved};
 use ae_codec::api::{self, ApiType};
 use ae_types::Hash256;
 use ae_vm_fate::{
@@ -66,13 +66,14 @@ pub struct Plan {
     network: Vec<u8>,
 }
 impl Plan {
-    pub fn resolve(resolved: &Resolved<'_>, network: &[u8], cwd: &Path) -> Result<Self, Error> {
+    fn data(resolved: &Resolved<'_>, cwd: &Path) -> Result<PathBuf, Error> {
         if !cwd.is_absolute() {
             return Err(Error::WorkingDirectory);
         }
-        let data = resolved
-            .data_directory("aecore")
-            .map_err(Error::Resolution)?;
+        resolved.data_directory("aecore").map_err(Error::Resolution)
+    }
+    pub fn resolve(resolved: &Resolved<'_>, network: &[u8], cwd: &Path) -> Result<Self, Error> {
+        let data = Self::data(resolved, cwd)?;
         let default = data.join(filename(network, Asset::Whitelist));
         // Native resolution deliberately excludes schema and application defaults.
         let value = resolved
@@ -96,16 +97,14 @@ impl Plan {
         let whitelist = white
             .as_deref()
             .map_or(Ok(Whitelist::default()), |b| parse_whitelist(b, limits))?;
-        let (order, order_input) = read_optional(&self.ordering, &self.cwd, limits.bytes)?;
-        let overrides = order
-            .as_deref()
-            .map_or(Ok(Overrides::default()), |b| parse_ordering(b, limits))?;
-        Ok(Loaded {
+        Loaded::with_ordering(
+            &self.ordering,
+            &self.cwd,
+            &self.network,
+            limits,
             whitelist,
-            overrides,
-            inputs: [white_input, order_input],
-            network: self.network.clone(),
-        })
+            white_input,
+        )
     }
 }
 fn filename_text(value: &Value) -> Result<String, Error> {
@@ -175,6 +174,52 @@ pub struct Loaded {
     network: Vec<u8>,
 }
 impl Loaded {
+    pub(crate) fn configured(
+        resolved: &Resolved<'_>,
+        settings: &Settings,
+        cwd: &Path,
+        limits: Limits,
+    ) -> Result<Self, Error> {
+        let network = settings.profile().network_id();
+        // Only aec_consensus_bitcoin_ng:start/2 loads block checkpoints.
+        // A checked schedule with any Cuckoo entry starts with Cuckoo.
+        if settings.consensus().genesis().kind() == Kind::PowCuckoo {
+            return Plan::resolve(resolved, network, cwd)?.load(limits);
+        }
+        let ordering = Plan::data(resolved, cwd)?.join(filename(network, Asset::PreIrisOrdering));
+        Self::with_ordering(
+            &ordering,
+            cwd,
+            network,
+            limits,
+            Whitelist::default(),
+            // The empty path distinguishes an unused input from a missing file.
+            Input {
+                path: PathBuf::new(),
+                hash: None,
+                bytes: 0,
+            },
+        )
+    }
+    fn with_ordering(
+        ordering: &Path,
+        cwd: &Path,
+        network: &[u8],
+        limits: Limits,
+        whitelist: Whitelist,
+        white_input: Input,
+    ) -> Result<Self, Error> {
+        let (order, order_input) = read_optional(ordering, cwd, limits.bytes)?;
+        let overrides = order
+            .as_deref()
+            .map_or(Ok(Overrides::default()), |b| parse_ordering(b, limits))?;
+        Ok(Self {
+            whitelist,
+            overrides,
+            inputs: [white_input, order_input],
+            network: network.to_vec(),
+        })
+    }
     pub fn network(&self) -> &[u8] {
         &self.network
     }
@@ -317,4 +362,62 @@ pub fn parse_ordering(bytes: &[u8], limits: Limits) -> Result<Overrides, Error> 
             .map_err(Error::Fate)?;
     }
     Ok(overrides)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::configuration::{
+        Configuration,
+        resolution::{Context, Directories},
+    };
+    use serde_json::json;
+
+    #[test]
+    fn checkpoint_loading_uses_resolved_consensus_and_preserves_explicit_file_inspection() {
+        let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for (kind, expected) in [
+            ("on_demand", Kind::OnDemand),
+            ("hyperchain", Kind::Hyperchain),
+            ("pow_cuckoo", Kind::PowCuckoo),
+        ] {
+            let protocol = if expected == Kind::Hyperchain {
+                "7"
+            } else {
+                "1"
+            };
+            let cfg = Configuration::from_value(json!({
+                "sync":{"whitelist_file":"Cargo.toml"},
+                "chain":{"hard_forks":{protocol:0},"consensus":{"0":{"type":"pow_cuckoo"}}}
+            }))
+            .unwrap();
+            let mut env = Context::new(Directories {
+                home: "release".into(),
+                data: "resources".into(),
+                log: "log".into(),
+            })
+            .unwrap();
+            env.set(
+                "aecore".into(),
+                "consensus".into(),
+                json!({"0":{"type":kind}}),
+            )
+            .unwrap();
+            let resolved = cfg.resolve(&env).unwrap();
+            let settings = Settings::resolve(&resolved, Some(b"ae_auxiliary_tests")).unwrap();
+            assert_eq!(settings.consensus().genesis().kind(), expected);
+            let direct = Plan::resolve(&resolved, settings.profile().network_id(), cwd).unwrap();
+            assert_eq!(direct.whitelist, cwd.join("Cargo.toml"));
+            assert!(matches!(direct.load(Default::default()), Err(Error::Json)));
+            let configured = Loaded::configured(&resolved, &settings, cwd, Default::default());
+            if expected == Kind::PowCuckoo {
+                assert!(matches!(configured, Err(Error::Json)));
+            } else {
+                let selected = configured.unwrap();
+                assert!(selected.whitelist().entries().is_empty());
+                assert!(selected.inputs()[0].path.as_os_str().is_empty());
+                assert_eq!(selected.inputs()[0].hash, None);
+            }
+        }
+    }
 }

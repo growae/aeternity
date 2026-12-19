@@ -133,9 +133,7 @@ impl Prepared {
             .map(std::sync::Arc::new);
         let gas_reporting =
             crate::configuration::http::GasReporting::resolve(resolved).map(std::sync::Arc::new);
-        let auxiliary = auxiliary::Plan::resolve(resolved, settings.profile().network_id(), cwd)
-            .map_err(Error::Auxiliary)?
-            .load(auxiliary_limits)
+        let auxiliary = auxiliary::Loaded::configured(resolved, &settings, cwd, auxiliary_limits)
             .map_err(Error::Auxiliary)?;
         let consensus = if settings.consensus().genesis().kind() == Kind::Hyperchain {
             ae_protocol::ConsensusType::Pos

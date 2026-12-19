@@ -155,11 +155,83 @@ fn create_whitelist_matches_erlang_at_key_micro_and_genesis_tips() {
             .unwrap();
             let checkpoints = parsed.checkpoints();
             assert_eq!(checkpoints.len(), 4);
-            assert_eq!(opened.configured().checkpoints(), checkpoints);
+            // This export came from an on-demand chain. Explicit inspection
+            // still loads it, but this consensus never installs checkpoints.
+            let staged = crate::staging::stage(&lab).unwrap();
+            let inspected = auxiliary::Plan::resolve(
+                &staged.configuration().resolved(),
+                data["network_id"].as_str().unwrap().as_bytes(),
+                &lab.0,
+            )
+            .unwrap()
+            .load(Default::default())
+            .unwrap();
+            assert_eq!(inspected.whitelist().checkpoints(), checkpoints);
+            assert!(opened.configured().checkpoints().is_empty());
             for (height, key) in checkpoints {
                 assert_eq!(view.canonical_key(height).unwrap(), Some(key));
             }
         }
     }
     assert_eq!(checked, 28);
+}
+
+#[test]
+fn on_demand_replay_skips_unused_checkpoint_files_but_still_loads_ordering() {
+    let data: Value =
+        serde_json::from_str(include_str!("../../fixtures/native_peer_recovery.json")).unwrap();
+    let manifest = Manifest::decode(
+        &bytes(&EXPORTS["archives"]["key"]["manifest"]),
+        Default::default(),
+    )
+    .unwrap();
+    let file = "resources/aecore/.block_whitelist_test.json";
+    for case in ["blank", "malformed", "matching", "mismatch"] {
+        let lab = native_archive(&data, "key");
+        let mut config = lab.config();
+        match case {
+            "blank" => config["sync"]["whitelist_file"] = json!(""),
+            "malformed" => fs::write(lab.0.join(file), b"[").unwrap(),
+            _ => {
+                let selected = if case == "matching" {
+                    manifest.anchor_key
+                } else {
+                    manifest.genesis
+                };
+                config["sync"]["whitelist_file"] = json!("explicit.json");
+                lab.write("explicit.json", &json!({manifest.height.to_string():api::encode(ApiType::KeyBlockHash, selected.as_ref())}));
+            }
+        }
+        lab.write("node.json", &config);
+        let ordering = lab
+            .0
+            .join("resources/aecore/.pre_iris_map_ordering_test.json");
+        fs::write(&ordering, b"[").unwrap();
+        let failure = prepare(&lab, Default::default()).err().unwrap();
+        assert_eq!(failure.phase, "genesis and execution");
+        assert!(failure.detail().contains("Auxiliary(Json)"));
+        assert!(!lab.0.join("chain").exists());
+        fs::write(&ordering, b"{}").unwrap();
+        let plan = crate::staging::stage(&lab).unwrap();
+        assert!(plan.auxiliary().whitelist().entries().is_empty());
+        let inputs = plan.auxiliary().inputs();
+        assert!(inputs[0].path.as_os_str().is_empty());
+        assert_eq!(inputs[0].hash, None);
+        assert_eq!(inputs[1].hash, Some(ae_crypto::blake2b_256(b"{}")));
+        let mut replay = prepare(&lab, Default::default()).unwrap().start().unwrap();
+        for _ in 0..128 {
+            if replay.progress().phase == Phase::Complete {
+                break;
+            }
+            replay.step(4, now()).unwrap();
+        }
+        assert_eq!(replay.progress().blocks, manifest.blocks);
+        let db = replay.finish().unwrap();
+        let view = db.view().unwrap();
+        assert_eq!(view.status().tip, Some(manifest.anchor));
+        assert_eq!(
+            view.require_record(manifest.anchor).unwrap().roots,
+            manifest.roots
+        );
+    }
 }
