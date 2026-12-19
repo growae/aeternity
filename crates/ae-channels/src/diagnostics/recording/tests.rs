@@ -194,6 +194,77 @@ fn weak_capture_handles_preserve_the_existing_output_after_stop_and_drop() {
 }
 
 #[test]
+fn wrapped_output_keeps_downstream_bindings_during_and_after_capture() {
+    #[derive(Debug)]
+    struct Routes {
+        history: Arc<dyn Output>,
+        connection: Arc<dyn Output>,
+    }
+    impl Output for Routes {
+        fn for_component(&self, component: &'static str) -> Option<Arc<dyn Output>> {
+            (component == "history").then(|| self.history.clone())
+        }
+        fn for_connection(&self) -> Option<Arc<dyn Output>> {
+            Some(self.connection.clone())
+        }
+        fn enabled(&self) -> bool {
+            false
+        }
+        fn record(&self, _: Direction, _: &Message<'_>) {
+            unreachable!()
+        }
+    }
+
+    let downstream = Capture::new(limits(4, 8192, 2048)).unwrap();
+    let capture = Capture::new(limits(2, 4096, 2048)).unwrap();
+    let output = capture.output_with(
+        7,
+        Arc::new(Routes {
+            history: downstream.output(11),
+            connection: downstream.output(12),
+        }),
+    );
+    assert!(output.for_component("other").is_none());
+    assert!(capture.output(8).for_connection().is_none());
+    let history = output.for_component("history").unwrap();
+    let connection = output.for_connection().unwrap();
+    assert!(history.for_connection().is_none());
+    let fields = serde_json::json!({"round": 17, "phase": "ready"});
+    history.observe("history", "fetch", &fields);
+    connection.observe("client", "ready", &fields);
+    let recording = capture.finish();
+    assert_eq!(recording.stop, Stop::RecordLimit);
+    assert_eq!(recording.records.len(), 2);
+    assert!(recording.records.iter().all(|record| record.source == 7));
+
+    assert!(!output.enabled());
+    assert!(history.enabled());
+    history.observe("history", "fetch", &fields);
+    let late = output.for_connection().unwrap();
+    assert!(late.enabled());
+    late.observe("client", "ready", &fields);
+    let forwarded = downstream.finish();
+    assert_eq!(forwarded.records.len(), 4);
+    for (record, (source, component, event)) in forwarded.records.iter().zip([
+        (11, "history", "fetch"),
+        (12, "client", "ready"),
+        (11, "history", "fetch"),
+        (12, "client", "ready"),
+    ]) {
+        assert_eq!(record.source, source);
+        let Event::Observation {
+            component: c,
+            event: e,
+            fields: value,
+        } = &record.event
+        else {
+            panic!("expected an observation")
+        };
+        assert_eq!((*c, *e, value.as_ref()), (component, event, &fields));
+    }
+}
+
+#[test]
 fn concurrent_finish_transfers_one_ordered_prefix_and_closes_all_sources() {
     let capture = Capture::new(limits(16, 16 << 10, 2048)).unwrap();
     let barrier = Arc::new(Barrier::new(3));

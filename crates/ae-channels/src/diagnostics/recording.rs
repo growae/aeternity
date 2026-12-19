@@ -316,7 +316,24 @@ impl fmt::Debug for Tap {
             .finish_non_exhaustive()
     }
 }
+impl Tap {
+    fn with_downstream(&self, downstream: Arc<dyn Output>) -> Arc<dyn Output> {
+        Arc::new(Self {
+            capture: self.capture.clone(),
+            source: self.source,
+            downstream: Some(downstream),
+        })
+    }
+}
 impl Output for Tap {
+    fn for_component(&self, component: &'static str) -> Option<Arc<dyn Output>> {
+        let bound = self.downstream.as_ref()?.for_component(component)?;
+        Some(self.with_downstream(bound))
+    }
+    fn for_connection(&self) -> Option<Arc<dyn Output>> {
+        let bound = self.downstream.as_ref()?.for_connection()?;
+        Some(self.with_downstream(bound))
+    }
     fn observe(&self, component: &'static str, event: &'static str, fields: &serde_json::Value) {
         if let Some(shared) = self.capture.upgrade() {
             shared.observation(self.source, component, event, fields);
