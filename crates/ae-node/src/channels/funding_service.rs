@@ -439,6 +439,9 @@ impl Driver {
             Phase::AwaitingBroadcast | Phase::AwaitingWatch => "half_signed",
         }
     }
+    fn matching_conflict(exchange: &Exchange, error: &codec::Rejected<'_>) -> bool {
+        error.error_code == 2.into() && exchange.channel().is_some_and(|id| error.channel_id == id)
+    }
     fn postpone(&mut self, phase: Phase, input: Input) -> Result<(), Error> {
         self.inbox
             .events
@@ -707,7 +710,19 @@ impl Driver {
                             .map_err(|e| Error::Client(Box::new(e)))?;
                         self.reports.commit_history(logged);
                     }
-                    (_, codec::Message::Inband { .. }) => (),
+                    (
+                        _,
+                        codec::Message::UpdateError(m)
+                        | codec::Message::DepositError(m)
+                        | codec::Message::WithdrawError(m),
+                    ) if Self::matching_conflict(exchange, &m) => {}
+                    (_, codec::Message::Inband { .. }) => {
+                        // The initiator knows the ID after signing create. The
+                        // responder knows it before requesting the second signature.
+                        if exchange.channel().is_some() {
+                            self.incoming_message(exchange, &frame).await?;
+                        }
+                    }
                     _ => self.postpone(phase, Input::Peer(frame))?,
                 },
                 Input::Event(_) => unreachable!("funding input"),
@@ -1004,11 +1019,7 @@ impl Driver {
                         codec::Message::UpdateError(m)
                         | codec::Message::DepositError(m)
                         | codec::Message::WithdrawError(m)
-                            if m.error_code == 2.into()
-                                && funding
-                                    .exchange()
-                                    .channel()
-                                    .is_some_and(|id| m.channel_id == id) => {}
+                            if Self::matching_conflict(funding.exchange(), m) => {}
                         // Like an early funding lock, adjustment locks wait
                         // for a phase change. Other unexpected casts close in
                         // awaiting_locked and are postponed in signed.

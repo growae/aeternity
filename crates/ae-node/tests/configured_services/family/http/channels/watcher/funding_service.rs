@@ -43,6 +43,8 @@ mod retained_start;
 mod retirement_overlap;
 #[path = "funding_service/signatures.rs"]
 mod signatures;
+#[path = "funding_service/signing_messages.rs"]
+mod signing_messages;
 #[path = "funding_service/termination.rs"]
 mod termination;
 #[path = "funding_service/timers.rs"]
@@ -120,6 +122,7 @@ enum Case {
     Complete,
     InitialFundingErrors,
     InitialProtocol(initial_funding::Protocol),
+    SigningMessages(signing_messages::Options),
     SignedFundingErrors(ae_channels::noise::Role),
     FundingHistoryBackpressure,
     FundingTimer(timers::Case),
@@ -587,7 +590,9 @@ async fn run_inner(case: Case) {
     let responder = responder.unwrap();
     let responder_sender = matches!(
         case,
-        Case::SignedFundingErrors(ae_channels::noise::Role::Initiator) | Case::InitialProtocol(_)
+        Case::SignedFundingErrors(ae_channels::noise::Role::Initiator)
+            | Case::InitialProtocol(_)
+            | Case::SigningMessages(_)
     )
     .then(|| responder.sender());
     let mut config = Config::default();
@@ -647,6 +652,16 @@ async fn run_inner(case: Case) {
             )]))
             .unwrap();
         config.reports.flags.set("debug", true).unwrap();
+        config.reports.log_keep = 64;
+    }
+    if let Case::SigningMessages(options) = case {
+        config.reports.flags.set("message", options.report).unwrap();
+        config
+            .reports
+            .flags
+            .set("debug", options.stop.is_some())
+            .unwrap();
+        config.message_forwarding = options.forwarding;
         config.reports.log_keep = 64;
     }
     if let Case::InitialProtocol(which) = case {
@@ -781,6 +796,19 @@ async fn run_inner(case: Case) {
                     request,
                 )
                 .await
+            }
+            Case::SigningMessages(options) => {
+                boxed_case(|| {
+                    signing_messages::run(
+                        options,
+                        &handle,
+                        &network,
+                        (initiator, a_client, responder, b_client),
+                        request,
+                        (initiator_sender, responder_sender.unwrap()),
+                    )
+                })
+                .await;
             }
             Case::InitialProtocol(which) => {
                 boxed_case(|| {

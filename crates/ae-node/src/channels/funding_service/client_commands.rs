@@ -97,12 +97,9 @@ impl Driver {
             }
             let (participants, channel, sender) = if let Some(exchange) = exchange.as_ref() {
                 let p = exchange.opening().negotiation().parameters();
-                let channel =
-                    if matches!(state, early::State::AwaitingLocked | early::State::Signed) {
-                        exchange.channel()
-                    } else {
-                        exchange.opening().negotiation().temporary_id()
-                    };
+                let channel = exchange
+                    .channel()
+                    .or_else(|| exchange.opening().negotiation().temporary_id());
                 (
                     (p.initiator, p.responder),
                     channel,
