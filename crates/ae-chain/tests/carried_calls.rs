@@ -10,7 +10,7 @@ use ae_codec::headers::{Header, HeaderMode, KeyHeader};
 use ae_consensus::headers;
 use ae_execution::transactions::{self, batch};
 use ae_state::Trees;
-use ae_types::Hash256;
+use ae_types::{Hash256, Unsigned};
 use num_bigint::BigInt;
 use serde_json::{Value as J, json};
 
@@ -51,6 +51,16 @@ fn apply_changes(expected: &mut J, step: &J, root: &J) {
     expected["state_root"] = root.clone();
 }
 
+fn admission(current: &KeyHeader) -> PowRules {
+    PowRules {
+        edge_bits: Default::default(),
+        now_ms: current.time,
+        micro_cycle_ms: 3000,
+        configured_gas_limit: 6_000_000.into(),
+        body_limits: Default::default(),
+    }
+}
+
 fn prepare(
     state: &Trees,
     context: &J,
@@ -58,7 +68,7 @@ fn prepare(
     count: usize,
     config: &transactions::Config<'_>,
     closed: u64,
-) -> Trees {
+) -> key::Prepared {
     let current = key_header(&context["key"]);
     let previous = Header::decode(&bytes(&context["previous"]), HeaderMode::ProofOfWork).unwrap();
     let recent: Vec<_> = context["recent"]
@@ -84,16 +94,9 @@ fn prepare(
         fees: parent_fees,
         reported_fraud: false,
     };
-    let admission = PowRules {
-        edge_bits: Default::default(),
-        now_ms: current.time,
-        micro_cycle_ms: 3000,
-        configured_gas_limit: 6_000_000.into(),
-        body_limits: Default::default(),
-    };
     // Match aec_trees:perform_pre_transformations without paying a reward
     // from an unrelated public generation into these eight compact accounts.
-    let mut rules = key::Rules::new(admission, Hash256([0; 32]));
+    let mut rules = key::Rules::new(admission(&current), Hash256([0; 32]));
     rules.reward_delay = current.common.height;
     let before = state.roots();
     let history = rewards::History::new();
@@ -111,10 +114,11 @@ fn prepare(
     assert_eq!(ready.fees().to_u64().unwrap(), closed);
     assert!(ready.reward().is_none());
     assert!(ready.trees().calls.root_hash().is_none());
-    ready.into_trees()
+    ready
 }
 
-fn replay(path: &J, profile: &J, segments: &J, mixed: &J, old: &J) {
+fn replay(path: &J, profile: &J, segments: &J, mixed: &J, old: &J) -> (Trees, [Unsigned; 2]) {
+    let mut closed_fees = [0.into(), 0.into()];
     let fork = path["fork"].as_u64().unwrap();
     let mut state = trees(&mixed["initial"]);
     let mut expected = mixed["initial"].clone();
@@ -166,7 +170,11 @@ fn replay(path: &J, profile: &J, segments: &J, mixed: &J, old: &J) {
         }
         fees = configured(sources[0], profile, |ctx, config| {
             let count = expected["calls"].as_array().unwrap().len();
-            state = prepare(&state, segment, fees, count, config, closed);
+            let ready = prepare(&state, segment, fees, count, config, closed);
+            if i > 0 {
+                closed_fees[i - 1] = ready.fees().clone();
+            }
+            state = ready.into_trees();
             expected["calls"] = json!([]);
             expected["state_root"] = row["start"].clone();
             let opening = sorted_snapshot(&expected);
@@ -238,10 +246,10 @@ fn replay(path: &J, profile: &J, segments: &J, mixed: &J, old: &J) {
         _ => (836_731, 2_955_731_000_000_000),
     };
     assert_eq!((gas, total_fees + last), cost);
+    (state, closed_fees)
 }
 
-#[test]
-fn carried_calls_preserve_state_and_close_generation_fees_across_iris_and_ceres() {
+fn fixtures() -> (J, J, J, J) {
     let segments: J = serde_json::from_str(include_str!("fixtures/mainnet_segments.json")).unwrap();
     let mixed: J = serde_json::from_str(include_str!(
         "../../ae-execution/tests/fixtures/old_contract_mixed_calls.json"
@@ -253,8 +261,12 @@ fn carried_calls_preserve_state_and_close_generation_fees_across_iris_and_ceres(
     .unwrap();
     let fixture: J =
         serde_json::from_str(include_str!("fixtures/old_contract_transitions.json")).unwrap();
+    (segments, mixed, old, fixture)
+}
+
+fn profiles<'a>(fixture: &'a J, mixed: &'a J, old: &'a J) -> Vec<&'a J> {
     let mut profiles = Vec::new();
-    for input in [&fixture, &mixed, &old] {
+    for input in [fixture, mixed, old] {
         for profile in input["profiles"].as_array().unwrap() {
             if !profiles.contains(&profile) {
                 profiles.push(profile);
@@ -262,6 +274,13 @@ fn carried_calls_preserve_state_and_close_generation_fees_across_iris_and_ceres(
         }
     }
     assert_eq!(profiles.len(), 4);
+    profiles
+}
+
+#[test]
+fn carried_calls_preserve_state_and_close_generation_fees_across_iris_and_ceres() {
+    let (segments, mixed, old, fixture) = fixtures();
+    let profiles = profiles(&fixture, &mixed, &old);
     let mut paths = fixture["paths"].as_array().unwrap().iter();
     for fork in [441_444u64, 941_700] {
         for a in 0..=3 {
@@ -276,4 +295,166 @@ fn carried_calls_preserve_state_and_close_generation_fees_across_iris_and_ceres(
         }
     }
     assert!(paths.next().is_none());
+}
+
+// Candidate-state rewards only. The opening and closing headers are public.
+// The extra links model the delay without replaying intervening generations.
+fn pay_ceres(mut state: Trees, boundary: &[KeyHeader; 3], fees: [Unsigned; 2]) {
+    use ae_protocol::NetworkProfile;
+    use ae_state::accounts::Account;
+    use ae_types::AccountPublicKey;
+
+    let network = NetworkProfile::mainnet();
+    let config = transactions::Config::primitives(&network);
+    let hash = |h: &KeyHeader| Header::Key(h.clone()).hash().unwrap();
+    let amount = |n: u128| Unsigned::from_decimal(&n.to_string()).unwrap();
+    let developer = AccountPublicKey([
+        172, 241, 128, 85, 116, 104, 119, 143, 197, 105, 4, 192, 224, 207, 200, 138, 230, 84, 111,
+        38, 89, 33, 239, 21, 201, 183, 185, 209, 19, 60, 109, 136,
+    ]);
+    // The last two keys have the same beneficiary. Both entries in the
+    // second award must reach this account, on top of its first payment.
+    let first = AccountPublicKey(boundary[0].beneficiary);
+    let shared = AccountPublicKey(boundary[1].beneficiary);
+    assert_ne!(first, shared);
+    assert_eq!(shared.0, boundary[2].beneficiary);
+    assert_eq!(boundary[0].common.version, 5);
+    assert_eq!(boundary[1].common.version, 6);
+    for key in [first, shared, developer] {
+        assert!(state.accounts.lookup(key).unwrap().is_none());
+    }
+
+    let mut keys = boundary.to_vec();
+    while keys.last().unwrap().common.height < 941_881 {
+        let mut next = keys.last().unwrap().clone();
+        let parent = hash(&next);
+        next.common.previous_key_hash = parent.0;
+        next.common.previous_hash = parent.0;
+        next.common.height += 1;
+        next.time += 180_000;
+        next.common.state_hash = [0; 32];
+        next.seal = [0; 42];
+        keys.push(next);
+    }
+    assert_eq!(keys.len(), 183);
+    let mut history = rewards::History::new();
+    let mut expected = state.clone();
+    let mut shared_balance = 0u128;
+    for (index, pair) in keys.windows(2).enumerate() {
+        let [prior, current] = pair else {
+            unreachable!()
+        };
+        history.insert(
+            hash(prior),
+            rewards::Record {
+                header: prior.clone(),
+                fees: match index {
+                    1 | 2 => Some(fees[index - 1].clone()),
+                    _ => None,
+                },
+                reported_fraud: Some(false),
+            },
+        );
+        if index < 180 {
+            continue;
+        }
+        let i = index - 180;
+        assert_eq!(current.common.height, 941_880 + i as u64);
+        let previous = Header::Key(prior.clone());
+        let parent = Parent {
+            headers: headers::Context {
+                previous: &previous,
+                previous_key: prior,
+                recent_keys: &keys[index - 17..=index],
+            },
+            previous_generation: PreviousGeneration::Unavailable,
+            fees: BigInt::ZERO,
+            reported_fraud: false,
+        };
+        let mut rules = key::Rules::new(admission(current), Hash256([0; 32]));
+        assert_eq!(rules.reward_delay, 180);
+        rules.max_reward_history = 181;
+        let ready = key::prepare(&state, current, &parent, &history, &config, &rules).unwrap();
+        assert_eq!(ready.fees(), &Unsigned::from(0));
+        let award = ready.reward().unwrap();
+        assert_eq!(award.first, hash(&boundary[i]));
+        assert_eq!(award.second, hash(&boundary[i + 1]));
+
+        // aec_chain_state:calc_rewards and aec_dev_reward:split_int.
+        // Both closing heights pay 56 AE. Only generation 941,699
+        // opens under Iris, despite both payouts occurring in Ceres.
+        let fee = u128::from(fees[i].to_u64().unwrap());
+        let a = fee * 4 / 10;
+        let b = 56_000_000_000_000_000_000 + fee - a;
+        assert_eq!(award.distribution.first, amount(a));
+        assert_eq!(award.distribution.second, amount(b));
+        assert_eq!(award.distribution.locked, BigInt::ZERO);
+        let credits = if i == 0 {
+            let da = a * 109 / 1000;
+            let db = b * 109 / 1000;
+            if a > 0 {
+                expected
+                    .accounts
+                    .enter(&Account::new(first, amount(a - da)))
+                    .unwrap();
+            }
+            expected
+                .accounts
+                .enter(&Account::new(developer, amount(da + db)))
+                .unwrap();
+            shared_balance = b - db;
+            vec![
+                (first, amount(a - da)),
+                (shared, amount(b - db)),
+                (developer, amount(da + db)),
+            ]
+        } else {
+            shared_balance += a + b;
+            vec![(shared, amount(a)), (shared, amount(b))]
+        };
+        assert_eq!(award.beneficiaries, credits);
+        expected
+            .accounts
+            .enter(&Account::new(shared, amount(shared_balance)))
+            .unwrap();
+        state = ready.into_trees();
+        assert_eq!(snapshot(&state), snapshot(&expected));
+    }
+}
+
+#[test]
+fn ceres_mixed_calls_pay_the_opening_protocol_share_after_180_keys() {
+    let (segments, mixed, old, fixture) = fixtures();
+    let boundary = [941_699u64, 941_700, 941_701].map(|height| {
+        let row = segments["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["height"] == height)
+            .unwrap();
+        key_header(&row["key"])
+    });
+    // All four allocations of the three calls between the two generations.
+    // Use the actual closed fees from preparation for the reward history.
+    let cost = 2_955_731_000_000_000u64;
+    for (count, before) in [0, 464_484_000_000_000, 2_498_136_000_000_000, cost]
+        .into_iter()
+        .enumerate()
+    {
+        let parts = json!([count, 3 - count, 0]);
+        let path = fixture["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["fork"] == 941_700 && r["parts"] == parts)
+            .unwrap();
+        for profile in profiles(&fixture, &mixed, &old) {
+            let (state, fees) = replay(path, profile, &segments, &mixed, &old);
+            assert_eq!(
+                fees,
+                [Unsigned::from(before), Unsigned::from(cost - before)]
+            );
+            pay_ceres(state, &boundary, fees);
+        }
+    }
 }
