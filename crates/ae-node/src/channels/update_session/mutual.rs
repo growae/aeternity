@@ -40,6 +40,7 @@ impl PeerError {
 }
 pub(super) struct Pending {
     pub active: bool,
+    after_adjustment_lock: bool,
     pub request: Arc<signing::Request>,
     pub action: Option<signing::Action>,
     stage: Stage,
@@ -57,6 +58,7 @@ impl Pending {
     fn new(request: Arc<signing::Request>, action: Option<signing::Action>) -> Self {
         Self {
             active: true,
+            after_adjustment_lock: false,
             info_reported: request.tag == signing::Tag::Shutdown,
             request,
             action,
@@ -293,6 +295,22 @@ impl Session {
         p.stage = Stage::Send;
         self.resume_mutual(deadline).await
     }
+    // A shutdown replaces the operation but preserves ongoing_update while
+    // the peer lock is outstanding. Only races and timeout recovery follow
+    // the active shutdown policy. The requested signature remains shutdown_ack.
+    pub(in crate::channels) fn update_policy(&self, state: Flow) -> Flow {
+        if state == Flow::SigningShutdownAck
+            && self
+                .mutual
+                .as_ref()
+                .is_some_and(|p| p.after_adjustment_lock)
+        {
+            Flow::SigningShutdown
+        } else {
+            state
+        }
+    }
+
     pub(super) async fn receive_shutdown(
         &mut self,
         message: &codec::Signed<'_>,
@@ -391,10 +409,14 @@ impl Session {
             client::Direction::Received,
             &codec::Message::Shutdown(message.clone()),
         )?;
+        let after_adjustment_lock = self.phase() == Phase::AdjustmentLocked;
         self.pending = None;
         self.solo = None;
         self.adjustment = None;
-        self.mutual = Some(Pending::new(request, None));
+        self.mutual = Some(Pending {
+            after_adjustment_lock,
+            ..Pending::new(request, None)
+        });
         match self.resume_mutual_preparation(deadline).await {
             Err(Error::Client(e))
                 if matches!(

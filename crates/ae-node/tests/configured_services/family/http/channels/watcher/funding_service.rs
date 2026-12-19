@@ -628,6 +628,20 @@ async fn run_inner(case: Case) {
         config.reports.flags.set("debug", debug).unwrap();
         config.reports.log_keep = 64;
     }
+    if let Case::AdjustmentFailure(
+        adjustment_flow::Failure::ShutdownAck { .. }
+        | adjustment_flow::Failure::ShutdownControl { .. },
+    ) = case
+    {
+        config.reports.flags.set("debug", true).unwrap();
+        config.reports.log_keep = 64;
+        config.timeouts =
+            ae_channels::timers::Policy::normalize(std::collections::BTreeMap::from([(
+                "awaiting_signature".into(),
+                ae_channels::timers::Value::Milliseconds(10_000.into()),
+            )]))
+            .unwrap();
+    }
     if let Case::ClosedAdjustmentDepth { info, debug, .. } = case {
         config.reports.flags.set("info", info).unwrap();
         config.reports.flags.set("debug", debug).unwrap();

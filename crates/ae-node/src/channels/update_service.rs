@@ -1102,6 +1102,7 @@ impl Driver {
             });
             self.publish()?;
             let state = self.session.flow().ok_or(Error::Configuration)?;
+            let update_policy = self.session.update_policy(state);
             if self.clock.state() != Some(state.name()) {
                 self.clock
                     .arm(self.timeouts.action(state.name()).map_err(Error::Timer)?)
@@ -1162,7 +1163,7 @@ impl Driver {
             }
             match input {
                 Input::Down => self.client_disconnected()?,
-                Input::Timeout(name) => match state.timeout_with_closing(
+                Input::Timeout(name) => match update_policy.timeout_with_closing(
                     self.role,
                     self.keep_running,
                     self.session.closing_status(),
@@ -1190,7 +1191,7 @@ impl Driver {
                     flow::Timeout::Keep => tokio::task::yield_now().await,
                     flow::Timeout::Close => {
                         let logged = match state {
-                            State::Closing | State::Closed => {
+                            State::SigningShutdownAck | State::Closing | State::Closed => {
                                 self.session.reports().log_closed_timeout(Some(&name))
                             }
                             State::AwaitingLeaveAck => {
@@ -1374,7 +1375,7 @@ impl Driver {
                             }
                             _ => Self::answer(command, Err(CommandError::UnknownRequest)),
                         },
-                        Kind::Adjustment(input) => match state.local_update() {
+                        Kind::Adjustment(input) => match update_policy.local_update() {
                             flow::LocalUpdate::Begin => {
                                 let result = self
                                     .session
@@ -1477,7 +1478,9 @@ impl Driver {
                                 .map_err(|e| CommandError::Round(Box::new(e)));
                             Self::answer(command, result);
                         }
-                        Kind::Update { .. } | Kind::Contract { .. } => match state.local_update() {
+                        Kind::Update { .. } | Kind::Contract { .. } => match update_policy
+                            .local_update()
+                        {
                             flow::LocalUpdate::Begin => {
                                 let result = match &command.kind {
                                     Kind::Update { updates, block } => self
@@ -1744,7 +1747,7 @@ impl Driver {
                         _ => None,
                     };
                     if let Some(kind) = kind {
-                        match state.peer_update() {
+                        match update_policy.peer_update() {
                             flow::PeerUpdate::ProtocolError => return Err(Error::ProtocolError),
                             flow::PeerUpdate::Postpone => {
                                 self.postpone(state, Input::Peer(frame))?;

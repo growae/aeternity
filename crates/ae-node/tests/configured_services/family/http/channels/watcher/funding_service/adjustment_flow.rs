@@ -7,6 +7,8 @@ use ae_node::channels::{
 
 #[path = "adjustment_flow/protocol.rs"]
 mod protocol;
+#[path = "adjustment_flow/shutdown_ack.rs"]
+mod shutdown_ack;
 
 async fn phase(h: &service::Handle, expected: Phase) {
     within(async {
@@ -353,7 +355,25 @@ pub(super) enum Trigger {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum Follow {
+    PeerUpdate,
+    PeerDeposit,
+    PeerWithdraw,
+    LocalTransfer,
+    LocalDeposit,
+    LocalWithdraw,
+    Timeout,
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Failure {
+    ShutdownAck {
+        kind: Change,
+        action: Follow,
+    },
+    ShutdownControl {
+        closing: bool,
+    },
     Rejections,
     Outer(Change),
     Updates,
@@ -883,6 +903,18 @@ pub(super) async fn failure(
     }
     let mut b = b.updates(handle, Default::default()).unwrap();
     match case {
+        Failure::ShutdownControl { closing } => {
+            Box::pin(shutdown_ack::control(
+                handle,
+                network,
+                (&mut a, &mut ac),
+                &mut b,
+                &from_b,
+                &channel,
+                closing,
+            ))
+            .await;
+        }
         Failure::Outer(kind) => {
             let created = codec::Created {
                 channel_id: &[255; 32],
@@ -955,6 +987,7 @@ pub(super) async fn failure(
         }
         Failure::Fatal { kind, .. }
         | Failure::Protocol { kind, .. }
+        | Failure::ShutdownAck { kind, .. }
         | Failure::AssumeDepth(kind)
         | Failure::LateErrors(kind)
         | Failure::DelayedFunding(kind) => {
@@ -1064,8 +1097,14 @@ pub(super) async fn failure(
             assert_eq!(received.block_hash, &[255; 32]);
             assert_eq!(received.tx, bytes.as_slice());
             drop(log);
-            if let Failure::Protocol { during, .. } = case {
-                if during == Phase::AdjustmentLocked {
+            if matches!(case, Failure::Protocol { .. } | Failure::ShutdownAck { .. }) {
+                if matches!(
+                    case,
+                    Failure::Protocol {
+                        during: Phase::AdjustmentLocked,
+                        ..
+                    } | Failure::ShutdownAck { .. }
+                ) {
                     mine(handle, Kind::Micro).await;
                     onchain(&mut ac, "channel_changed", &signed).await;
                     mine(handle, Kind::Key).await;
@@ -1079,7 +1118,15 @@ pub(super) async fn failure(
                     assert_eq!(lock.channel_id, channel);
                     assert_eq!(lock.data, signed.hash().0);
                 }
-                protocol::terminal(&mut a, &mut b, &mut ac, &from_b, &channel, case, network).await;
+                if let Failure::ShutdownAck { action, .. } = case {
+                    Box::pin(shutdown_ack::recover(
+                        network, &mut a, &mut b, &mut ac, &from_b, &channel, action,
+                    ))
+                    .await;
+                } else {
+                    protocol::terminal(&mut a, &mut b, &mut ac, &from_b, &channel, case, network)
+                        .await;
+                }
                 b.shutdown().await;
                 return;
             }
