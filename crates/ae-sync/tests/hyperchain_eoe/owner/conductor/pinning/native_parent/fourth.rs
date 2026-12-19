@@ -32,6 +32,7 @@ pub(super) fn admit(
         4 => "fourth",
         5 => "fifth",
         6 => "sixth",
+        7 => "seventh",
         _ => unreachable!("fixture pin"),
     };
     assert_eq!(previous.len() as u64, 2 * (pin - 1));
@@ -272,7 +273,10 @@ pub(super) fn finish(
         "events":format!("{:?}",journal.events),"after":after,
         "staking_before":before_state,"staking_after":after_state,"distributed":distributed.to_string(),
     });
-    if matches!(scenario, Scenario::FifthPin | Scenario::SixthPin) {
+    if matches!(
+        scenario,
+        Scenario::FifthPin | Scenario::SixthPin | Scenario::SeventhPin
+    ) {
         return fifth::finish(node, control, endpoint, drive, result, &custody, scenario);
     }
     result["posts"] = json!(5);

@@ -1,7 +1,8 @@
 use super::*;
 use ae_vm_fate::value::ObjectKind;
 
-const RESTAKING: &str = "1262bc6d5408a3c4e025aa0c15e64f69197cdb38911be5ad344a949779df3da6";
+pub(super) const RESTAKING: &str =
+    "1262bc6d5408a3c4e025aa0c15e64f69197cdb38911be5ad344a949779df3da6";
 pub(super) const RECIPIENT: &str =
     "3ab9cc26e2e4142e800d629423642f49708b20f8f4eb368195b84efc64928a67";
 pub(super) const PRODUCER: &str =
@@ -13,9 +14,9 @@ fn address(bytes: Vec<u8>) -> Fate {
     Fate::Object(ObjectKind::Address, ObjectPayload::Bytes(bytes))
 }
 
-// All three fee shares, three coinbases and the delayed pin go to the
-// non-restaking validator who produced keys 15..19. The validator that
-// submits the sixth proof only earns its pin at the next boundary.
+// Keys 15..19 share one beneficiary. At key 24 that validator receives
+// the key 19 coinbase and 10% of the key 20 fees. The other non-restaking
+// validator receives the rest, including the delayed sixth pin.
 pub(super) fn check(node: &Node, epoch: u64) {
     let view = node.db.view().unwrap();
     let status = view.status();
@@ -24,15 +25,17 @@ pub(super) fn check(node: &Node, epoch: u64) {
         .config
         .reader(view, node.config.profile.clone())
         .unwrap();
-    let recipient_balance = match epoch {
-        7 => 1_000_004_516_538_602_007u64,
-        8 => 4_000_010_312_692_602_014u64,
+    let unchanged = 12_000_020_046_120_203_028u64;
+    let (recipient_balance, producer_balance) = match epoch {
+        7 => (1_000_004_516_538_602_007u64, unchanged),
+        8 => (4_000_010_312_692_602_014, unchanged),
+        9 => (5_000_010_412_692_602_014, 14_000_025_731_731_203_035),
         _ => unreachable!("validator snapshot"),
     };
     for (owner, signer, balance, stake, restake) in [
         (2, RESTAKING, LOCKED_10, LOCKED_10, true),
         (3, RECIPIENT, recipient_balance, 2_000, false),
-        (4, PRODUCER, 12_000_020_046_120_203_028, 3_000, false),
+        (4, PRODUCER, producer_balance, 3_000, false),
     ] {
         let account = address(key(owner).to_vec());
         let actual = reader
@@ -65,10 +68,11 @@ pub(super) fn check(node: &Node, epoch: u64) {
             ])
         );
     }
-    if epoch == 8 {
-        // The public election reader exposes epochs 7..10. The staking
-        // maps above also include newly locked epoch 11.
-        for (number, weight) in [(9, LOCKED_9), (10, LOCKED_10)] {
+    if epoch >= 8 {
+        // The election contract exposes at most two future epochs.
+        // The staking map above includes one further lock.
+        for number in 9..=epoch + 2 {
+            let weight = if number == 9 { LOCKED_9 } else { LOCKED_10 };
             let info = reader
                 .epoch_info_for_epoch(&env, Fate::Integer(number.into()))
                 .unwrap();

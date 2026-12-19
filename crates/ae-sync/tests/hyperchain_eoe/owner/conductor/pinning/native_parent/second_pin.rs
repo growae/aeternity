@@ -439,6 +439,7 @@ pub(super) fn finish(
                     | Scenario::FourthPin
                     | Scenario::FifthPin
                     | Scenario::SixthPin
+                    | Scenario::SeventhPin
             )
         })
         .map(|live| {

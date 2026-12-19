@@ -200,6 +200,7 @@ pub(super) fn after_finalization(
             | Scenario::FourthPin
             | Scenario::FifthPin
             | Scenario::SixthPin
+            | Scenario::SeventhPin
     );
     let continuity = matches!(
         scenario,
@@ -208,6 +209,7 @@ pub(super) fn after_finalization(
             | Scenario::FourthPin
             | Scenario::FifthPin
             | Scenario::SixthPin
+            | Scenario::SeventhPin
     )
     .then(|| second_pin::Continuity::capture(owner.live(), &journal, scenario));
     // Direct connector fetches do not populate the live cache. Pin the

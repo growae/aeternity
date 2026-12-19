@@ -8,6 +8,7 @@ pub(super) fn distribution(node: &Node, height: u64) -> BigInt {
         12 => (7, 3_000_005_785_436_000_007u64),
         15 => (7, 3_000_005_785_628_000_007u64),
         18 | 21 => (7, 3_000_005_796_154_000_007u64),
+        24 => (7, 3_000_005_785_611_000_007u64),
         _ => unreachable!("fixture payout height"),
     };
     let view = node.db.view().unwrap();
