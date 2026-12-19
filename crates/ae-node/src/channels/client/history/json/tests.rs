@@ -334,6 +334,81 @@ async fn history_snapshots_retain_byte_credits_and_filter_before_formatting() {
     assert_eq!(snapshot.json(output.len()).unwrap(), output);
 }
 
+fn check_sent_message(channel: Option<&[u8; 32]>, channel_id: &str, message: &str) {
+    let (mut session, _receiver) = Session::new(Policy::default(), None).unwrap();
+    let (me, other) = (key(1), key(2));
+    let outgoing = crate::channels::message::Outgoing::new(
+        &me,
+        &other,
+        None,
+        &Arc::from(other.as_slice()),
+        &Arc::from(message.as_bytes()),
+        false,
+    )
+    .unwrap();
+    outgoing
+        .send(&mut session, channel, None, Instant::now())
+        .unwrap();
+    let query = Query::from_websocket(&serde_json::json!({"type":["snd"],"n":1})).unwrap();
+    let snapshot = session.history_snapshot(&query).unwrap();
+    let [logged] = snapshot.entries() else {
+        panic!("expected one sent message")
+    };
+    assert!(matches!(
+        (channel, logged.entry.value.as_ref()),
+        (None, HistoryValue::UnboundMessage { .. }) | (Some(_), HistoryValue::Peer(_))
+    ));
+    let bytes = snapshot.json(4096).unwrap();
+    assert_eq!(snapshot.json(bytes.len()).unwrap(), bytes);
+    assert!(matches!(
+        snapshot.json(bytes.len() - 1),
+        Err(FormatError::Capacity)
+    ));
+    let rows: Value = serde_json::from_slice(&bytes).unwrap();
+    // Compare with the original fold_history output before and after channel assignment.
+    let expected = serde_json::json!({
+        "type": "send",
+        "tag": "inband_msg",
+        "info": {
+            "from": "ak_Yg8fyUD7UnDdq6iwehkUSGB1iJLHgV8UBgSpAHFkUL5GEcJHRTNDFhCQ7nN5",
+            "to": "ak_Yg8fyUD7UnDdq6iwehkUSGB1iJLHgV8UBgSpAHFkUL5GEcKBa9mKgaKtkJvP",
+            "info": message,
+            "channel_id": channel_id
+        },
+        "time": timestamp(logged.entry.timestamp).unwrap()
+    });
+    assert_eq!(rows, serde_json::json!([expected]));
+    for (ts, utc) in [
+        ((0, 0, 0), "1970-01-01T00:00:00Z"),
+        ((1700, 123456, 1), "2023-11-16T08:30:56.000001Z"),
+    ] {
+        let mut fixed = logged.clone();
+        fixed.entry.timestamp = ts;
+        let mut expected = expected.clone();
+        expected["time"] = Value::from(utc);
+        let mut work = WORK;
+        assert_eq!(entry(&fixed, &mut work).unwrap(), Some(expected));
+    }
+}
+
+#[test]
+fn sent_message_history_before_channel_assignment_encodes_the_fallback() {
+    for message in ["hello", "", "Good morning"] {
+        check_sent_message(None, "ch_5D1ZjCyUasfacjLRmEuDWEH1J", message);
+    }
+}
+
+#[test]
+fn sent_message_history_with_channel_assignment_keeps_both_passes() {
+    for message in ["hello", "", "Good morning"] {
+        check_sent_message(
+            Some(&key(3)),
+            "ch_ZKdNxojEqHpJnT5PgN3Pmn86ZUotFAJsK6MfLgpSXdc4NCy7PgQuJgTqm8sF",
+            message,
+        );
+    }
+}
+
 #[test]
 fn unmatched_closed_depth_preserves_the_discarded_cast_only_in_raw_history() {
     use ae_channels::lifecycle::{ClosedEvent, closed_depth};

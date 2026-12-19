@@ -66,6 +66,11 @@ impl Term {
                             ("info", v) => v.encode_info(),
                             ("data", v @ Self::Map(_)) => v.encode_info(),
                             ("channel", v @ Self::Map(_)) => v,
+                            // Before channel assignment the first conversion fails.
+                            // The second pass encodes the fallback as a channel ID.
+                            ("channel_id", Self::Atom(id)) if id == "undefined" => {
+                                binary("encoding_error")
+                            }
                             ("tx", Self::Signed(b)) | ("signed_tx", Self::Signed(b)) => {
                                 encoded(ApiType::Transaction, &b)
                             }
