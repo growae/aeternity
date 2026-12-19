@@ -1,4 +1,6 @@
 mod common;
+#[path = "hyperchain_vote_application/quorum.rs"]
+mod quorum;
 use ae_chain::{
     block::Block,
     hyperchain::candidate as core,
@@ -45,12 +47,16 @@ fn results(j: &J) -> core::VoteResults {
         .try_into()
         .unwrap()
 }
+fn seed(n: u64) -> [u8; 32] {
+    let mut seed = [0; 32];
+    seed[24..].copy_from_slice(&n.to_be_bytes());
+    seed
+}
+fn signer(n: u64) -> ae_crypto::Ed25519SecretKey {
+    ae_crypto::Ed25519SecretKey::from_seed(&seed(n))
+}
 fn keys() -> Keys {
-    Keys::new([12u64, 13, 14].map(|n| {
-        let mut seed = [0; 32];
-        seed[24..].copy_from_slice(&n.to_be_bytes());
-        ae_crypto::Ed25519SecretKey::from_seed(&seed)
-    }))
+    Keys::new([12, 13, 14].map(signer))
 }
 fn observe<
     A: ae_trie::NodeWriter + Clone + std::fmt::Debug,
