@@ -4,7 +4,7 @@ use ae_types::AccountPublicKey;
 
 const OPENING_DIGEST: &str = "d01b1212dda9f1f2d82d715cf4584155b3deeb6c2c1bf4f42955552b74c82247";
 
-fn window() -> J {
+pub(super) fn window() -> J {
     let data = checked_json(
         "tests/fixtures/mainnet_spend_window_8000.json",
         "fdcf209431f1431afad76f65e33aa01df4aa85818d6d9515d956bf6db290e209",

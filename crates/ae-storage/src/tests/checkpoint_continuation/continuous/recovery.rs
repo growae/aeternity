@@ -210,8 +210,16 @@ pub(super) fn check_accounts<'db>(
     receipts::check(view);
 }
 
-// Each window pays 470 AE per key. Current generation fees
-// and fees paid out from 180 generations ago follow separate ledgers.
+// The original subsidy drops at 7844. Payment follows 180 keys later.
+// Keep this expectation independent of the production reward schedule.
+pub(super) fn matured_subsidy(height: u64) -> Unsigned {
+    let coins = match height - 180 {
+        6736..=7843 => 470u64,
+        7844..=8866 => 469u64,
+        h => panic!("uncovered Roma subsidy at {h}"),
+    };
+    Unsigned::from(coins).mul_u64(1_000_000_000_000_000_000)
+}
 pub(super) fn check_rewards(
     view: &repo::View<Snapshot<'_>>,
     rows: &[J],
@@ -219,7 +227,7 @@ pub(super) fn check_rewards(
     charged: Unsigned,
     delayed: Unsigned,
 ) {
-    let coinbase = Unsigned::from(470u64).mul_u64(1_000_000_000_000_000_000);
+    let mut matured = Unsigned::from(0u64);
     let mut fees = Unsigned::from(0u64);
     let mut rewards = Unsigned::from(0u64);
     assert_eq!(
@@ -299,11 +307,13 @@ pub(super) fn check_rewards(
                     .is_none()
             );
         }
+        let coinbase = matured_subsidy(height);
+        matured = matured.add(&coinbase);
         assert_eq!(credit, coinbase.add(&settled), "reward at {height}");
         rewards = rewards.add(&credit);
     }
     assert_eq!(fees, charged);
-    assert_eq!(rewards, coinbase.mul_u64(keys).add(&delayed));
+    assert_eq!(rewards, matured.add(&delayed));
 }
 
 // Derive every payment from the preceding block so that multiple spends

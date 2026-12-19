@@ -2,6 +2,7 @@ use super::*;
 pub(super) mod after_mixed;
 pub(super) mod generations;
 pub(super) mod issuance;
+pub(super) mod maturity;
 pub(super) mod payouts;
 mod prefixes;
 pub(super) mod rounding;
