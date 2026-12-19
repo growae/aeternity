@@ -43,6 +43,8 @@ mod retained_start;
 mod retirement_overlap;
 #[path = "funding_service/signatures.rs"]
 mod signatures;
+#[path = "funding_service/signed_shutdown.rs"]
+mod signed_shutdown;
 #[path = "funding_service/signing_messages.rs"]
 mod signing_messages;
 #[path = "funding_service/termination.rs"]
@@ -124,6 +126,7 @@ enum Case {
     InitialProtocol(initial_funding::Protocol),
     SigningMessages(signing_messages::Options),
     SignedFundingErrors(ae_channels::noise::Role),
+    SignedShutdown(signed_shutdown::Options),
     FundingHistoryBackpressure,
     FundingTimer(timers::Case),
     Opening(opening_service::Case),
@@ -593,6 +596,7 @@ async fn run_inner(case: Case) {
         Case::SignedFundingErrors(ae_channels::noise::Role::Initiator)
             | Case::InitialProtocol(_)
             | Case::SigningMessages(_)
+            | Case::SignedShutdown(_)
     )
     .then(|| responder.sender());
     let mut config = Config::default();
@@ -744,6 +748,9 @@ async fn run_inner(case: Case) {
     } else {
         let mut initiator_config = config.clone();
         let mut responder_config = config;
+        if let Case::SignedShutdown(options) = case {
+            options.configure(&mut initiator_config, &mut responder_config);
+        }
         let timer = match case {
             Case::ClosingTimeout => Some("channel_closing"),
             Case::MutualLate(mutual::Late::Timeout) => Some("mutual_closing"),
@@ -800,6 +807,19 @@ async fn run_inner(case: Case) {
             Case::SigningMessages(options) => {
                 boxed_case(|| {
                     signing_messages::run(
+                        options,
+                        &handle,
+                        &network,
+                        (initiator, a_client, responder, b_client),
+                        request,
+                        (initiator_sender, responder_sender.unwrap()),
+                    )
+                })
+                .await;
+            }
+            Case::SignedShutdown(options) => {
+                boxed_case(|| {
+                    signed_shutdown::run(
                         options,
                         &handle,
                         &network,

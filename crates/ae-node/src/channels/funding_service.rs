@@ -1006,6 +1006,12 @@ impl Driver {
                         return Ok(());
                     }
                     match &message {
+                        codec::Message::Shutdown(_) if phase == Phase::Signed => {
+                            // A different channel ID fails at native dispatch. With
+                            // the final ID, validation has no round until peer lock
+                            // and recovery fails. Neither path logs or replies.
+                            return Err(Error::NativeException("function_clause"));
+                        }
                         // awaiting_locked handles these before common conflict handling.
                         codec::Message::DepositError(_) | codec::Message::WithdrawError(_)
                             if phase == Phase::AwaitingLocked =>
