@@ -62,14 +62,14 @@ pub fn calculate(
         second: unsigned(second),
     }
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Beneficiary {
     pub key: AccountPublicKey,
     pub shares: u64,
     pub from: Protocol,
     pub through: Protocol,
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Policy {
     enabled: bool,
     beneficiaries: Vec<Beneficiary>,
@@ -90,6 +90,13 @@ pub enum Error {
 }
 impl Policy {
     pub fn custom(enabled: bool, beneficiaries: Vec<Beneficiary>) -> Result<Self, Error> {
+        // aec_dev_reward:ensure_env skips parsing and allocation when disabled.
+        if !enabled {
+            return Ok(Self {
+                enabled,
+                beneficiaries: Vec::new(),
+            });
+        }
         for b in &beneficiaries {
             if b.shares == 0 || b.from > b.through {
                 return Err(Error::Allocation);
@@ -330,3 +337,9 @@ pub fn grant<A: NodeWriter + Clone, C: NodeReader + Clone>(
         beneficiaries,
     }))
 }
+
+mod configured;
+pub use configured::AllocationError;
+
+#[cfg(test)]
+mod split_tests;

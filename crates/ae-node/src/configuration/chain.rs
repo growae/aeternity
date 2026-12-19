@@ -10,6 +10,7 @@ use ae_protocol::{ConsensusAlgorithm, NetworkProfile};
 use ae_types::Hash256;
 use std::fmt;
 
+mod beneficiaries;
 mod child_timing;
 pub mod mine_rate;
 
@@ -21,6 +22,7 @@ pub enum Error {
     GenesisTime,
     MicroCycle,
     RewardDelay,
+    Beneficiaries(ae_chain::rewards::AllocationError),
     CuckooGraph,
     Genesis,
     ConsensusBinding,
@@ -41,6 +43,7 @@ pub struct Settings {
     retarget_rate: ae_consensus::target::MineRate,
     micro_cycle_ms: u64,
     reward_delay: u64,
+    reward_policy: Option<ae_chain::rewards::Policy>,
     cuckoo_edge_bits: ae_consensus::cuckoo::EdgeBits,
 }
 impl PartialEq for Settings {
@@ -54,6 +57,7 @@ impl PartialEq for Settings {
             && self.expected_mine_rate == other.expected_mine_rate
             && self.micro_cycle_ms == other.micro_cycle_ms
             && self.reward_delay == other.reward_delay
+            && self.reward_policy == other.reward_policy
             && self.cuckoo_edge_bits == other.cuckoo_edge_bits
     }
 }
@@ -112,6 +116,7 @@ impl Settings {
         let retarget_rate = expected_mine_rate.retarget();
         Ok(Self {
             cuckoo_edge_bits,
+            reward_policy: beneficiaries::resolve(resolved, &profile)?,
             profile,
             consensus,
             genesis_time,
@@ -139,6 +144,9 @@ impl Settings {
     }
     pub(crate) fn mine_rate_input(&self) -> &mine_rate::Input {
         &self.expected_mine_rate
+    }
+    pub fn reward_policy(&self) -> Option<&ae_chain::rewards::Policy> {
+        self.reward_policy.as_ref()
     }
     pub fn reward_delay(&self) -> u64 {
         self.reward_delay
