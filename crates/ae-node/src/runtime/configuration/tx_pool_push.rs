@@ -26,16 +26,21 @@ impl std::fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
+// aeu_env:parse_key_value_string uses byte-mode \h around each delimiter.
+// A trailing 0xa0 can be part of a UTF-8 sequence, leaving a binary label.
+fn horizontal(byte: &u8) -> bool {
+    matches!(*byte, b' ' | b'\t' | 0xa0)
+}
 fn split(mut input: &[u8], delimiter: u8) -> Vec<&[u8]> {
     let mut out = Vec::new();
     while let Some(at) = input.iter().position(|b| *b == delimiter) {
         let mut left = &input[..at];
-        while left.last().is_some_and(|b| matches!(b, b' ' | b'\t')) {
+        while left.last().is_some_and(horizontal) {
             left = &left[..left.len() - 1];
         }
         out.push(left);
         input = &input[at + 1..];
-        while input.first().is_some_and(|b| matches!(b, b' ' | b'\t')) {
+        while input.first().is_some_and(horizontal) {
             input = &input[1..];
         }
     }
@@ -52,40 +57,55 @@ fn integer(input: &[u8]) -> Option<BigInt> {
         .then(|| BigInt::parse_bytes(input, 10))
         .flatten()
 }
-fn modifiers(input: &str, bounds: Bounds) -> Result<Vec<(Indicator, BigInt)>, Error> {
+
+#[derive(Debug, PartialEq, Eq)]
+enum Label<'a> {
+    Binary(&'a [u8]),
+    Integer(BigInt),
+}
+
+fn modifier_pairs(input: &str, bounds: Bounds) -> Result<Vec<(Label<'_>, BigInt)>, Error> {
     if input.len() > bounds.text_bytes {
         return Err(Error::Limit);
-    }
-    if !input.is_ascii() {
-        return Err(Error::UnsupportedModifier);
     }
     let mut out = Vec::new();
     for segment in split(input.as_bytes(), b',') {
         let fields = split(segment, b':');
         // The original comprehension skips segments without exactly two fields.
-        let [key, value] = fields.as_slice() else {
+        let &[key, value] = fields.as_slice() else {
             continue;
         };
         let value = integer(value).ok_or(Error::Configuration)?;
         if value.sign() == Sign::Minus {
             return Err(Error::Configuration);
         }
-        // Native modifier_name has no integer clause. Only this exact alias
-        // names the cpu atom; other names retain their binary identity.
-        if integer(key).is_some() {
-            return Err(Error::UnsupportedModifier);
-        }
+        let label = match integer(key) {
+            Some(n) if n.sign() == Sign::Minus => return Err(Error::Configuration),
+            Some(n) => Label::Integer(n),
+            None => Label::Binary(key),
+        };
         if out.len() == bounds.entries || value.bits() > bounds.integer_bits {
             return Err(Error::Limit);
         }
-        let key = if *key == b"cpu.level" {
-            Indicator::Cpu
-        } else {
-            Indicator::Binary(key.to_vec())
-        };
-        out.push((key, value));
+        out.push((label, value));
     }
     Ok(out)
+}
+
+fn modifiers(input: &str, bounds: Bounds) -> Result<Vec<(Indicator, BigInt)>, Error> {
+    // aec_jobs_queues:parse_mods validates every pair before modifier_name
+    // encounters an unsupported integer key. Only cpu.level becomes an atom.
+    modifier_pairs(input, bounds)?
+        .into_iter()
+        .map(|(label, value)| {
+            let key = match label {
+                Label::Integer(_) => return Err(Error::UnsupportedModifier),
+                Label::Binary(b"cpu.level") => Indicator::Cpu,
+                Label::Binary(bytes) => Indicator::Binary(bytes.to_vec()),
+            };
+            Ok((key, value))
+        })
+        .collect()
 }
 // Native jobs_sampler reads raw application environment once at startup.
 // Each present raw component overrides the typed bootstrap/default component;
@@ -188,9 +208,10 @@ fn resolve_inner(
     };
     // Native add_mods is called only for the final present regulators, including
     // fallback rate10 when both configured numeric regulators were omitted.
+    // regulators/2 evaluates rate before counter when both are present.
+    config.feedback.rate_modifiers = modifier(config.policy.rate.is_some(), "rate_modifiers")?;
     config.feedback.counter_modifiers =
         modifier(config.policy.counter.is_some(), "counter_modifiers")?;
-    config.feedback.rate_modifiers = modifier(config.policy.rate.is_some(), "rate_modifiers")?;
     // Only aec_sampler_tx_pool:init/2 reads load_levels.mempool.size.
     // The admission queue and its modifiers are configured independently.
     if !matches!(config.sampling, Sampling::Disabled | Sampling::Cpu) {
@@ -779,3 +800,6 @@ mod tests {
 
 #[cfg(test)]
 mod cpu_tests;
+
+#[cfg(test)]
+mod modifier_tests;
