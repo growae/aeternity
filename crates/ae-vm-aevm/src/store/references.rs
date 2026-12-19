@@ -91,8 +91,11 @@ pub(super) fn used(ty: &TypeRef, bytes: &[u8], b: &mut Budget) -> Result<BTreeSe
                 }
             }
             Type::Variant(cs) => {
-                let tag = read(bytes, &ptr)?.to_usize().ok_or(Error::InvalidValue)?;
-                let ts = cs.get(tag).ok_or(Error::InvalidValue)?;
+                // used_maps1 calls lists:nth/2 outside the heap conversion catch.
+                let ts = read(bytes, &ptr)?
+                    .to_usize()
+                    .and_then(|tag| cs.get(tag))
+                    .ok_or(Error::NativeFunctionClause)?;
                 // The selected tuple can be map-free even if another case has maps.
                 let mut any = false;
                 for t in ts {

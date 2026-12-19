@@ -960,6 +960,95 @@ fn native_used_map_unions_cycles_and_type_short_circuiting_match() {
 }
 
 #[test]
+fn variant_map_references_and_publication_match_native_constructor_selection() {
+    use ae_vm_aevm::{maps::Map, opcode::Version};
+    use std::collections::BTreeSet;
+
+    let w = Arc::new(Type::Word);
+    let m = Arc::new(Type::Map(w.clone(), w.clone()));
+    let variant = Arc::new(Type::Variant(vec![
+        vec![w.clone()],
+        vec![m.clone(), m.clone(), m.clone()],
+    ]));
+    let plain = Arc::new(Type::Variant(vec![
+        vec![w.clone()],
+        vec![Arc::new(Type::String)],
+    ]));
+    let max: Arc<[u8]> = Arc::from([255; 32]);
+    let high = [word(32).as_ref(), &1u128.to_be_bytes(), &[0; 16]].concat();
+    let used = |ty, value: &[u8]| store::used_maps(ty, value, Limits::default());
+    let nested = Arc::new(Type::Tuple(vec![m, variant.clone()]));
+    assert_eq!(
+        used(
+            &nested,
+            &[word(32), word(4), word(96), max.clone()].concat()
+        ),
+        Err(Error::NativeFunctionClause)
+    );
+    assert_eq!(used(&variant, &high), Err(Error::NativeFunctionClause));
+    assert_eq!(used(&variant, &word(0)), Err(Error::AddressBeforeOffset));
+    assert_eq!(used(&variant, &[]), Err(Error::NativeFunctionClause));
+    assert_eq!(used(&plain, &word(0)), Ok(BTreeSet::new()));
+
+    for (ty, value, expected) in [
+        // The selected word-only constructor needs no field reads.
+        (&variant, vec![word(32), word(0)], Ok(BTreeSet::new())),
+        (
+            &variant,
+            vec![word(32), word(1), word(9), word(4), word(9)],
+            Ok(BTreeSet::from([4u8.into(), 9u8.into()])),
+        ),
+        (
+            &variant,
+            vec![word(32), word(2)],
+            Err(Error::NativeFunctionClause),
+        ),
+        (
+            &variant,
+            vec![word(32), max.clone()],
+            Err(Error::NativeFunctionClause),
+        ),
+        // With no map in any constructor, even the tag is skipped.
+        (&plain, vec![word(32), max], Ok(BTreeSet::new())),
+    ] {
+        let value = value.concat();
+        assert_eq!(used(ty, &value), expected);
+        let map = Map {
+            key_type: w.clone(),
+            value_type: ty.clone(),
+            parent: None,
+            size: 1.into(),
+            data: Data::Local(Entries::from([(
+                word(11),
+                Some(Arc::from(value.as_slice())),
+            )])),
+        };
+        let heap = Heap {
+            pointer: 0u8.into(),
+            offset: 32u8.into(),
+            memory: vec![],
+            maps: Maps {
+                entries: [(0u8.into(), map)].into(),
+                next_id: 1u8.into(),
+            },
+        };
+        let key = [word(0), word(11)].concat();
+        for vm in [
+            Version::Sophia1,
+            Version::Sophia2,
+            Version::Sophia3,
+            Version::Sophia4,
+        ] {
+            let result = store::publish(vm, ORDER, &heap, &Store::new(), Limits::default());
+            match &expected {
+                Ok(_) => assert_eq!(result.unwrap().get(&key), Some(&value), "{vm:?}"),
+                Err(error) => assert_eq!(result, Err(error.clone()), "{vm:?}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn initial_store_construction_limits_stop_and_retry_without_partial_results() {
     for row in STORE_EXECUTION["initial"]
         .as_array()
