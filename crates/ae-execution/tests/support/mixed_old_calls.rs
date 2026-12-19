@@ -2,32 +2,8 @@
 // initial tree merges disjoint accounts and contracts. It is a compact
 // execution witness, independent of the real transactions at these heights.
 use super::*;
-use ae_execution::contracts::Event as ContractEvent;
-use num_bigint::{BigInt, Sign};
+use num_bigint::BigInt;
 use transactions::batch::{self, Failure, Options, Rejection};
-
-fn event(e: &batch::Event) -> J {
-    let transactions::Event::Contract(ContractEvent::Delta {
-        account,
-        amount,
-        debit,
-        info,
-    }) = &e.value
-    else {
-        panic!("unexpected mixed call event {e:?}")
-    };
-    let n = BigInt::from_bytes_be(
-        if *debit { Sign::Minus } else { Sign::Plus },
-        amount.as_bytes(),
-    );
-    json!([
-        hex::encode(e.transaction_hash.0),
-        e.transaction_type.native_name(),
-        info,
-        hex::encode(account.0),
-        n.to_string()
-    ])
-}
 
 // Apply only the native leaf changes associated with accepted transactions.
 // Both registry calls update the same store key. The second must see the first.
