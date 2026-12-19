@@ -376,3 +376,79 @@ fn native_archive_import_rejects_wrong_identity_corruption_and_overlapping_paths
     );
     assert_eq!(source(&lab), original);
 }
+
+#[test]
+fn archive_import_binds_the_disk_profile_before_resuming_or_opening_the_chain() {
+    use ae_storage::{Database, DiskBackend};
+    for (value, same, changed, profile) in [
+        (
+            "rocksdb",
+            "unix:rocksdb|*:mnesia",
+            "mnesia",
+            DiskBackend::RocksDb,
+        ),
+        (
+            "mnesia",
+            "*:mnesia|unix:rocksdb",
+            "rocksdb",
+            DiskBackend::MnesiaCompat,
+        ),
+    ] {
+        let (lab, manifest) = fixture(0);
+        let original = source(&lab);
+        let set = |v: &str| {
+            let mut config = lab.config();
+            config["chain"]["db_backend"] = json!(v);
+            lab.write("node.json", &config);
+        };
+        set("unknown");
+        assert_eq!(
+            prepare(&lab, Default::default()).err().unwrap().phase,
+            "storage configuration"
+        );
+        let path = lab.0.join("chain");
+        assert!(!path.exists());
+        set(value);
+        let prepared = prepare(&lab, Default::default()).unwrap();
+        let id = prepared.identity().clone();
+        let mut import = prepared.start().unwrap();
+        import.step(1, now()).unwrap();
+        let previous = import.progress().clone();
+        assert_eq!(previous.blocks, 1);
+        drop(import);
+        set(changed);
+        assert_eq!(
+            prepare(&lab, Default::default())
+                .unwrap()
+                .start()
+                .err()
+                .unwrap()
+                .phase,
+            "import database"
+        );
+        set(same);
+        let mut import = prepare(&lab, Default::default()).unwrap().start().unwrap();
+        assert_eq!(import.progress(), &previous);
+        for _ in 0..128 {
+            if import.progress().phase == Phase::Complete {
+                break;
+            }
+            import.step(4, now()).unwrap();
+        }
+        let db = import.finish().unwrap();
+        assert_eq!(db.disk_backend(), Some(profile));
+        drop(db);
+        let db =
+            Database::open_with_backend(&path, id, Default::default(), Default::default(), profile)
+                .unwrap();
+        assert_eq!(
+            db.view()
+                .unwrap()
+                .require_record(manifest.anchor)
+                .unwrap()
+                .roots,
+            manifest.roots
+        );
+        assert_eq!(original, source(&lab));
+    }
+}

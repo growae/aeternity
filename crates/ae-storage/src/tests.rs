@@ -1069,3 +1069,40 @@ fn persisted_consensus_binds_header_mode_without_changing_legacy_pow_archive_own
     let raw = DB::open_default(&temp.0).unwrap();
     assert_eq!(raw.get(repo::IDENTITY).unwrap(), Some(bad));
 }
+
+#[test]
+fn persisted_backend_is_checked_before_recovery_and_rejects_unknown_encodings() {
+    let dir = Temp::new();
+    let open = |backend| {
+        Database::open_with_backend(
+            &dir.0,
+            identity(),
+            Default::default(),
+            Default::default(),
+            backend,
+        )
+    };
+    let db = open(DiskBackend::MnesiaCompat).unwrap();
+    assert_eq!(db.disk_backend(), Some(DiskBackend::MnesiaCompat));
+    db.commit(plan(&db)).unwrap();
+    let before = db.view().unwrap().source().prefix(&[], 100_000).unwrap();
+    drop(db);
+    assert!(
+        matches!(Database::open(&dir.0,identity()),Err(Error::Backend(message)) if message.contains("chain.db_backend"))
+    );
+    let db = open(DiskBackend::MnesiaCompat).unwrap();
+    assert_eq!(
+        db.view().unwrap().source().prefix(&[], 100_000).unwrap(),
+        before
+    );
+    db.db.put(BACKEND_KEY, b"\x02unknown").unwrap();
+    drop(db);
+    for selected in [DiskBackend::RocksDb, DiskBackend::MnesiaCompat] {
+        assert!(matches!(
+            open(selected),
+            Err(Error::Corrupt("disk backend"))
+        ));
+    }
+    let raw = DB::open_default(&dir.0).unwrap();
+    assert_eq!(raw.get(BACKEND_KEY).unwrap().unwrap(), b"\x02unknown");
+}

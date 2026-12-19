@@ -229,6 +229,9 @@ impl Plan {
             &self.assembly.options.cwd,
         )
     }
+    pub fn logical_backend(&self) -> bootstrap::configured::LogicalBackend {
+        self.bootstrap.logical_backend()
+    }
     pub fn database(&self) -> &std::path::Path {
         &self.assembly.options.database
     }

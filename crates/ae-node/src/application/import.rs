@@ -164,13 +164,19 @@ impl Prepared {
         self.archive.manifest()
     }
     pub fn start(self) -> Result<Import, Error> {
-        let replay = Replay::open_with_recovery_limits(
+        let backend = self
+            .configured
+            .logical_backend()
+            .disk_profile()
+            .ok_or_else(|| Error::at("import destination", "persistent storage required"))?;
+        let replay = Replay::open_with_backend(
             self.database,
             self.identity,
             self.archive.manifest().clone(),
             self.storage.read,
             self.limits.archive,
             self.storage.recovery,
+            backend,
         )
         .map_err(|e| Error::at("import database", e))?;
         Ok(Import {

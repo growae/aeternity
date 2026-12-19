@@ -52,6 +52,10 @@ fn target(block: &Block) -> repair::Target {
     .unwrap()
 }
 fn seed() -> (Lab, ae_storage::Database) {
+    seed_with_backend(None)
+}
+
+fn seed_with_backend(backend: Option<&str>) -> (Lab, ae_storage::Database) {
     let source: Value = serde_json::from_str(include_str!(
         "../../../ae-storage/tests/fixtures/erlang_replay.json"
     ))
@@ -60,6 +64,9 @@ fn seed() -> (Lab, ae_storage::Database) {
     assert_eq!(row["network"], "ae_mainnet");
     let lab = Lab::new("pow_cuckoo", true);
     let mut config = lab.config();
+    if let Some(backend) = backend {
+        config["chain"]["db_backend"] = json!(backend);
+    }
     config["fork_management"]["network_id"] = row["network"].clone();
     config["chain"]
         .as_object_mut()
@@ -337,4 +344,54 @@ fn configured_repair_refuses_wrong_profile_kind_and_genesis_without_writes() {
         db.view().unwrap().source().prefix(&[], 100_000).unwrap(),
         before
     );
+}
+
+#[test]
+fn offline_repair_checks_disk_selection_and_preserves_the_existing_chain() {
+    use repo::Read;
+    for (initial, same, changed) in [
+        ("rocksdb", "unix:rocksdb|*:mnesia", "mnesia"),
+        ("mnesia", "*:mnesia|unix:rocksdb", "rocksdb"),
+    ] {
+        let (lab, db) = seed_with_backend(Some(initial));
+        let blocks = chain(&db);
+        let selected = blocks
+            .iter()
+            .find(|b| matches!(b, Block::Micro(_)))
+            .unwrap();
+        let status = db.view().unwrap().status();
+        let before = db.view().unwrap().source().prefix(&[], 100_000).unwrap();
+        let id = db.view().unwrap().identity().clone();
+        let backend = db.disk_backend().unwrap();
+        drop(db);
+        let set = |v: &str| {
+            let mut config = lab.config();
+            config["chain"]["db_backend"] = json!(v);
+            lab.write("node.json", &config);
+        };
+        set("unknown");
+        assert_eq!(
+            prepare(&lab, target(selected)).err().unwrap().phase(),
+            repair::Phase::Preflight
+        );
+        set(changed);
+        let error = prepare(&lab, target(selected)).unwrap().run().unwrap_err();
+        assert_eq!(error.phase(), repair::Phase::Preflight);
+        set(same);
+        let receipt = prepare(&lab, target(selected)).unwrap().run().unwrap();
+        assert_eq!(receipt.status, status);
+        assert_eq!(receipt.target, selected.hash().unwrap());
+        let db = ae_storage::Database::open_with_backend(
+            lab.0.join("chain"),
+            id,
+            Default::default(),
+            Default::default(),
+            backend,
+        )
+        .unwrap();
+        assert_eq!(
+            db.view().unwrap().source().prefix(&[], 100_000).unwrap(),
+            before
+        );
+    }
 }

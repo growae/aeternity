@@ -66,7 +66,19 @@ impl Opened {
         settings: Settings,
         trees: &Trees,
         execution_profile: Hash256,
+        config: Config,
+    ) -> Result<Self, Error> {
+        let disk =
+            (config.persistence == Persistence::Disk).then_some(ae_storage::DiskBackend::default());
+        Self::open_configured(path, settings, trees, execution_profile, config, disk)
+    }
+    fn open_configured(
+        path: impl AsRef<Path>,
+        settings: Settings,
+        trees: &Trees,
+        execution_profile: Hash256,
         mut config: Config,
+        disk: Option<ae_storage::DiskBackend>,
     ) -> Result<Self, Error> {
         if !supports_runtime_schedule(&settings) {
             return Err(Error::UnsupportedSchedule);
@@ -77,16 +89,15 @@ impl Opened {
             .map_err(Error::Configuration)?;
         let genesis = settings.genesis_header(state_hash);
         config.read.mode = identity.header_mode();
-        let database = Arc::new(match config.persistence {
-            Persistence::Disk => Database::open_with_recovery_limits(
+        let database = Arc::new(match disk {
+            Some(backend) => Database::open_with_backend(
                 path,
                 identity.clone(),
                 config.read,
                 config.recovery,
+                backend,
             )?,
-            Persistence::Memory => {
-                Database::open_in_memory(identity.clone(), config.read, config.recovery)?
-            }
+            None => Database::open_in_memory(identity.clone(), config.read, config.recovery)?,
         });
         {
             let view = database.view()?;

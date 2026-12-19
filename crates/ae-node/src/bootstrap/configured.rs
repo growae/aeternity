@@ -15,6 +15,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod backend;
+pub use backend::LogicalBackend;
 pub mod hyperchain;
 pub mod pow;
 
@@ -30,7 +32,7 @@ pub enum Error {
 }
 #[derive(Clone)]
 pub struct Prepared {
-    persistence: Persistence,
+    backend: LogicalBackend,
     dry_run: std::sync::Arc<crate::dry_run_worker::pipeline::configuration::Settings>,
     cwd: PathBuf,
     mode: Mode,
@@ -73,8 +75,11 @@ pub(super) struct Recipe<'a> {
     forks: &'a forks::Loaded,
 }
 impl Prepared {
+    pub fn logical_backend(&self) -> LogicalBackend {
+        self.backend
+    }
     pub(crate) fn persistent(&self) -> bool {
-        self.persistence == Persistence::Disk
+        self.backend.persistence() == Persistence::Disk
     }
     pub fn identity(&self) -> Result<ae_chain::repository::Identity, Error> {
         self.genesis
@@ -162,7 +167,7 @@ impl Prepared {
         )
         .map_err(Error::Genesis)?;
         Ok(Self {
-            persistence: persistence(resolved).map_err(Error::Resolution)?,
+            backend: logical_backend(resolved).map_err(Error::Resolution)?,
             dry_run: std::sync::Arc::new(
                 crate::dry_run_worker::pipeline::configuration::Settings::from_snapshot(
                     resolved.snapshot(),
@@ -210,15 +215,15 @@ impl Prepared {
     pub fn auxiliary(&self) -> &auxiliary::Loaded {
         &self.auxiliary
     }
-    pub fn open(self, path: impl AsRef<Path>, mut config: Config) -> Result<Open, Error> {
-        config.persistence = self.persistence;
+    pub fn open(self, path: impl AsRef<Path>, config: Config) -> Result<Open, Error> {
         let path = self.cwd.join(path);
-        let chain = super::Opened::open(
+        let chain = super::Opened::open_configured(
             path,
             self.genesis.settings().clone(),
             self.genesis.trees(),
             self.execution.fingerprint(),
             config,
+            self.backend.disk_profile(),
         )
         .map_err(|e| Error::Genesis(genesis::Error::Database(e)))?;
         Ok(self.with_chain(chain))
@@ -237,7 +242,7 @@ impl Prepared {
             .map_err(Error::Chain)?;
         if &identity != chain.identity()
             || self.genesis.settings() != chain.settings()
-            || (self.persistence == Persistence::Disk) != chain.database().is_persistent()
+            || self.backend.disk_profile() != chain.database().disk_backend()
         {
             return Err(Error::Binding);
         }
@@ -266,6 +271,12 @@ impl Prepared {
 pub(crate) fn persistence(
     resolved: &Resolved<'_>,
 ) -> Result<Persistence, crate::configuration::resolution::Error> {
+    logical_backend(resolved).map(LogicalBackend::persistence)
+}
+
+fn logical_backend(
+    resolved: &Resolved<'_>,
+) -> Result<LogicalBackend, crate::configuration::resolution::Error> {
     use crate::configuration::resolution::Error::Field;
 
     // aecore_env checks the backend once before applying chain.persist.
@@ -284,17 +295,23 @@ pub(crate) fn persistence(
     } else {
         true
     };
+    let initial = application
+        .then(|| LogicalBackend::disk(resolved))
+        .transpose()?;
     let persist = match resolved.get(&["chain", "persist"])? {
         Some(value) => value.as_bool().ok_or(Field("chain.persist"))?,
         None => application,
     };
-    Ok(if persist {
-        Persistence::Disk
-    } else {
-        Persistence::Memory
-    })
+    match (persist, initial) {
+        (false, _) => Ok(LogicalBackend::Memory),
+        (true, Some(backend)) => Ok(backend),
+        (true, None) => LogicalBackend::disk(resolved),
+    }
 }
 impl Open {
+    pub fn logical_backend(&self) -> LogicalBackend {
+        LogicalBackend::from_database(self.chain.database())
+    }
     pub(crate) fn dry_run(
         &self,
     ) -> &std::sync::Arc<crate::dry_run_worker::pipeline::configuration::Settings> {

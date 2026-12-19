@@ -80,6 +80,9 @@ impl Storage {
     pub fn path(&self) -> &Path {
         &self.0.path
     }
+    pub fn logical_backend(&self) -> bootstrap::configured::LogicalBackend {
+        bootstrap::configured::LogicalBackend::from_database(self.database())
+    }
     pub fn database(&self) -> &Arc<ae_storage::Database> {
         self.0.chain.database()
     }

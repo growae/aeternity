@@ -282,6 +282,25 @@ impl Replay {
         limits: Limits,
         recovery: repo::rollback::Limits,
     ) -> Result<Self, Failure> {
+        Self::open_with_backend(
+            path,
+            identity,
+            manifest,
+            config,
+            limits,
+            recovery,
+            DiskBackend::default(),
+        )
+    }
+    pub fn open_with_backend(
+        path: impl AsRef<Path>,
+        identity: Identity,
+        manifest: Manifest,
+        config: ReadConfig,
+        limits: Limits,
+        recovery: repo::rollback::Limits,
+        profile: DiskBackend,
+    ) -> Result<Self, Failure> {
         manifest.validate(limits)?;
         if identity.network != manifest.network || identity.genesis != manifest.genesis {
             return Err(Error::Identity.into());
@@ -291,6 +310,9 @@ impl Replay {
         let path = path.as_ref();
         let mut binding = identity.binding();
         binding.extend(manifest_index.id.0);
+        if profile == DiskBackend::MnesiaCompat {
+            binding.extend_from_slice(MNESIA_PROFILE);
+        }
         let name = format!(
             "{MARKER}{}",
             blake2b_256(&binding)
@@ -338,7 +360,14 @@ impl Replay {
             }
             File::open(path)?.sync_all()?;
         }
-        let db = Database::open_mode(path, identity, config, recovery, true)?;
+        let db = Database::open_disposition(
+            Some((path, profile)),
+            identity,
+            config,
+            recovery,
+            OpenDisposition::Import,
+            Default::default(),
+        )?;
         let progress = match db.db.get(PROGRESS).map_err(backend)? {
             Some(bytes) => {
                 let stored = db

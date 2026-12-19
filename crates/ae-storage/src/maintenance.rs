@@ -13,9 +13,17 @@ impl Maintenance {
         identity: Identity,
         config: ReadConfig,
     ) -> Result<Self, Error> {
+        Self::open_with_backend(path, identity, config, DiskBackend::default())
+    }
+    pub fn open_with_backend(
+        path: impl AsRef<Path>,
+        identity: Identity,
+        config: ReadConfig,
+        backend: DiskBackend,
+    ) -> Result<Self, Error> {
         Ok(Self {
             database: Database::open_disposition(
-                Some(path.as_ref()),
+                Some((path.as_ref(), backend)),
                 identity,
                 config,
                 Default::default(),

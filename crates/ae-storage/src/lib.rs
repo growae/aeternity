@@ -45,9 +45,24 @@ enum OpenDisposition {
     Maintenance,
 }
 
+/// Operator-selected disk profile. Both profiles use the Rust RocksDB
+/// schema. MnesiaCompat preserves the logical selection across reopens,
+/// imports and repairs. It cannot open native Erlang database files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DiskBackend {
+    #[default]
+    RocksDb,
+    MnesiaCompat,
+}
+
+// Databases created before backend selection used the RocksDB profile.
+// Preserve their exact representation, including the default import marker.
+const BACKEND_KEY: &[u8] = b"\0disk-backend";
+const MNESIA_PROFILE: &[u8] = b"\x01mnesia";
+
 pub struct Database {
     db: DB,
-    persistent: bool,
+    disk_backend: Option<DiskBackend>,
     identity: Identity,
     writer: Mutex<resilience::Snapshot>,
     policy_owner: Mutex<std::sync::Weak<policy::Inner>>,
@@ -143,7 +158,23 @@ impl Database {
         config: ReadConfig,
         recovery: repo::rollback::Limits,
     ) -> Result<Self, Error> {
-        Self::open_mode(path, identity, config, recovery, false)
+        Self::open_with_backend(path, identity, config, recovery, DiskBackend::default())
+    }
+    pub fn open_with_backend(
+        path: impl AsRef<Path>,
+        identity: Identity,
+        config: ReadConfig,
+        recovery: repo::rollback::Limits,
+        backend: DiskBackend,
+    ) -> Result<Self, Error> {
+        Self::open_disposition(
+            Some((path.as_ref(), backend)),
+            identity,
+            config,
+            recovery,
+            OpenDisposition::Ordinary,
+            Default::default(),
+        )
     }
     // Every open owns a separate memory environment. RocksDB retains the
     // environment through OptionsMustOutliveDB, including background work.
@@ -160,26 +191,20 @@ impl Database {
         recovery: repo::rollback::Limits,
         notifications: Notifications,
     ) -> Result<Self, Error> {
-        Self::open_configured(None, identity, config, recovery, false, notifications)
-    }
-    pub fn is_persistent(&self) -> bool {
-        self.persistent
-    }
-    fn open_mode(
-        path: impl AsRef<Path>,
-        identity: Identity,
-        config: ReadConfig,
-        recovery: repo::rollback::Limits,
-        importing: bool,
-    ) -> Result<Self, Error> {
-        Self::open_configured(
-            Some(path.as_ref()),
+        Self::open_disposition(
+            None,
             identity,
             config,
             recovery,
-            importing,
-            Default::default(),
+            OpenDisposition::Ordinary,
+            notifications,
         )
+    }
+    pub fn is_persistent(&self) -> bool {
+        self.disk_backend.is_some()
+    }
+    pub fn disk_backend(&self) -> Option<DiskBackend> {
+        self.disk_backend
     }
     pub fn open_with_events(
         path: impl AsRef<Path>,
@@ -206,44 +231,25 @@ impl Database {
         recovery: repo::rollback::Limits,
         notifications: Notifications,
     ) -> Result<Self, Error> {
-        Self::open_configured(
-            Some(path.as_ref()),
-            identity,
-            config,
-            recovery,
-            false,
-            notifications,
-        )
-    }
-    fn open_configured(
-        path: Option<&Path>,
-        identity: Identity,
-        config: ReadConfig,
-        recovery: repo::rollback::Limits,
-        importing: bool,
-        notifications: Notifications,
-    ) -> Result<Self, Error> {
         Self::open_disposition(
-            path,
+            Some((path.as_ref(), DiskBackend::default())),
             identity,
             config,
             recovery,
-            if importing {
-                OpenDisposition::Import
-            } else {
-                OpenDisposition::Ordinary
-            },
+            OpenDisposition::Ordinary,
             notifications,
         )
     }
     fn open_disposition(
-        path: Option<&Path>,
+        disk: Option<(&Path, DiskBackend)>,
         identity: Identity,
         config: ReadConfig,
         recovery: repo::rollback::Limits,
         disposition: OpenDisposition,
         notifications: Notifications,
     ) -> Result<Self, Error> {
+        let path = disk.map(|(path, _)| path);
+        let disk_backend = disk.map(|(_, profile)| profile);
         let importing = disposition == OpenDisposition::Import;
         let maintenance = disposition == OpenDisposition::Maintenance;
         notifications.chain.validate()?;
@@ -298,7 +304,10 @@ impl Database {
         if importing && db.get(replay::PROGRESS).map_err(backend)?.is_none() {
             for entry in db.iterator(IteratorMode::Start) {
                 let (key, _) = entry.map_err(backend)?;
-                if key.as_ref() != repo::IDENTITY && key.as_ref() != repo::STATUS {
+                if key.as_ref() != repo::IDENTITY
+                    && key.as_ref() != repo::STATUS
+                    && key.as_ref() != BACKEND_KEY
+                {
                     return Err(Error::NotEmpty);
                 }
             }
@@ -320,6 +329,20 @@ impl Database {
                 if Identity::decode(&b)? != identity {
                     return Err(Error::Identity);
                 }
+                // Check under the exclusive database lock before migrations,
+                // recovery or writes to an existing store.
+                if let Some(requested) = disk_backend {
+                    let stored = match db.get(BACKEND_KEY).map_err(backend)?.as_deref() {
+                        None => DiskBackend::RocksDb,
+                        Some(MNESIA_PROFILE) => DiskBackend::MnesiaCompat,
+                        Some(_) => return Err(Error::Corrupt("disk backend")),
+                    };
+                    if requested != stored {
+                        return Err(Error::Backend(
+                            "chain.db_backend differs from the existing database".into(),
+                        ));
+                    }
+                }
                 upgrade = b != identity.encode();
             }
             None => {
@@ -337,6 +360,9 @@ impl Database {
                 }
                 let mut batch = WriteBatch::default();
                 batch.put(repo::IDENTITY, identity.encode());
+                if disk_backend == Some(DiskBackend::MnesiaCompat) {
+                    batch.put(BACKEND_KEY, MNESIA_PROFILE);
+                }
                 batch.put(repo::STATUS, Status::default().encode());
                 db.write_opt(batch, &write_options()).map_err(backend)?;
             }
@@ -361,7 +387,7 @@ impl Database {
         let result = Self {
             instrumentation: Default::default(),
             db,
-            persistent: path.is_some(),
+            disk_backend,
             identity,
             writer: Mutex::new(Default::default()),
             policy_owner: Mutex::new(Default::default()),

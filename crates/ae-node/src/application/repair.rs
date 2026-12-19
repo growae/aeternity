@@ -241,9 +241,18 @@ impl Prepared {
         self.target
     }
     pub fn run(self) -> Result<ae_storage::repair::Receipt, Failure> {
-        let mut maintenance =
-            ae_storage::maintenance::Maintenance::open(&self.database, self.identity, self.read)
-                .map_err(preflight)?;
+        let backend = self
+            .configured
+            .logical_backend()
+            .disk_profile()
+            .ok_or_else(|| preflight("repair requires persistent storage"))?;
+        let mut maintenance = ae_storage::maintenance::Maintenance::open_with_backend(
+            &self.database,
+            self.identity,
+            self.read,
+            backend,
+        )
+        .map_err(preflight)?;
         let plan = {
             let view = maintenance.view().map_err(preflight)?;
             let block = view.require_block(self.target.hash).map_err(preflight)?;
