@@ -177,7 +177,11 @@ impl Plan {
                 serde_json::json!({"system":{"plugin_path":root_text}}),
             )?;
             configuration = configuration.update(patch, false)?.into_configuration();
-            Catalog::discover(&root, &limits)?.resolve(&names, &limits)?
+            if names.is_empty() {
+                Vec::new()
+            } else {
+                Catalog::discover(&root, &limits)?.resolve(&names, &limits)?
+            }
         };
         let environment = if packages.is_empty() {
             BTreeMap::new()

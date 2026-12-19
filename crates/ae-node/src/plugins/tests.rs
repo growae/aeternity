@@ -110,6 +110,71 @@ fn installed_numeric_versions_dependencies_and_visible_suggestions_are_data_only
     );
 }
 #[test]
+fn empty_plugin_selection_expands_the_path_without_scanning_the_catalog() {
+    let temp = Temp::new();
+    temp.package("main", "1", json!({}));
+    temp.package("extra", "1", json!({}));
+    let prepare = |config: &Configuration, catalog_entries| {
+        Plan::prepare(
+            config,
+            temp.context(),
+            temp.0.clone(),
+            BTreeMap::new(),
+            Limits {
+                catalog_entries,
+                active_packages: 1,
+                ..Limits::default()
+            },
+        )
+    };
+    let plugins = temp.0.join("plugins");
+    let ordinary = temp.0.join("ordinary");
+    std::fs::create_dir(&ordinary).unwrap();
+    for (system, expected) in [
+        (json!({}), plugins.clone()),
+        (json!({"plugins": []}), plugins.clone()),
+        (json!({"plugin_path": "plugins"}), plugins.clone()),
+        (
+            json!({"plugin_path": "plugins", "plugins": []}),
+            plugins.clone(),
+        ),
+        (json!({"plugin_path": "ordinary", "plugins": []}), ordinary),
+        (json!({"plugin_path": plugins, "plugins": []}), plugins),
+        (json!({"plugin_path": "", "plugins": []}), PathBuf::new()),
+        (
+            json!({"plugin_path": "absent", "plugins": []}),
+            temp.0.join("absent"),
+        ),
+    ] {
+        let config = Configuration::from_value(json!({"system": system})).unwrap();
+        let (resolved, plan) = prepare(&config, 1).unwrap();
+        assert_eq!(plan.packages().count(), 0);
+        assert_eq!(
+            resolved.get(&["system", "plugin_path"]),
+            Some(&json!(expected))
+        );
+        assert_eq!(
+            resolved.get(&["system", "plugins"]),
+            config.get(&["system", "plugins"])
+        );
+    }
+
+    let selected = Configuration::from_value(json!({
+        "system": {"plugins": [{"name": "main"}]}
+    }))
+    .unwrap();
+    assert!(matches!(
+        prepare(&selected, 1),
+        Err(Error::Limit("catalog entries"))
+    ));
+    let (_, plan) = prepare(&selected, 2).unwrap();
+    assert_eq!(
+        plan.packages().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        ["main"]
+    );
+}
+
+#[test]
 fn original_helper_rows_preserve_checked_maps_and_native_lookup_absence() {
     // Exact tagged original observations; no Rust-generated expected returns.
     let fixture: Value = serde_json::from_str(include_str!(
