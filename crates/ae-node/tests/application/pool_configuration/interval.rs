@@ -58,17 +58,26 @@ async fn lifecycle() {
     assert_eq!(connection.status().restart_attempts, 0);
     // No Finish is fabricated at startup. The live override affects the next
     // reached callback; the standalone pair tests own selected timer timing.
+    let reader = source.pool_interval();
+    patch(&running, json!({"mempool":{"sync_interval":-1}}));
+    assert_eq!(reader.read(), Err(ReadError::Value));
+    assert_eq!(first.network.peers().status().counts.interval_reads, 0);
+    assert_eq!(connection.status().restart_attempts, 0);
     patch(&running, json!({"mempool":{"sync_interval":0}}));
-    assert_eq!(source.pool_interval().read().unwrap().millis(), 0);
+    assert_eq!(reader.read().unwrap().millis(), 0);
     stop(running).await;
     assert!(parent.status().joined);
     // Unrelated file edits retain the live override; a changed interval replaces
     // it. Rollback restores that override through the real publication path.
-    for changed in [false, true] {
+    for (changed, expected) in [
+        (None, Ok(0)),
+        (Some(3), Ok(3)),
+        (Some(-1), Err(ReadError::Value)),
+    ] {
         let mut file_config = config.clone();
         file_config["mempool"]["tx_ttl"] = json!(41);
-        if changed {
-            file_config["mempool"]["sync_interval"] = json!(3);
+        if let Some(value) = changed {
+            file_config["mempool"]["sync_interval"] = json!(value);
         }
         lab.write("node.json", &file_config);
         let candidate = args
@@ -84,10 +93,7 @@ async fn lifecycle() {
             .apply_reload(&original, &candidate, &mut guard)
             .await
             .unwrap();
-        assert_eq!(
-            source.pool_interval().read().unwrap().millis(),
-            if changed { 3 } else { 0 }
-        );
+        assert_eq!(reader.read().map(|v| v.millis()), expected);
         let h = reloaded.handle();
         stop(reloaded).await;
         assert!(h.status().joined);

@@ -166,6 +166,36 @@ fn captured_interval_matches_native_getters_and_defers_only_captured_domain_erro
     }
 }
 #[test]
+fn signed_user_interval_defers_timer_failure_without_changing_eager_resolution() {
+    let input = InputFile::new();
+    let context = input.context("{mempool_sync_interval,123}");
+    let mut prior = None;
+    for (text, failure) in [
+        ("-1", ReadError::Value),
+        ("-2", ReadError::Value),
+        ("-18446744073709551617", ReadError::Value),
+        ("18446744073709551616", ReadError::TimerRange),
+    ] {
+        let raw: Value = serde_json::from_str(text).unwrap();
+        let configuration =
+            Configuration::from_value(json!({"mempool":{"sync_interval":raw}})).unwrap();
+        let resolved = configuration.resolve(&context).unwrap();
+        assert_eq!(
+            Network::resolve(&resolved).unwrap_err(),
+            Error::Range("mempool.sync_interval")
+        );
+        let live = Network::resolve_live(&resolved).unwrap();
+        let mut target = ae_sync::runtime::connection::Config::default();
+        live.apply(&mut target);
+        let reader = target.network.pool_interval.unwrap();
+        assert_eq!(reader.read(), Err(failure), "{text}");
+        let current = Policy::resolve(&resolved).unwrap();
+        assert_ne!(prior.as_ref(), Some(&current));
+        prior = Some(current);
+    }
+}
+
+#[test]
 fn interval_snapshot_identity_preserves_selected_raw_terms_errors_and_origin() {
     let input = InputFile::new();
     let a = policy(

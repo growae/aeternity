@@ -20,11 +20,15 @@ pub(super) fn reflect(
     if *project(&configuration, context)? == *value {
         return Ok(configuration);
     }
-    let n = value
-        .legacy()
-        .ok_or(Error::Publication(PublishError::Resolution(
-            resolution::Error::Setup("pool interval requires coherent context replacement"),
-        )))?;
+    let n = match value {
+        Policy::Legacy(n) => serde_json::Value::from(*n),
+        Policy::DeferredUser(n) => serde_json::Value::Number(n.clone()),
+        Policy::Captured(_) => {
+            return Err(Error::Publication(PublishError::Resolution(
+                resolution::Error::Setup("pool interval requires coherent context replacement"),
+            )));
+        }
+    };
     let patch = Configuration::from_value(serde_json::json!({"mempool":{"sync_interval":n}}))
         .map_err(Error::Configuration)?;
     configuration
@@ -50,5 +54,24 @@ impl Source for Reader {
 impl Client {
     pub fn pool_interval(&self) -> ae_sync::pool::interval::Reader {
         ae_sync::pool::interval::Reader::new(Reader(self.clone()))
+    }
+}
+
+#[test]
+fn reflected_interval_retains_the_exact_signed_user_integer() {
+    let context = resolution::Context::new(resolution::Directories {
+        home: "release".into(),
+        data: "data".into(),
+        log: "log".into(),
+    })
+    .unwrap();
+    for text in ["-1", "-18446744073709551617", "18446744073709551616"] {
+        let raw: serde_json::Value = serde_json::from_str(text).unwrap();
+        let user = Configuration::from_value(serde_json::json!({"mempool":{"sync_interval":raw}}))
+            .unwrap();
+        let selected = project(&user, &context).unwrap();
+        let reflected = reflect(Configuration::empty(), &context, &selected).unwrap();
+        assert_eq!(reflected.user_map()["mempool"]["sync_interval"], raw);
+        assert_eq!(project(&reflected, &context).unwrap(), selected);
     }
 }
