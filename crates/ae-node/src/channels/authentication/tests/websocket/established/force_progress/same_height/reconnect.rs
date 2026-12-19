@@ -15,7 +15,11 @@ fn cached(world: &Established, channel: [u8; 32]) -> Vec<(Vec<u8>, Vec<u8>)> {
         .unwrap()
 }
 
-async fn offline_pair(world: &Established, row: &J, pair: &[Signed; 2]) {
+pub(in super::super::super) async fn offline_pair(
+    world: &Established,
+    row: &J,
+    pair: &[Signed; 2],
+) {
     let channel = key_bytes(row["channel_key"].as_str().unwrap());
     let handle = &world.world.fixture.node.handle;
     timeout_at(deadline(), async {
@@ -86,23 +90,35 @@ async fn reconnect(world: &mut Established, row: &J, replay: &[Signed], state: &
     (world.world.b, world.world.b_token) = returning(world, true, replay).await;
     (world.world.a, world.world.a_token) = returning(world, false, replay).await;
     for socket in [&mut world.world.a, &mut world.world.b] {
-        let mut reestablished = false;
-        loop {
-            let report = next(socket).await;
-            let data = &report["params"]["data"];
-            match report["method"].as_str() {
-                Some("channels.info") => {
-                    reestablished |= data["event"] == "channel_reestablished";
-                }
-                Some("channels.update") => {
-                    assert!(reestablished);
-                    assert_eq!(data["state"], state["client"]["signed_tx"]);
-                    break;
-                }
-                _ => panic!("unexpected reconnect report {report}"),
+        restored_update(socket, &state["client"]).await;
+    }
+    state_and_receipts(world, row, state).await;
+}
+
+pub(in super::super::super) async fn restored_update(socket: &mut Socket, client: &J) -> J {
+    let mut reestablished = false;
+    loop {
+        let report = next(socket).await;
+        let data = &report["params"]["data"];
+        match report["method"].as_str() {
+            Some("channels.info") => {
+                reestablished |= data["event"] == "channel_reestablished";
             }
+            Some("channels.update") => {
+                assert!(reestablished);
+                assert_eq!(data["state"], client["signed_tx"]);
+                return report;
+            }
+            _ => panic!("unexpected reconnect report {report}"),
         }
     }
+}
+
+pub(in super::super::super) async fn state_and_receipts(
+    world: &mut Established,
+    row: &J,
+    state: &J,
+) {
     contracts::state_matches(world, state).await;
     contracts::receipt_matches(world, &row["create"]).await;
     for step in row["steps"].as_array().unwrap() {
@@ -161,3 +177,5 @@ async fn dual_ga_reconnect_replays_two_missed_forced_updates_once_per_owner() {
 async fn mixed_ga_reconnect_replays_two_missed_forced_updates_once_per_owner() {
     sequences(true).await;
 }
+
+mod registration;

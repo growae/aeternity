@@ -5,7 +5,7 @@ use ae_chain::channel::{
     report::{self, replay},
 };
 
-mod reconnect;
+pub(in super::super) mod reconnect;
 
 // Actual successive microblock labels from the eight GA histories.
 // The final flag records whether the original watcher's status used
@@ -109,7 +109,7 @@ fn key_bytes(value: &str) -> [u8; 32] {
     hex::decode(value).unwrap().try_into().unwrap()
 }
 
-fn signed_pair(row: &J) -> [Signed; 2] {
+pub(in super::super) fn signed_pair(row: &J) -> [Signed; 2] {
     [0_usize, 1].map(|i| Signed::decode(&bytes(&row["steps"][i]["signed"])).unwrap())
 }
 

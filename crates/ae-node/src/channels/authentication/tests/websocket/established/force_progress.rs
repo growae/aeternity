@@ -6,7 +6,7 @@ use ae_state::{
 use ae_tx::channels::Update;
 use ae_types::Unsigned;
 
-mod same_height;
+pub(super) mod same_height;
 
 fn socket(world: &mut Established, owner: u64) -> &mut Socket {
     if owner == 1 {
@@ -334,7 +334,7 @@ pub(super) async fn cooperate(world: &mut Established, row: &J) {
     contracts::state_matches(world, &row["state"]).await;
 }
 
-fn open_cases() -> J {
+pub(super) fn open_cases() -> J {
     serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../ae-execution/tests/fixtures/erlang_channel_ga_force_progress.json"

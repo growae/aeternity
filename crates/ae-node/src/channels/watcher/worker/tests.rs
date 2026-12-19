@@ -26,6 +26,7 @@ struct Gate {
 pub(in crate::channels::watcher) struct Probes {
     gates: Mutex<VecDeque<Gate>>,
     read_fault: AtomicU64,
+    registration: Mutex<Option<PendingWatch>>,
 }
 impl Probes {
     fn panic_reads(&self, count: u64) {
@@ -645,4 +646,49 @@ async fn recovery_after_real_channel_notification_resumes_remaining_delivery_onc
     silence(&mut client).await;
     drop(client);
     node.stop().await;
+}
+
+struct PendingWatch {
+    channel: [u8; 32],
+    ready: oneshot::Sender<()>,
+    resume: oneshot::Receiver<()>,
+}
+
+impl runtime::Handle {
+    pub(in crate::channels) fn hold_next_channel_watch(
+        &self,
+        channel: [u8; 32],
+    ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (ready, entered) = oneshot::channel();
+        let (release, resume) = oneshot::channel();
+        let slot = &self.information.channel_watches.hub.probes.registration;
+        assert!(
+            slot.lock()
+                .unwrap()
+                .replace(PendingWatch {
+                    channel,
+                    ready,
+                    resume
+                })
+                .is_none()
+        );
+        (entered, release)
+    }
+}
+
+impl Probes {
+    pub(in crate::channels::watcher) async fn before_watch(&self, channel: [u8; 32]) {
+        let pending = self
+            .registration
+            .lock()
+            .unwrap()
+            .take_if(|p| p.channel == channel);
+        if let Some(pending) = pending {
+            pending.ready.send(()).unwrap();
+            timeout_at(deadline(), pending.resume)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
 }

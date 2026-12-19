@@ -441,6 +441,16 @@ impl Client {
         if self.registrations.contains_key(&channel) {
             return Err(Error::AlreadyRegistered);
         }
+        #[cfg(test)]
+        if matches!(requests.as_slice(), [Request::Watch]) {
+            self.parent
+                .information
+                .channel_watches
+                .hub
+                .probes
+                .before_watch(channel)
+                .await;
+        }
         let (requests, input) = self.prepare_requests(requests)?;
         let permit = self
             .parent

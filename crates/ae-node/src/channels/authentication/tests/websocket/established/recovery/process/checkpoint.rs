@@ -59,6 +59,7 @@ pub(super) async fn restore_with_history_checked(
         Checks {
             linger,
             inspect: None,
+            open_client: None,
         },
     )
     .await
@@ -87,12 +88,36 @@ pub(super) async fn restore_with_inspection(
         Checks {
             linger: None,
             inspect: Some(inspect),
+            open_client: None,
         },
     )
     .await
 }
 
-struct Checks {
+pub(super) async fn restore_forced(
+    root: &Path,
+    saved: &J,
+    abis: [u64; 2],
+    replay: &[Signed],
+    client: &J,
+) -> Established {
+    restore_checked(
+        root,
+        saved,
+        abis,
+        true,
+        replay,
+        Checks {
+            linger: None,
+            inspect: None,
+            open_client: Some(client),
+        },
+    )
+    .await
+}
+
+struct Checks<'a> {
+    open_client: Option<&'a J>,
     linger: Option<(u64, bool)>,
     inspect: Option<Inspect>,
 }
@@ -103,7 +128,7 @@ async fn restore_checked(
     abis: [u64; 2],
     dual: bool,
     replay: &[Signed],
-    checks: Checks,
+    checks: Checks<'_>,
 ) -> Established {
     let [abi, responder_abi] = abis;
     let linger = checks.linger;
@@ -201,13 +226,25 @@ async fn restore_checked(
         assert_ne!(a_token, saved["a_token"].as_str().unwrap());
         (a, a_token, b, b_token)
     };
-    let update_a = event(&mut a, "channels.update").await;
-    let update_b = event(&mut b, "channels.update").await;
+    // An offline force advances the channel beyond the saved client state.
+    // Check for duplicates between the new FSM token and the signed update.
+    let (update_a, update_b) = if let Some(client) = checks.open_client {
+        use super::super::super::force_progress::same_height::reconnect::restored_update;
+        (
+            restored_update(&mut a, client).await,
+            restored_update(&mut b, client).await,
+        )
+    } else {
+        (
+            event(&mut a, "channels.update").await,
+            event(&mut b, "channels.update").await,
+        )
+    };
     assert_eq!(update_a["params"]["data"], update_b["params"]["data"]);
     for socket in [&mut a, &mut b] {
         assert_eq!(
             request(socket, "channels.get.offchain_state", json!({})).await["result"],
-            saved["state"]
+            *checks.open_client.unwrap_or(&saved["state"])
         );
     }
     assert!(

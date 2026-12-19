@@ -10,6 +10,7 @@ mod closing;
 mod contracts;
 mod enabled_linger;
 mod pending_settle;
+mod same_height;
 
 const ROOT_ENV: &str = "AE_GA_PROCESS_ROOT";
 const STAGE_ENV: &str = "AE_GA_PROCESS_STAGE";
