@@ -2,7 +2,7 @@ use super::*;
 use repo::rollback::Target;
 
 const START: u64 = 7353;
-const CHECKPOINTS: [(u64, &str); 2] = [
+const CHECKPOINTS: [(u64, &str); 3] = [
     (
         7359,
         "48e9fb060389dd08b781b004847966f244b9fc87f3385899a819ed179c19b7ff",
@@ -10,6 +10,10 @@ const CHECKPOINTS: [(u64, &str); 2] = [
     (
         7363,
         "c06f10f4a1ab439ce141fba367cb52a9bb0ce3a63b8936422b8630ec87b52e51",
+    ),
+    (
+        7406,
+        "869fc244187b6b95125049bd2603df9f0b4d28920e709b4da30c6d619bebbc75",
     ),
 ];
 const PREVIOUS_LEAVES: &str = "4c1e64f6e737c418d993d528b2eb5d145d790dafd961f8361e8cb8fa15a0a2e3";
@@ -95,7 +99,7 @@ pub(super) fn extend(
             )
         };
         let expected = verify(&db);
-        let (targets, budget) = if start == START {
+        let targets = if start == START {
             // 7355 contains 80 micros. Keeping 79 requires 80 ancestors
             // despite detaching only eight blocks. By height the original
             // keeps all 80 off chain until the next key is reinserted.
@@ -103,32 +107,47 @@ pub(super) fn extend(
             assert_eq!(ledger[74]["height"], 7355);
             assert_eq!(ledger[154]["height"], 7355);
             assert_eq!(ledger[155]["height"], 7356);
-            (
-                [
-                    (Target::Micro(hash(&ledger[153]["hash"])), (154, 0, 23)),
-                    (Target::Height(7355), (75, 80, 22)),
-                ],
-                122,
-            )
-        } else {
+            [
+                (Target::Micro(hash(&ledger[153]["hash"])), (154, 0, 23), 122),
+                (Target::Height(7355), (75, 80, 22), 122),
+            ]
+        } else if start == 7359 {
             // Stop immediately after the zero-amount payment, then test
             // retaining all 120 micros off chain by selecting the height.
-            assert_eq!(start, 7359);
             assert_eq!(ledger[59]["kind"], "micro");
             assert_eq!(ledger[120]["height"], 7359);
             assert_eq!(ledger[121]["height"], 7360);
-            (
-                [
-                    (Target::Micro(hash(&ledger[59]["hash"])), (60, 0, 169)),
-                    (Target::Height(7359), (1, 120, 106)),
-                ],
-                239,
-            )
+            [
+                (Target::Micro(hash(&ledger[59]["hash"])), (60, 0, 169), 239),
+                (Target::Height(7359), (1, 120, 106), 239),
+            ]
+        } else {
+            // Roll back across oracle expiry and then retain the first
+            // post-expiry micro off chain with its seven client locations.
+            assert_eq!(start, 7363);
+            assert_eq!(ledger[128]["height"], 7398);
+            assert_eq!(ledger[128]["kind"], "micro");
+            assert_eq!(ledger[130]["height"], 7400);
+            assert_eq!(ledger[131]["kind"], "micro");
+            [
+                (Target::Micro(hash(&ledger[128]["hash"])), (129, 0, 16), 17),
+                (Target::Height(7400), (131, 1, 9), 16),
+            ]
         };
-        for (target, split) in targets {
+        for (target, split, budget) in targets {
             let (rolled, change) = recovery::rollback(
                 db, directory, identity, &ledger, &blocks, target, split, budget,
             );
+            if start == 7363 {
+                let view = rolled.view().unwrap();
+                if split.1 == 0 {
+                    expiry::oracle(&view, change.new_tip, true);
+                    assert_eq!(view.canonical_key(7400).unwrap(), None);
+                } else {
+                    expiry::boundary(&view);
+                    expiry::oracle(&view, hash(&ledger[131]["hash"]), false);
+                }
+            }
             db = recovery::restore(rolled, directory, identity, &ledger, &blocks, &change);
             assert_eq!(verify(&db), expected);
         }
@@ -143,6 +162,9 @@ pub(super) fn extend(
             (1, 0, spends),
             spends,
         );
+        if start == 7363 {
+            expiry::oracle(&rolled.view().unwrap(), opening, true);
+        }
         let rolled = match earlier.take() {
             Some(check) => check(rolled),
             None => rolled,
@@ -166,7 +188,7 @@ pub(super) fn check_final(db: &Database) {
     assert_eq!(total["micros"], micros);
     assert_eq!(total["transactions"], transactions);
     assert_eq!(total["roots"], roots);
-    assert_eq!(db.view().unwrap().status().revision, 26_399);
+    assert_eq!(db.view().unwrap().status().revision, 26_727);
 }
 
 pub(super) fn check_reopened_anchor(db: &Database) {
@@ -177,11 +199,11 @@ pub(super) fn check_reopened_anchor(db: &Database) {
         view.status().tip,
         Some(hash(&windows.last().unwrap()["tip"]))
     );
-    assert_eq!(view.status().revision, 2655);
+    assert_eq!(view.status().revision, 2983);
     let suffix = &SEGMENTS[AFTER_7013 - 1..];
     assert_eq!(
         check_chain(db, &windows, suffix, 6999),
-        (365, 1373, 48_433, 1757)
+        (408, 1476, 48_601, 1903)
     );
 }
 
@@ -192,6 +214,7 @@ fn check_chain(
     first_key: u64,
 ) -> (u64, usize, usize, usize) {
     let view = db.view().unwrap();
+    expiry::boundary(&view);
     let mut heights = first_key;
     let mut micros = 0;
     let mut transactions = BTreeSet::new();

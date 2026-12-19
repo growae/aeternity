@@ -138,7 +138,7 @@ pub(super) fn verify_window(
     let mut changes = 0;
     let mut micros = Vec::new();
     let mut seen = BTreeSet::from([hash(&rows[0]["roots"][0])]);
-    // Each new block has a distinct account root. Other trees are unchanged.
+    // Each new block has a distinct account root. The last oracle expires at key 7400.
     let start = rows[0]["height"].as_u64().unwrap();
     let mut digest = hex::decode(match start {
         7214 => "80a4aff475c8624e6faa3a522437b0bc20f56219c012e81990b0c0abf67d1637",
@@ -175,7 +175,11 @@ pub(super) fn verify_window(
         let root = hash(&row["roots"][0]);
         assert!(seen.insert(root));
         for i in 1..8 {
-            assert_eq!(row["roots"][i], rows[0]["roots"][i]);
+            if matches!(i, 5 | 7) && candidate.header().common().height >= 7400 {
+                assert_eq!(row["roots"][i], "");
+            } else {
+                assert_eq!(row["roots"][i], rows[0]["roots"][i]);
+            }
         }
         for delta in row["accounts"].as_array().unwrap() {
             let key = &delta["key"];
@@ -205,6 +209,9 @@ pub(super) fn verify_window(
         assert_eq!(window["visits"], visits);
         assert_eq!(window["accounts"], balances.len());
         assert_eq!(window["leaf_digest"], hex::encode(digest));
+        if start < 7400 && window["end"].as_u64().unwrap() >= 7400 {
+            expiry::boundary(&view);
+        }
         recovery::check_spend_window(&view, &rows[1..], window, start);
     } else if start == 7214 {
         assert_eq!(micros, [7244, 7277]);
@@ -251,7 +258,7 @@ pub(super) fn verify_window(
 #[test]
 fn roma_spend_windows_execute_from_checked_6998_anchor_and_reopen() {
     const READER: &str = "AE_STORAGE_REOPEN_ROMA_ANCHOR";
-    const VERIFIED: &str = "Reopened 1738 blocks and 48433 transactions after key 6998";
+    const VERIFIED: &str = "Reopened 1884 blocks and 48601 transactions after key 6998";
     let checked = seed::Checked::fixture_6998();
     let identity = checked.identity().clone();
     if std::env::var_os(READER).is_some() {

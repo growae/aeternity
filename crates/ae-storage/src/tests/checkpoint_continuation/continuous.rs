@@ -3,6 +3,7 @@ use ae_tx::TransactionKind::*;
 use std::collections::{BTreeSet, HashMap};
 
 mod anchored;
+mod expiry;
 mod gas;
 mod receipts;
 mod recovery;

@@ -402,8 +402,13 @@ fn check_spend_balances(
             }
             if p.amount() == &0u64.into() {
                 let height = micro.header.common.height;
-                let recipient = before.lookup(dst).unwrap().unwrap();
-                assert_eq!(after.lookup(dst).unwrap(), Some(recipient));
+                if height == 7400 {
+                    assert_eq!(tx_index, 2);
+                    expiry::payment_prefixes(view, &micro, window.unwrap());
+                } else {
+                    let recipient = before.lookup(dst).unwrap().unwrap();
+                    assert_eq!(after.lookup(dst).unwrap(), Some(recipient));
+                }
                 let nonce = p.nonce().to_u64().unwrap();
                 let fee = p.fee().to_u64().unwrap();
                 if window.is_some() {
@@ -433,7 +438,7 @@ fn check_spend_balances(
     if let Some(window) = window {
         assert_eq!(window["spends"], transfers);
         assert_eq!(total, number(&window["amount"]));
-        assert!(self_payments.is_empty());
+        assert_eq!(serde_json::json!(self_payments), window["self_payments"]);
         assert_eq!(serde_json::json!(zero_positions), window["zero_payments"]);
         assert_eq!(
             serde_json::json!(micros_by_height),
