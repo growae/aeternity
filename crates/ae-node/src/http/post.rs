@@ -200,29 +200,11 @@ fn decode(text: &str, maximum: usize) -> Result<Arc<policy::Signed>, Response> {
         })
 }
 fn policy_error(error: policy::Error) -> Response {
-    use policy::Error as E;
-    if error.is_operational() {
-        return Response::unavailable(true);
+    match runtime::pool_push_reason(&error) {
+        Some(code) => invalid(code),
+        None if error.is_operational() => Response::unavailable(true),
+        None => Response::internal(),
     }
-    let code = match error {
-        E::AlreadyKnown => "already_known",
-        E::AlreadyAccepted => "already_accepted",
-        E::NoOrigin => "no_origin",
-        E::NonceTooLow => "nonce_too_low",
-        E::NonceTooHigh => "nonce_too_high",
-        E::GeneralizedAccount => "generalized_account_cant_sign_non_meta_tx",
-        E::TooMuchAuthGas => "too_much_gas_for_auth_function",
-        E::InvalidAtProtocol => "invalid_at_protocol",
-        E::Signature(_) => "signature_check_failed",
-        E::TooLowFee => "too_low_fee",
-        E::TooLowGasPrice => "too_low_gas_price",
-        E::TooLowMinerGasPrice => "too_low_gas_price_for_miner",
-        E::NotPayable => "account_is_not_payable",
-        E::UnresolvedRecipient => "could_not_resolve_recipient",
-        E::TtlExpired => "ttl_expired",
-        _ => return Response::internal(),
-    };
-    invalid(code)
 }
 fn pool_error(error: worker::Error) -> Response {
     match error {

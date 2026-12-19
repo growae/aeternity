@@ -162,3 +162,66 @@ async fn configured_monitor_logs_observer_and_publisher_errors_without_stopping_
         assert!(monitor.status().joined);
     }
 }
+
+#[tokio::test]
+async fn periodic_publisher_reports_an_absent_balance_without_creating_a_counter() {
+    let lab = Lab::new();
+    lab.write("alloc.json", b"{}");
+    let (mut prepared, settings) = prepared(&lab, false, config(true, true));
+    let logger = Owner::open(
+        Settings {
+            root: lab.0.join("absent-balance-log"),
+            level: None,
+            hwm: None,
+            history_layout: None,
+        },
+        Limits {
+            console: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let log = logger.handle();
+    prepared.configure_monitor_logging(Some(log.clone()));
+    let running = prepared
+        .launch(settings, || Ok(Default::default()))
+        .unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let monitor = h.monitoring().unwrap();
+    // Periodic publication checks balance before posting. A single
+    // transaction has no balance read and cannot exercise this path.
+    observed(&monitor, "periodic publication completed", |s| {
+        s.publication_attempts > 0
+            && !s.publication_in_flight
+            && (s.submitted > 0 || s.last_error.is_some())
+    })
+    .await;
+    let status = monitor.status();
+    assert!(status.running && status.publishing && status.failure.is_none());
+    // The missing account selects nonce zero. Admission accepts this
+    // spend, so only the earlier balance update reports a missing metric.
+    assert_eq!(status.submitted, 1);
+    assert_eq!(status.last_error, None);
+    assert_eq!(metric(&h, "publisher.post_tx.success"), 1.into());
+    assert_eq!(status.metric_errors, 1);
+    let registry = h.metrics().unwrap().registry().unwrap();
+    assert!(matches!(
+        registry.metric_info(&name("publisher.post_tx.error")),
+        Err(ae_sync::observe::registry::Error::NotFound)
+    ));
+    assert!(matches!(
+        registry.metric_info(&name("publisher.balance.not_found")),
+        Err(ae_sync::observe::registry::Error::NotFound)
+    ));
+    assert!(registry.metric_info(&name("publisher.balance")).is_ok());
+    within(log.flush()).await.unwrap();
+    assert_eq!(
+        messages(&log),
+        [
+            "Monitoring metric update failed: ae.epoch.aemon.publisher.balance.not_found; error = NotFound"
+        ]
+    );
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+    assert!(within(logger.shutdown()).await.unwrap().joined);
+}

@@ -30,9 +30,7 @@ impl Metrics {
                 ("forks.micro.count", Kind::Counter),
                 ("chain.top.difficulty", Kind::Gauge),
                 ("publisher.balance", Kind::Gauge),
-                ("publisher.balance.not_found", Kind::Counter),
                 ("publisher.post_tx.success", Kind::Counter),
-                ("publisher.post_tx.error", Kind::Counter),
                 ("publisher.post_tx.max_adjustment", Kind::Counter),
                 ("publisher.post_tx.nonce_too_low", Kind::Counter),
                 ("publisher.post_tx.nonce_too_high", Kind::Counter),
@@ -74,6 +72,19 @@ impl Metrics {
             }
         }
         out
+    }
+    pub(super) fn post_failure(&mut self, error: &super::Error) {
+        use ae_storage::pool::{Failure, worker};
+        let suffix = match error {
+            super::Error::MaximumFeeAdjustments => Some("max_adjustment"),
+            super::Error::Pool(worker::Error::Service(Failure::Policy(reason))) => {
+                crate::runtime::pool_push_reason(reason)
+            }
+            _ => None,
+        };
+        if let Some(suffix) = suffix {
+            self.value(&format!("publisher.post_tx.{suffix}"), 1);
+        }
     }
     pub fn value(&mut self, suffix: &str, value: impl Into<BigInt>) {
         if let Some(error) = self

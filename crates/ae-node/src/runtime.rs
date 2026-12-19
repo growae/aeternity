@@ -262,6 +262,33 @@ impl Prepared {
     }
 }
 
+// The pool returns the same rejection atoms to all three local push callers.
+// Capacity, transport and internal errors have no such native reason.
+pub(crate) fn pool_push_reason(error: &ae_mempool::pool::Error) -> Option<&'static str> {
+    use ae_mempool::pool::Error as E;
+    if error.is_operational() {
+        return None;
+    }
+    Some(match error {
+        E::AlreadyKnown => "already_known",
+        E::AlreadyAccepted => "already_accepted",
+        E::NoOrigin => "no_origin",
+        E::NonceTooLow => "nonce_too_low",
+        E::NonceTooHigh => "nonce_too_high",
+        E::GeneralizedAccount => "generalized_account_cant_sign_non_meta_tx",
+        E::TooMuchAuthGas => "too_much_gas_for_auth_function",
+        E::InvalidAtProtocol => "invalid_at_protocol",
+        E::Signature(_) => "signature_check_failed",
+        E::TooLowFee => "too_low_fee",
+        E::TooLowGasPrice => "too_low_gas_price",
+        E::TooLowMinerGasPrice => "too_low_gas_price_for_miner",
+        E::NotPayable => "account_is_not_payable",
+        E::UnresolvedRecipient => "could_not_resolve_recipient",
+        E::TtlExpired => "ttl_expired",
+        _ => return None,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     Family {

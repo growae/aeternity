@@ -481,23 +481,7 @@ impl Engine {
                 Ok(publication.hash)
             }
             Err(error) => {
-                use ae_mempool::pool as policy;
-                use ae_storage::pool::{Failure, worker};
-                let metric = match &error {
-                    Error::MaximumFeeAdjustments => Some("max_adjustment"),
-                    Error::Pool(worker::Error::Service(Failure::Policy(reason))) => {
-                        Some(match reason {
-                            policy::Error::NonceTooLow => "nonce_too_low",
-                            policy::Error::NonceTooHigh => "nonce_too_high",
-                            _ => "error",
-                        })
-                    }
-                    _ => None,
-                };
-                if let Some(suffix) = metric {
-                    self.metrics
-                        .value(&format!("publisher.post_tx.{suffix}"), 1);
-                }
+                self.metrics.post_failure(&error);
                 self.record(error.clone());
                 Err(error)
             }

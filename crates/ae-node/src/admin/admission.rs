@@ -95,32 +95,14 @@ pub(super) fn deleted() -> Response {
     Response::ok("Tx deleted from the pool.\n".into())
 }
 pub(super) fn push_failure(error: worker::Error) -> Response {
-    use ae_mempool::pool::Error as E;
     let worker::Error::Service(Failure::Policy(error)) = error else {
         return Response::failure(error);
     };
-    if error.is_operational() {
-        return Response::error("Transaction pool request limit reached");
+    match crate::runtime::pool_push_reason(&error) {
+        Some(reason) => Response::error(&format!("Transaction push failed: {reason}")),
+        None if error.is_operational() => Response::error("Transaction pool request limit reached"),
+        None => Response::error("Transaction pool unavailable"),
     }
-    let reason = match error {
-        E::AlreadyKnown => "already_known",
-        E::AlreadyAccepted => "already_accepted",
-        E::NoOrigin => "no_origin",
-        E::NonceTooLow => "nonce_too_low",
-        E::NonceTooHigh => "nonce_too_high",
-        E::GeneralizedAccount => "generalized_account_cant_sign_non_meta_tx",
-        E::TooMuchAuthGas => "too_much_gas_for_auth_function",
-        E::InvalidAtProtocol => "invalid_at_protocol",
-        E::Signature(_) => "signature_check_failed",
-        E::TooLowFee => "too_low_fee",
-        E::TooLowGasPrice => "too_low_gas_price",
-        E::TooLowMinerGasPrice => "too_low_gas_price_for_miner",
-        E::NotPayable => "account_is_not_payable",
-        E::UnresolvedRecipient => "could_not_resolve_recipient",
-        E::TtlExpired => "ttl_expired",
-        _ => return Response::error("Transaction pool unavailable"),
-    };
-    Response::error(&format!("Transaction push failed: {reason}"))
 }
 pub(super) fn mutation_failure(error: worker::Error, push: bool) -> Response {
     match error {

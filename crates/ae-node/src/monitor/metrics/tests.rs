@@ -171,3 +171,122 @@ async fn filtered_and_closed_output_preserve_metric_error_accounting() {
     within(registry.finish()).await;
     assert!(client.info().joined);
 }
+
+#[tokio::test]
+async fn missing_publisher_balance_updates_only_an_existing_error_counter() {
+    let dir = Directory::new();
+    let logger = Owner::open(
+        dir.settings(None),
+        Limits {
+            console: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut registry = registry();
+    let client = registry.client();
+    let worker = client.clone();
+    let log = logger.handle();
+    let mut metrics = within(tokio::task::spawn_blocking(move || {
+        Metrics::install(Some(worker), Some(log))
+    }))
+    .await
+    .unwrap();
+    assert_eq!(metrics.errors, 0);
+
+    // aemon_metrics:create(publisher) ensures the balance gauge. The atom
+    // branch of publisher_balance/1 only tries to update a named counter.
+    let missing = "publisher.balance.not_found";
+    metrics.value("publisher.balance", 41);
+    metrics.value(missing, 1);
+    assert_eq!(metrics.errors, 1);
+    assert_eq!(
+        client.get_value(&name(missing), &Points::default_points()),
+        Err(registry::Error::NotFound)
+    );
+    assert_eq!(integer(&client, "publisher.balance"), 41.into());
+    metrics.value("publisher.balance", 23);
+    assert_eq!(integer(&client, "publisher.balance"), 23.into());
+
+    within(client.ensure(&name(missing), Kind::Counter, true).unwrap())
+        .await
+        .unwrap();
+    metrics.value(missing, 1);
+    metrics.value(missing, 1);
+    assert_eq!(integer(&client, missing), 2.into());
+    assert_eq!(metrics.errors, 1);
+    let done = within(logger.shutdown()).await.unwrap();
+    assert!(done.joined && !done.running);
+    assert_eq!(
+        dir.messages(),
+        [
+            "Monitoring metric update failed: ae.epoch.aemon.publisher.balance.not_found; error = NotFound"
+        ]
+    );
+    within(registry.finish()).await;
+    assert!(client.info().joined);
+}
+
+#[tokio::test]
+async fn publisher_post_failures_update_only_the_native_reason_counter() {
+    use crate::monitor::Error;
+    use ae_mempool::pool::Error as Policy;
+    use ae_storage::pool::{Failure, worker};
+
+    let mut registry = registry();
+    let client = registry.client();
+    let worker_client = client.clone();
+    let mut metrics = within(tokio::task::spawn_blocking(move || {
+        Metrics::install(Some(worker_client), None)
+    }))
+    .await
+    .unwrap();
+    let rejected = |e| Error::Pool(worker::Error::Service(Failure::Policy(e)));
+    metrics.post_failure(&rejected(Policy::NonceTooLow));
+    metrics.post_failure(&rejected(Policy::NonceTooHigh));
+    metrics.post_failure(&Error::MaximumFeeAdjustments);
+    assert_eq!(
+        integer(&client, "publisher.post_tx.nonce_too_low"),
+        1.into()
+    );
+    assert_eq!(
+        integer(&client, "publisher.post_tx.nonce_too_high"),
+        1.into()
+    );
+    assert_eq!(
+        integer(&client, "publisher.post_tx.max_adjustment"),
+        1.into()
+    );
+    assert_eq!(integer(&client, "publisher.post_tx.success"), 0.into());
+    assert_eq!(metrics.errors, 0);
+
+    let generic = "publisher.post_tx.error";
+    let expired = "publisher.post_tx.ttl_expired";
+    metrics.post_failure(&rejected(Policy::TtlExpired));
+    assert_eq!(metrics.errors, 1);
+    for suffix in [generic, expired] {
+        assert_eq!(
+            client.get_value(&name(suffix), &Points::default_points()),
+            Err(registry::Error::NotFound)
+        );
+    }
+    // An independently registered generic counter must never collect TTL errors.
+    within(client.ensure(&name(generic), Kind::Counter, true).unwrap())
+        .await
+        .unwrap();
+    metrics.value(generic, 1);
+    metrics.post_failure(&rejected(Policy::TtlExpired));
+    assert_eq!(metrics.errors, 2);
+    within(client.ensure(&name(expired), Kind::Counter, true).unwrap())
+        .await
+        .unwrap();
+    metrics.post_failure(&rejected(Policy::TtlExpired));
+    metrics.post_failure(&rejected(Policy::ResourceLimit));
+    metrics.post_failure(&rejected(Policy::NotFound));
+    metrics.post_failure(&Error::Pool(worker::Error::Timeout));
+    assert_eq!(integer(&client, generic), 1.into());
+    assert_eq!(integer(&client, expired), 1.into());
+    assert_eq!(metrics.errors, 2);
+    within(registry.finish()).await;
+    assert!(client.info().joined);
+}
