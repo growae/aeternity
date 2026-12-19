@@ -2,42 +2,51 @@ use super::*;
 use crate::private_socket::{Bound, SocketPath, peer_uid};
 use crate::runtime;
 use ae_sync::blocking;
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{Arc, Mutex, Weak},
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
-    sync::{mpsc, watch},
+    sync::watch,
     task::{JoinHandle, JoinSet},
 };
 
-// The owner joins the outgoing admin listener during a switch. Transfer
-// this one response socket to the owner so the listener can finish first.
-pub struct ModeChange {
-    pub target: crate::configuration::resolution::ApplicationMode,
-    pub timeout: Duration,
-    socket: UnixStream,
+mod modes;
+pub use modes::ModeChange;
+use modes::Modes;
+
+// Keep the socket and mode selection for the application lifetime. Other
+// commands must be bound to the generation that accepted their connection.
+struct Generation {
+    parent: runtime::Handle,
+    configuration: Option<crate::configuration::updates::Client>,
+    plugins: Option<crate::plugins::Handle>,
+    retire: watch::Sender<bool>,
+    stopped: watch::Receiver<bool>,
 }
-impl ModeChange {
-    pub async fn respond(mut self, success: bool) {
-        let response = if success {
-            Response::ok(String::new())
-        } else {
-            Response::error("Application mode change failed")
-        };
-        write_response(&mut self.socket, response).await;
-    }
-    pub async fn timed_out(mut self) {
-        write_response(
-            &mut self.socket,
-            Response::error("Mode change wait timed out. Check mode status before retrying."),
-        )
-        .await;
+impl Generation {
+    fn new(
+        parent: runtime::Handle,
+        configuration: Option<crate::configuration::updates::Client>,
+        plugins: Option<crate::plugins::Handle>,
+    ) -> Arc<Self> {
+        let (retire, stopped) = watch::channel(false);
+        Arc::new(Self {
+            parent,
+            configuration,
+            plugins,
+            retire,
+            stopped,
+        })
     }
 }
 #[derive(Clone)]
 struct Services {
     logging: Option<crate::operational_log::Handle>,
-    changes: Option<mpsc::Sender<ModeChange>>,
+    modes: Option<Modes>,
+    generation: Arc<Mutex<Option<Arc<Generation>>>>,
 }
 pub struct Listener {
     mode_changes: bool,
@@ -99,25 +108,23 @@ impl Listener {
         plugins: Option<crate::plugins::Handle>,
     ) -> Server {
         let (stop, stopped) = watch::channel(false);
-        let (tx, changes) = mpsc::channel(1);
         let services = Services {
             logging: self.logging.clone(),
-            changes: self.mode_changes.then_some(tx),
+            modes: self.mode_changes.then(|| Modes::new(parent.mode())),
+            generation: Arc::new(Mutex::new(Some(Generation::new(
+                parent,
+                configuration,
+                plugins,
+            )))),
         };
         Server {
-            changes,
+            services: services.clone(),
+            draining: None,
             stop,
-            task: tokio::spawn(self.run(parent, configuration, plugins, services, stopped)),
+            task: tokio::spawn(self.run(services, stopped)),
         }
     }
-    async fn run(
-        self,
-        parent: runtime::Handle,
-        configuration: Option<crate::configuration::updates::Client>,
-        plugins: Option<crate::plugins::Handle>,
-        services: Services,
-        mut stopped: watch::Receiver<bool>,
-    ) -> io::Result<()> {
+    async fn run(self, services: Services, mut stopped: watch::Receiver<bool>) -> io::Result<()> {
         let mut clients = JoinSet::new();
         let mut result = loop {
             tokio::select! {
@@ -133,13 +140,17 @@ impl Listener {
                     if !peer_uid(&socket).is_ok_and(|uid| uid == rustix::process::geteuid().as_raw()) {
                         continue;
                     }
-                    clients.spawn(serve(socket, parent.clone(), configuration.clone(), plugins.clone(), services.clone(), stopped.clone(), self.cpu.clone()));
+                    let generation = services.generation.lock().unwrap().as_ref().map(Arc::downgrade).unwrap_or_default();
+                    clients.spawn(serve(socket, generation, services.clone(), stopped.clone(), self.cpu.clone()));
                 }
             }
         };
         // The application stops accepting before shutting down runtime owners,
         // then joins this service. Accepted worker tickets settle on their
         // original generation even after caller timeout or disconnection.
+        if let Some(modes) = &services.modes {
+            modes.close();
+        }
         drop(self.listener);
         drop(self.path);
         self.cpu.stop();
@@ -153,26 +164,49 @@ impl Listener {
     }
 }
 pub struct Server {
-    changes: mpsc::Receiver<ModeChange>,
+    services: Services,
+    draining: Option<watch::Sender<bool>>,
     stop: watch::Sender<bool>,
     task: JoinHandle<io::Result<()>>,
 }
 impl Server {
     pub async fn next_mode_change(&mut self) -> Option<ModeChange> {
-        self.changes.recv().await
+        self.services.modes.as_ref()?.next().await
+    }
+    // Detach before runtime shutdown. Idle sockets carry only a Weak handle
+    // and cannot submit an old request against the replacement.
+    pub fn suspend(&mut self) {
+        if let Some(generation) = self.services.generation.lock().unwrap().take() {
+            generation.retire.send_replace(true);
+            self.draining = Some(generation.retire.clone());
+        }
+    }
+    pub async fn drain(&mut self) {
+        if let Some(retire) = &self.draining {
+            retire.closed().await;
+        }
+        self.draining = None;
+    }
+    pub fn resume(&mut self, running: &crate::application::Running) {
+        let mut generation = self.services.generation.lock().unwrap();
+        assert!(generation.is_none() && self.draining.is_none());
+        *generation = Some(Generation::new(
+            running.handle(),
+            Some(running.storage().configuration()),
+            Some(running.plugins()),
+        ));
     }
     pub fn stop_accepting(&self) {
+        if let Some(modes) = &self.services.modes {
+            modes.close();
+        }
         self.stop.send_replace(true);
     }
     pub fn is_finished(&self) -> bool {
         self.task.is_finished()
     }
-    pub async fn join(mut self) -> io::Result<()> {
+    pub async fn join(self) -> io::Result<()> {
         self.stop_accepting();
-        self.changes.close();
-        while let Some(change) = self.changes.recv().await {
-            change.respond(false).await;
-        }
         self.task.await.map_err(io::Error::other)?
     }
 }
@@ -204,9 +238,7 @@ async fn write_bounded_response(socket: &mut UnixStream, response: Response, max
 }
 async fn serve(
     mut socket: UnixStream,
-    parent: runtime::Handle,
-    configuration: Option<crate::configuration::updates::Client>,
-    plugins: Option<crate::plugins::Handle>,
+    generation: Weak<Generation>,
     services: Services,
     mut stopped: watch::Receiver<bool>,
     cpu: blocking::Pool,
@@ -225,7 +257,10 @@ async fn serve(
     };
     // The reservation covers JSON, API/RLP/state decoding, storage-record
     // preflight and retained output. Client capacity also retains raw frames.
-    let Services { logging, changes } = services;
+    let Services { logging, modes, .. } = services;
+    let selection = modes.clone();
+    let lease = generation.upgrade();
+    let bindings = lease.clone();
     let job = cpu
         .reserve((64 << 20) + bytes.len() * 24)
         .and_then(|reservation| {
@@ -260,6 +295,43 @@ async fn serve(
                 };
                 let outcome = request.operation.outcome();
                 let mutates = request.operation.mutates();
+                if *stopped.borrow() || cancel.cancelled() {
+                    return Err(Response::error("Admin service stopped before submission"));
+                }
+                if let Some(selection) = &selection {
+                    match request.operation {
+                        Operation::Switch(target) => {
+                            return Ok((
+                                Pending::Switch(target),
+                                request.timeout,
+                                mutates,
+                                outcome,
+                            ));
+                        }
+                        Operation::ModeStatus(expected) => {
+                            let text = if selection.selected() == expected {
+                                "on\n"
+                            } else {
+                                "off\n"
+                            };
+                            return Ok((
+                                Pending::Reply(Response::ok(text.into())),
+                                request.timeout,
+                                mutates,
+                                outcome,
+                            ));
+                        }
+                        _ => (),
+                    }
+                }
+                let bindings = bindings.ok_or_else(|| Response::error(unavailable))?;
+                let retired = &bindings.stopped;
+                if *retired.borrow() {
+                    return Err(Response::error(unavailable));
+                }
+                let parent = bindings.parent.clone();
+                let configuration = bindings.configuration.clone();
+                let plugins = bindings.plugins.clone();
                 if let Operation::Interactive(plan) = request.operation {
                     if *stopped.borrow() || cancel.cancelled() {
                         return Err(Response::error("Admin service stopped before submission"));
@@ -322,7 +394,10 @@ async fn serve(
                         return Err(Response::error("Admin request timed out before submission"));
                     }
                     return super::configuration::submit(configuration.as_ref(), operation, || {
-                        !*stopped.borrow() && !cancel.cancelled() && parent.status().ready
+                        !*stopped.borrow()
+                            && !*retired.borrow()
+                            && !cancel.cancelled()
+                            && parent.status().ready
                     })
                     .map(|pending| (pending, request.timeout, mutates, outcome));
                 }
@@ -449,18 +524,14 @@ async fn serve(
         }
     };
     if let Pending::Switch(target) = pending {
-        let change = ModeChange {
-            target,
-            timeout,
-            socket,
+        // A mode waiter owns neither runtime work nor CPU preparation credit.
+        drop(lease);
+        drop(_credits);
+        let response = match modes {
+            Some(modes) => modes.request(target, timeout).await,
+            None => modes::failed(),
         };
-        if let Some(changes) = changes {
-            if let Err(error) = changes.try_send(change) {
-                error.into_inner().respond(false).await;
-            }
-        } else {
-            change.respond(false).await;
-        }
+        write_response(&mut socket, response).await;
         return;
     }
     let maximum = if matches!(pending, Pending::Whitelist(_)) {

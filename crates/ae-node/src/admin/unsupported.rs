@@ -42,14 +42,10 @@ impl Listener {
 }
 pub struct ModeChange {
     pub target: crate::configuration::resolution::ApplicationMode,
-    pub timeout: Duration,
     _private: (),
 }
 impl ModeChange {
-    pub async fn respond(self, _: bool) {
-        unreachable!("unsupported listener")
-    }
-    pub async fn timed_out(self) {
+    pub fn finish(self, _: crate::configuration::resolution::ApplicationMode) -> Option<Self> {
         unreachable!("unsupported listener")
     }
 }
@@ -58,6 +54,9 @@ impl Server {
     pub async fn next_mode_change(&mut self) -> Option<ModeChange> {
         None
     }
+    pub fn suspend(&mut self) {}
+    pub async fn drain(&mut self) {}
+    pub fn resume(&mut self, _: &crate::application::Running) {}
     pub fn stop_accepting(&self) {}
     pub fn is_finished(&self) -> bool {
         true

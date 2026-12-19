@@ -94,7 +94,7 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
         }
     }
     pub async fn stop(&mut self, active: &mut Active, failed: bool) -> Result<bool> {
-        let result = self.stop_services(active, failed).await;
+        let result = self.stop_services(active, failed, false).await;
         if active.runtime_joined {
             active.stop_development(self.launch);
         }
@@ -102,12 +102,25 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
     }
     // A replacement joins services without ending the accepted application.
     // A later commit or final stop owns that logical lifetime disposition.
-    async fn stop_services(&mut self, active: &mut Active, failed: bool) -> Result<bool> {
+    async fn stop_services(
+        &mut self,
+        active: &mut Active,
+        failed: bool,
+        keep_admin: bool,
+    ) -> Result<bool> {
         let Some(running) = active.running.take() else {
+            // A replacement can fail after teardown, before launching workers.
+            if !keep_admin && let Some(admin) = active.admin.take() {
+                admin.join().await?;
+            }
             return Ok(false);
         };
-        if let Some(admin) = &active.admin {
-            admin.stop_accepting();
+        if let Some(admin) = &mut active.admin {
+            if keep_admin {
+                admin.suspend();
+            } else {
+                admin.stop_accepting();
+            }
         }
         let joined = running.shutdown();
         tokio::pin!(joined);
@@ -119,8 +132,15 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
             }
         };
         let mut admin_result = Ok(());
-        if let Some(admin) = active.admin.take() {
-            let joined = admin.join();
+        if active.admin.is_some() {
+            let joined = async {
+                if keep_admin {
+                    active.admin.as_mut().unwrap().drain().await;
+                    Ok(())
+                } else {
+                    active.admin.take().unwrap().join().await
+                }
+            };
             tokio::pin!(joined);
             loop {
                 tokio::select! { biased;
@@ -177,6 +197,7 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
             .arguments
             .admin_socket
             .as_deref()
+            .filter(|_| active.admin.is_none())
             .map(admin::Listener::bind)
             .transpose()?;
         // Launch may partially prepare owned workers before returning an error.
@@ -190,8 +211,9 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
             result=running.start_http()=>result?,
         };
         let handle = running.handle();
-        active.admin =
-            listener.map(|listener| logging::start_admin(self.launch, listener, running));
+        if let Some(listener) = listener {
+            active.admin = Some(logging::start_admin(self.launch, listener, running));
+        }
         if self.owner.is_stopping() {
             return Ok(None);
         }
@@ -228,44 +250,24 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
         previous: &mut application::Plan,
         request: admin::ModeChange,
     ) -> Result<bool> {
-        let target = request.target;
-        if !self.owner.begin_mode_change() {
-            request.respond(false).await;
-            return Ok(!self.owner.is_stopping());
+        let mut change = Some(request);
+        while let Some(request) = change {
+            let target = request.target;
+            if !self.owner.begin_mode_change() {
+                drop(request);
+                return Ok(!self.owner.is_stopping());
+            }
+            if active.running.as_ref().unwrap().handle().mode() == target {
+                self.owner.finish_reload(control::ReloadResult::Applied);
+            } else if !self.replace(active, previous, Input::Mode(target)).await? {
+                return Ok(false);
+            }
+            if self.owner.is_stopping() {
+                return Ok(false);
+            }
+            change = request.finish(active.running.as_ref().unwrap().handle().mode());
         }
-        if active.running.as_ref().unwrap().handle().mode() == target {
-            self.owner.finish_reload(control::ReloadResult::Applied);
-            if request.timeout.is_zero() {
-                request.timed_out().await;
-            } else {
-                request.respond(true).await;
-            }
-            return Ok(!self.owner.is_stopping());
-        }
-        // app_ctrl selects first, then waits. Even a zero wait or a client
-        // disconnect must leave the owner responsible for joined recovery.
-        let result = {
-            let change = self.replace(active, previous, Input::Mode(target));
-            tokio::pin!(change);
-            if request.timeout.is_zero() {
-                request.timed_out().await;
-                return change.await;
-            }
-            match tokio::time::timeout(request.timeout, &mut change).await {
-                Ok(result) => result,
-                Err(_) => {
-                    request.timed_out().await;
-                    return change.await;
-                }
-            }
-        };
-        let applied = matches!(result, Ok(true))
-            && active
-                .running
-                .as_ref()
-                .is_some_and(|running| running.handle().mode() == target);
-        request.respond(applied).await;
-        result
+        Ok(true)
     }
     async fn replace(
         &mut self,
@@ -352,7 +354,7 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
             }
         };
         self.owner.reloading(false);
-        if self.stop_services(active, false).await? {
+        if self.stop_services(active, false, mode_change).await? {
             return Err("active runtime failed during reload teardown".into());
         }
         if self.owner.is_stopping() {
@@ -370,6 +372,9 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
                     if mode_change { running.settle_mode(&configuration).await }
                     else { running.apply_reload(previous, &candidate, &mut configuration).await }
                 }=>result?,
+            }
+            if mode_change && let Some(admin) = &mut active.admin {
+                admin.resume(running);
             }
             self.announce(readiness).await
         }
@@ -403,7 +408,7 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
                     ae_node::operational_log::Level::Error,
                     "reload activation failed",
                 );
-                self.stop_services(active, true).await?;
+                self.stop_services(active, true, mode_change).await?;
                 if self.owner.is_stopping() {
                     return Ok(false);
                 }
@@ -426,6 +431,9 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
                         if mode_change { running.settle_mode(&configuration).await }
                         else { running.recover_reload(&mut configuration).await }
                     }=>result?,
+                }
+                if mode_change && let Some(admin) = &mut active.admin {
+                    admin.resume(active.running.as_ref().unwrap());
                 }
                 if !self.announce(readiness).await? {
                     return Ok(false);
@@ -457,7 +465,7 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::UnixStream,
     };
-    async fn request(path: &std::path::Path, action: &str) -> serde_json::Value {
+    pub(super) async fn request(path: &std::path::Path, action: &str) -> serde_json::Value {
         let mut socket = UnixStream::connect(path).await.unwrap();
         let bytes = serde_json::to_vec(&serde_json::json!([1, action])).unwrap();
         socket.write_u32(bytes.len() as u32).await.unwrap();

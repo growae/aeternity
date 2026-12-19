@@ -359,7 +359,8 @@ fn mode_switch_keeps_live_policy_and_storage_without_reloading_inputs() {
 
 #[test]
 fn mode_activation_recovers_maintenance_and_preserves_cache_when_http_port_is_unavailable() {
-    use crate::reload::ready;
+    use crate::reload::{control, ready};
+    use std::os::unix::fs::MetadataExt;
     let lab = Lab::new("on_demand", true);
     let mut config = lab.config();
     config["chain"]["persist"] = json!(false);
@@ -371,7 +372,11 @@ fn mode_activation_recovers_maintenance_and_preserves_cache_when_http_port_is_un
     let directory = socket::Directory::new();
     let path = directory.path();
     let mut cmd = lab.command();
-    cmd.arg("--admin-socket").arg(&path);
+    let release = path.with_file_name("control");
+    cmd.arg("--admin-socket")
+        .arg(&path)
+        .arg("--control-socket")
+        .arg(&release);
     let mut process = Process::spawn(&lab, cmd, "recover-mode");
     let initial = ready(&process);
     assert!(addresses(&initial).is_empty());
@@ -381,6 +386,9 @@ fn mode_activation_recovers_maintenance_and_preserves_cache_when_http_port_is_un
         serde_json::from_slice::<Value>(&status.stdout).unwrap()["revision"].clone()
     };
     let revision = cache();
+    let inode = std::fs::metadata(&path).unwrap().ino();
+    let generation = || control(&release, "ping")["generation"].as_u64().unwrap();
+    let before = generation();
     let result = command(&path, &["maintenance", "off"]);
     assert_eq!(result.status.code(), Some(1), "{result:?}");
     assert!(result.stdout.is_empty() && !result.stderr.is_empty());
@@ -388,12 +396,16 @@ fn mode_activation_recovers_maintenance_and_preserves_cache_when_http_port_is_un
     assert!(addresses(&restored).is_empty());
     assert!(restored["sync"].is_null());
     assert_eq!(restored["genesis"], initial["genesis"]);
+    assert_eq!(generation(), before + 1);
+    assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
     modes(&path, false, true);
     assert_eq!(cache(), revision);
     drop(occupied);
     change_mode(&path, &["offline", "on"]);
     let offline = ready(&process);
     assert!(addresses(&offline).contains(&external));
+    assert_eq!(generation(), before + 2);
+    assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
     assert!(offline["sync"].is_null());
     assert_eq!(cache(), revision);
     modes(&path, true, false);
@@ -402,6 +414,8 @@ fn mode_activation_recovers_maintenance_and_preserves_cache_when_http_port_is_un
     assert!(addresses(&maintenance).is_empty());
     assert_eq!(cache(), revision);
     modes(&path, false, true);
+    assert_eq!(generation(), before + 3);
+    assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
     let _reclaimed = TcpListener::bind(external).unwrap();
     process.signal(rustix::process::Signal::TERM);
     assert_eq!(process.event("stopped")["joined"], true);

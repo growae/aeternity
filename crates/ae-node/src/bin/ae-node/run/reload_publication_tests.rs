@@ -232,20 +232,14 @@ async fn failed_final_announcement_cannot_activate_monitor_publication() {
         .unwrap();
 }
 
-#[tokio::test]
-async fn operational_logging_policy_is_published_after_real_reload_and_preserved_on_rejection_or_recovery()
- {
-    use ae_node::operational_log::{Admission, ConsoleFilter, Error as LogError, Level, Sink};
-    let fixture = Fixture::new();
-    let admin_directory = admin_socket::Directory::new();
-    let admin_path = admin_directory.path();
+fn operator_launch(fixture: &Fixture, admin_path: &std::path::Path) -> (Launch, Value) {
     let (account, _) = identity(95);
     fixture.write(
         "alloc.json",
         &json!({account.clone():1_000_000_000_000_000_000u64}),
     );
     fixture.write("profile.json", &profile::default_value());
-    let mut config = json!({
+    let config = json!({
         "fork_management":{"network_id":"ae_application_tests"},
         "system":{"dev_mode":true,"custom_prefunded_accs_file":"alloc.json"},
         "chain":{"persist":false,"hard_forks":{"1":0,"6":1},"consensus":{"0":{"type":"on_demand"}}},
@@ -291,6 +285,17 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
         executable,
         logging: Default::default(),
     };
+    (launch, config)
+}
+
+#[tokio::test]
+async fn operational_logging_policy_is_published_after_real_reload_and_preserved_on_rejection_or_recovery()
+ {
+    use ae_node::operational_log::{Admission, ConsoleFilter, Error as LogError, Level, Sink};
+    let fixture = Fixture::new();
+    let admin_directory = admin_socket::Directory::new();
+    let admin_path = admin_directory.path();
+    let (launch, mut config) = operator_launch(&fixture, &admin_path);
     let mut plan = launch
         .arguments
         .clone()
@@ -477,3 +482,7 @@ mod sync_logging_tests;
 
 #[path = "peer_logging_tests.rs"]
 mod peer_logging;
+
+#[cfg(feature = "test-support")]
+#[path = "mode_waiter_tests.rs"]
+mod mode_waiters;
