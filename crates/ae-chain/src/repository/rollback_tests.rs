@@ -246,6 +246,180 @@ fn original_rollback_boundaries_match_and_surviving_shared_transactions_remain_r
     );
 }
 #[test]
+fn detached_cleanup_reuses_indexed_blocks_and_reads_retained_micros() {
+    let row = &ROLLBACK["rows"][2];
+    let removed = decode_block(&row["blocks"][8]["block"]);
+    let retained = decode_block(&row["blocks"][6]["block"]);
+    let tip = removed.hash().unwrap();
+    let key3 = decode_block(&row["blocks"][7]["block"]).hash().unwrap();
+    let last = retained.hash().unwrap();
+    let (Block::Micro(m31), Block::Micro(m22)) = (&removed, &retained) else {
+        panic!()
+    };
+    let tx = m31.transactions[0].hash();
+    let kept = m22.transactions[0].hash();
+    for legacy in [false, true] {
+        let mut db = setup(row);
+        if legacy {
+            for block in [&removed, &retained] {
+                Arc::make_mut(&mut db.kv).insert(
+                    key(BLOCKS, block.hash().unwrap().0),
+                    block.encode().unwrap(),
+                );
+            }
+        }
+        let trace = ReadTrace::default();
+        db.reads = Some(trace.clone());
+        let view = View::load(db.clone()).unwrap();
+        let plan = rollback::prepare(&view, Target::Height(2), Default::default()).unwrap();
+        {
+            // Stop at the location lookup for m22. The later survivor and
+            // chain-end scans have their own independent read requirements.
+            let reads = trace.lock().unwrap();
+            let end = reads
+                .iter()
+                .position(|k| *k == key(LOCATIONS, kept.0))
+                .unwrap();
+            let count = |k: Vec<u8>| reads[..end].iter().filter(|x| **x == k).count();
+            // m31 is the tip and appears in the ancestry and height scans.
+            assert_eq!(count(key(BLOCKS, tip.0)), 3);
+            assert_eq!(count(key(TRANSACTIONS, tx.0)), 3);
+            assert_eq!(count(key(BLOCKS, key3.0)), 2);
+            // m22 is in the ancestry and needs a read during cleanup.
+            assert_eq!(count(key(BLOCKS, last.0)), 2);
+            assert_eq!(count(key(TRANSACTIONS, kept.0)), 2);
+        }
+        assert_eq!(plan.change.detached[..3], [tip, key3, last]);
+        db.apply(plan.writes);
+        let after = View::load(db).unwrap();
+        assert!(after.block(tip).unwrap().is_none());
+        assert_eq!(after.canonical_key(3).unwrap(), None);
+        assert_eq!(after.require_block(last).unwrap(), retained);
+        assert_eq!(after.location(kept).unwrap(), None);
+        assert_eq!(after.client_location(kept).unwrap(), Some(last));
+        assert_eq!(view.require_block(tip).unwrap(), removed);
+        assert_eq!(view.location(kept).unwrap(), Some(last));
+    }
+}
+
+#[test]
+fn detached_cleanup_preserves_error_order_and_unindexed_fallback() {
+    let row = &ROLLBACK["rows"][2];
+    let mut db = setup(row);
+    let original = View::load(db.clone()).unwrap();
+    let target = Target::Height(2);
+    let expected = rollback::prepare(&original, target, Default::default()).unwrap();
+    let tip = original.status().tip.unwrap();
+    let Block::Micro(m) = original.require_block(tip).unwrap() else {
+        panic!()
+    };
+    let fail = |db: &Memory, transactions| {
+        let view = View::load(db.clone()).unwrap();
+        rollback::prepare(
+            &view,
+            target,
+            rollback::Limits {
+                transactions,
+                ..Default::default()
+            },
+        )
+        .unwrap_err()
+    };
+    let kv = Arc::make_mut(&mut db.kv);
+    kv.insert(key(LOCATIONS, m.transactions[0].hash().0), vec![1]);
+    assert_eq!(fail(&db, 3), Failure::Repository(Error::ResourceLimit));
+    let location_error = Failure::Repository(Error::Corrupt("hash length"));
+    assert_eq!(fail(&db, 4), location_error);
+
+    // The height scan authenticates the indexed block before the location
+    // read. Losing the index entirely still requires detaching the tip.
+    let index = |height: u64| {
+        let mut k = key(HEIGHTS, height.to_be_bytes());
+        k.extend(tip.0);
+        k
+    };
+    let kv = Arc::make_mut(&mut db.kv);
+    assert_eq!(kv.remove(&index(3)), Some(vec![]));
+    kv.insert(index(4), vec![]);
+    assert_eq!(
+        fail(&db, 4),
+        Failure::Repository(Error::Corrupt("rollback indexed height"))
+    );
+    Arc::make_mut(&mut db.kv).remove(&index(4));
+    assert_eq!(fail(&db, 4), location_error);
+    Arc::make_mut(&mut db.kv).remove(&key(TRANSACTIONS, m.transactions[0].hash().0));
+    assert_eq!(
+        fail(&db, 4),
+        Failure::Repository(Error::Corrupt("missing transaction"))
+    );
+    let plan = rollback::prepare(&original, target, Default::default()).unwrap();
+    assert_eq!(plan.change, expected.change);
+    assert_eq!(plan.writes, expected.writes);
+}
+
+#[test]
+fn detached_cleanup_counts_duplicate_references_and_preserves_unindexed_survivors() {
+    let row = &ROLLBACK["rows"][2];
+    let mut db = setup(row);
+    let original = View::load(db.clone()).unwrap();
+    let tip = original.status().tip.unwrap();
+    let mut sibling = original.require_block(tip).unwrap();
+    let Block::Micro(m) = &mut sibling else {
+        panic!()
+    };
+    let tx = m.transactions[0].hash();
+    // A distinct stored sibling shares the canonical tip's transaction.
+    m.header.time += 1;
+    let id = sibling.hash().unwrap();
+    assert_ne!(id, tip);
+    let mut writes = Writes::new();
+    store_block(
+        &mut writes,
+        &sibling,
+        &original.require_record(tip).unwrap(),
+        &ReadConfig::default(),
+    )
+    .unwrap();
+    db.apply(writes);
+    for indexed in [true, false] {
+        let mut db = db.clone();
+        if !indexed {
+            let mut k = key(HEIGHTS, 3u64.to_be_bytes());
+            k.extend(id.0);
+            assert_eq!(Arc::make_mut(&mut db.kv).remove(&k), Some(vec![]));
+        }
+        let view = View::load(db.clone()).unwrap();
+        let prepare = |transactions| {
+            rollback::prepare(
+                &view,
+                Target::Height(2),
+                rollback::Limits {
+                    transactions,
+                    ..Default::default()
+                },
+            )
+        };
+        let exact = if indexed { 5 } else { 4 };
+        assert_eq!(
+            prepare(exact - 1).unwrap_err(),
+            Failure::Repository(Error::ResourceLimit)
+        );
+        let plan = prepare(exact).unwrap();
+        assert!(plan.change.removed.contains(&tip));
+        assert_eq!(plan.change.removed.contains(&id), indexed);
+        assert_eq!(plan.change.discarded.contains(&tx), indexed);
+        db.apply(plan.writes);
+        let after = View::load(db).unwrap();
+        assert_eq!(after.client_location(tx).unwrap(), None);
+        assert_eq!(after.transaction(tx).unwrap().is_some(), !indexed);
+        assert_eq!(
+            after.block(id).unwrap().as_ref(),
+            (!indexed).then_some(&sibling)
+        );
+    }
+}
+
+#[test]
 fn rollback_reuses_scanned_survivors_and_still_loads_their_transactions() {
     // This height-one micro is below the height-two rollback. Only the
     // reference scan needs its block and its unique transaction.

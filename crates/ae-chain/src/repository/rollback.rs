@@ -245,18 +245,31 @@ pub fn prepare<S: Read>(view: &View<S>, target: Target, limits: Limits) -> Resul
     let mut writes = Writes::new();
     for h in &detached {
         remove(&mut writes, CANONICAL, h.0);
-        match view.require_block(*h)? {
-            Block::Key(k) => remove(&mut writes, KEYS, k.common.height.to_be_bytes()),
-            Block::Micro(m) => {
-                for tx in m.transactions {
-                    if view.location(tx.hash())? == Some(*h) {
-                        remove(&mut writes, LOCATIONS, tx.hash().0);
-                        if by_height && !removed.contains_key(h) {
-                            writes.insert(key(RETAINED_LOCATIONS, tx.hash().0), Some(h.0.to_vec()));
-                        }
-                    }
+        // height_range validated each removed block on this immutable view.
+        // Retained micros and any unindexed block still need a full read.
+        let indexed = removed.get(h);
+        let detach = |tx: Hash256| -> Result<(), Error> {
+            if view.location(tx)? == Some(*h) {
+                remove(&mut writes, LOCATIONS, tx.0);
+                if by_height && indexed.is_none() {
+                    writes.insert(key(RETAINED_LOCATIONS, tx.0), Some(h.0.to_vec()));
                 }
             }
+            Ok(())
+        };
+        match indexed {
+            Some(b) => match &b.header {
+                Header::Key(k) => remove(&mut writes, KEYS, k.common.height.to_be_bytes()),
+                Header::Micro(_) => b.transactions.iter().copied().try_for_each(detach)?,
+            },
+            None => match view.require_block(*h)? {
+                Block::Key(k) => remove(&mut writes, KEYS, k.common.height.to_be_bytes()),
+                Block::Micro(m) => m
+                    .transactions
+                    .iter()
+                    .map(|tx| tx.hash())
+                    .try_for_each(detach)?,
+            },
         }
     }
     for (h, b) in &removed {
