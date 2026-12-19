@@ -1,8 +1,9 @@
 use super::*;
+mod prefixes;
 use repo::rollback::Target;
 
 const START: u64 = 7353;
-const CHECKPOINTS: [(u64, &str); 4] = [
+const CHECKPOINTS: [(u64, &str); 5] = [
     (
         7359,
         "48e9fb060389dd08b781b004847966f244b9fc87f3385899a819ed179c19b7ff",
@@ -18,6 +19,10 @@ const CHECKPOINTS: [(u64, &str); 4] = [
     (
         7468,
         "fbaf8c20928a7dde0060f9802ed5f5adb485a2626f8cd93eab6186612bf53dfe",
+    ),
+    (
+        7534,
+        "f2ba50fded08be4a84313f54f1130d1d576674306cb826aa652602a1044ed606",
     ),
 ];
 const PREVIOUS_LEAVES: &str = "4c1e64f6e737c418d993d528b2eb5d145d790dafd961f8361e8cb8fa15a0a2e3";
@@ -103,6 +108,9 @@ pub(super) fn extend(
             )
         };
         let expected = verify(&db);
+        if start == 7468 {
+            prefixes::check(&db.view().unwrap(), &blocks);
+        }
         let targets = if start == START {
             // 7355 contains 80 micros. Keeping 79 requires 80 ancestors
             // despite detaching only eight blocks. By height the original
@@ -136,10 +144,9 @@ pub(super) fn extend(
                 (Target::Micro(hash(&ledger[128]["hash"])), (129, 0, 16), 17),
                 (Target::Height(7400), (131, 1, 9), 16),
             ]
-        } else {
+        } else if start == 7406 {
             // Keep the microblock carrying the large fee, then retain all
             // three micros off chain by rolling back to the same height.
-            assert_eq!(start, 7406);
             assert_eq!(ledger[2]["height"], 7408);
             assert_eq!(ledger[2]["kind"], "key");
             assert_eq!(ledger[3]["kind"], "micro");
@@ -147,6 +154,34 @@ pub(super) fn extend(
             [
                 (Target::Micro(hash(&ledger[3]["hash"])), (4, 0, 337), 343),
                 (Target::Height(7408), (3, 3, 335), 343),
+            ]
+        } else {
+            // The first micro at 7504 has 30 spends. A separate rollback
+            // by height keeps 20 micros with 43 locations off chain at 7505.
+            assert_eq!(start, 7468);
+            assert_eq!(ledger[166]["height"], 7504);
+            assert_eq!(ledger[166]["kind"], "key");
+            assert_eq!(ledger[208]["height"], 7505);
+            assert_eq!(ledger[208]["kind"], "key");
+            assert_eq!(ledger[229]["height"], 7506);
+            for (index, height, count) in [(167, 7504, 30), (209, 7505, 24)] {
+                let Block::Micro(micro) = &blocks[index] else {
+                    panic!("expected first microblock at {height}")
+                };
+                assert_eq!(micro.header.common.height, height);
+                assert_eq!(micro.transactions.len(), count);
+                assert_eq!(
+                    micro.header.common.previous_hash,
+                    hash(&ledger[index - 1]["hash"]).0
+                );
+            }
+            [
+                (
+                    Target::Micro(hash(&ledger[167]["hash"])),
+                    (168, 0, 136),
+                    166,
+                ),
+                (Target::Height(7505), (209, 20, 51), 94),
             ]
         };
         for (target, split, budget) in targets {
@@ -214,7 +249,7 @@ pub(super) fn check_final(db: &Database) {
     assert_eq!(total["micros"], micros);
     assert_eq!(total["transactions"], transactions);
     assert_eq!(total["roots"], roots);
-    assert_eq!(db.view().unwrap().status().revision, 27_638);
+    assert_eq!(db.view().unwrap().status().revision, 28_442);
 }
 
 pub(super) fn check_reopened_anchor(db: &Database) {
@@ -225,11 +260,11 @@ pub(super) fn check_reopened_anchor(db: &Database) {
         view.status().tip,
         Some(hash(&windows.last().unwrap()["tip"]))
     );
-    assert_eq!(view.status().revision, 3894);
+    assert_eq!(view.status().revision, 4698);
     let suffix = &SEGMENTS[AFTER_7013 - 1..];
     assert_eq!(
         check_chain(db, &windows, suffix, 6999),
-        (470, 1643, 48_944, 2132)
+        (536, 1876, 49_276, 2431)
     );
 }
 
