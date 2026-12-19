@@ -122,9 +122,9 @@ fn reopen(db: Database, directory: &Temp, identity: &Identity, revision: u64) ->
     db
 }
 
-fn verify_window(db: &Database, rows: &[J], blocks: &[Block], boundary: &Balances) {
+fn verify_window(db: &Database, rows: &[J], blocks: &[Block], boundary: &Balances) -> Balances {
     let view = db.view().unwrap();
-    assert_eq!(view.status().tip, Some(hash(&rows[66]["hash"])));
+    assert_eq!(view.status().tip, Some(hash(&rows.last().unwrap()["hash"])));
     let mut before = check_stored(&view, &rows[0], &blocks[0]).accounts;
     let mut balances = Balances::from_iter(continuation::entries(before.tree()));
     assert_eq!(&balances, boundary);
@@ -132,24 +132,38 @@ fn verify_window(db: &Database, rows: &[J], blocks: &[Block], boundary: &Balance
     let mut changes = 0;
     let mut micros = Vec::new();
     let mut seen = BTreeSet::from([hash(&rows[0]["roots"][0])]);
-    // Continue the digest already pinned by the genesis replay at 7214.
     // Each new block has a distinct account root. Other trees are unchanged.
-    let mut digest =
-        hex::decode("80a4aff475c8624e6faa3a522437b0bc20f56219c012e81990b0c0abf67d1637").unwrap();
+    let start = rows[0]["height"].as_u64().unwrap();
+    let mut digest = hex::decode(match start {
+        7214 => "80a4aff475c8624e6faa3a522437b0bc20f56219c012e81990b0c0abf67d1637",
+        7278 => "a7967675c4218c1f7a8b3610ebb7d96c6ed28dee3032fb4acf9ae534f42806f5",
+        7316 => "4e8f2d1742418dbc404db89c8830d3c1b8d5006bf395f5f31ce311ce08533a66",
+        _ => panic!("unexpected anchor {start}"),
+    })
+    .unwrap();
+    let mut visits = 0;
+    let mut spends = 0;
+    let mut fees = Unsigned::from(0u64);
     for (row, candidate) in rows[1..].iter().zip(&blocks[1..]) {
         let after = check_stored(&view, row, candidate).accounts;
         if let Block::Micro(micro) = candidate {
-            let [tx] = micro.transactions.as_slice() else {
-                panic!("expected one spend")
-            };
-            let wire = ae_tx::WireTransaction::decode(&tx.transaction().view().encode()).unwrap();
-            assert_eq!((wire.kind(), wire.version()), (Spend, 1));
-            assert_eq!(tx.transaction().view().fee(), &number(&row["fees"]));
-            assert_eq!(
-                view.client_location(tx.hash()).unwrap(),
-                Some(hash(&row["hash"]))
-            );
+            assert!(!micro.transactions.is_empty());
+            for tx in &micro.transactions {
+                let wire =
+                    ae_tx::WireTransaction::decode(&tx.transaction().view().encode()).unwrap();
+                assert_eq!((wire.kind(), wire.version()), (Spend, 1));
+                fees = fees.add(tx.transaction().view().fee());
+                assert_eq!(
+                    view.client_location(tx.hash()).unwrap(),
+                    Some(hash(&row["hash"]))
+                );
+                spends += 1;
+            }
             micros.push(micro.header.common.height);
+        }
+        assert_eq!(fees, number(&row["fees"]));
+        if matches!(candidate, Block::Key(_)) {
+            fees = 0.into();
         }
         let root = hash(&row["roots"][0]);
         assert!(seen.insert(root));
@@ -164,7 +178,7 @@ fn verify_window(db: &Database, rows: &[J], blocks: &[Block], boundary: &Balance
         }
         changes += continuation::advance_accounts(&mut balances, row);
         let entries = continuation::entries(after.tree());
-        assert_eq!(entries.len(), 1962);
+        visits += entries.len();
         assert!(balances.iter().eq(entries.iter().map(|(k, v)| (k, v))));
         digest.push(0);
         digest.extend_from_slice(&root.0);
@@ -177,18 +191,40 @@ fn verify_window(db: &Database, rows: &[J], blocks: &[Block], boundary: &Balance
         digest = ae_crypto::blake2b_256(&digest).0.to_vec();
         before = after;
     }
-    assert_eq!(micros, [7244, 7277]);
-    assert_eq!((changes, touched.len()), (71, 8));
-    assert_eq!(
-        hex::encode(digest),
-        "a7967675c4218c1f7a8b3610ebb7d96c6ed28dee3032fb4acf9ae534f42806f5"
-    );
-    recovery::check_rewards(&view, &rows[1..34], 17_000, 4_000_047_802_975);
-    recovery::check_rewards(&view, &rows[34..], 18_080, 165_527_520);
+    if start == 7214 {
+        assert_eq!(micros, [7244, 7277]);
+        assert_eq!((spends, changes, touched.len()), (2, 71, 8));
+        assert_eq!((visits, balances.len()), (129_492, 1962));
+        assert_eq!(
+            hex::encode(digest),
+            "a7967675c4218c1f7a8b3610ebb7d96c6ed28dee3032fb4acf9ae534f42806f5"
+        );
+        recovery::check_rewards(&view, &rows[1..34], 32, 17_000, 4_000_047_802_975);
+        recovery::check_rewards(&view, &rows[34..], 32, 18_080, 165_527_520);
+    } else if start == 7278 {
+        assert_eq!((micros.len(), spends), (36, 52));
+        assert_eq!((changes, touched.len()), (138, 62));
+        assert_eq!((visits, balances.len()), (145_534, 1973));
+        assert_eq!(
+            hex::encode(digest),
+            "4e8f2d1742418dbc404db89c8830d3c1b8d5006bf395f5f31ce311ce08533a66"
+        );
+        recovery::check_payments(&view, &rows[1..]);
+    } else {
+        assert_eq!((micros.len(), spends), (52, 80));
+        assert_eq!((changes, touched.len()), (179, 66));
+        assert_eq!((visits, balances.len()), (158_324, 1982));
+        assert_eq!(
+            hex::encode(digest),
+            "a9b9ed186a37bcb04e416112f2c45adaad45fe3cf52850ad5ddf8fdf2581a7fc"
+        );
+        recovery::check_payments(&view, &rows[1..]);
+    }
+    balances
 }
 
 #[test]
-fn roma_after_key_7214_executes_from_checked_6998_anchor_and_reopens() {
+fn roma_through_key_7344_executes_from_checked_6998_anchor_and_reopens() {
     let directory = Temp::new();
     let checked = seed::Checked::fixture_6998();
     let identity = checked.identity().clone();
@@ -205,49 +241,68 @@ fn roma_after_key_7214_executes_from_checked_6998_anchor_and_reopens() {
     let (last, balances) = execution::configured(|config| prefix(&db, config, boundary));
     // The checked seed occupies one revision, including its retained history.
     let db = reopen(db, &directory, &identity, 1001);
-    let mut rows = vec![last];
-    let (path, digest) = SEGMENTS[boundary + 1];
-    assert!(path.ends_with("mainnet_checkpoint_7278.json"));
-    rows.append(checked_json(path, digest)["rows"].as_array_mut().unwrap());
-    assert_eq!(rows.len(), 67);
-    assert_eq!(rows[66]["height"], 7278);
-    let blocks: Vec<_> = rows.iter().map(block).collect();
-    let target = hash(&rows[0]["hash"]);
-    let extend = |db: Database, revision| {
-        let view = db.view().unwrap();
-        assert_eq!(view.status().tip, Some(target));
-        let state = check_stored(&view, &rows[0], &blocks[0]);
-        assert_eq!(
-            Balances::from_iter(continuation::entries(state.accounts.tree())),
-            balances
+    // Exercise each extension twice with an intervening rollback, then use
+    // the reapplied tip as the only source for the next segment.
+    let mut db = db;
+    let mut parent = last;
+    let mut balances = balances;
+    let mut changes = Vec::new();
+    for (offset, height, size, spends, first, second) in [
+        (1, 7278, 66, 2, 1067, 1134),
+        (2, 7316, 74, 52, 1208, 1283),
+        (3, 7344, 80, 80, 1363, 1444),
+    ] {
+        let mut rows = vec![parent];
+        let (path, digest) = SEGMENTS[boundary + offset];
+        assert!(path.ends_with(&format!("mainnet_checkpoint_{height}.json")));
+        rows.append(checked_json(path, digest)["rows"].as_array_mut().unwrap());
+        assert_eq!(rows.len(), size + 1);
+        assert_eq!(rows[size]["height"], height);
+        let blocks: Vec<_> = rows.iter().map(block).collect();
+        let target = hash(&rows[0]["hash"]);
+        let extend = |db: Database, revision| {
+            let view = db.view().unwrap();
+            assert_eq!(view.status().tip, Some(target));
+            let state = check_stored(&view, &rows[0], &blocks[0]);
+            assert_eq!(
+                Balances::from_iter(continuation::entries(state.accounts.tree())),
+                balances
+            );
+            drop(state);
+            drop(view);
+            execution::configured(|config| {
+                for (row, candidate) in rows[1..].iter().zip(&blocks[1..]) {
+                    insert(&db, config, row, candidate);
+                    continuation::verify_history(&db, 6742);
+                }
+            });
+            let db = reopen(db, &directory, &identity, revision);
+            let next = verify_window(&db, &rows, &blocks, &balances);
+            (db, next)
+        };
+        let (applied, expected) = extend(db, first);
+        let (rolled, change) = recovery::rollback(
+            applied,
+            &directory,
+            &identity,
+            &rows,
+            &blocks,
+            Target::Key(target),
+            (1, 0, spends),
+            spends,
         );
-        drop(state);
-        drop(view);
-        execution::configured(|config| {
-            for (row, candidate) in rows[1..].iter().zip(&blocks[1..]) {
-                insert(&db, config, row, candidate);
-                continuation::verify_history(&db, 6742);
-            }
-        });
-        let db = reopen(db, &directory, &identity, revision);
-        verify_window(&db, &rows, &blocks, &balances);
-        db
-    };
-    let db = extend(db, 1067);
-    let (db, change) = recovery::rollback(
-        db,
-        &directory,
-        &identity,
-        &rows,
-        &blocks,
-        Target::Key(target),
-        (1, 0, 2),
-        2,
-    );
-    assert_eq!(change.revision, 1068);
-    let db = extend(db, 1134);
-    assert_eq!(
-        db.view().unwrap().event(change.revision).unwrap(),
-        Some(change)
-    );
+        assert_eq!(change.revision, first + 1);
+        changes.push(change);
+        let (reapplied, actual) = extend(rolled, second);
+        assert_eq!(expected, actual);
+        db = reapplied;
+        balances = actual;
+        parent = rows.pop().unwrap();
+    }
+    for change in changes {
+        assert_eq!(
+            db.view().unwrap().event(change.revision).unwrap(),
+            Some(change)
+        );
+    }
 }
