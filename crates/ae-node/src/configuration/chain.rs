@@ -10,6 +10,7 @@ use ae_protocol::{ConsensusAlgorithm, NetworkProfile};
 use ae_types::Hash256;
 use std::fmt;
 
+mod child_timing;
 pub mod mine_rate;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +36,7 @@ pub struct Settings {
     profile: NetworkProfile,
     consensus: Checked,
     genesis_time: u64,
+    child_timing: child_timing::Input,
     expected_mine_rate: mine_rate::Input,
     retarget_rate: ae_consensus::target::MineRate,
     micro_cycle_ms: u64,
@@ -48,6 +50,7 @@ impl PartialEq for Settings {
         self.profile == other.profile
             && self.consensus == other.consensus
             && self.genesis_time == other.genesis_time
+            && self.child_timing == other.child_timing
             && self.expected_mine_rate == other.expected_mine_rate
             && self.micro_cycle_ms == other.micro_cycle_ms
             && self.reward_delay == other.reward_delay
@@ -100,6 +103,11 @@ impl Settings {
         } else {
             Default::default()
         };
+        let child_timing = if consensus.genesis().kind() == Kind::Hyperchain {
+            child_timing::Input::resolve(resolved)?
+        } else {
+            child_timing::Input::default()
+        };
         let expected_mine_rate = mine_rate::Input::select(resolved);
         let retarget_rate = expected_mine_rate.retarget();
         Ok(Self {
@@ -107,6 +115,7 @@ impl Settings {
             profile,
             consensus,
             genesis_time,
+            child_timing,
             reward_delay: beneficiary_reward_delay(resolved)?,
             micro_cycle_ms: micro_block_cycle(resolved)
                 .map_err(Error::Resolution)?
@@ -133,6 +142,12 @@ impl Settings {
     }
     pub fn reward_delay(&self) -> u64 {
         self.reward_delay
+    }
+    pub(crate) fn child_block_time(&self) -> Result<u64, &'static str> {
+        self.child_timing.interval.ok_or("child_block_time")
+    }
+    pub(crate) fn production_window(&self) -> Option<u64> {
+        self.child_timing.production
     }
     pub fn micro_cycle_ms(&self) -> u64 {
         self.micro_cycle_ms
@@ -255,3 +270,6 @@ mod operator_tests;
 
 #[cfg(test)]
 mod operator_mine_rate;
+
+#[cfg(test)]
+mod height_tests;

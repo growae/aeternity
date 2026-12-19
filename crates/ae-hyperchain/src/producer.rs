@@ -43,6 +43,12 @@ pub trait Host: block::Host {
     fn key_present(&mut self, key: &ObjectPayload) -> Result<bool, Self::Error>;
     fn set_candidate(&mut self, key: &ObjectPayload) -> Result<bool, Self::Error>;
     fn negotiate(&mut self, input: Negotiation) -> Result<(), Self::Error>;
+
+    // Only the eligible producer reads the build window. Hosts running an
+    // explicit profile already have the complete value.
+    fn production_window(&self, explicit: &BigInt) -> Result<BigInt, Self::Error> {
+        Ok(explicit.clone())
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wait {
@@ -178,22 +184,38 @@ fn activate<
         .map_err(Error::Host)?;
     }
     let after = until_next(&slot, &config.block_time)?;
-    if !host.set_candidate(&key).map_err(Error::Host)? {
+    let eligible = host.set_candidate(&key).map_err(Error::Host)?;
+    slot_decision(eligible, top, slot.slot, after, key, || {
+        host.production_window(&config.production_time)
+    })
+    .map_err(Error::Host)
+}
+
+fn slot_decision<E>(
+    eligible: bool,
+    top: &BigInt,
+    slot: BigInt,
+    after: BigInt,
+    leader: ObjectPayload,
+    window: impl FnOnce() -> Result<BigInt, E>,
+) -> Result<Decision, E> {
+    if !eligible {
         return Ok(Decision::Wait {
             reason: Wait::NotProducer,
             after,
         });
     }
+    let after = after - window()?;
     let next = top + 1;
-    let holes = if next == slot.slot {
+    let holes = if next == slot {
         None
     } else {
-        Some(&slot.slot - next)
+        Some(slot - next)
     };
     Ok(Decision::Produce {
-        leader: key,
+        leader,
         holes,
-        after: after - &config.production_time,
+        after,
     })
 }
 #[allow(clippy::too_many_arguments)]
@@ -287,4 +309,60 @@ pub fn next<
         *host = staged_host;
     }
     result
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    fn decide(
+        eligible: bool,
+        slot: i32,
+        window: impl FnOnce() -> Result<BigInt, &'static str>,
+    ) -> Result<Decision, &'static str> {
+        slot_decision(
+            eligible,
+            &4.into(),
+            slot.into(),
+            2.into(),
+            ObjectPayload::Bytes(vec![]),
+            window,
+        )
+    }
+
+    #[test]
+    fn ineligible_slots_never_read_the_build_window() {
+        for slot in [5, 8] {
+            assert_eq!(
+                decide(false, slot, || panic!("unexpected window read")),
+                Ok(Decision::Wait {
+                    reason: Wait::NotProducer,
+                    after: 2.into()
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn eligible_slots_and_holes_acquire_the_window_once_before_computing_delay() {
+        for (slot, holes) in [(5, None), (8, Some(3.into()))] {
+            let mut reads = 0;
+            assert_eq!(
+                decide(true, slot, || {
+                    reads += 1;
+                    Err("child_block_production_time")
+                }),
+                Err("child_block_production_time")
+            );
+            assert_eq!(reads, 1);
+            assert_eq!(
+                decide(true, slot, || Ok(3.into())),
+                Ok(Decision::Produce {
+                    leader: ObjectPayload::Bytes(vec![]),
+                    holes,
+                    after: (-1).into()
+                })
+            );
+        }
+    }
 }

@@ -63,7 +63,12 @@ fn build(
         return Err(Error::Binding);
     }
     let specification = recipe.settings.consensus().genesis();
-    let plugin = specification.hyperchain().map_err(Error::Consensus)?;
+    let mut plugin = specification.hyperchain().map_err(Error::Consensus)?;
+    plugin.child_block_time = recipe
+        .settings
+        .child_block_time()
+        .map_err(Error::Field)?
+        .into();
     let presets =
         presets::hyperchain::Settings::from_value(specification.config(), Default::default())
             .map_err(Error::Presets)?;
@@ -229,7 +234,7 @@ impl Prepared {
     }
     pub(crate) fn activate_with_publication(
         self,
-        runtime: conductor::Config,
+        mut runtime: conductor::Config,
         services: configuration::Services,
         publication: Option<Arc<ae_hyperchain::eoe::runtime::publication::DeferredPort>>,
     ) -> Result<Active, Box<Failure>> {
@@ -238,6 +243,9 @@ impl Prepared {
             execution,
             plugin,
         } = self;
+        runtime.production.producer.window_source = repo::hyperchain::producer::WindowSource::User(
+            open.chain().settings().production_window(),
+        );
         let result = plugin
             .configure(execution, runtime, services)
             .map_err(Error::Configuration)

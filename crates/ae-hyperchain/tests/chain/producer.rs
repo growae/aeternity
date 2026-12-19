@@ -713,3 +713,159 @@ fn live_native_failure_preserves_prefix_and_queue_pressure_is_retryable() {
     assert_eq!(host.keys.candidate(), None);
     check(&t, &row["one"]);
 }
+
+mod production_window {
+    use super::{BigInt, DATA, ObjectPayload, b, cfg, context, p, reader, trees};
+    use std::cell::RefCell;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Event {
+        Negotiated(BigInt),
+        Eligible(bool),
+        Window,
+    }
+
+    #[derive(Debug)]
+    struct MissingWindow;
+
+    #[derive(Clone, Default)]
+    struct Clock {
+        eligible: bool,
+        window: Option<BigInt>,
+        events: RefCell<Vec<Event>>,
+    }
+
+    impl b::Host for Clock {
+        type Error = MissingWindow;
+
+        fn is_operational(_: &MissingWindow) -> bool {
+            false
+        }
+        fn entropy(&mut self, _: &BigInt) -> Result<Option<Vec<u8>>, MissingWindow> {
+            panic!("both fixture epochs are cached")
+        }
+        fn pin(&mut self, _: &[u8]) -> Result<Option<b::Pin>, MissingWindow> {
+            panic!("unexpected pin read")
+        }
+        fn key_hash(&mut self, _: &BigInt) -> Result<Option<Vec<u8>>, MissingWindow> {
+            panic!("unexpected parent read")
+        }
+    }
+
+    impl p::Host for Clock {
+        fn key_time(&mut self, height: &BigInt) -> Result<BigInt, MissingWindow> {
+            Ok(height * 1000 + 9000)
+        }
+        fn key_present(&mut self, _: &ObjectPayload) -> Result<bool, MissingWindow> {
+            panic!("unexpected stall search")
+        }
+        fn set_candidate(&mut self, _: &ObjectPayload) -> Result<bool, MissingWindow> {
+            self.events.get_mut().push(Event::Eligible(self.eligible));
+            Ok(self.eligible)
+        }
+        fn negotiate(&mut self, input: p::Negotiation) -> Result<(), MissingWindow> {
+            self.events.get_mut().push(Event::Negotiated(input.slot));
+            Ok(())
+        }
+        fn production_window(&self, _: &BigInt) -> Result<BigInt, MissingWindow> {
+            self.events.borrow_mut().push(Event::Window);
+            self.window.clone().ok_or(MissingWindow)
+        }
+    }
+
+    #[test]
+    fn next_waits_then_negotiates_before_a_missing_window_and_produces_next_epoch() {
+        use Event::{Eligible, Negotiated, Window};
+        let rows = DATA["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        for row in rows {
+            let reader = reader(row);
+            let tick = row["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|case| case["name"] == "tick")
+                .unwrap();
+            let config = cfg(tick);
+            let initial = trees(&row["initial"]);
+            let mut state = b::State::default();
+            // The scheduler only needs an opaque value at each cached slot.
+            let leader = ObjectPayload::Bytes(vec![1]);
+            for (epoch, first) in [(1, 1), (2, 4)] {
+                state
+                    .leaders
+                    .insert(
+                        epoch.into(),
+                        first.into(),
+                        3.into(),
+                        vec![leader.clone(); 3],
+                        config.cache_limits,
+                    )
+                    .unwrap();
+            }
+            let mut clock = Clock::default();
+
+            let view = context(row, &tick["steps"][0], &initial);
+            let wait = p::next(
+                &mut state,
+                &reader,
+                &view,
+                &1.into(),
+                &10000.into(),
+                &mut clock,
+                &config,
+            )
+            .unwrap();
+            assert_eq!(
+                wait,
+                p::Decision::Wait {
+                    reason: p::Wait::NotProducer,
+                    after: 1000.into()
+                }
+            );
+            assert_eq!(clock.events.take(), vec![Eligible(false)]);
+
+            clock.eligible = true;
+            let view = context(row, &tick["steps"][2], &initial);
+            let rejected = p::next(
+                &mut state,
+                &reader,
+                &view,
+                &2.into(),
+                &11000.into(),
+                &mut clock,
+                &config,
+            );
+            assert!(matches!(rejected, Err(p::Error::Host(MissingWindow))));
+            assert_eq!(
+                clock.events.take(),
+                vec![Negotiated(3.into()), Eligible(true), Window]
+            );
+
+            // Advance to the retained second-epoch snapshot with an explicit
+            // 37 ms budget distinct from the fixture profile's 100 ms.
+            clock.window = Some(37.into());
+            let step = &row["second_case"]["steps"][1];
+            let view = context(row, step, &trees(&row["second"]));
+            let next = p::next(
+                &mut state,
+                &reader,
+                &view,
+                &3.into(),
+                &12000.into(),
+                &mut clock,
+                &config,
+            )
+            .unwrap();
+            assert_eq!(
+                next,
+                p::Decision::Produce {
+                    leader,
+                    holes: None,
+                    after: 963.into()
+                }
+            );
+            assert_eq!(clock.events.take(), vec![Eligible(true), Window]);
+        }
+    }
+}

@@ -206,6 +206,14 @@ impl<O> std::fmt::Debug for Attempt<O> {
             .finish_non_exhaustive()
     }
 }
+fn window_ms(config: &producer::Config) -> Result<Option<i64>, Error> {
+    config
+        .production_window()
+        .as_deref()
+        .map(|value| i64::try_from(value).map_err(|_| Error::Time))
+        .transpose()
+}
+
 impl Owner {
     pub fn begin_production<O: MapOrder + Clone>(
         &mut self,
@@ -222,7 +230,9 @@ impl Owner {
             return Err(Error::Closed);
         }
         source.check().map_err(Error::Source)?;
-        i64::try_from(&config.producer.production_time).map_err(|_| Error::Time)?;
+        // Bound any supplied value here. A missing window matters only once
+        // the slot decision has selected this producer.
+        let _ = window_ms(&config.producer)?;
         let parent = db
             .view()
             .map_err(|e| Error::Source(e.into()))?
@@ -533,8 +543,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Attempt<O> {
                                 pins: self.config.pins.clone(),
                                 inputs: self.config.inputs,
                                 timeout: self.config.timeout,
-                                window_ms: i64::try_from(&self.config.producer.production_time)
-                                    .map_err(|_| Error::Time)?,
+                                window_ms: window_ms(&self.config.producer)?.ok_or(Error::Time)?,
                             },
                         )
                         .map_err(Error::Build)?,
@@ -843,5 +852,26 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Attempt<O> {
             acknowledged_effects: self.acknowledged,
             skipped: self.skipped.take(),
         })
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+    use ae_chain::repository::hyperchain::producer::WindowSource;
+
+    #[test]
+    fn attempt_preflight_preserves_absence_and_uses_the_same_microblock_budget() {
+        let mut config = producer::Config {
+            production_time: 500.into(),
+            ..Default::default()
+        };
+        assert_eq!(window_ms(&config), Ok(Some(500)));
+        config.window_source = WindowSource::User(None);
+        assert_eq!(window_ms(&config), Ok(None));
+        config.window_source = WindowSource::User(Some(3));
+        assert_eq!(window_ms(&config), Ok(Some(3)));
+        config.window_source = WindowSource::User(Some(u64::MAX));
+        assert_eq!(window_ms(&config), Err(Error::Time));
     }
 }
