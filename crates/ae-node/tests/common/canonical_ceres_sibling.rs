@@ -1,5 +1,7 @@
 // Replace one private Ceres suffix, cut it at the same key and restore the
 // original. Both branches include microblocks at the cut height itself.
+#[path = "canonical_ceres_competition.rs"]
+mod competition;
 use super::*;
 use ae_chain::repository::rollback::Target;
 use ae_storage::Database;
@@ -65,7 +67,7 @@ fn cut(db: &Database, rows: &[J]) -> repo::Change {
     expected
 }
 
-async fn run(profile: usize) {
+fn histories() -> (J, J) {
     let maps = super::fixture([
         BASE,
         (
@@ -79,6 +81,11 @@ async fn run(profile: usize) {
         include_str!("../fixtures/ceres_naming_canonical_tail.json"),
         "c51a54b564053d9e42a4b104579ef25a57f19523a8aafbf1083b8ec7b1cf34b7",
     );
+    (maps, naming)
+}
+
+async fn run(profile: usize) {
+    let (maps, naming) = histories();
     let (lab, specification, maps) =
         Box::pin(replay_phases(maps, Protocol::Ceres, profile, None, false)).await;
     let original = maps["blocks"].as_array().unwrap().as_slice();
