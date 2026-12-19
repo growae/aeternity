@@ -299,7 +299,12 @@ fn carried_calls_preserve_state_and_close_generation_fees_across_iris_and_ceres(
 
 // Candidate-state rewards only. The opening and closing headers are public.
 // The extra links model the delay without replaying intervening generations.
-fn pay_ceres(mut state: Trees, boundary: &[KeyHeader; 3], fees: [Unsigned; 2]) {
+fn pay_ceres(
+    mut state: Trees,
+    boundary: &[KeyHeader; 3],
+    fees: [Unsigned; 2],
+    roots: &[String; 2],
+) {
     use ae_protocol::NetworkProfile;
     use ae_state::accounts::Account;
     use ae_types::AccountPublicKey;
@@ -419,11 +424,24 @@ fn pay_ceres(mut state: Trees, boundary: &[KeyHeader; 3], fees: [Unsigned; 2]) {
             .unwrap();
         state = ready.into_trees();
         assert_eq!(snapshot(&state), snapshot(&expected));
+        assert_eq!(
+            hex::encode(state.roots().hash().0),
+            roots[i],
+            "payout {}",
+            current.common.height
+        );
     }
 }
 
-#[test]
-fn ceres_mixed_calls_pay_the_opening_protocol_share_after_180_keys() {
+// Original reward and account credit functions applied to the compact
+// post-call trees. Rows count calls before activation, columns are payouts.
+fn reward_roots(group: &str) -> [[String; 2]; 4] {
+    let mut fixture: J =
+        serde_json::from_str(include_str!("fixtures/carried_reward_roots.json")).unwrap();
+    serde_json::from_value(fixture[group].take()).unwrap()
+}
+
+fn ceres_reward_cases(check: impl Fn(Trees, &[KeyHeader; 3], [Unsigned; 2], usize)) {
     let (segments, mixed, old, fixture) = fixtures();
     let boundary = [941_699u64, 941_700, 941_701].map(|height| {
         let row = segments["rows"]
@@ -454,7 +472,27 @@ fn ceres_mixed_calls_pay_the_opening_protocol_share_after_180_keys() {
                 fees,
                 [Unsigned::from(before), Unsigned::from(cost - before)]
             );
-            pay_ceres(state, &boundary, fees);
+            check(state, &boundary, fees, count);
         }
     }
+}
+
+#[test]
+fn ceres_mixed_calls_pay_the_opening_protocol_share_after_180_keys() {
+    let roots = reward_roots("primary");
+    ceres_reward_cases(|state, boundary, fees, count| {
+        pay_ceres(state, boundary, fees, &roots[count]);
+    });
+}
+
+#[test]
+fn ceres_synthetic_fee_rounds_each_beneficiary_contribution_separately() {
+    let roots = reward_roots("rounding");
+    ceres_reward_cases(|state, boundary, [before, after], count| {
+        // Synthetic control only. Eleven extra aettos become four and seven.
+        // Rounding 109/1000 of the combined amount would pay one extra
+        // aetto to the developer. The two separate contributions stay flat.
+        let adjusted = before.add(&Unsigned::from(11));
+        pay_ceres(state, boundary, [adjusted, after], &roots[count]);
+    });
 }
