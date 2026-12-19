@@ -109,11 +109,6 @@ fn argument(arg: &Term) -> Result<Value, CodeError> {
         }),
         Term::List(items) => Ok(Value::List(arguments(items)?)),
         Term::Tuple(items) => match items.as_slice() {
-            [Term::Atom("some"), v] => Ok(Value::Variant {
-                arities: vec![0.into(), 1.into()],
-                tag: 1,
-                values: vec![argument(v)?],
-            }),
             [
                 Term::Atom("variant"),
                 Term::List(arities),
@@ -147,6 +142,11 @@ fn argument(arg: &Term) -> Result<Value, CodeError> {
 
 fn tagged(tag: &Term, input: &Term) -> Result<Value, CodeError> {
     match (tag, input) {
+        (Term::Atom("some"), v) => Ok(Value::Variant {
+            arities: vec![0.into(), 1.into()],
+            tag: 1,
+            values: vec![argument(v)?],
+        }),
         (Term::Type(ty), v) => typed(ty, v),
         (Term::Atom("bool"), v @ Term::Atom("true" | "false")) => argument(v),
         (Term::Atom("hash" | "bytes"), Term::Binary(v)) => Ok(Value::Bytes(v.clone())),

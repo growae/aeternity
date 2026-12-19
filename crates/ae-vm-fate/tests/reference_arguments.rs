@@ -122,6 +122,37 @@ fn caller_terms_match_original_options_variants_tuples_and_objects() {
 }
 
 #[test]
+fn zipped_tuple_option_tags_match_original_caller_conversion() {
+    let zipped = Tuple(vec![
+        tuple_type(vec![Atom("some"), Atom("integer")]),
+        Tuple(vec![tag("some", Atom("none")), n(42)]),
+    ]);
+    let nested = Tuple(vec![
+        tuple_type(vec![Atom("bool"), tuple_type(vec![Atom("some")])]),
+        Tuple(vec![Atom("false"), Tuple(vec![Atom("none")])]),
+    ]);
+    for (input, wire) in [
+        (zipped, "2BAF820001011BAF820001011BAF820001003F54"),
+        (nested, "2B7F1BAF820001011BAF820001003F"),
+    ] {
+        assert_eq!(
+            encoding::encode(&arg(&input).unwrap(), Limits::default()).unwrap(),
+            hex::decode(wire).unwrap()
+        );
+    }
+
+    assert_eq!(
+        arg(&Atom("some")),
+        Err(CodeError::Data(Error::InvalidValue))
+    );
+    let unpaired = Tuple(vec![
+        tuple_type(vec![Atom("some")]),
+        Tuple(vec![Atom("none"), n(42)]),
+    ]);
+    assert_eq!(arg(&unpaired), Err(CodeError::WrongArity));
+}
+
+#[test]
 fn native_argument_clause_boundaries_are_preserved() {
     for (name, input) in [
         ("channel_raw", tag("channel", word(11, 32))),

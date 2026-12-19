@@ -212,3 +212,46 @@ fn aggregate_output_budget_includes_option_metadata_and_remains_retryable() {
         expected(&row("nested_option")["converted"])
     );
 }
+
+#[test]
+fn raw_option_fields_in_typed_tuples_match_original_bytes() {
+    let atom = |s: &'static str| Term::Atom(Cow::Borrowed(s));
+    let spec = |fields| Term::Tuple(vec![atom("tuple"), Term::List(fields)]);
+    let zipped = Term::Tuple(vec![
+        spec(vec![atom("some"), atom("integer")]),
+        Term::Tuple(vec![
+            Term::Tuple(vec![atom("some"), atom("none")]),
+            Term::Integer(Cow::Owned(42.into())),
+        ]),
+    ]);
+    let nested = Term::Tuple(vec![
+        spec(vec![atom("bool"), spec(vec![atom("some")])]),
+        Term::Tuple(vec![atom("false"), Term::Tuple(vec![atom("none")])]),
+    ]);
+    let limits = Limits::default();
+    for (input, wire) in [
+        (zipped, "2BAF820001011BAF820001011BAF820001003F54"),
+        (nested, "2B7F1BAF820001011BAF820001003F"),
+    ] {
+        let value = encode_raw_arg(&input, &profile(), limits)
+            .unwrap()
+            .into_value()
+            .unwrap();
+        assert_eq!(
+            encoding::encode(&value, limits).unwrap(),
+            hex::decode(wire).unwrap()
+        );
+    }
+    let unpaired = Term::Tuple(vec![
+        spec(vec![atom("some")]),
+        Term::Tuple(vec![atom("none"), Term::Integer(Cow::Owned(42.into()))]),
+    ]);
+    assert_eq!(
+        encode_raw_arg(&unpaired, &profile(), limits),
+        Err(CodeError::WrongArity)
+    );
+    assert_eq!(
+        encode_raw_arg(&atom("some"), &profile(), limits),
+        Err(CodeError::Data(Error::InvalidValue))
+    );
+}
