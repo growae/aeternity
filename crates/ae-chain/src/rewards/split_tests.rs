@@ -278,6 +278,113 @@ fn configured_pending_forks_count_before_activation() {
     }
 }
 
+fn allocated(policy: &Policy, version: Protocol) -> u64 {
+    policy
+        .beneficiaries
+        .iter()
+        .filter(|row| row.from <= version && version <= row.through)
+        .map(|row| row.shares)
+        .sum()
+}
+
+#[test]
+fn overrides_defaults_and_empty_lists_preserve_enabled_state_and_exact_allocations() {
+    use Protocol::*;
+    let versions = [Roma, Minerva, Fortuna, Lima, Iris, Ceres];
+    let local = schedule(&versions);
+    let sparse = schedule(&[Roma, Ceres]);
+    let invalid = [(AccountPublicKey([1; 32]), "0::")];
+    let replacement = [(AccountPublicKey([2; 32]), "700::")];
+    for profile in [
+        NetworkProfile::mainnet(),
+        NetworkProfile::uat(),
+        local.clone(),
+    ] {
+        let policy = if profile == local {
+            configured(&profile, true, None)
+        } else {
+            configured(&profile, false, Some(&replacement))
+        }
+        .unwrap();
+        assert!(policy.enabled);
+        let key = Policy::for_network(&profile, None).beneficiaries[0].key;
+        for version in versions {
+            if matches!(version, Fortuna | Lima | Iris) {
+                assert_eq!(allocated(&policy, version), 109);
+                assert_eq!(
+                    policy.split(&999.into(), &101.into(), version),
+                    ((891.into(), 90.into()), vec![(key, 119.into())])
+                );
+            } else {
+                assert_eq!(allocated(&policy, version), 0);
+                check(&policy, version, (999, 101), (999, 101), &[]);
+            }
+        }
+    }
+    for (profile, enabled, rows) in [
+        (&sparse, true, None),
+        (&local, true, Some([].as_slice())),
+        (&sparse, false, Some(invalid.as_slice())),
+    ] {
+        let policy = configured(profile, enabled, rows).unwrap();
+        assert_eq!(policy.enabled, enabled);
+        for entry in profile.activations() {
+            assert_eq!(allocated(&policy, entry.protocol), 0);
+            check(&policy, entry.protocol, (999, 101), (999, 101), &[]);
+        }
+    }
+}
+
+#[test]
+fn sparse_allocations_include_only_configured_and_pending_versions() {
+    use Protocol::*;
+    let sparse = schedule(&[Roma, Ceres]);
+    let pending = sparse
+        .clone()
+        .with_community_fork(Some(ae_protocol::signaling::Fork {
+            start: 2,
+            end: 6,
+            threshold: 3,
+            info: 0,
+            version: Arcus as u32,
+        }))
+        .unwrap();
+    let first = AccountPublicKey([1; 32]);
+    let second = AccountPublicKey([2; 32]);
+    let overlap = [(first, "900:3:5"), (second, "900:3:5")];
+    let future = [(second, "900:7:"), (first, "900:7:")];
+    for rows in [&overlap, &future] {
+        let policy = configured(&sparse, true, Some(rows)).unwrap();
+        assert!(policy.enabled);
+        for version in [Roma, Ceres] {
+            assert_eq!(allocated(&policy, version), 0);
+            check(&policy, version, (999, 101), (999, 101), &[]);
+        }
+    }
+    assert_eq!(
+        configured(&schedule(&[Roma, Lima, Ceres]), true, Some(&overlap)),
+        Err(AllocationError::SumSharesTooLarge)
+    );
+    assert_eq!(
+        configured(&pending, true, Some(&future)),
+        Err(AllocationError::SumSharesTooLarge)
+    );
+    assert_eq!(
+        configured(&pending, true, Some(&[(first, "8:7:3")])),
+        Err(AllocationError::InvalidToProtocol)
+    );
+    let open = [(first, "3::"), (second, "9:7:")];
+    let policy = configured(&pending, true, Some(&open)).unwrap();
+    assert!(policy.enabled);
+    assert_eq!(
+        [Roma, Ceres, Arcus].map(|v| allocated(&policy, v)),
+        [3, 3, 12]
+    );
+    check(&policy, Roma, (999, 101), (999, 101), &[]);
+    check(&policy, Ceres, (999, 101), (997, 101), &[(1, 2)]);
+    check(&policy, Arcus, (999, 101), (988, 100), &[(2, 9), (1, 3)]);
+}
+
 fn split_fixture() -> serde_json::Value {
     serde_json::from_str(include_str!("../../tests/fixtures/reward_split.json")).unwrap()
 }
@@ -308,7 +415,16 @@ fn numeric_schedule_rows_match_exact_split_amounts_and_rejections() {
             .collect();
         let policy = configured(&network, enabled, Some(&inputs));
         let Some((a, b, paid)) = expected else {
-            assert!(policy.is_err(), "{name}");
+            let reason = match name.as_str() {
+                "zero_share" | "zero_before_exclusion" | "parse_before_sum" => {
+                    AllocationError::InvalidShare
+                }
+                "zero_start" => AllocationError::InvalidFromProtocol,
+                "bad_range" => AllocationError::InvalidToProtocol,
+                "overlap" | "early_overflow" => AllocationError::SumSharesTooLarge,
+                _ => panic!("unknown rejected configuration {name}"),
+            };
+            assert_eq!(policy, Err(reason), "{name}");
             rejected += 1;
             continue;
         };
@@ -316,7 +432,15 @@ fn numeric_schedule_rows_match_exact_split_amounts_and_rejections() {
             .into_iter()
             .map(|(rank, n)| (AccountPublicKey([rank; 32]), amount(&n)))
             .collect();
-        let result = policy.unwrap().split(
+        let policy = policy.unwrap();
+        assert_eq!(policy.enabled, enabled, "{name}");
+        if matches!(name.as_str(), "roma_open" | "minerva_open") {
+            assert_eq!(
+                allocated(&policy, Protocol::try_from(version).unwrap()),
+                1000
+            );
+        }
+        let result = policy.split(
             &amount(&first),
             &amount(&second),
             Protocol::try_from(version).unwrap(),
@@ -345,6 +469,8 @@ fn payment_height_uses_the_opening_version_on_both_sides_of_each_public_fork() {
         let protocol = profile.scheduled_protocol_at(opening);
         assert_eq!(protocol as u32, version);
         let policy = configured(&profile, true, None).unwrap();
+        assert!(policy.enabled);
+        assert_eq!(allocated(&policy, protocol), allocation);
         let ((a, b), paid) = policy.split(&1000.into(), &0.into(), protocol);
         assert_eq!(
             (a, b),
