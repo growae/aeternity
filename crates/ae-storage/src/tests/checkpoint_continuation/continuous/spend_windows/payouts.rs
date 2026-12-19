@@ -4,7 +4,7 @@ use ae_types::AccountPublicKey;
 
 const OPENING_DIGEST: &str = "2b79241cb65b57d8d54877bc1baf632b2aef73b079ef5ba4f688aa1e264f34e4";
 
-fn window() -> J {
+pub(super) fn window() -> J {
     let data = checked_json(
         "tests/fixtures/mainnet_spend_window_7833.json",
         "c3d64a41311817e6c84d1cd65d8dbf06e210f19325072f4bee9d5221b282d0c6",
@@ -33,7 +33,39 @@ fn rewards(view: &repo::View<Snapshot<'_>>, window: &J) -> AccountPublicKey {
         [opening.height, before.height, after.height, closing.height],
         [7790, 7802, 7803, 7833]
     );
-    let settled_at = view.canonical_key(7623).unwrap().unwrap();
+
+    let sender = settlement(
+        view,
+        before,
+        after,
+        &[
+            (26, 865),
+            (27, 865),
+            (28, 1212),
+            (29, 1374),
+            (30, 23185),
+            (31, 1413),
+        ],
+        (210_000_010_087_370, 28_914),
+        (84_000_004_046_513, 6),
+    );
+    let issued = Unsigned::from(470u64).mul_u64(1_000_000_000_000_000_000);
+    assert_eq!(closing.total, opening.total.add(&issued.mul_u64(43)));
+    sender
+}
+
+// Both windows include a fee split between different beneficiaries.
+// Check gas against the last stored call tree before the clearing key.
+pub(super) fn settlement(
+    view: &repo::View<Snapshot<'_>>,
+    before: &ae_chain::supply::Reply,
+    after: &ae_chain::supply::Reply,
+    calls_due: &[(u64, u64)],
+    (explicit, gas_fee): (u64, u64),
+    (share, remainder_due): (u64, u64),
+) -> AccountPublicKey {
+    let height = after.height - 180;
+    let settled_at = view.canonical_key(height).unwrap().unwrap();
     let Header::Key(key) = view.require_header(settled_at).unwrap() else {
         panic!()
     };
@@ -43,7 +75,7 @@ fn rewards(view: &repo::View<Snapshot<'_>>, window: &J) -> AccountPublicKey {
     else {
         panic!()
     };
-    assert_eq!(prior.common.height, 7622);
+    assert_eq!(prior.common.height, height - 1);
     assert_ne!(key.beneficiary, prior.beneficiary);
     let previous = Hash256(key.common.previous_hash);
     let calls = view.trees(previous, Default::default()).unwrap().calls;
@@ -53,7 +85,7 @@ fn rewards(view: &repo::View<Snapshot<'_>>, window: &J) -> AccountPublicKey {
         let id = path[32..].try_into().unwrap();
         let call = calls.lookup(&path[..32], id).unwrap().unwrap();
         assert_eq!(call.serialize().unwrap(), encoded);
-        assert_eq!(call.height, 7622u64.into());
+        assert_eq!(call.height, (height - 1).into());
         assert_eq!(call.gas_price, 1u64.into());
         assert!(charges.insert(call.nonce, call.gas_used).is_none());
     }
@@ -65,23 +97,23 @@ fn rewards(view: &repo::View<Snapshot<'_>>, window: &J) -> AccountPublicKey {
             .is_none()
     );
     let mut gas = Unsigned::from(0u64);
-    for (nonce, expected) in (26u64..=31).zip([865u64, 865, 1212, 1374, 23185, 1413]) {
+    for &(nonce, expected) in calls_due {
         let used = charges.remove(&Unsigned::from(nonce)).unwrap();
         assert_eq!(used, expected.into());
         gas = gas.add(&used);
     }
     assert!(charges.is_empty());
-    assert_eq!(gas, 28_914u64.into());
+    assert_eq!(gas, gas_fee.into());
     let carried = view.require_record(previous).unwrap().fees;
-    assert_eq!(carried, 210_000_010_087_370u64.into());
+    assert_eq!(carried, explicit.into());
     let settled = view.require_record(settled_at).unwrap().fees;
     assert_eq!(settled, carried.add(&gas));
     assert_eq!(view.require_record(after.key).unwrap().fees, 0u64.into());
     assert_eq!(before.pending_rewards, after.pending_rewards.add(&settled));
     let issued = Unsigned::from(470u64).mul_u64(1_000_000_000_000_000_000);
     let (first, remainder) = settled.mul_u64(4).div_rem_u64(10).unwrap();
-    assert_eq!(remainder, 6);
-    assert_eq!(first, 84_000_004_046_513u64.into());
+    assert_eq!(remainder, remainder_due);
+    assert_eq!(first, share.into());
     let second = issued.add(&settled.checked_sub(&first).unwrap());
     let parent = Hash256(
         view.require_header(after.key)
@@ -100,7 +132,6 @@ fn rewards(view: &repo::View<Snapshot<'_>>, window: &J) -> AccountPublicKey {
         assert_eq!(to.balance(), &from.balance().add(&share));
     }
     assert_eq!(after.total, before.total.add(&issued));
-    assert_eq!(closing.total, opening.total.add(&issued.mul_u64(43)));
     AccountPublicKey(key.beneficiary)
 }
 
