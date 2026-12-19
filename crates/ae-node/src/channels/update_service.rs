@@ -1789,9 +1789,12 @@ impl Driver {
                                 }
                                 continue;
                             }
-                            if matches!(&error, round::Error::Mutual(e) if matches!(e.as_ref(), super::mutual::Error::OuterChannel))
+                            if shutdown
+                                && matches!(&error, round::Error::Mutual(e) if matches!(e.as_ref(), super::mutual::Error::OuterChannel))
                             {
-                                return Err(Error::ProtocolError);
+                                // check_shutdown_msg/2 matches the channel in its
+                                // function head, before logging or recovery.
+                                return Err(Error::NativeException("function_clause"));
                             }
                             if round::mutual::semantic(&error) {
                                 if shutdown && state == State::Closing {

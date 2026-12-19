@@ -11,6 +11,8 @@ use ae_types::Hash256;
 
 #[path = "mutual/late.rs"]
 mod late;
+#[path = "mutual/outer.rs"]
+pub(super) mod outer;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Late {
@@ -21,6 +23,11 @@ pub(super) enum Late {
     Withdraw,
     Unlock,
     Leave,
+    Outer {
+        role: ae_channels::noise::Role,
+        closing: bool,
+        temporary: bool,
+    },
 }
 
 async fn phase(h: &service::Handle, expected: Phase) {
@@ -660,7 +667,26 @@ pub(super) async fn run(
     mut bc: Receiver,
     case: Case,
 ) {
-    let closing = matches!(case, Case::MutualClosing | Case::MutualLate(_));
+    let closing = match case {
+        Case::MutualLate(Late::Outer { closing, .. }) => closing,
+        _ => matches!(case, Case::MutualClosing | Case::MutualLate(_)),
+    };
+    let mismatch = match case {
+        Case::MutualLate(Late::Outer {
+            role, temporary, ..
+        }) => {
+            let peer = match role {
+                ae_channels::noise::Role::Initiator => &b,
+                ae_channels::noise::Role::Responder => &a,
+            };
+            Some((
+                role,
+                peer.channel.sender().unwrap().clone(),
+                outer::id(peer, temporary),
+            ))
+        }
+        _ => None,
+    };
     let channel = a.channel.id();
     let peer = b.channel.sender().unwrap().clone();
     let mut a = handle.start_channel_updates(a, Default::default()).unwrap();
@@ -723,6 +749,23 @@ pub(super) async fn run(
             passive_drops(&a.handle, &mut ac, &peer, &channel, Phase::Closing).await;
         }
         late_unlock = Some(callback);
+    }
+    if let Some((role, sender, outside)) = mismatch {
+        let (owner, peer) = match role {
+            ae_channels::noise::Role::Initiator => ((&mut a, &mut ac), (&mut b, &mut bc)),
+            ae_channels::noise::Role::Responder => ((&mut b, &mut bc), (&mut a, &mut ac)),
+        };
+        let expected = if closing { Phase::Closing } else { Phase::Open };
+        return Box::pin(outer::check(
+            network,
+            role,
+            expected,
+            owner,
+            peer,
+            &sender,
+            (channel, outside),
+        ))
+        .await;
     }
     if matches!(case, Case::MutualClose) {
         let r = request(&a.handle, &mut ac, None, 0).await;
@@ -1232,7 +1275,7 @@ pub(super) async fn wrong_channel(
         .unwrap();
     assert!(matches!(
         b.finish(deadline()).await,
-        Err(service::Error::ProtocolError)
+        Err(service::Error::NativeException("function_clause"))
     ));
     a.stop();
     assert!(a.finish(deadline()).await.is_err());

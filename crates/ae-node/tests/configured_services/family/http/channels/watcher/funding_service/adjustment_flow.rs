@@ -346,6 +346,13 @@ pub(super) enum Mismatch {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum Trigger {
+    UpdateError { other_channel: bool },
+    Shutdown,
+    ShutdownError,
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Failure {
     Rejections,
     Outer(Change),
@@ -359,7 +366,7 @@ pub(super) enum Failure {
         kind: Change,
         during: Phase,
         debug: bool,
-        other_channel: bool,
+        trigger: Trigger,
     },
     AssumeDepth(Change),
     LateErrors(Change),
@@ -977,7 +984,7 @@ pub(super) async fn failure(
                     ..
                 }
             ) {
-                protocol::terminal(&mut a, &mut b, &mut ac, &from_b, &channel, case).await;
+                protocol::terminal(&mut a, &mut b, &mut ac, &from_b, &channel, case, network).await;
                 b.shutdown().await;
                 return;
             }
@@ -1072,7 +1079,7 @@ pub(super) async fn failure(
                     assert_eq!(lock.channel_id, channel);
                     assert_eq!(lock.data, signed.hash().0);
                 }
-                protocol::terminal(&mut a, &mut b, &mut ac, &from_b, &channel, case).await;
+                protocol::terminal(&mut a, &mut b, &mut ac, &from_b, &channel, case, network).await;
                 b.shutdown().await;
                 return;
             }
