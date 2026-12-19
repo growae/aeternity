@@ -258,7 +258,15 @@ impl Converter<'_> {
         if matches!(tag, Raw::Atom(name) if !matches!(name.as_ref(), "true" | "false" | "none"))
             || matches!(tag,Raw::Tuple(spec) if matches!(spec.as_slice(), [Raw::Atom(name), Raw::Integer(_)] if name.as_ref() == "bytes"))
         {
-            let term = Term::Tuple(vec![lower(tag)?, lower(value)?]);
+            let value = match (tag, value) {
+                (Raw::Atom(name), Raw::List(_) | Raw::Improper(..))
+                    if matches!(name.as_ref(), "contract" | "oracle" | "oracle_query") =>
+                {
+                    object_list(value)?
+                }
+                _ => lower(value)?,
+            };
+            let term = Term::Tuple(vec![lower(tag)?, value]);
             return self.ordinary(&term, depth);
         }
         self.header(&[], depth)?;
@@ -298,6 +306,34 @@ impl Converter<'_> {
         }
         Ok(ConvertedArgument::Map(result))
     }
+}
+
+// A binary tail in an Erlang iolist is equivalent to a final binary chunk.
+// Join adjacent cons segments while keeping nested lists as individual items
+// so the scalar helper can still distinguish a literal prefix.
+fn object_list(mut input: &Raw<'_>) -> Result<Term, CodeError> {
+    let mut items = Vec::new();
+    loop {
+        let (head, tail) = match input {
+            Raw::List(xs) => (xs, None),
+            Raw::Improper(xs, tail) if !xs.is_empty() => (xs, Some(tail.as_ref())),
+            Raw::Binary(_) => {
+                items.push(lower(input)?);
+                break;
+            }
+            _ => return Err(Error::InvalidValue.into()),
+        };
+        for x in head {
+            items.push(match x {
+                Raw::List(_) | Raw::Improper(..) => object_list(x)?,
+                Raw::Integer(_) | Raw::Binary(_) => lower(x)?,
+                _ => return Err(Error::InvalidValue.into()),
+            });
+        }
+        let Some(next) = tail else { break };
+        input = next;
+    }
+    Ok(Term::List(items))
 }
 
 // These terms only occur in scalar arguments, like tagged IDs or signatures.

@@ -204,6 +204,33 @@ fn text(items: &[Term]) -> Result<Vec<u8>, CodeError> {
         .collect()
 }
 
+// The original matches a literal list prefix before calling iolist_to_binary.
+// Only the suffix may contain binary chunks or nested lists. The input walk
+// in encode_arg / encode_calldata has already bounded the complete term.
+fn object_text(items: &[Term], prefix: &[u8]) -> Result<Vec<u8>, CodeError> {
+    fn append(items: &[Term], out: &mut Vec<u8>) -> Result<(), CodeError> {
+        for item in items {
+            match item {
+                Term::Integer(n) => out.push(n.to_u8().ok_or(Error::InvalidValue)?),
+                Term::Binary(bytes) => out.extend_from_slice(bytes),
+                Term::List(list) => append(list, out)?,
+                _ => return Err(Error::InvalidValue.into()),
+            }
+        }
+        Ok(())
+    }
+
+    let (head, tail) = items
+        .split_at_checked(prefix.len())
+        .ok_or(Error::InvalidValue)?;
+    let mut out = text(head)?;
+    if out != prefix {
+        return Err(Error::InvalidValue.into());
+    }
+    append(tail, &mut out)?;
+    Ok(out)
+}
+
 fn decode(kind: ApiType, v: &[u8]) -> Result<Vec<u8>, CodeError> {
     let input = std::str::from_utf8(v).map_err(|_| Error::InvalidValue)?;
     api::decode_as(kind, input).map_err(|_| Error::InvalidValue.into())
@@ -235,7 +262,7 @@ fn object(kind: ObjectKind, arg: &Term) -> Result<Value, CodeError> {
         Term::Binary(v) if v.starts_with(prefix) => decode(api_kind, v)?,
         Term::Binary(v) if kind == Oracle || (kind != Channel && v.len() == 32) => v.clone(),
         Term::List(v) if matches!(kind, Contract | Oracle | OracleQuery) => {
-            decode(api_kind, &text(v)?)?
+            decode(api_kind, &object_text(v, prefix)?)?
         }
         Term::Tuple(parts) => match parts.as_slice() {
             [Term::Atom("id"), Term::Atom(tag), Term::Binary(v)]

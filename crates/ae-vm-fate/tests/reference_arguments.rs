@@ -347,3 +347,156 @@ fn argument_limits_are_retryable_without_altering_the_code() {
     );
     assert!(arg(&nested).is_ok());
 }
+
+// aefa_fate_code:encode_arg/1 followed by aeb_fate_encoding:serialize/1,
+// for the same 32-byte ID ending in 7 in all three object domains.
+fn object_suffix(kind: ObjectKind) -> &'static [u8] {
+    match kind {
+        ObjectKind::OracleQuery => b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAfn8n3G",
+        _ => b"1111111111111111111111111111111tjbQD3",
+    }
+}
+const OBJECT_CASES: [(&str, &[u8; 3], ObjectKind, u8); 3] = [
+    ("contract", b"ct_", ObjectKind::Contract, 2),
+    ("oracle", b"ok_", ObjectKind::Oracle, 3),
+    ("oracle_query", b"ov_", ObjectKind::OracleQuery, 4),
+];
+
+fn object_wire(tag: u8) -> Vec<u8> {
+    let mut wire = vec![0x9f, tag, 0xa0];
+    wire.extend([0; 31]);
+    wire.push(7);
+    wire
+}
+
+#[test]
+fn object_iodata_matches_original_prefix_chunks_and_typed_calldata() {
+    let limits = Limits::default();
+    let bytes = |xs: &[u8]| xs.iter().copied().map(Term::number).collect::<Vec<_>>();
+    for (name, prefix, kind, wire_tag) in OBJECT_CASES {
+        let payload = object_suffix(kind);
+        let suffix = || Binary(payload.to_vec());
+        let rest = || Binary(payload[2..].to_vec());
+        let d = || Term::number(payload[0]);
+        let e = || Term::number(payload[1]);
+        let chunks = |xs: Vec<Term>| {
+            let mut items = bytes(prefix);
+            items.extend(xs);
+            List(items)
+        };
+        let nested = chunks(vec![
+            List(vec![]),
+            List(vec![d(), Binary(vec![payload[1]])]),
+            List(vec![List(vec![rest()])]),
+        ]);
+        assert_eq!(
+            encode_arg(
+                &tag(name, nested.clone()),
+                Limits {
+                    max_depth: 2,
+                    ..limits
+                }
+            ),
+            Err(CodeError::Data(Error::ResourceLimit))
+        );
+        let text = [prefix.as_slice(), payload].concat();
+        let function = code(vec![Type::Object(kind)]);
+        for data in [
+            Binary(text.clone()),
+            List(bytes(&text)),
+            chunks(vec![suffix()]),
+            nested,
+        ] {
+            let value = arg(&tag(name, data.clone())).unwrap();
+            assert_eq!(
+                encoding::encode(&value, limits).unwrap(),
+                object_wire(wire_tag)
+            );
+            let calldata = function.encode_calldata(b"probe", &[data], limits).unwrap();
+            assert_eq!(decode_vm_calldata(&calldata, limits).unwrap().1, [value]);
+        }
+        for invalid in [
+            chunks(vec![Tuple(vec![d(), e()]), rest()]),
+            chunks(vec![n(256), d(), e(), rest()]),
+            chunks(vec![n(-1), d(), e(), rest()]),
+            List(vec![Binary(prefix.to_vec()), suffix()]),
+            List(vec![List(bytes(prefix)), suffix()]),
+            List(vec![
+                Term::number(prefix[0]),
+                Term::number(prefix[1]),
+                Binary(vec![prefix[2]]),
+                suffix(),
+            ]),
+            List(vec![n(97), n(107), n(95), suffix()]),
+            chunks(vec![d(), e()]),
+        ] {
+            assert_eq!(
+                arg(&tag(name, invalid)),
+                Err(CodeError::Data(Error::InvalidValue))
+            );
+        }
+    }
+}
+
+#[test]
+fn raw_object_iodata_accepts_binary_tails_and_rejects_integer_tails() {
+    use ae_vm_fate::{
+        abi::encode_raw_arg,
+        diagnostic::Term as Raw,
+        maps::order::{Mixing, WordSize, raw::Profile},
+    };
+    use std::{borrow::Cow, collections::BTreeMap};
+
+    let profile = Profile::new(WordSize::Bits64, Mixing::Jenkins, BTreeMap::new()).unwrap();
+    let limits = Limits::default();
+    let integer = |byte: u8| Raw::Integer(Cow::Owned(byte.into()));
+    for (name, prefix, kind, wire_tag) in OBJECT_CASES {
+        let payload = object_suffix(kind);
+        let suffix = || Box::new(Raw::Binary(Cow::Borrowed(payload)));
+        let convert = |data: Raw<'static>, budget| {
+            let input = Raw::Tuple(vec![Raw::Atom(Cow::Borrowed(name)), data]);
+            encode_raw_arg(&input, &profile, budget)?.into_value()
+        };
+        let head = || prefix.iter().copied().map(integer).collect::<Vec<_>>();
+        let first = || {
+            payload[..2]
+                .iter()
+                .copied()
+                .map(integer)
+                .collect::<Vec<_>>()
+        };
+        let mut nested = head();
+        nested.push(Raw::Improper(
+            first(),
+            Box::new(Raw::Binary(Cow::Borrowed(&payload[2..]))),
+        ));
+        let nested = Raw::List(nested);
+        assert_eq!(
+            convert(
+                nested.clone(),
+                Limits {
+                    max_depth: 2,
+                    ..limits
+                }
+            ),
+            Err(CodeError::Data(Error::ResourceLimit))
+        );
+        let segmented = Raw::Improper(
+            vec![integer(prefix[0])],
+            Box::new(Raw::Improper(head()[1..].to_vec(), suffix())),
+        );
+        for data in [Raw::Improper(head(), suffix()), nested, segmented] {
+            let value = convert(data, limits).unwrap();
+            assert_eq!(
+                encoding::encode(&value, limits).unwrap(),
+                object_wire(wire_tag)
+            );
+        }
+        let mut invalid = head();
+        invalid.extend(first());
+        assert_eq!(
+            convert(Raw::Improper(invalid, Box::new(integer(42))), limits),
+            Err(CodeError::Data(Error::InvalidValue))
+        );
+    }
+}
