@@ -93,6 +93,23 @@ fn rollback(db: &Database, rows: &[J], boundary: usize) -> repo::Change {
         requeue: vec![],
         confirm: vec![],
     };
+    // A short ancestry budget must not publish a partial rollback.
+    let cursor = db.events().cursor();
+    let short = repo::rollback::Limits {
+        ancestry: suffix.len() - 1,
+        ..Default::default()
+    };
+    assert!(matches!(
+        db.rollback(Target::Micro(target), short),
+        Err(repo::rollback::Failure::Repository(
+            repo::Error::ResourceLimit
+        ))
+    ));
+    let unchanged = db.view().unwrap();
+    assert_eq!(unchanged.status(), old.status());
+    assert!(unchanged.event(change.revision).unwrap().is_none());
+    assert_eq!(db.events().cursor(), cursor);
+    drop(unchanged);
     let committed = db
         .rollback(Target::Micro(target), Default::default())
         .unwrap();
@@ -147,7 +164,7 @@ async fn roma_micro_rollback_reapplies_minerva_once_and_restores_aevm_receipts()
         [184, 185, 187]
     );
     replay_suffix(
-        (lab, specification, fixture),
+        &(lab, specification, fixture),
         Protocol::Minerva,
         ROMA,
         1,
@@ -157,7 +174,7 @@ async fn roma_micro_rollback_reapplies_minerva_once_and_restores_aevm_receipts()
 }
 
 pub(super) async fn replay_suffix(
-    (lab, specification, fixture): (Lab, Specification, J),
+    (lab, specification, fixture): &(Lab, Specification, J),
     protocol: Protocol,
     boundary: usize,
     expected_refusals: usize,
@@ -167,12 +184,12 @@ pub(super) async fn replay_suffix(
     let tip = rows.len() - 1;
     let check = |db: &Database, last, changes: &[repo::Change]| {
         check_history(db, rows, boundary, last, changes);
-        check_contracts(db, &fixture, last);
+        check_contracts(db, fixture, last);
     };
     let mut changes = Vec::new();
     let mut status = None;
     for restoring in [false, true] {
-        let (prepared, settings) = prepared(&lab, protocol, &specification);
+        let (prepared, settings) = prepared(lab, protocol, specification);
         let db = prepared.configured().chain().database().clone();
         let weak = Arc::downgrade(&db);
         let execution = prepared.configured().execution().execution().clone();
@@ -244,7 +261,7 @@ pub(super) async fn replay_suffix(
         }
     }
     assert_eq!(changes.len(), rows.len() - boundary);
-    let (reopened, _) = prepared(&lab, protocol, &specification);
+    let (reopened, _) = prepared(lab, protocol, specification);
     let db = reopened.configured().chain().database();
     assert_eq!(db.view().unwrap().status(), status.unwrap());
     assert_eq!(db.events().info().records, 0);

@@ -1,4 +1,6 @@
 // Original shared-map transactions, absolute state roots and delayed fees.
+#[path = "canonical_ceres_rollback.rs"]
+mod rollback;
 use super::*;
 use ae_vm_fate::value::Value;
 use std::collections::BTreeMap;

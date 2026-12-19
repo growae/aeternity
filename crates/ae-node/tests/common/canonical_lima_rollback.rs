@@ -136,7 +136,7 @@ async fn replay(profile: usize) {
     );
     // VM6 and FATE deployments fail before Lima. VM3 and VM4 deployments
     // fail after activation, even though existing contracts remain callable.
-    minerva_rollback::replay_suffix(chain, Protocol::Lima, FORTUNA, 4, check_lima).await;
+    minerva_rollback::replay_suffix(&chain, Protocol::Lima, FORTUNA, 4, check_lima).await;
 }
 
 #[tokio::test]

@@ -573,7 +573,10 @@ async fn import_as(
                 .effects()
                 .any(|e| matches!(e, Effect::Transaction { .. }))
         );
-    } else if let Some(expected) = row.get("ga_insertion") {
+    } else if let Some(expected) = row
+        .get("ga_insertion")
+        .or_else(|| row.get("contract_insertion"))
+    {
         generalized::insertion_events(event, expected);
     }
     if let Some(expected) = row.get("ga_channel_publication") {
