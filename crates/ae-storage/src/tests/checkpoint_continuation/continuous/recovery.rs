@@ -7,6 +7,7 @@ const THROUGH_7182: usize = 882;
 const THROUGH_7214: usize = 919;
 const THROUGH_7278: usize = 985;
 const THROUGH_7316: usize = 1059;
+const THROUGH_7344: usize = 1139;
 
 // The native continuation records only the changed accounts. Check the
 // complete account tree after each step against the previous tree plus
@@ -95,6 +96,10 @@ pub(super) fn check_accounts<'db>(
             assert_eq!(Some(parent), view.canonical_key(7316).unwrap());
             assert_eq!((changes, touched.len(), accounts.len()), (3067, 199, 1973));
         }
+        if i == THROUGH_7344 {
+            assert_eq!(Some(parent), view.canonical_key(7344).unwrap());
+            assert_eq!((changes, touched.len(), accounts.len()), (3246, 238, 1982));
+        }
         let id = hash(&row["hash"]);
         let header = view.require_header(id).unwrap();
         assert_eq!(header.common().previous_hash, parent.0);
@@ -135,10 +140,16 @@ pub(super) fn check_accounts<'db>(
     } else if rows.len() == THROUGH_7316 {
         assert_eq!((rows.len(), changes, touched.len()), (1059, 3067, 199));
         assert_eq!(accounts.len(), 1973);
-    } else {
+    } else if rows.len() == THROUGH_7344 {
         assert_eq!((rows.len(), changes, touched.len()), (1139, 3246, 238));
         assert_eq!(accounts.len(), 1982);
-        check_payments(view, &rows[THROUGH_7316..]);
+    } else {
+        assert_eq!((rows.len(), changes, touched.len()), (1330, 3802, 517));
+        assert_eq!(accounts.len(), 2014);
+        check_payments(view, &rows[THROUGH_7344..]);
+    }
+    if rows.len() >= THROUGH_7344 {
+        check_payments(view, &rows[THROUGH_7316..THROUGH_7344]);
     }
     if rows.len() >= THROUGH_7316 {
         check_payments(view, &rows[THROUGH_7278..THROUGH_7316]);
@@ -304,17 +315,28 @@ pub(super) fn check_payments(view: &repo::View<Snapshot<'_>>, rows: &[J]) {
             assert_eq!(rows.len(), 80);
             check_rewards(view, rows, 28, 6_090_000_001_187_880, 93_428_227);
         }
+        7345 => {
+            assert_eq!(rows.len(), 191);
+            check_rewards(view, rows, 9, 5_990_000_007_074_530, 137_164);
+        }
         _ => panic!("unexpected payment window {first}"),
     }
     let mut transfers = 0;
     let mut total = Unsigned::from(0u64);
     let mut self_payments = Vec::new();
     let mut zero_payments = Vec::new();
+    let mut micros_by_height = [0usize; 9];
+    let mut spends_by_height = [0usize; 9];
     for row in rows.iter().filter(|r| r["kind"] == "micro") {
         let id = hash(&row["hash"]);
         let Block::Micro(micro) = view.require_block(id).unwrap() else {
             panic!()
         };
+        if first == 7345 {
+            let index = usize::try_from(micro.header.common.height - first).unwrap();
+            micros_by_height[index] += 1;
+            spends_by_height[index] += micro.transactions.len();
+        }
         let prior = Hash256(micro.header.common.previous_hash);
         let before = view.trees(prior, Default::default()).unwrap().accounts;
         let after = view.trees(id, Default::default()).unwrap().accounts;
@@ -360,6 +382,17 @@ pub(super) fn check_payments(view: &repo::View<Snapshot<'_>>, rows: &[J]) {
             assert_eq!(actual.balance(), &balance);
             assert_eq!(actual.nonce(), &nonce);
         }
+    }
+    if first == 7345 {
+        assert_eq!(transfers, 352);
+        assert_eq!(
+            total,
+            Unsigned::from_decimal("91424990060100000200000").unwrap()
+        );
+        assert!(self_payments.is_empty() && zero_payments.is_empty());
+        assert_eq!(micros_by_height, [15, 71, 1, 80, 1, 0, 13, 1, 0]);
+        assert_eq!(spends_by_height, [16, 74, 21, 111, 3, 0, 108, 19, 0]);
+        return;
     }
     if first == 7317 {
         assert_eq!(transfers, 80);
@@ -853,6 +886,60 @@ pub(super) fn rollback_and_reapply(db: Database, directory: &Temp, identity: Ide
     // Only the expected fixture is shared. Each database view still
     // decodes and compares the blocks and transactions it reads.
     let blocks: Vec<_> = rows.iter().map(block).collect();
+    // Keep the first 79 of 80 micros at 7348 by hash. The independent
+    // height rollback retains all 71 micros at 7346 off the canonical path.
+    let Block::Micro(micro) = &blocks[1308] else {
+        panic!()
+    };
+    assert_eq!(micro.header.common.height, 7348);
+    assert_eq!(rows[1309]["height"], 7348);
+    assert_eq!(rows[1310]["height"], 7349);
+    let mut db = db;
+    for (target, expected, budget) in [
+        (
+            Target::Micro(hash(&rows[1308]["hash"])),
+            (1309, 0, 131),
+            241,
+        ),
+        (Target::Height(7346), (1156, 71, 262), 336),
+    ] {
+        let (rolled, change) = rollback(
+            db, directory, &identity, rows, &blocks, target, expected, budget,
+        );
+        db = reapply(rolled, directory, &identity, rows, &blocks, &change);
+    }
+    let (db, extension) = rollback(
+        db,
+        directory,
+        &identity,
+        rows,
+        &blocks,
+        Target::Key(hash(&rows[THROUGH_7344 - 1]["hash"])),
+        (THROUGH_7344, 0, 352),
+        352,
+    );
+    let db = through_7344(
+        db,
+        directory,
+        &identity,
+        &rows[..THROUGH_7344],
+        &blocks[..THROUGH_7344],
+    );
+    assert_eq!(
+        db.view().unwrap().status().revision,
+        extension.revision + 49 + 13_064
+    );
+    let db = reapply(db, directory, &identity, rows, &blocks, &extension);
+    assert_eq!(db.view().unwrap().status().revision, 25_571);
+}
+
+fn through_7344(
+    db: Database,
+    directory: &Temp,
+    identity: &Identity,
+    rows: &[J],
+    blocks: &[Block],
+) -> Database {
     // A rollback to height 7317 retains fifteen micros. A later target
     // selects the single ten-spend micro at 7324 by its hash.
     let Block::Micro(micro) = &blocks[1095] else {
@@ -866,16 +953,16 @@ pub(super) fn rollback_and_reapply(db: Database, directory: &Temp, identity: Ide
         (Target::Height(7317), (1060, 15, 61), 80),
     ] {
         let (rolled, change) = rollback(
-            db, directory, &identity, rows, &blocks, target, expected, budget,
+            db, directory, identity, rows, blocks, target, expected, budget,
         );
-        db = reapply(rolled, directory, &identity, rows, &blocks, &change);
+        db = reapply(rolled, directory, identity, rows, blocks, &change);
     }
     let (db, extension) = rollback(
         db,
         directory,
-        &identity,
+        identity,
         rows,
-        &blocks,
+        blocks,
         Target::Key(hash(&rows[THROUGH_7316 - 1]["hash"])),
         (THROUGH_7316, 0, 80),
         80,
@@ -883,7 +970,7 @@ pub(super) fn rollback_and_reapply(db: Database, directory: &Temp, identity: Ide
     let db = through_7316(
         db,
         directory,
-        &identity,
+        identity,
         &rows[..THROUGH_7316],
         &blocks[..THROUGH_7316],
     );
@@ -891,8 +978,7 @@ pub(super) fn rollback_and_reapply(db: Database, directory: &Temp, identity: Ide
         db.view().unwrap().status().revision,
         extension.revision + 46 + 12_877
     );
-    let db = reapply(db, directory, &identity, rows, &blocks, &extension);
-    assert_eq!(db.view().unwrap().status().revision, 25_062);
+    reapply(db, directory, identity, rows, blocks, &extension)
 }
 
 fn through_7316(
@@ -1195,6 +1281,8 @@ pub(super) fn rollback(
     let ancestry = suffix.len().max(kept_depth);
     if matches!(target, Target::Micro(_)) && keep.last().unwrap()["height"] == 7147 {
         assert_eq!((suffix.len(), ancestry), (3, 7));
+    } else if matches!(target, Target::Micro(_)) && keep.last().unwrap()["height"] == 7348 {
+        assert_eq!((suffix.len(), kept_depth, ancestry), (21, 80, 80));
     } else {
         assert_eq!(ancestry, suffix.len());
     }

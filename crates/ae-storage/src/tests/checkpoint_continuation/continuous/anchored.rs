@@ -138,6 +138,7 @@ fn verify_window(db: &Database, rows: &[J], blocks: &[Block], boundary: &Balance
         7214 => "80a4aff475c8624e6faa3a522437b0bc20f56219c012e81990b0c0abf67d1637",
         7278 => "a7967675c4218c1f7a8b3610ebb7d96c6ed28dee3032fb4acf9ae534f42806f5",
         7316 => "4e8f2d1742418dbc404db89c8830d3c1b8d5006bf395f5f31ce311ce08533a66",
+        7344 => "a9b9ed186a37bcb04e416112f2c45adaad45fe3cf52850ad5ddf8fdf2581a7fc",
         _ => panic!("unexpected anchor {start}"),
     })
     .unwrap();
@@ -210,7 +211,7 @@ fn verify_window(db: &Database, rows: &[J], blocks: &[Block], boundary: &Balance
             "4e8f2d1742418dbc404db89c8830d3c1b8d5006bf395f5f31ce311ce08533a66"
         );
         recovery::check_payments(&view, &rows[1..]);
-    } else {
+    } else if start == 7316 {
         assert_eq!((micros.len(), spends), (52, 80));
         assert_eq!((changes, touched.len()), (179, 66));
         assert_eq!((visits, balances.len()), (158_324, 1982));
@@ -219,12 +220,22 @@ fn verify_window(db: &Database, rows: &[J], blocks: &[Block], boundary: &Balance
             "a9b9ed186a37bcb04e416112f2c45adaad45fe3cf52850ad5ddf8fdf2581a7fc"
         );
         recovery::check_payments(&view, &rows[1..]);
+    } else {
+        assert_eq!(start, 7344);
+        assert_eq!((micros.len(), spends), (182, 352));
+        assert_eq!((changes, touched.len()), (556, 338));
+        assert_eq!((visits, balances.len()), (380_604, 2014));
+        assert_eq!(
+            hex::encode(digest),
+            "4c1e64f6e737c418d993d528b2eb5d145d790dafd961f8361e8cb8fa15a0a2e3"
+        );
+        recovery::check_payments(&view, &rows[1..]);
     }
     balances
 }
 
 #[test]
-fn roma_through_key_7344_executes_from_checked_6998_anchor_and_reopens() {
+fn roma_through_key_7353_executes_from_checked_6998_anchor_and_reopens() {
     let directory = Temp::new();
     let checked = seed::Checked::fixture_6998();
     let identity = checked.identity().clone();
@@ -251,6 +262,7 @@ fn roma_through_key_7344_executes_from_checked_6998_anchor_and_reopens() {
         (1, 7278, 66, 2, 1067, 1134),
         (2, 7316, 74, 52, 1208, 1283),
         (3, 7344, 80, 80, 1363, 1444),
+        (4, 7353, 191, 352, 1635, 1827),
     ] {
         let mut rows = vec![parent];
         let (path, digest) = SEGMENTS[boundary + offset];
