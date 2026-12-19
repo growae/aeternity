@@ -4,6 +4,7 @@ use repo::rollback::{Failure, Target};
 
 const THROUGH_7150: usize = 807;
 const THROUGH_7182: usize = 882;
+const THROUGH_7214: usize = 919;
 
 // The native continuation records only the changed accounts. Check the
 // complete account tree after each step against the previous tree plus
@@ -80,6 +81,10 @@ pub(super) fn check_accounts<'db>(
             assert_eq!(Some(parent), view.canonical_key(7182).unwrap());
             assert_eq!((changes, touched.len(), accounts.len()), (2813, 136, 1961));
         }
+        if i == THROUGH_7214 {
+            assert_eq!(Some(parent), view.canonical_key(7214).unwrap());
+            assert_eq!((changes, touched.len(), accounts.len()), (2858, 140, 1962));
+        }
         let id = hash(&row["hash"]);
         let header = view.require_header(id).unwrap();
         assert_eq!(header.common().previous_hash, parent.0);
@@ -111,10 +116,23 @@ pub(super) fn check_accounts<'db>(
     } else if rows.len() == THROUGH_7182 {
         assert_eq!((rows.len(), changes, touched.len()), (882, 2813, 136));
         assert_eq!(accounts.len(), 1961);
-    } else {
+    } else if rows.len() == THROUGH_7214 {
         assert_eq!((rows.len(), changes, touched.len()), (919, 2858, 140));
         assert_eq!(accounts.len(), 1962);
-        check_rewards(view, &rows[THROUGH_7182..], 87_610, 3_000_177_197_745);
+    } else {
+        assert_eq!((rows.len(), changes, touched.len()), (985, 2929, 144));
+        assert_eq!(accounts.len(), 1962);
+        let (first, second) = rows[THROUGH_7214..].split_at(33);
+        check_rewards(view, first, 17_000, 4_000_047_802_975);
+        check_rewards(view, second, 18_080, 165_527_520);
+    }
+    if rows.len() >= THROUGH_7214 {
+        check_rewards(
+            view,
+            &rows[THROUGH_7182..THROUGH_7214],
+            87_610,
+            3_000_177_197_745,
+        );
         check_preclaim_expiry(view);
     }
     if rows.len() >= THROUGH_7182 {
@@ -153,10 +171,16 @@ pub(super) fn check_accounts<'db>(
 
 // Each window covers 32 keys at 470 AE per key. Current generation fees
 // and fees paid out from 180 generations ago follow separate ledgers.
-fn check_rewards(view: &repo::View<Snapshot<'_>>, rows: &[J], charged: u64, delayed: u64) {
+pub(super) fn check_rewards(
+    view: &repo::View<Snapshot<'_>>,
+    rows: &[J],
+    charged: u64,
+    delayed: u64,
+) {
     let coinbase = Unsigned::from(470u64).mul_u64(1_000_000_000_000_000_000);
     let mut fees = Unsigned::from(0u64);
     let mut rewards = Unsigned::from(0u64);
+    assert_eq!(rows.iter().filter(|r| r["kind"] == "key").count(), 32);
     for key in rows.iter().filter(|r| r["kind"] == "key") {
         fees = fees.add(&number(&key["fees"]));
         let mut credit = Unsigned::from(0u64);
@@ -179,6 +203,12 @@ fn check_rewards(view: &repo::View<Snapshot<'_>>, rows: &[J], charged: u64, dela
             let carried = view.require_record(previous).unwrap().fees;
             assert_eq!(carried, 63_831_360u64.into());
             assert_eq!(settled, carried.add(&385u64.into()));
+        } else if height == 7229 {
+            // The constructor in generation 7048 adds 193 gas at key 7049.
+            let previous = Hash256(view.require_header(due).unwrap().common().previous_hash);
+            let carried = view.require_record(previous).unwrap().fees;
+            assert_eq!(carried, 1_655_760u64.into());
+            assert_eq!(settled, carried.add(&193u64.into()));
         }
         assert_eq!(credit, coinbase.add(&settled), "reward at {height}");
         rewards = rewards.add(&credit);
@@ -657,29 +687,61 @@ pub(super) fn rollback_and_reapply(db: Database, directory: &Temp, identity: Ide
     // Only the expected fixture is shared. Each database view still
     // decodes and compares the blocks and transactions it reads.
     let blocks: Vec<_> = rows.iter().map(block).collect();
-    check_spend_cycle(&db.view().unwrap(), rows, &blocks);
-    check_transfers(&db.view().unwrap(), rows, &blocks);
-    // Both 7189 micros remain client-visible, while the later spend at
-    // 7201 disappears. The transaction limit must account for all three.
-    let (rolled, change) = rollback(
-        db,
-        directory,
-        &identity,
-        rows,
-        &blocks,
-        Target::Height(7189),
-        (891, 2, 1),
-        3,
-    );
-    let db = reapply(rolled, directory, &identity, rows, &blocks, &change);
-    // Key 7182 now has a microblock. Roll back by key hash to remove it
-    // before repeating the previous 40 controls from the original boundary.
     let (db, extension) = rollback(
         db,
         directory,
         &identity,
         rows,
         &blocks,
+        Target::Key(hash(&rows[THROUGH_7214 - 1]["hash"])),
+        (THROUGH_7214, 0, 2),
+        2,
+    );
+    let db = through_7214(
+        db,
+        directory,
+        &identity,
+        &rows[..THROUGH_7214],
+        &blocks[..THROUGH_7214],
+    );
+    assert_eq!(
+        db.view().unwrap().status().revision,
+        extension.revision + 42 + 12_655
+    );
+    let db = reapply(db, directory, &identity, rows, &blocks, &extension);
+    assert_eq!(db.view().unwrap().status().revision, 24_559);
+}
+
+fn through_7214(
+    db: Database,
+    directory: &Temp,
+    identity: &Identity,
+    rows: &[J],
+    blocks: &[Block],
+) -> Database {
+    check_spend_cycle(&db.view().unwrap(), rows, blocks);
+    check_transfers(&db.view().unwrap(), rows, blocks);
+    // Both 7189 micros remain client-visible, while the later spend at
+    // 7201 disappears. The transaction limit must account for all three.
+    let (rolled, change) = rollback(
+        db,
+        directory,
+        identity,
+        rows,
+        blocks,
+        Target::Height(7189),
+        (891, 2, 1),
+        3,
+    );
+    let db = reapply(rolled, directory, identity, rows, blocks, &change);
+    // Key 7182 now has a microblock. Roll back by key hash to remove it
+    // before repeating the previous 40 controls from the original boundary.
+    let (db, extension) = rollback(
+        db,
+        directory,
+        identity,
+        rows,
+        blocks,
         Target::Key(hash(&rows[THROUGH_7182 - 1]["hash"])),
         (THROUGH_7182, 0, 5),
         5,
@@ -687,7 +749,7 @@ pub(super) fn rollback_and_reapply(db: Database, directory: &Temp, identity: Ide
     let db = through_7182(
         db,
         directory,
-        &identity,
+        identity,
         &rows[..THROUGH_7182],
         &blocks[..THROUGH_7182],
     );
@@ -695,8 +757,7 @@ pub(super) fn rollback_and_reapply(db: Database, directory: &Temp, identity: Ide
         db.view().unwrap().status().revision,
         extension.revision + 40 + 12_592
     );
-    let db = reapply(db, directory, &identity, rows, &blocks, &extension);
-    assert_eq!(db.view().unwrap().status().revision, 24_426);
+    reapply(db, directory, identity, rows, blocks, &extension)
 }
 
 fn through_7182(
@@ -835,7 +896,7 @@ fn earlier_cases(
     db
 }
 
-fn rollback(
+pub(super) fn rollback(
     db: Database,
     directory: &Temp,
     identity: &Identity,
