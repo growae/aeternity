@@ -59,8 +59,19 @@ pub(super) fn payment_prefixes(
     let sender = payment.sender();
     let recipient = AccountPublicKey(payment.recipient().value);
     assert_ne!(sender, recipient);
-    let states = window["prefix_states"].as_array().unwrap();
-    let accounts = window["prefix_accounts"].as_array().unwrap();
+    // Later windows contain several zero payments. Select the original
+    // before/after account images by microblock parent and transaction index.
+    let prefixes = match window.get("zero_prefixes") {
+        Some(all) => all
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| hash(&row["parent"]) == parent && row["index"] == tx_index)
+            .unwrap(),
+        None => window,
+    };
+    let states = prefixes["prefix_states"].as_array().unwrap();
+    let accounts = prefixes["prefix_accounts"].as_array().unwrap();
     assert_eq!(states.len(), transactions.len() + 1);
     assert_eq!(accounts.len(), states.len());
     let original = view.trees(parent, Default::default()).unwrap();
@@ -88,12 +99,26 @@ pub(super) fn payment_prefixes(
             assert_eq!(fees, number(&row["fees"]));
             assert_eq!(current.roots().hash(), hash(&states[len]));
             let sent = current.accounts.lookup(sender).unwrap().unwrap();
-            let received = current.accounts.lookup(recipient).unwrap().unwrap();
+            let received = current.accounts.lookup(recipient).unwrap();
             assert_eq!(sent.serialize().unwrap(), bytes(&row["sender"]));
-            assert_eq!(received.serialize().unwrap(), bytes(&row["recipient"]));
+            if row["recipient"].is_null() {
+                assert!(window.get("zero_prefixes").is_some() && len <= tx_index);
+                assert!(received.is_none());
+            } else {
+                assert_eq!(
+                    received.as_ref().unwrap().serialize().unwrap(),
+                    bytes(&row["recipient"])
+                );
+            }
             if len == tx_index + 1 {
                 let prior = &accounts[tx_index];
-                assert_eq!(row["recipient"], prior["recipient"]);
+                if prior["recipient"].is_null() {
+                    let account = received.unwrap();
+                    assert_eq!(account.balance(), &0u64.into());
+                    assert_eq!(account.nonce(), &0u64.into());
+                } else {
+                    assert_eq!(row["recipient"], prior["recipient"]);
+                }
                 assert_eq!(sent.nonce(), payment.nonce());
                 assert_eq!(fees, number(&prior["fees"]).add(payment.fee()));
             }

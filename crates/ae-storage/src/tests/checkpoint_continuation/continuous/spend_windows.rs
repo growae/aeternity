@@ -4,6 +4,7 @@ pub(super) mod generations;
 pub(super) mod issuance;
 pub(super) mod payouts;
 mod prefixes;
+pub(super) mod rounding;
 use repo::rollback::Target;
 
 const START: u64 = 7353;
