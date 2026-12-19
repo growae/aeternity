@@ -645,21 +645,25 @@ async fn respond(
     // a read-work slot, so preflight and overload responses keep their marker.
     let captured = parent.importer().filter(|_| parent.status().ready);
     let mut height = captured.as_ref().and_then(|i| i.cached_height());
-    // Like aehttp_cors_middleware, read the current user policy once per
-    // Origin request, before any asynchronous handler work. Independent
-    // services keep the policy explicitly supplied to their listener.
-    let live = request
+    // Capture the installed CORS and debug getters from a single revision.
+    // Direct services retain their own listener and bound settings.
+    let origin = request
         .as_ref()
-        .ok()
-        .filter(|read| read.request.headers.contains_key("origin"))
-        .and_then(|_| parent.information.configuration.as_ref())
-        .map(|client| client.http_cors_policy());
+        .is_ok_and(|read| read.request.headers.contains_key("origin"));
+    let live = parent
+        .information
+        .configuration
+        .as_ref()
+        .filter(|_| origin || config.target == super::Target::Internal)
+        .map(|client| client.http_request_policy());
     let (mut preplan, request, http11) = match request {
         Ok(Read {
             request, http11, ..
         }) => (
-            route_checked(&request, config, || {
-                parent.information.dry_run.authorize_internal()
+            route_checked(&request, config, || match &live {
+                Some(Ok(policy)) => super::dry_run::service::check_internal(policy.debug.clone()),
+                Some(Err(_)) => Err(Response::unavailable(false)),
+                None => parent.information.dry_run.authorize_internal(),
             }),
             request,
             http11,
@@ -675,13 +679,16 @@ async fn respond(
             false,
         ),
     };
-    let cors = match &live {
-        Some(Ok(policy)) => Some(policy.as_ref()),
-        Some(Err(_)) => {
-            preplan = Err(Response::unavailable(false));
-            None
+    let cors = match (origin, &live) {
+        (false, _) => None,
+        (true, None) => Some(&config.cors),
+        (true, Some(policy)) => {
+            let selected = policy.as_ref().ok().and_then(|p| p.cors.as_deref().ok());
+            if selected.is_none() {
+                preplan = Err(Response::unavailable(false));
+            }
+            selected
         }
-        None => Some(&config.cors),
     };
     if height.is_none() {
         // This is only the pre-handler height marker, not the Current payload.

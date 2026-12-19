@@ -142,7 +142,12 @@ impl Bound {
 pub(in crate::http) fn authorize_internal(
     settings: &pipeline::configuration::Settings,
 ) -> Result<(), Response> {
-    match settings.internal_debug_endpoints() {
+    check_internal(settings.internal_debug_endpoints())
+}
+pub(in crate::http) fn check_internal(
+    enabled: Result<bool, crate::configuration::resolution::Error>,
+) -> Result<(), Response> {
+    match enabled {
         Ok(true) => Ok(()),
         Ok(false) => Err(Response::empty(403)),
         // Native forbidden callback errors become empty stream-level 500s.
