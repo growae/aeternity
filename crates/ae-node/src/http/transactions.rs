@@ -21,6 +21,8 @@ use std::sync::Arc;
 
 #[cfg(test)]
 mod info_tests;
+#[cfg(test)]
+mod roma;
 use super::model;
 #[cfg(test)]
 mod tests;
