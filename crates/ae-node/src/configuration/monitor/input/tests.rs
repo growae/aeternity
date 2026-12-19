@@ -318,3 +318,47 @@ fn captured_monitor_private_getter_keeps_bytes_and_service_pair_checks() {
         Err(Error::Field("monitoring_publisher_pubkey"))
     ));
 }
+
+#[test]
+fn monitor_and_publisher_flags_have_independent_snapshot_precedence() {
+    // Compare input selection before either service decides whether to start.
+    fn flags(raw: &Configuration, context: &Context) -> (bool, bool) {
+        let resolved = raw.resolve(context).unwrap();
+        let read = |field: Field| {
+            Input::select(&resolved, field)
+                .boolean(field.key())
+                .unwrap()
+        };
+        (read(Field::Active), read(Field::Autostart))
+    }
+
+    let empty = Configuration::empty();
+    let (defaults, _) = context("[{aemon,[]}].");
+    let (captured, _) = context("[{aemon,[{active,true},{publisher_autostart,true}]}].");
+    assert_eq!(flags(&empty, &defaults), (false, false));
+    assert_eq!(flags(&empty, &captured), (true, true));
+
+    for (value, expected) in [
+        (json!({"active":false}), (false, true)),
+        (json!({"publisher":{"autostart":false}}), (true, false)),
+        (
+            json!({"active":false,"publisher":{"autostart":false}}),
+            (false, false),
+        ),
+    ] {
+        let config = Configuration::from_value(json!({"monitoring":value})).unwrap();
+        assert_eq!(flags(&config, &captured), expected);
+        let effective = config
+            .with_environment(&BTreeMap::from([
+                ("AE__MONITORING__ACTIVE".into(), "true".into()),
+                (
+                    "AE__MONITORING__PUBLISHER__AUTOSTART".into(),
+                    "false".into(),
+                ),
+            ]))
+            .unwrap();
+        assert_eq!(flags(&effective, &captured), (true, false));
+        assert_eq!(flags(&config, &captured), expected);
+    }
+    assert_eq!(flags(&empty, &captured), (true, true));
+}
