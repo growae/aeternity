@@ -27,6 +27,8 @@ mod channel;
 mod create;
 mod driver;
 mod host;
+#[cfg(test)]
+mod nested_receipts;
 pub(crate) use channel::run as channel;
 pub use create::{execute_signed_create, process_attach, process_create};
 
@@ -103,7 +105,9 @@ fn error_bytes(f: Failure) -> Vec<u8> {
         Failure::Arithmetic => b"arithmetic_error".to_vec(),
         Failure::IllegalInstruction(op) => format!("illegal_instruction_{op:02X}").into_bytes(),
         Failure::Call(s) => match s.as_str() {
-            "not_allowed_off_chain"
+            // A child exception carries the callback atom in Failure::Call.
+            "out_of_stack"
+            | "not_allowed_off_chain"
             | "bad_call_data"
             | "unknown_error"
             | "unknown_contract"
