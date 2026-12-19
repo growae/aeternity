@@ -661,6 +661,21 @@ fn original_pow_branch_traces_match_work_ties_locations_and_requeue_order() {
                 }
             };
             let snapshot = super::super::vm_history(&next, &branch, 100).unwrap();
+            let count = snapshot.headers.len();
+            assert!(matches!(
+                super::super::vm_history(&next, &branch, count - 1),
+                Err(Error::ResourceLimit)
+            ));
+            let exact = super::super::vm_history(&next, &branch, count).unwrap();
+            assert_eq!(exact.selected, snapshot.selected);
+            assert_eq!(exact.headers.len(), count);
+            for (hash, link) in &snapshot.headers {
+                let key = require_key(&next, Hash256(*hash)).unwrap();
+                for actual in [link, &exact.headers[hash]] {
+                    assert_eq!(actual.height, key.common.height);
+                    assert_eq!(actual.previous_key, key.common.previous_key_hash);
+                }
+            }
             for height in 0..branch.common.height.min(
                 next.require_block(next.status.tip.unwrap())
                     .unwrap()

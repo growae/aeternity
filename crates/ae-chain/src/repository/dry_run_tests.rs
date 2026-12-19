@@ -362,3 +362,92 @@ fn repository_selection_keeps_corruption_distinct_from_unavailable_state() {
     ));
     assert!(good.dry_run_view(&Selector::Top).is_ok());
 }
+
+#[test]
+fn vm_history_limits_count_distinct_keys_across_a_fork_and_candidate() {
+    use ae_execution::chain_history::{self, Error as HistoryError};
+
+    let add = |db: &mut Memory, height: u64, parents, balance, micro: bool| {
+        let time = height * 1000 + if micro { 100 } else { 0 };
+        insert(
+            db,
+            height,
+            parents,
+            time,
+            balance,
+            micro,
+            Default::default(),
+        )
+    };
+    let mut db = Memory::default();
+    let mut selected = Vec::new();
+    let mut previous = Hash256::ZERO;
+    for height in 0..=257 {
+        previous = add(&mut db, height, (previous, previous), 100, false);
+        selected.push(previous);
+    }
+    let tip = add(&mut db, 257, (previous, previous), 100, true);
+    let id = Identity::new(&NetworkProfile::mainnet(), selected[0], Hash256::ZERO);
+    let values = Arc::make_mut(&mut db.kv);
+    values.insert(IDENTITY.to_vec(), id.encode());
+    values.insert(
+        STATUS.to_vec(),
+        Status {
+            revision: 1,
+            tip: Some(tip),
+        }
+        .encode(),
+    );
+    for (height, hash) in selected.iter().enumerate() {
+        values.insert(key(KEYS, (height as u64).to_be_bytes()), hash.0.to_vec());
+        values.insert(key(CANONICAL, hash.0), vec![]);
+    }
+    values.insert(key(CANONICAL, tip.0), vec![]);
+
+    // The competing generation also ends in a micro. The candidate follows
+    // that micro, but its VM link must point to the generation key.
+    let mut branch = selected[..256].to_vec();
+    for height in 256..=257 {
+        let parent = *branch.last().unwrap();
+        branch.push(add(&mut db, height, (parent, parent), 200, false));
+    }
+    let parent = branch[257];
+    let micro = add(&mut db, 257, (parent, parent), 200, true);
+    let view = View::load(db.clone()).unwrap();
+    let candidate = add(&mut db, 258, (micro, parent), 200, false);
+    branch.push(candidate);
+    let header = require_key(&View::load(db).unwrap(), candidate).unwrap();
+    assert!(view.block(candidate).unwrap().is_none());
+
+    // Heights 2 through 257 on the selected chain, two distinct fork keys
+    // and the unstored candidate. Neither micro counts against the budget.
+    assert!(matches!(
+        repo::vm_history(&view, &header, 258),
+        Err(Error::ResourceLimit)
+    ));
+    let history = repo::vm_history(&view, &header, 259).unwrap();
+    assert_eq!(history.selected.len(), 256);
+    assert_eq!(history.headers.len(), 259);
+    for keys in [&selected, &branch] {
+        for height in 2..keys.len() {
+            let link = &history.headers[&keys[height].0];
+            assert_eq!(link.height, height as u64);
+            assert_eq!(link.previous_key, keys[height - 1].0);
+        }
+    }
+    for (height, hash) in selected.iter().enumerate().skip(2) {
+        assert_eq!(history.selected[&(height as u64)], hash.0);
+    }
+    for height in [2, 255, 256, 257] {
+        let result =
+            chain_history::select(&history, height as u64, candidate.0, || Ok(())).unwrap();
+        assert_eq!(result.selected, selected[height].0);
+        assert_eq!(result.branch, branch[height].0);
+    }
+    for height in [1, 258] {
+        assert!(matches!(
+            chain_history::select(&history, height, candidate.0, || Ok(())),
+            Err(HistoryError::NeedHeight(missing)) if missing == height
+        ));
+    }
+}

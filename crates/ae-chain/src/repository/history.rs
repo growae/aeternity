@@ -30,15 +30,21 @@ pub fn vm_history<S: Read>(
         Header::Key(_) => tip,
         Header::Micro(ref m) => Hash256(m.common.previous_key_hash),
     };
-    let mut cached = BTreeMap::from([(branch_hash, branch.clone())]);
+    fn link(k: &KeyHeader) -> HeaderLink {
+        HeaderLink {
+            height: k.common.height,
+            previous_key: k.common.previous_key_hash,
+        }
+    }
+    let mut cached = BTreeMap::from([(branch_hash.0, link(branch))]);
     fn get<S: Read>(
         view: &View<S>,
-        cache: &mut BTreeMap<Hash256, KeyHeader>,
+        cache: &mut BTreeMap<[u8; 32], HeaderLink>,
         h: Hash256,
         limit: usize,
-    ) -> Result<KeyHeader, Error> {
-        if let Some(k) = cache.get(&h) {
-            return Ok(k.clone());
+    ) -> Result<HeaderLink, Error> {
+        if let Some(k) = cache.get(&h.0) {
+            return Ok(*k);
         }
         if cache.len() >= limit {
             return Err(Error::ResourceLimit);
@@ -46,7 +52,8 @@ pub fn vm_history<S: Read>(
         let super::Block::Key(k) = view.require_block(h)? else {
             return Err(Error::Corrupt("key history"));
         };
-        cache.insert(h, k.clone());
+        let k = link(&k);
+        cache.insert(h.0, k);
         Ok(k)
     }
     let mut seen = [BTreeSet::new(), BTreeSet::new()];
@@ -64,12 +71,12 @@ pub fn vm_history<S: Read>(
             if h == view.identity().genesis {
                 next[side] = None;
             } else {
-                if k.common.height == 0 {
+                if k.height == 0 {
                     return Err(Error::Corrupt("foreign key genesis"));
                 }
-                let p = Hash256(k.common.previous_key_hash);
+                let p = Hash256(k.previous_key);
                 let previous = get(view, &mut cached, p, limit)?;
-                if previous.common.height.checked_add(1) != Some(k.common.height) {
+                if previous.height.checked_add(1) != Some(k.height) {
                     return Err(Error::Corrupt("key history height"));
                 }
                 next[side] = Some(p);
@@ -83,12 +90,12 @@ pub fn vm_history<S: Read>(
     let mut cursor = branch_hash;
     loop {
         let k = get(view, &mut cached, cursor, limit)?;
-        if k.common.height <= floor {
+        if k.height <= floor {
             break;
         }
-        let p = Hash256(k.common.previous_key_hash);
+        let p = Hash256(k.previous_key);
         let previous = get(view, &mut cached, p, limit)?;
-        if previous.common.height.checked_add(1) != Some(k.common.height) {
+        if previous.height.checked_add(1) != Some(k.height) {
             return Err(Error::Corrupt("key history height"));
         }
         cursor = p;
@@ -104,25 +111,14 @@ pub fn vm_history<S: Read>(
             .canonical_key(height)?
             .ok_or(Error::Corrupt("missing canonical generation"))?;
         let k = get(view, &mut cached, hash, limit)?;
-        if k.common.height != height {
+        if k.height != height {
             return Err(Error::Corrupt("canonical generation height"));
         }
         selected.insert(height, hash.0);
     }
     Ok(Snapshot {
         selected,
-        headers: cached
-            .into_iter()
-            .map(|(h, k)| {
-                (
-                    h.0,
-                    HeaderLink {
-                        height: k.common.height,
-                        previous_key: k.common.previous_key_hash,
-                    },
-                )
-            })
-            .collect(),
+        headers: cached,
     })
 }
 pub(super) fn with_history<O: MapOrder, R>(
