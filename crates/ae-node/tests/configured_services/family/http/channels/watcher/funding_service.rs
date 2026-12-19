@@ -1017,7 +1017,10 @@ async fn run_inner(case: Case) {
                     })
                     .await;
                 } else if let Case::Termination(which) = case {
-                    boxed_case(|| termination::run(which, &handle, a, b, a_client, b_client)).await;
+                    boxed_case(|| {
+                        termination::run(which, &handle, &network, a, b, a_client, b_client)
+                    })
+                    .await;
                 } else if matches!(case, Case::Complete) {
                     let (a, b) = boxed_case(|| {
                         updates::run(&handle, &network, a, b, &mut a_client, &mut b_client)

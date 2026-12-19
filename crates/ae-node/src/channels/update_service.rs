@@ -835,6 +835,7 @@ impl Driver {
                         .session
                         .failed_reconnect_reason()
                         .or_else(|| self.session.failed_leave_reason())
+                        .or_else(|| self.session.update_close_reason())
                     {
                         Some(reason) => client::ExitReason::Error(reason.into()),
                         None => client::ExitReason::Atom("protocol_error".into()),
@@ -1039,6 +1040,9 @@ impl Driver {
                 }
                 Err(e) if retryable(&e) => {
                     tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                Err(round::Error::ChannelId) if self.session.update_close_reason().is_some() => {
+                    return Err(Error::ProtocolError);
                 }
                 Err(_) if aborting && self.session.phase() != Phase::Aborting => {
                     // A retained call failed after its caller's deadline. The
@@ -1879,6 +1883,12 @@ impl Driver {
                     let rejection = matches!(message, codec::Message::UpdateError(_));
                     if update || state == State::AwaitingAck && (ack || rejection) {
                         if let Err(error) = self.session.receive(&frame, self.deadline()).await {
+                            // aesc_fsm:awaiting_update_ack closes a mismatched update_error
+                            // before logging the frame or falling back to the stable state.
+                            if rejection && matches!(error, round::Error::ChannelId) {
+                                self.session.stage_update_close();
+                                continue;
+                            }
                             if retryable(&error) && self.session.phase() != Phase::Open {
                                 continue;
                             }

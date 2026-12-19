@@ -159,6 +159,7 @@ pub struct Session {
     leave: Option<leave::Pending>,
     reconnect: Option<reconnect::Pending>,
     recovery: Option<Recovery>,
+    update_close: Option<client::PeerClose>,
     abort: Option<abort::Pending>,
     chain_pending: Option<chain::Pending>,
     lifecycle: chain::Lifecycle,
@@ -240,6 +241,7 @@ impl Established {
             leave: None,
             reconnect: None,
             recovery: None,
+            update_close: None,
             abort: None,
             chain_pending: None,
             lifecycle: chain::Lifecycle::Open,
@@ -465,7 +467,7 @@ impl Session {
         if self.chain_pending.is_some() {
             return Phase::HandlingChain;
         }
-        if self.recovery.is_some() {
+        if self.recovery.is_some() || self.update_close.is_some() {
             return Phase::Recovering;
         }
         if let Some(p) = &self.leave {
@@ -1313,8 +1315,31 @@ impl Session {
         }
         Ok(())
     }
+    pub(super) fn stage_update_close(&mut self) {
+        self.update_close = Some(client::PeerClose::new("chain_id_mismatch"));
+    }
+    pub(super) fn update_close_reason(&self) -> Option<&'static str> {
+        self.update_close.as_ref().map(client::PeerClose::reason)
+    }
     pub async fn resume_recovery(&mut self, deadline: Instant) -> Result<(), Error> {
         self.check(deadline)?;
+        if let Some(close) = &mut self.update_close {
+            let sender = self
+                .established
+                .channel
+                .sender()
+                .ok_or(Error::Peer(session::Error::Closed))?;
+            close
+                .resume(
+                    &mut self.established.reports,
+                    &sender,
+                    &self.channel,
+                    deadline,
+                )
+                .await
+                .map_err(|e| Error::Client(Box::new(e)))?;
+            return Err(Error::ChannelId);
+        }
         let r = self.recovery.as_mut().ok_or(Error::Phase)?;
         if r.respond && !r.sent {
             self.established
