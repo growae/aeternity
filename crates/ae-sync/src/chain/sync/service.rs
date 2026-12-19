@@ -185,6 +185,7 @@ impl<O: MapOrder + Send + Sync + 'static> Service<O> {
                 (peer, lane.client.generation().clone()),
                 session::run(
                     self.context.clone(),
+                    self.application.pool_start.clone(),
                     lane.client.clone(),
                     action,
                     lane.publish.clone(),

@@ -644,3 +644,124 @@ async fn failed_connection_can_be_replaced_by_a_new_generation_and_finish_sync()
     assert!(within(finish).await.joined);
     within(driver).await.unwrap();
 }
+
+#[tokio::test]
+async fn pool_sync_starts_at_the_posted_height_without_another_ping() {
+    use ae_p2p::pool::Request;
+    use ae_sync::pool::Local;
+
+    // Both settings first permit pool sync at height two with a target of three.
+    for threshold in [2, -1] {
+        let node = Node::new();
+        let source = Node::new();
+        let blocks = seed(&source, 4).await; // key 1, micro 1, key 2, key 3
+        let mut policy = peer::Config::default();
+        policy.ping.sync_start = threshold;
+        let app = start(&node, config(), policy).await;
+        let network = app.network.clone();
+        let application = app.application.clone();
+        let (remote, mut events, driver) = connect(&node, &app).await;
+        let (mut sync, _forwarded, finish) = synchronize(
+            &node,
+            app,
+            sync::Config {
+                headers: 1,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            body(&response(&remote, &ping(&source, 1, false)).await).kind(),
+            Kind::Ping
+        );
+        let mut init = false;
+        let mut observations = Vec::new();
+        for i in [0usize, 2] {
+            // One worker, one header per batch. Its next successor request
+            // follows the post callback. Withhold that reply to freeze the tip.
+            let key = blocks[i].hash().unwrap();
+            let pending = within(async {
+                loop {
+                    let received = incoming(&mut events).await;
+                    let request = received.message();
+                    assert_ne!(request.kind(), Kind::Ping);
+                    if request.kind() == Kind::PoolInit {
+                        assert!(!init);
+                        assert!(matches!(Request::from_message(request), Ok(Request::Init)));
+                        init = true;
+                        continue;
+                    }
+                    if request.kind() == Kind::GetSuccessors
+                        && request.fields()["from_hash"] == Value::Binary(key.0.to_vec())
+                    {
+                        break received;
+                    }
+                    let reply = snapshot::serve(
+                        &source.db.pool_view().unwrap(),
+                        request,
+                        Default::default(),
+                    )
+                    .unwrap()
+                    .unwrap();
+                    remote.send(&reply).unwrap().await.unwrap();
+                }
+            })
+            .await;
+            assert_eq!(node.db.view().unwrap().status().tip, Some(key));
+            // Fence both command queues after the callback. The absence check
+            // does not depend on a sleep or the ordering of the two wire sends.
+            within(network.metrics().unwrap().wait()).await.unwrap();
+            let pool = network.peers();
+            let clients = within(pool.peers().unwrap().wait()).await.unwrap();
+            assert_eq!(clients.len(), 1);
+            let peer = clients[0].peer();
+            assert!(sync.peers_in_sync().unwrap().contains(&peer));
+            let status = pool.status();
+            assert_eq!(status.counts.failures, 0);
+            let active = match status.local {
+                Local::Idle => false,
+                Local::Active { peer: id, .. } => {
+                    assert_eq!(peer, id);
+                    true
+                }
+                Local::Cooldown => panic!("Init has not been answered"),
+            };
+            if active && !init {
+                let received = incoming(&mut events).await;
+                assert!(matches!(
+                    Request::from_message(received.message()),
+                    Ok(Request::Init)
+                ));
+                init = true;
+            }
+            // Keep Init unanswered. A second callback cannot finish this
+            // session or start another exchange before the final chain step.
+            observations.push((active, init));
+            let reply = snapshot::serve(
+                &source.db.pool_view().unwrap(),
+                pending.message(),
+                Default::default(),
+            )
+            .unwrap()
+            .unwrap();
+            within(remote.send(&reply).unwrap()).await.unwrap();
+        }
+        serve_until_finished(&mut sync, &remote, &mut events, &source, false, false).await;
+        let status = sync.status();
+        let pings = application.status().counts;
+        sync.shutdown();
+        assert!(within(finish).await.joined);
+        within(driver).await.unwrap();
+        assert_eq!(status.counts.failed, 0, "{:?}", status.last);
+        assert_eq!(status.counts.finished, 1);
+        assert_eq!(
+            node.db.view().unwrap().status().tip,
+            Some(blocks[3].hash().unwrap())
+        );
+        assert_eq!((pings.incoming_pings, pings.outgoing_pings), (1, 0));
+        assert_eq!(
+            observations,
+            [(false, false), (true, true)],
+            "sync_start={threshold}"
+        );
+    }
+}

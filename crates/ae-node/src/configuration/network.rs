@@ -56,6 +56,35 @@ pub struct Peers {
     pub resolver_retries: u64,
     pub resolver_backoff: Vec<u64>,
 }
+// Absolute heights and distances are compared to u64 heights. Preserve the
+// original integer for reflection and project once, outside the ping path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PoolStart {
+    raw: serde_json::Number,
+    height: i128,
+}
+impl PoolStart {
+    fn resolve(r: &Resolved<'_>) -> Result<Option<std::sync::Arc<Self>>, Error> {
+        let Some(input) = r.get(&["mempool", "sync_start"])? else {
+            return Ok(None);
+        };
+        let raw = input
+            .as_number()
+            .ok_or(Error::Field("mempool.sync_start"))?;
+        let height = raw.as_str().parse::<i128>().map_or_else(
+            |e| match e.kind() {
+                std::num::IntErrorKind::NegOverflow => Ok(i128::MIN),
+                std::num::IntErrorKind::PosOverflow => Ok(i128::MAX),
+                _ => Err(Error::Range("mempool.sync_start")),
+            },
+            Ok,
+        )?;
+        Ok(Some(std::sync::Arc::new(Self {
+            raw: raw.clone(),
+            height,
+        })))
+    }
+}
 #[derive(Debug, Clone)]
 pub struct Network {
     listen: SocketAddrV4,
@@ -65,6 +94,7 @@ pub struct Network {
     peers: Peers,
     user_limits: ae_sync::analytics::NetworkLimits,
     ping: ping::Config,
+    pool_start: Option<std::sync::Arc<PoolStart>>,
     minimum_ping: serde_json::Number,
     share_node_info: bool,
     pool_sync_ms: u64,
@@ -279,12 +309,21 @@ impl Network {
                 "peer_percentage",
             )?
         };
-        let ping = ping::Config {
+        // Managed applications retain the caller's threshold as the fallback
+        // when a later file removes an explicit value from the live reader.
+        let pool_start = if live { None } else { PoolStart::resolve(r)? };
+        let mut ping = ping::Config {
             share,
             connected_percent: u8::try_from(percent)
                 .map_err(|_| Error::Range("peer_percentage"))?,
             ..Default::default()
         };
+        if let Some(start) = &pool_start {
+            ping.sync_start = start
+                .height
+                .clamp(i128::from(i64::MIN), i128::from(i64::MAX))
+                as i64;
+        }
         ping.validate().map_err(|_| Error::Range("ping"))?;
         let Value::Number(minimum_ping) = schema(r, &["sync", "minimum_ping_version"])? else {
             return Err(Error::Field("minimum_ping_version"));
@@ -308,6 +347,7 @@ impl Network {
             transport,
             peers,
             ping,
+            pool_start,
             minimum_ping,
             share_node_info,
             pool_sync_ms,
@@ -336,8 +376,12 @@ impl Network {
     pub fn peers(&self) -> &Peers {
         &self.peers
     }
+    /// Legacy ping fields. The i64 start is saturated for wider user values.
     pub fn ping(&self) -> ping::Config {
         self.ping
+    }
+    pub fn configured_pool_sync_start(&self) -> Option<&serde_json::Number> {
+        self.pool_start.as_ref().map(|s| &s.raw)
     }
     pub fn configured_minimum_ping(&self) -> &serde_json::Number {
         &self.minimum_ping
@@ -399,6 +443,14 @@ impl Network {
         config.peer.port = self.advertised_port;
         config.peer.ping.share = self.ping.share;
         config.peer.ping.connected_percent = self.ping.connected_percent;
+        if self.pool_start.is_some() {
+            config.peer.ping.sync_start = self.ping.sync_start;
+        }
+        ae_p2p::connection_policy::Reader::apply_pool_sync_start(
+            &mut config.peer.connection_policy,
+            config.peer.ping,
+            self.pool_start.as_ref().map(|s| s.height),
+        );
         if self.share_node_info {
             config
                 .peer

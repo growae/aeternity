@@ -86,6 +86,38 @@ impl<O> Group<O> {
         snapshot
     }
 }
+// Preserve native worker registration order and the exact connection generation
+// that was attached when aec_sync issued the height notification.
+#[derive(Default)]
+pub(super) struct PoolCheck(Vec<net::Client>);
+impl PoolCheck {
+    fn set_height<O>(g: &mut Group<O>, height: u64) -> Self {
+        let mut clients = Vec::with_capacity(g.model.state().workers.len());
+        for worker in &g.model.state().workers {
+            if let Some(member) = g.members.get_mut(worker) {
+                member.sync_height = Some(height);
+                clients.push(member.client.clone());
+            }
+        }
+        Self(clients)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn dispatch(
+        self,
+        local: u64,
+        target: u64,
+        policy: &peer::PoolStart,
+        mut submit: impl FnMut(net::Client),
+    ) {
+        for client in self.0 {
+            if policy.ready(local, target) {
+                submit(client);
+            }
+        }
+    }
+}
 pub(super) struct Book<O> {
     pub(super) policy_source: Option<crate::resilience::Source>,
     groups: Vec<Group<O>>,
@@ -159,6 +191,9 @@ impl<O> Book<O> {
             top_target: self.top_target,
             logging: self.lifecycle.active(),
         }
+    }
+    pub fn top_target(&self) -> u64 {
+        self.top_target
     }
     pub fn lifecycle(&self) -> (Vec<lifecycle::Task>, u64, u64) {
         (

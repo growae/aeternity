@@ -73,6 +73,20 @@ pub(super) async fn run(
         } => result,
     }
 }
+impl Config {
+    pub fn evaluate_ping(
+        &self,
+        local: &ping::Local,
+        message: &Message,
+        previous: Option<u16>,
+        target: u64,
+    ) -> Result<ping::Decision, Error> {
+        ping::evaluate_with_pool_start(local, message, previous, target, self.ping, || {
+            self.pool_start().read()
+        })
+    }
+}
+
 impl Session {
     async fn current(&mut self) -> Result<network::Connection, Error> {
         let mut connection = self
@@ -207,7 +221,10 @@ impl Session {
     ) -> Result<Option<Result<(), ping::Rejection>>, Error> {
         let local = self.local().await?;
         let target = *self.ctx.target.borrow();
-        let decision = ping::evaluate(&local, message, previous, target, self.ctx.config.ping)?;
+        let decision = self
+            .ctx
+            .config
+            .evaluate_ping(&local, message, previous, target)?;
         for effect in decision.effects {
             let connection = self.current().await?;
             match effect {

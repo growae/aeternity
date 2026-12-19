@@ -134,6 +134,50 @@ async fn live_connection_policy_reaches_running_sockets_without_replacing_identi
     }
 }
 
+fn pool_sync_decision(source: &ae_node::configuration::updates::Client) -> bool {
+    use ae_p2p::ping::{self, Effect};
+    use ae_types::Hash256;
+    let peer = ae_sync::peer::Config {
+        ping: ping::Config {
+            sync_start: -41,
+            ..Default::default()
+        },
+        connection_policy: Some(ae_p2p::connection_policy::Reader::new(std::sync::Arc::new(
+            source.clone(),
+        ))),
+        ..Default::default()
+    };
+    let local = ping::Local {
+        genesis: Hash256::ZERO,
+        best: Hash256([1; 32]),
+        height: 150,
+        difficulty: 1.into(),
+        temporary: false,
+    };
+    let remote = ping::Local {
+        best: Hash256([2; 32]),
+        difficulty: 2.into(),
+        ..local.clone()
+    };
+    let message = ping::encode(
+        &remote,
+        vec![],
+        &[],
+        ping::Encoding {
+            version: 1,
+            minimum_version: 1,
+            port: 3015,
+            share: 0.into(),
+            limits: Default::default(),
+        },
+    )
+    .unwrap();
+    peer.evaluate_ping(&local, &message, Some(1), 202)
+        .unwrap()
+        .effects
+        .contains(&Effect::Pool)
+}
+
 #[tokio::test]
 async fn connection_policy_file_changes_rollback_and_rebind_preserve_live_overrides() {
     for persist in [false, true] {
@@ -142,19 +186,32 @@ async fn connection_policy_file_changes_rollback_and_rebind_preserve_live_overri
             let mut config = lab.config();
             config["chain"]["persist"] = json!(persist);
             config["sync"]["close_timeout"] = json!(100);
+            config["mempool"] = json!({"sync_start":151});
             config["sync"]["log_peer_connection_count_interval"] = json!(123456);
             lab.write("node.json", &config);
             let original = stage(&lab).unwrap();
             let running = launch(&original).await;
             let storage = running.storage().clone();
             let source = storage.configuration();
+            assert_eq!(source.pool_sync_start(), Ok(Some(151)));
+            assert!(!pool_sync_decision(&source));
+            let start: Value =
+                serde_json::from_str("-1000000000000000000000000000000000000000000000000000")
+                    .unwrap();
+            patch(&running, json!({"mempool":{"sync_start":start}}));
+            assert_eq!(source.pool_sync_start(), Ok(Some(i128::MIN)));
+            assert!(pool_sync_decision(&source));
             patch(
                 &running,
                 json!({"sync":{"log_peer_connection_count_interval":234567,"close_timeout":0,"connect_timeout":23,"first_ping_timeout":29,"noise_hs_timeout":31,"gossiped_peers_count":7,"ping":{"peer_percentage":42}}}),
             );
             let mut guard = source.begin_transition().unwrap();
-            config["mempool"] = json!({"tx_ttl":40});
+            config["mempool"]["tx_ttl"] = json!(40);
             if changed {
+                config["mempool"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("sync_start");
                 config["sync"]
                     .as_object_mut()
                     .unwrap()
@@ -175,10 +232,27 @@ async fn connection_policy_file_changes_rollback_and_rebind_preserve_live_overri
                 source.timeout(Timeout::PeerCount),
                 Ok(Duration::from_millis(234567))
             );
+            assert_eq!(source.pool_sync_start(), Ok(Some(i128::MIN)));
+            assert!(pool_sync_decision(&source));
             running
                 .apply_reload(&original, &candidate, &mut guard)
                 .await
                 .unwrap();
+            assert_eq!(
+                source.pool_sync_start(),
+                Ok(if changed { None } else { Some(i128::MIN) })
+            );
+            assert_eq!(pool_sync_decision(&source), !changed);
+            let snapshot = source.snapshot().unwrap();
+            assert_eq!(
+                snapshot.configuration.get(&["mempool", "sync_start"]),
+                (!changed).then_some(&start)
+            );
+            assert_eq!(
+                snapshot.configuration.get(&["mempool", "tx_ttl"]),
+                Some(&json!(40))
+            );
+            drop(snapshot);
             assert_eq!(
                 source.timeout(Timeout::Close),
                 Ok(Duration::from_millis(if changed { 3000 } else { 0 }))
@@ -203,6 +277,16 @@ async fn connection_policy_file_changes_rollback_and_rebind_preserve_live_overri
             assert_eq!(source.connected_percent(), Ok(42));
             stop(running).await;
             guard.prepare_rollback().unwrap();
+            assert_eq!(source.pool_sync_start(), Ok(Some(i128::MIN)));
+            assert!(pool_sync_decision(&source));
+            assert_eq!(
+                source
+                    .snapshot()
+                    .unwrap()
+                    .configuration
+                    .get(&["mempool", "sync_start"]),
+                Some(&start)
+            );
             assert_eq!(source.timeout(Timeout::Close), Ok(Duration::ZERO));
             assert_eq!(
                 source.timeout(Timeout::PeerCount),
@@ -236,9 +320,12 @@ async fn connection_policy_file_changes_rollback_and_rebind_preserve_live_overri
             );
             assert_eq!(source.share().unwrap(), 7.into());
             assert_eq!(source.connected_percent(), Ok(42));
+            assert_eq!(source.pool_sync_start(), Ok(Some(i128::MIN)));
+            assert!(pool_sync_decision(&source));
             stop(rebound).await;
             drop(storage);
             assert_eq!(source.share(), Err(PolicyError::Unavailable));
+            assert_eq!(source.pool_sync_start(), Err(PolicyError::Unavailable));
         }
     }
 }

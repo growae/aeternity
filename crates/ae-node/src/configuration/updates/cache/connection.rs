@@ -27,6 +27,11 @@ impl Source for Client {
         let state = shared.lock().map_err(|_| ReadError::Unavailable)?;
         state.connection.share()
     }
+    fn pool_sync_start(&self) -> Result<Option<i128>, ReadError> {
+        let shared = self.0.upgrade().ok_or(ReadError::Unavailable)?;
+        let state = shared.lock().map_err(|_| ReadError::Unavailable)?;
+        Ok(state.connection.pool_sync_start())
+    }
     fn connected_percent(&self) -> Result<u8, ReadError> {
         let shared = self.0.upgrade().ok_or(ReadError::Unavailable)?;
         let state = shared.lock().map_err(|_| ReadError::Unavailable)?;

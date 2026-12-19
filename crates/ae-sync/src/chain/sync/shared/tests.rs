@@ -175,8 +175,13 @@ async fn rejected_workers_publish_native_completion_order_and_only_idle_completi
                 }
             },
         });
-        let suspects = book.post_failed(&lease, item, error, vec![]).unwrap();
+        let (suspects, check) = book.post_failed(&lease, item, error, vec![]).unwrap();
         assert_eq!(suspects.len(), if rejected { count } else { 0 });
+        assert_eq!(check.0.len(), if rejected { 0 } else { count });
+        for (recipient, registered) in check.0.iter().zip(&registration) {
+            assert_eq!(recipient.peer(), registered.peer());
+            assert_eq!(recipient.generation(), registered.generation());
+        }
         book.close_events();
         let mut actual = vec![];
         while let Some(delivery) = sub.recv().await {
@@ -319,9 +324,46 @@ async fn posting_and_retry_height_updates_apply_only_to_exact_worker_generations
         generation: replacement.generation().clone(),
         ..lease.clone()
     };
-    assert_eq!(book.post_complete(&stale, &[], 4), Err(Error::Stale));
+    assert!(matches!(
+        book.post_complete(&stale, &[], 4),
+        Err(Error::Stale)
+    ));
     assert_eq!(book.statistics().tasks, before_statistics);
-    book.post_complete(&lease, &[], 4).unwrap();
+    let mut cfg = peer::Config::default();
+    cfg.ping.sync_start = -51;
+    let policy = cfg.pool_start();
+    let mut sends = Vec::new();
+    let check = book.post_complete(&lease, &[], 4).unwrap();
+    assert_eq!(check.0.len(), 2);
+    check.dispatch(150, 202, &policy, |c| sends.push(c));
+    assert!(sends.is_empty());
+
+    // The posted cursor remains one. A newly selected tip at the boundary
+    // allows both registered workers on every callback, including repeats.
+    for (i, (has_item, target)) in [(false, 202), (true, 0), (true, 202), (true, 202)]
+        .into_iter()
+        .enumerate()
+    {
+        let group = book.group_mut(1).unwrap();
+        let mut state = group.model.state().clone();
+        state.adding = if has_item { vec![item] } else { vec![] };
+        group.model = Scheduler::restore(state, limits).unwrap();
+        group.members.get_mut(&a.peer()).unwrap().lease = Some((
+            4,
+            Kind::Post {
+                posted: usize::from(has_item),
+            },
+        ));
+        let check = book.post_complete(&lease, &[], 4).unwrap();
+        assert_eq!(check.is_empty(), !has_item);
+        check.dispatch(151, target, &policy, |c| sends.push(c));
+        assert_eq!(sends.len(), [0, 0, 2, 4][i]);
+    }
+    for pair in sends.chunks_exact(2) {
+        assert_eq!(pair[0].generation(), a.generation());
+        assert_eq!(pair[1].generation(), b.generation());
+        assert_ne!(pair[0].generation(), replacement.generation());
+    }
     assert_eq!(book.sync_height(&a), Some(1));
     assert_eq!(book.sync_height(&b), Some(1));
     assert_eq!(book.sync_height(&replacement), None);
@@ -341,11 +383,13 @@ async fn posting_and_retry_height_updates_apply_only_to_exact_worker_generations
             reason: "invalid body".into(),
         },
     });
-    assert!(
-        book.post_failed(&lease, item, error, vec![])
-            .unwrap()
-            .is_empty()
-    );
+    let (suspects, check) = book.post_failed(&lease, item, error, vec![]).unwrap();
+    assert!(suspects.is_empty());
+    assert_eq!(check.0.len(), 2);
+    check.dispatch(151, 202, &policy, |c| sends.push(c));
+    assert_eq!(sends.len(), 6);
+    assert_eq!(sends[4].generation(), a.generation());
+    assert_eq!(sends[5].generation(), b.generation());
     assert_eq!(book.sync_height(&a), Some(2));
     assert_eq!(book.sync_height(&b), Some(2));
     book.detach(1, &replacement, limits);

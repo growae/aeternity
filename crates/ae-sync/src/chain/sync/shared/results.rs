@@ -103,7 +103,7 @@ impl<O> Book<O> {
         lease: &Lease,
         samples: &[statistics::Sample],
         now_ms: i128,
-    ) -> Result<(), Error> {
+    ) -> Result<PoolCheck, Error> {
         let g = self.check(lease)?;
         let Some((_, Kind::Post { posted })) = g.members[&lease.peer].lease else {
             return Err(Error::Stale);
@@ -113,11 +113,8 @@ impl<O> Book<O> {
         }
         // Native post_blocks reports the last scheduled item height, even
         // for local generations. This gate is not a canonical progress claim.
-        if let Some(last) = g.model.state().adding.last() {
-            for member in g.members.values_mut() {
-                member.sync_height = Some(last.point.height);
-            }
-        }
+        let height = g.model.state().adding.last().map(|item| item.point.height);
+        let check = height.map_or_else(PoolCheck::default, |h| PoolCheck::set_height(g, h));
         g.model.apply(ResultInput::Posted)?;
         if g.statistics_failure.is_none()
             && let Err(error) = g.statistics.post(samples, now_ms)
@@ -127,7 +124,7 @@ impl<O> Book<O> {
             g.statistics_failure = Some(error);
         }
         Self::release(g, lease);
-        Ok(())
+        Ok(check)
     }
     pub fn post_failed(
         &mut self,
@@ -135,7 +132,7 @@ impl<O> Book<O> {
         item: Item,
         error: Error,
         remaining: Vec<(Item, Payload<O>)>,
-    ) -> Result<Vec<net::Client>, Error> {
+    ) -> Result<(Vec<net::Client>, PoolCheck), Error> {
         let g = self.check(lease)?;
         let Some((_, Kind::Post { posted })) = g.members[&lease.peer].lease else {
             return Err(Error::Stale);
@@ -147,11 +144,11 @@ impl<O> Book<O> {
         let rejected = matches!(&error,Error::Import(f)if matches!(f.error,chain::Error::Policy{..}|chain::Error::BlockedByWhitelist));
         let retry = matches!(&error,Error::Import(f)if f.progress.is_some() && matches!(f.error,chain::Error::Validation{operational:false,..}|chain::Error::Generation(_)|chain::Error::Stale));
         if rejected || retry {
-            if !rejected {
-                for member in g.members.values_mut() {
-                    member.sync_height = Some(item.point.height);
-                }
-            }
+            let check = if rejected {
+                PoolCheck::default()
+            } else {
+                PoolCheck::set_height(g, item.point.height)
+            };
             let effects = g.model.apply(ResultInput::PostError {
                 peer: supplier,
                 height: item.point.height,
@@ -189,7 +186,7 @@ impl<O> Book<O> {
                 );
             }
             self.lifecycle_changed();
-            Ok(suspects)
+            Ok((suspects, check))
         } else {
             g.failed = Some(error);
             for m in g.members.values() {
@@ -198,7 +195,7 @@ impl<O> Book<O> {
                 }
             }
             Self::release(g, lease);
-            Ok(vec![])
+            Ok((vec![], PoolCheck::default()))
         }
     }
     pub fn forwarded(&mut self, lease: &Lease, selected: Point) -> Result<(), Error> {

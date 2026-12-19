@@ -68,6 +68,7 @@ pub(super) fn eager_wait(r: &Resolved<'_>, which: Timeout) -> Result<Wait, Error
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Policy {
     input: [Input; 7],
+    pool_start: Option<std::sync::Arc<PoolStart>>,
     timeouts: [Result<Wait, ReadError>; 5],
     share: Result<Unsigned, ReadError>,
     percent: Result<u8, ReadError>,
@@ -79,9 +80,12 @@ impl Policy {
             let value = select(r, path, key, fallback)?;
             values.push(value);
         }
-        Ok(Self::new(values.try_into().expect("seven fields")))
+        Ok(Self::new(
+            values.try_into().expect("seven fields"),
+            PoolStart::resolve(r)?,
+        ))
     }
-    fn new(input: [Input; 7]) -> Self {
+    fn new(input: [Input; 7], pool_start: Option<std::sync::Arc<PoolStart>>) -> Self {
         let timeouts = std::array::from_fn(|i| {
             let selected = &input[if i == 4 { 6 } else { i }];
             let wait = if i < 2 {
@@ -114,6 +118,7 @@ impl Policy {
         });
         Self {
             input,
+            pool_start,
             timeouts,
             share,
             percent,
@@ -137,14 +142,24 @@ impl Policy {
     pub fn percent(&self) -> Result<u8, ReadError> {
         self.percent
     }
+    pub fn pool_sync_start(&self) -> Option<i128> {
+        self.pool_start.as_ref().map(|s| s.height)
+    }
     pub fn file_changes(before: &Self, after: &Self, current: &Self) -> Self {
-        Self::new(std::array::from_fn(|i| {
-            if before.input[i] != after.input[i] {
-                after.input[i].clone()
+        Self::new(
+            std::array::from_fn(|i| {
+                if before.input[i] != after.input[i] {
+                    after.input[i].clone()
+                } else {
+                    current.input[i].clone()
+                }
+            }),
+            if before.pool_start != after.pool_start {
+                after.pool_start.clone()
             } else {
-                current.input[i].clone()
-            }
-        }))
+                current.pool_start.clone()
+            },
+        )
     }
     pub fn reflect(
         &self,
@@ -158,6 +173,13 @@ impl Policy {
         let before = Self::resolve(&resolved)
             .map_err(|e| CacheError::Publication(PublishError::Network(e)))?;
         let mut raw = configuration.user_map().clone();
+        if before.pool_start != self.pool_start {
+            if let Some(start) = &self.pool_start {
+                raw["mempool"]["sync_start"] = Value::Number(start.raw.clone());
+            } else if let Some(pool) = raw.get_mut("mempool").and_then(Value::as_object_mut) {
+                pool.remove("sync_start");
+            }
+        }
         for (i, (path, _, _)) in FIELDS.iter().enumerate() {
             if before.input[i] == self.input[i] {
                 continue;

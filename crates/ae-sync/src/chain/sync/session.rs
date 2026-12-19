@@ -5,6 +5,7 @@ mod coordinated;
 
 struct Session<O> {
     context: Arc<Context<O>>,
+    pool_start: peer::PoolStart,
     client: net::Client,
     progress: Progress,
     published: watch::Sender<Progress>,
@@ -147,12 +148,14 @@ impl<O: MapOrder + Send + Sync + 'static> Session<O> {
 }
 pub(super) async fn run<O: MapOrder + Send + Sync + 'static>(
     context: Arc<Context<O>>,
+    pool_start: peer::PoolStart,
     client: net::Client,
     action: Action,
     published: watch::Sender<Progress>,
 ) -> Completion {
     let mut session = Session {
         context,
+        pool_start,
         client,
         progress: Progress::default(),
         published,

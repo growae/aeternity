@@ -257,7 +257,7 @@ impl<O: MapOrder + Send + Sync + 'static> Session<O> {
                                         self.notify();
                                     }
                                     Err(error) => {
-                                        let suspects = self
+                                        let (suspects, check) = self
                                             .context
                                             .shared
                                             .lock()
@@ -269,6 +269,7 @@ impl<O: MapOrder + Send + Sync + 'static> Session<O> {
                                                 items.collect(),
                                             )?;
                                         self.notify();
+                                        self.check_pool(check).await;
                                         self.context.reject(suspects).await?;
                                         // Closing a rejected/fatal task's sockets must
                                         // not replace the original typed import failure
@@ -284,7 +285,8 @@ impl<O: MapOrder + Send + Sync + 'static> Session<O> {
                                 }
                             }
                             if !failed {
-                                self.context
+                                let check = self
+                                    .context
                                     .shared
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
@@ -293,6 +295,7 @@ impl<O: MapOrder + Send + Sync + 'static> Session<O> {
                                         &samples,
                                         Self::statistics_clock().div_euclid(1000),
                                     )?;
+                                self.check_pool(check).await;
                             }
                         }
                         Operation::Forward(hash) => {
@@ -315,6 +318,34 @@ impl<O: MapOrder + Send + Sync + 'static> Session<O> {
                 }
             }
         }
+    }
+    // set_sync_height carries a worker cursor. Consult the selected chain separately.
+    // Snapshot the actual tip and current global target after releasing the
+    // posting lock. A failed best-effort notification cannot undo a post.
+    async fn check_pool(&mut self, check: shared::PoolCheck) {
+        if check.is_empty()
+            || self.context.stopped.load(Ordering::Acquire)
+            || *self.context.requested.borrow()
+        {
+            return;
+        }
+        let Ok(selected) = self.context.selected().await else {
+            return;
+        };
+        if self.context.stopped.load(Ordering::Acquire) || *self.context.requested.borrow() {
+            return;
+        }
+        let target = self
+            .context
+            .shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .top_target();
+        check.dispatch(selected.height, target, &self.pool_start, |client| {
+            // The bounded network owner checks generation, admission and
+            // closing state. A cast need not retain the reply ticket.
+            drop(self.context.network.synchronize(client));
+        });
     }
     async fn post_payload(
         &mut self,

@@ -249,8 +249,40 @@ pub struct Status {
     pub counts: Counts,
     pub last_error: Option<Error>,
 }
+// The chain workers use the same threshold as the ping callback. They need
+// neither a peer service handle nor the rest of its connection settings.
+#[derive(Clone)]
+pub(crate) struct PoolStart {
+    fallback: i64,
+    policy: Option<ae_p2p::connection_policy::Reader>,
+}
+impl Config {
+    pub(crate) fn pool_start(&self) -> PoolStart {
+        PoolStart {
+            fallback: self.ping.sync_start,
+            policy: self.connection_policy.clone(),
+        }
+    }
+}
+impl PoolStart {
+    fn read(&self) -> Result<i128, Error> {
+        let configured = match &self.policy {
+            Some(source) => source.pool_sync_start().map_err(Error::Policy)?,
+            None => None,
+        };
+        Ok(configured.unwrap_or_else(|| i128::from(self.fallback)))
+    }
+    pub(crate) fn ready(&self, local: u64, target: u64) -> bool {
+        target != 0
+            && self
+                .read()
+                .is_ok_and(|start| ping::pool_ready_wide(local, target, start))
+    }
+}
+
 #[derive(Clone)]
 pub struct Handle {
+    pub(crate) pool_start: PoolStart,
     ping_queue: Option<crate::jobs::Handle>,
     db: Arc<Database>,
     stop: watch::Sender<bool>,
@@ -534,6 +566,7 @@ fn create_with_ping_queue(
     };
     Ok((
         Handle {
+            pool_start: context.config.pool_start(),
             ping_queue,
             db,
             stop,

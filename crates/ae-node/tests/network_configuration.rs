@@ -375,3 +375,131 @@ mod operator_registry;
 
 #[path = "network_configuration/startup_peers.rs"]
 mod startup_peers;
+
+#[test]
+fn configured_pool_sync_start_reaches_the_runtime_ping_threshold() {
+    for (start, expected) in [
+        (None, -41),
+        (Some(151), 151),
+        (Some(-51), -51),
+        (Some(0), 0),
+    ] {
+        let input = start.map_or_else(
+            || json!({}),
+            |value| json!({"mempool":{"sync_start":value}}),
+        );
+        let network = network(input).unwrap();
+        let mut config = ae_sync::runtime::connection::Config::default();
+        config.peer.ping.sync_start = -41;
+        network.apply(&mut config);
+        assert_eq!(config.peer.ping.sync_start, expected);
+        assert_eq!(network.ping().sync_start, start.unwrap_or(-100));
+        assert!(!ae_p2p::ping::pool_ready(150, 0, expected));
+    }
+}
+
+#[test]
+fn pool_sync_start_compares_wide_values_at_the_actual_sync_decision() {
+    use ae_p2p::ping::{self, Effect};
+    use ae_types::Hash256;
+    let local = ping::Local {
+        genesis: Hash256::ZERO,
+        best: Hash256([1; 32]),
+        height: 150,
+        difficulty: 10.into(),
+        temporary: false,
+    };
+    let remote = ping::Local {
+        best: Hash256([2; 32]),
+        difficulty: 20.into(),
+        ..local.clone()
+    };
+    let message = ping::encode(
+        &remote,
+        vec![],
+        &[],
+        ping::Encoding {
+            version: 1,
+            minimum_version: 1,
+            port: 3015,
+            share: 0.into(),
+            limits: Default::default(),
+        },
+    )
+    .unwrap();
+    let mut config = ae_sync::runtime::connection::Config::default();
+    let wide = "1000000000000000000000000000000000000000000000000000";
+    for (raw, height, target, expected) in [
+        ("151", 150, 202, false),
+        ("151", 151, 202, true),
+        ("-51", 150, 202, false),
+        ("-51", 151, 202, true),
+        ("0", 0, 202, true),
+        ("0", 150, 0, false),
+        ("9223372036854775808", i64::MAX as u64, u64::MAX, false),
+        ("18446744073709551615", u64::MAX, u64::MAX, true),
+        ("18446744073709551616", u64::MAX, u64::MAX, false),
+        ("-18446744073709551615", 0, u64::MAX, true),
+        (wide, u64::MAX, u64::MAX, false),
+        (
+            "-1000000000000000000000000000000000000000000000000000",
+            0,
+            u64::MAX,
+            true,
+        ),
+        ("151", 150, 202, false),
+    ] {
+        let value: Value = serde_json::from_str(raw).unwrap();
+        let policy = network(json!({"mempool":{"sync_start":value}})).unwrap();
+        assert_eq!(policy.configured_pool_sync_start().unwrap().as_str(), raw);
+        policy.apply(&mut config);
+        let view = ping::Local {
+            height,
+            ..local.clone()
+        };
+        let decision = config
+            .peer
+            .evaluate_ping(&view, &message, Some(1), target)
+            .unwrap();
+        assert!(
+            decision
+                .effects
+                .iter()
+                .any(|e| matches!(e, Effect::Sync { .. }))
+        );
+        assert_eq!(decision.effects.contains(&Effect::Pool), expected, "{raw}");
+    }
+
+    let replacement =
+        network(json!({"sync":{"gossiped_peers_count":4,"ping":{"peer_percentage":35}}})).unwrap();
+    replacement.apply(&mut config);
+    let reader = config.peer.connection_policy.as_ref().unwrap();
+    assert_eq!(reader.share().unwrap(), 4.into());
+    assert_eq!(reader.connected_percent(), Ok(35));
+    assert_eq!(reader.pool_sync_start(), Ok(Some(151)));
+
+    // A failed getter cannot affect a branch where the native FSM never reads it.
+    for (view, target, expected) in [
+        (local.clone(), 0, false),
+        (remote.clone(), 202, true),
+        (
+            ping::Local {
+                difficulty: 30.into(),
+                ..local
+            },
+            202,
+            true,
+        ),
+    ] {
+        let decision = ping::evaluate_with_pool_start::<ping::Error>(
+            &view,
+            &message,
+            Some(1),
+            target,
+            config.peer.ping,
+            || panic!("unexpected read"),
+        )
+        .unwrap();
+        assert_eq!(decision.effects.contains(&Effect::Pool), expected);
+    }
+}

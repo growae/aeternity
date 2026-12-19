@@ -148,6 +148,21 @@ pub fn evaluate(
     top_target: u64,
     config: Config,
 ) -> Result<Decision, Error> {
+    evaluate_with_pool_start(local, message, negotiated, top_target, config, || {
+        Ok(i128::from(config.sync_start))
+    })
+}
+
+// aec_peer_connection reads mempool.sync_start only when deciding whether
+// to start the pool alongside an active chain sync with a known target.
+pub fn evaluate_with_pool_start<E: From<Error>>(
+    local: &Local,
+    message: &Message,
+    negotiated: Option<u16>,
+    top_target: u64,
+    config: Config,
+    start: impl FnOnce() -> Result<i128, E>,
+) -> Result<Decision, E> {
     config.validate()?;
     let remote = Remote::from_message(message)?;
     let mut decision = Decision {
@@ -165,6 +180,7 @@ pub fn evaluate(
         None
     };
     let mut pool = false;
+    let mut syncing = false;
     if let Some(rejection) = rejection {
         decision.response = Some(Err(rejection));
     } else {
@@ -192,7 +208,7 @@ pub fn evaluate(
                         best: remote.best.to_vec(),
                         difficulty: remote.difficulty.clone(),
                     });
-                    pool = pool_ready(local.height, top_target, config.sync_start);
+                    syncing = true;
                 }
             }
             decision.effects.push(Effect::Peers(remote.peers.to_vec()));
@@ -208,21 +224,24 @@ pub fn evaluate(
         }
         _ => (),
     }
-    if pool {
+    if pool || (syncing && top_target != 0 && pool_ready_wide(local.height, top_target, start()?)) {
         decision.effects.push(Effect::Pool);
     }
     Ok(decision)
 }
 pub fn pool_ready(local_height: u64, top_target: u64, sync_start: i64) -> bool {
+    pool_ready_wide(local_height, top_target, i128::from(sync_start))
+}
+pub fn pool_ready_wide(local_height: u64, top_target: u64, start: i128) -> bool {
     if top_target == 0 {
         return false;
     }
-    let threshold = if sync_start < 0 {
-        top_target.saturating_sub(sync_start.unsigned_abs())
+    let threshold = if start < 0 {
+        (i128::from(top_target) + start).max(0)
     } else {
-        sync_start as u64
+        start
     };
-    local_height >= threshold
+    i128::from(local_height) >= threshold
 }
 
 // Erlang sorts peer maps by their keys (host, port, pubkey) and values. Numeric
