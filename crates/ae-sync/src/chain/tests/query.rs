@@ -334,6 +334,60 @@ async fn chain_ends_keep_key_tips_across_micro_blocks_rollback_and_retained_read
 }
 
 #[tokio::test]
+async fn client_chain_ends_keep_rollback_markers_and_share_importer_limits() {
+    let (_temp, importer) = setup(Config {
+        jobs: 1,
+        ..Default::default()
+    });
+    let db = importer.database();
+    let genesis = db.view().unwrap().identity().genesis;
+    let client = |limit| importer.client_chain_ends(limit, 1024, |hashes| hashes);
+    let capacity = importer.available();
+    assert!(matches!(client(usize::MAX), Err(Error::Busy)));
+    assert!(matches!(
+        importer.client_chain_ends(1, usize::MAX, |h| h),
+        Err(Error::Busy)
+    ));
+    assert!(matches!(client(0).unwrap().wait().await, Err(Error::Busy)));
+    assert_eq!(client(1).unwrap().wait().await.unwrap(), [genesis]);
+    let blocks = fixtures::blocks(&NetworkProfile::mainnet());
+    let key = blocks[0].hash().unwrap();
+    for block in &blocks[..2] {
+        importer
+            .import_block(block.encode().unwrap(), NOW)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert_eq!(client(1).unwrap().wait().await.unwrap(), [key]);
+    }
+    db.rollback(repository::rollback::Target::Height(0), Default::default())
+        .unwrap();
+    assert!(db.view().unwrap().block(key).unwrap().is_none());
+    assert_eq!(
+        importer
+            .chain_ends(1, 0, |h| h)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap(),
+        [genesis]
+    );
+    let retained = client(1).unwrap().wait_retained().await.unwrap();
+    assert_eq!(retained.value, [key]);
+    assert_eq!(importer.available().0, 0);
+    assert!(matches!(client(1), Err(Error::Busy)));
+    assert!(matches!(importer.chain_ends(1, 0, |h| h), Err(Error::Busy)));
+    drop(retained);
+    assert_eq!(importer.available(), capacity);
+    *importer.context.recovery.lock().unwrap() = Some(Error::RecoveryRequired);
+    assert!(matches!(client(1), Err(Error::RecoveryRequired)));
+    importer.stop();
+    importer.join().await;
+    assert!(matches!(client(1), Err(Error::Closed)));
+}
+
+#[tokio::test]
 async fn chain_ends_cancelled_render_retains_capacity_until_joined_shutdown() {
     let (_temp, importer) = setup(Config {
         jobs: 1,

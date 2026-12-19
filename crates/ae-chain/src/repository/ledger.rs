@@ -1130,8 +1130,11 @@ fn finish<S: Read>(
         put(&mut writes, FINALIZED.to_vec(), encode_finalized(height)?);
     }
     if matches!(block, Block::Key(_)) {
-        put(&mut writes, key(ENDS, current.0), vec![]);
-        writes.insert(key(ENDS, header.common().previous_key_hash), None);
+        view.insert_key_ends(
+            &mut writes,
+            current,
+            Hash256(header.common().previous_key_hash),
+        )?;
     }
     if let Some(p) = &proof {
         let generation = Hash256(header.common().previous_key_hash);

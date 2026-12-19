@@ -304,6 +304,14 @@ impl Fixture {
             );
         }
         assert!(view.chain_ends(20).unwrap().contains(&target));
+        let mut markers = ["s1", "f2", "s3", "future999", "future1000", "future1001"]
+            .map(|name| self.names[name]);
+        markers.sort();
+        assert_eq!(view.client_chain_ends(markers.len()).unwrap(), markers);
+        assert_eq!(
+            view.client_chain_ends(markers.len() - 1),
+            Err(Error::ResourceLimit)
+        );
         assert!(view.block(self.names["future1001"]).unwrap().is_some());
         assert_eq!(db.event_snapshot().unwrap().0.status(), view.status());
         assert_eq!(db.gc_event_snapshot().unwrap().0.status(), view.status());
@@ -548,9 +556,23 @@ fn shared_rollback_rows(
     );
     for n in ["s3", "future999", "future1000"] {
         assert!(image.remove(&repo::key(repo::ENDS, names[n].0)).is_some());
+        assert!(
+            image
+                .insert(repo::key(repo::CLIENT_ENDS, names[n].0), vec![1])
+                .is_none()
+        );
     }
     let target = names["k2"];
-    image.insert(repo::key(repo::ENDS, target.0), vec![]);
+    assert!(
+        image
+            .insert(repo::key(repo::ENDS, target.0), vec![])
+            .is_none()
+    );
+    assert!(
+        image
+            .insert(repo::key(repo::CLIENT_ENDS, target.0), vec![0])
+            .is_none()
+    );
     image.insert(
         repo::STATUS.to_vec(),
         Status {

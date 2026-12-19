@@ -1140,6 +1140,8 @@ fn rollback_reopens_and_resumes_real_public_execution_with_consistent_indexes() 
         }
         let pinned = db.view().unwrap();
         let old = pinned.status();
+        let previous_end = all.last().unwrap().hash().unwrap();
+        assert_eq!(pinned.client_chain_ends(1).unwrap(), [previous_end]);
         let stale = rollback::prepare(&pinned, target, Default::default()).unwrap();
         db.update_resilience(
             ae_chain::resilience::Event::Synced,
@@ -1170,6 +1172,14 @@ fn rollback_reopens_and_resumes_real_public_execution_with_consistent_indexes() 
             assert!(current.location(*hash).unwrap().is_none());
         }
         let tip = change.new_tip;
+        let repaired = match current.require_header(tip).unwrap() {
+            Header::Key(_) => tip,
+            Header::Micro(h) => Hash256(h.common.previous_key_hash),
+        };
+        assert_eq!(current.chain_ends(1).unwrap(), [repaired]);
+        assert_eq!(current.client_chain_ends(1).unwrap(), [previous_end]);
+        assert!(current.block(previous_end).unwrap().is_none());
+        assert_eq!(pinned.chain_ends(1).unwrap(), [previous_end]);
         let revision = current.status().revision;
         drop(current);
         drop(pinned);
@@ -1182,6 +1192,9 @@ fn rollback_reopens_and_resumes_real_public_execution_with_consistent_indexes() 
                 tip: Some(tip)
             }
         );
+        let cut = db.view().unwrap();
+        assert_eq!(cut.chain_ends(1).unwrap(), [repaired]);
+        let mut markers = std::collections::BTreeSet::from([previous_end]);
         for b in &all {
             let view = db.view().unwrap();
             if view.block(b.hash().unwrap()).unwrap().is_some() {
@@ -1189,7 +1202,23 @@ fn rollback_reopens_and_resumes_real_public_execution_with_consistent_indexes() 
             }
             db.commit(ledger::prepare(&view, b, &config, &rules(n), Default::default()).unwrap())
                 .unwrap();
+            // Native insertions only mark keys and unmark their previous key.
+            if let Block::Key(header) = b {
+                markers.remove(&Hash256(header.common.previous_key_hash));
+                markers.insert(b.hash().unwrap());
+            }
+            let next = db.view().unwrap();
+            assert_eq!(
+                next.client_chain_ends(markers.len()).unwrap(),
+                markers.iter().copied().collect::<Vec<_>>()
+            );
+            assert_eq!(
+                next.client_chain_ends(markers.len() - 1),
+                Err(repo::Error::ResourceLimit)
+            );
+            assert_eq!(cut.client_chain_ends(1).unwrap(), [previous_end]);
         }
+        assert_eq!(markers, std::collections::BTreeSet::from([previous_end]));
         let view = db.view().unwrap();
         view.verify_tip().unwrap();
         assert_eq!(view.status().tip, Some(all.last().unwrap().hash().unwrap()));

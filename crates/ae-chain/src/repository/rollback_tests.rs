@@ -2,6 +2,8 @@ use super::*;
 use crate::repository::rollback::{self, Failure, Target};
 use ae_protocol::{Activation, Protocol};
 use std::sync::LazyLock;
+#[path = "client_end_tests.rs"]
+mod client_end_tests;
 static ROLLBACK: LazyLock<J> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../tests/fixtures/erlang_rollback.json")).unwrap()
 });
@@ -186,6 +188,15 @@ fn original_rollback_boundaries_match_and_surviving_shared_transactions_remain_r
         db.apply(plan.writes.clone());
         let current = View::load(db.clone()).unwrap();
         current.verify_tip().unwrap();
+        let original_ends = view.chain_ends(100).unwrap();
+        assert_eq!(
+            view.client_chain_ends(original_ends.len()).unwrap(),
+            original_ends
+        );
+        assert_eq!(
+            current.client_chain_ends(original_ends.len()).unwrap(),
+            original_ends
+        );
         assert_eq!(
             current
                 .source

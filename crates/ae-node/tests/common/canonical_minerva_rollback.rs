@@ -7,6 +7,28 @@ use ae_storage::Database;
 const ROMA: usize = 182;
 const TIP: usize = 189;
 
+fn last_key(rows: &[J]) -> Hash256 {
+    hash(&rows.iter().rev().find(|row| row["kind"] == "key").unwrap()["hash"])
+}
+
+// In this linear fixture every rollback retains the old terminal marker.
+// A later key adds itself and unmarks only its direct key predecessor.
+fn check_ends(db: &Database, current: Hash256, original: Hash256, inserted_key: bool) {
+    let view = db.view().unwrap();
+    assert_eq!(view.chain_ends(1).unwrap(), [current]);
+    let mut expected = vec![original];
+    if inserted_key && current != original {
+        expected.push(current);
+        expected.sort_unstable();
+    }
+    assert_eq!(view.client_chain_ends(expected.len()).unwrap(), expected);
+    assert!(view.header(current).unwrap().is_some());
+    assert_eq!(
+        view.header(original).unwrap().is_some(),
+        current == original
+    );
+}
+
 fn check_history(
     db: &Database,
     rows: &[J],
@@ -182,8 +204,16 @@ pub(super) async fn replay_suffix(
 ) {
     let rows = fixture["blocks"].as_array().unwrap();
     let tip = rows.len() - 1;
+    let terminal = last_key(rows);
+    let retained = last_key(&rows[..=boundary]);
     let check = |db: &Database, last, changes: &[repo::Change]| {
         check_history(db, rows, boundary, last, changes);
+        check_ends(
+            db,
+            if last == tip { terminal } else { retained },
+            terminal,
+            false,
+        );
         check_contracts(db, fixture, last);
     };
     let mut changes = Vec::new();
@@ -222,6 +252,7 @@ pub(super) async fn replay_suffix(
                     }
                 };
                 check_versions(&rows[boundary]);
+                let mut latest = None;
                 for row in &rows[boundary + 1..] {
                     let change = import(&handle, &db, row).await;
                     assert!(change.detached.is_empty() && change.requeue.is_empty());
@@ -235,6 +266,10 @@ pub(super) async fn replay_suffix(
                         .collect();
                     assert_eq!(change.confirm, confirmed);
                     changes.push(change);
+                    if row["kind"] == "key" {
+                        latest = Some(id);
+                    }
+                    check_ends(&db, latest.unwrap_or(retained), terminal, latest.is_some());
                     check_versions(row);
                 }
                 assert_eq!(refusals, expected_refusals);

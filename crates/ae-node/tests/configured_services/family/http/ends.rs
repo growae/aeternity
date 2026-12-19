@@ -5,6 +5,8 @@ use ae_chain::{
 };
 
 async fn check(address: SocketAddr, expected: &[Hash256]) {
+    // RocksDB visits raw hash keys in ascending order. Keep the response
+    // in that order, including any retained client markers.
     let mut expected = expected.to_vec();
     expected.sort();
     let encoded = json!(
@@ -21,6 +23,20 @@ async fn check(address: SocketAddr, expected: &[Hash256]) {
         let r = get(address, path).await;
         assert_eq!(r.0, 200, "{path}: {}", r.2);
         assert_eq!(r.2, encoded, "{path}");
+    }
+}
+
+async fn lookup(address: SocketAddr, hash: Hash256, expected: u16) {
+    let key = api::encode(ApiType::KeyBlockHash, hash.as_ref());
+    for version in ["v2", "v3"] {
+        let path = format!("/{version}/key-blocks/hash/{key}");
+        let (code, _, body) = get(address, &path).await;
+        assert_eq!(code, expected, "{path} {body}");
+        if code == 200 {
+            assert_eq!(body["hash"], key);
+        } else {
+            assert_eq!(body, json!({"reason":"Block not found"}));
+        }
     }
 }
 
@@ -78,6 +94,7 @@ async fn chain_ends_http_tracks_real_forks_reorg_micro_blocks_rollback_and_reope
     check(address, &[canonical]).await;
     let mut parent = identity.genesis;
     let mut fork = Vec::new();
+    let mut encoded = Vec::new();
     for height in 1..=4u64 {
         let time = height * 20_000;
         let block = {
@@ -107,8 +124,10 @@ async fn chain_ends_http_tracks_real_forks_reorg_micro_blocks_rollback_and_reope
             Block::Key(header)
         };
         let hash = block.hash().unwrap();
+        let bytes = block.encode().unwrap();
+        encoded.push(bytes.clone());
         importer
-            .import_block(block.encode().unwrap(), u64::MAX - 600_000)
+            .import_block(bytes, u64::MAX - 600_000)
             .unwrap()
             .wait()
             .await
@@ -125,6 +144,14 @@ async fn chain_ends_http_tracks_real_forks_reorg_micro_blocks_rollback_and_reope
     // Extending the selected branch does not erase the competing branch end.
     let held = importer.chain_ends(1, 0, |h| h).unwrap().wait().await;
     assert!(matches!(held, Err(ae_sync::chain::Error::Busy)));
+    assert!(matches!(
+        importer
+            .client_chain_ends(1, 0, |ends| ends)
+            .unwrap()
+            .wait()
+            .await,
+        Err(ae_sync::chain::Error::Busy)
+    ));
     let capacity = importer.available();
     let pressure = importer.service_work(capacity.1).unwrap();
     let busy = get(address, "/v3/status/chain-ends").await;
@@ -167,10 +194,80 @@ async fn chain_ends_http_tracks_real_forks_reorg_micro_blocks_rollback_and_reope
     check(http.status().address, &[canonical, parent]).await;
     db.rollback(repository::rollback::Target::Height(1), Default::default())
         .unwrap();
-    check(http.status().address, &[first, fork[0]]).await;
+    // The internal index repairs both branches. GetChainEnds still returns
+    // the persisted markers for the deleted tips, in storage encounter order.
+    let mut repaired = [first, fork[0]];
+    repaired.sort();
+    assert_eq!(db.view().unwrap().chain_ends(2).unwrap(), repaired);
+    check(http.status().address, &[canonical, parent]).await;
     db.rollback(repository::rollback::Target::Height(0), Default::default())
         .unwrap();
-    check(http.status().address, &[identity.genesis]).await;
+    assert_eq!(
+        db.view().unwrap().chain_ends(1).unwrap(),
+        [identity.genesis]
+    );
+    check(http.status().address, &[canonical, parent]).await;
+    let exit = within(running.shutdown()).await.unwrap();
+    assert!(exit.status().joined && exit.status().failure.is_none());
+    assert!(http.status().joined);
+    drop(exit);
+    drop(h);
+    drop(db);
+
+    let prepared = prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()));
+    let db = prepared.configured().chain().database().clone();
+    let mut running = prepared
+        .launch(commands(&lab), || Ok(Default::default()))
+        .unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let importer = h.importer().unwrap();
+    let http = running.listen_http(config()).await.unwrap();
+    let address = http.status().address;
+    check(address, &[canonical, parent]).await;
+    lookup(address, canonical, 404).await;
+    lookup(address, parent, 404).await;
+    let before = db.view().unwrap();
+    let mut markers = [canonical, parent];
+    markers.sort();
+    assert!(before.block(canonical).unwrap().is_none());
+    assert!(before.block(parent).unwrap().is_none());
+    let retained = importer
+        .client_chain_ends(2, 0, |ends| ends)
+        .unwrap()
+        .wait_retained()
+        .await
+        .unwrap();
+    for (hash, bytes) in fork.into_iter().zip(encoded) {
+        importer
+            .import_block(bytes, u64::MAX - 600_000)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert_eq!(db.view().unwrap().chain_ends(1).unwrap(), [hash]);
+        // Only the direct predecessor is unmarked. Reinstalling an existing
+        // client marker cannot create a duplicate or erase the other branch.
+        if hash == parent {
+            check(address, &markers).await;
+            lookup(address, parent, 200).await;
+            lookup(address, canonical, 404).await;
+        } else {
+            check(address, &[canonical, parent, hash]).await;
+            assert!(matches!(
+                importer
+                    .client_chain_ends(2, 0, |ends| ends)
+                    .unwrap()
+                    .wait()
+                    .await,
+                Err(ae_sync::chain::Error::Busy)
+            ));
+        }
+        assert_eq!(before.client_chain_ends(2).unwrap(), markers);
+        assert_eq!(retained.value, markers);
+    }
+    drop(retained);
+    drop(before);
     let exit = within(running.shutdown()).await.unwrap();
     assert!(exit.status().joined && exit.status().failure.is_none());
 }

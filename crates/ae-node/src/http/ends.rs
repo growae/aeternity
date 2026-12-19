@@ -43,7 +43,7 @@ pub(super) async fn query(
     // Hashes are fixed width; this covers encoded strings, JSON values and the
     // serialized response concurrently. It is a service bound, not consensus.
     let ticket = importer
-        .chain_ends(MAX_ENDS, MAX_ENDS * 256, move |ends| {
+        .client_chain_ends(MAX_ENDS, MAX_ENDS * 256, move |ends| {
             finish(body(ends), v3, strings)
         })
         .map_err(super::transport::failure)?;

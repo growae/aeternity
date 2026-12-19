@@ -15,6 +15,7 @@ type OverlayTrees<S> = Trees<Overlay<S>, Overlay<S>>;
 
 mod blocks;
 mod channel_events;
+mod client_ends;
 mod codec;
 mod consensus;
 mod decoding;
@@ -67,6 +68,8 @@ pub const CHANNEL_EVENTS: u8 = 29;
 // Only the former selected location of a micro retained by height rollback.
 // Canonical membership and pool restoration do not consult this index.
 pub const RETAINED_LOCATIONS: u8 = 30;
+// Sparse differences from ENDS after rollback. Absent on older databases.
+pub const CLIENT_ENDS: u8 = 31;
 pub const GC_SCAN_CURSOR: &[u8] = b"\0gc-scan-cursor";
 // 16..=18 belong to the storage pool and peer repositories; 20 to parent posts; 21 to child pins.
 pub const HC_EVENTS: u8 = 19;

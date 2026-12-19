@@ -273,15 +273,7 @@ pub fn prepare<S: Read>(view: &View<S>, target: Target, limits: Limits) -> Resul
         }
     }
     for (h, b) in &removed {
-        for prefix in [
-            BLOCKS,
-            RECORDS,
-            CANONICAL,
-            SIGNALS,
-            PROOFS,
-            ENDS,
-            CHANNEL_EVENTS,
-        ] {
+        for prefix in [BLOCKS, RECORDS, CANONICAL, SIGNALS, PROOFS, CHANNEL_EVENTS] {
             remove(&mut writes, prefix, h.0);
         }
         let mut index = b.header.common().height.to_be_bytes().to_vec();
@@ -292,9 +284,11 @@ pub fn prepare<S: Read>(view: &View<S>, target: Target, limits: Limits) -> Resul
         remove(&mut writes, CHILDREN, child);
         match &b.header {
             Header::Key(k) => {
+                view.repair_key_end(&mut writes, *h, false)?;
                 end_candidates.insert(Hash256(k.common.previous_key_hash));
             }
             Header::Micro(_) => {
+                remove(&mut writes, ENDS, h.0);
                 for tx in &b.transactions {
                     transactions.insert(*tx);
                     if transactions.len() > limits.transactions {
@@ -356,11 +350,7 @@ pub fn prepare<S: Read>(view: &View<S>, target: Target, limits: Limits) -> Resul
         } else {
             false
         };
-        if remaining {
-            remove(&mut writes, ENDS, h.0);
-        } else {
-            writes.insert(key(ENDS, h.0), Some(vec![]));
-        }
+        view.repair_key_end(&mut writes, h, !remaining)?;
     }
     let change = Change {
         revision: view
