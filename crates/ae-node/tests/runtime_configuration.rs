@@ -508,3 +508,59 @@ fn configured_signed_nonce_and_custom_failure_values_match_native() {
 
 #[path = "runtime_configuration/operator.rs"]
 mod operator;
+
+#[test]
+fn each_declared_pool_threshold_resolves_for_every_native_transaction_kind() {
+    use ae_mempool::pool::FailureThreshold;
+    let expected: Value =
+        serde_json::from_str(include_str!("fixtures/erlang_pool_thresholds.json")).unwrap();
+    let schema: Value =
+        serde_json::from_str(include_str!("../src/configuration/schema.json")).unwrap();
+    let properties = schema
+        .pointer("/properties/mempool/properties/tx_failures/properties")
+        .unwrap()
+        .as_object()
+        .unwrap();
+    // Give each setting a distinct value so equal defaults cannot hide a
+    // mistaken family, reason or fallback. Match the fixture's sorted order.
+    let mut fields = Vec::new();
+    for (family, group) in properties {
+        if family == "enabled" {
+            continue;
+        }
+        for reason in group["properties"].as_object().unwrap().keys() {
+            fields.push((family.as_str(), reason.as_str()));
+        }
+    }
+    fields.sort_unstable();
+    assert_eq!(fields.len(), 148);
+    let mut overrides = json!({});
+    for (i, (family, reason)) in fields.iter().copied().enumerate() {
+        overrides[family][reason] = json!(1001 + i);
+    }
+    let defaults = core(json!({}));
+    let configured = core(json!({"mempool":{"tx_failures":overrides}}));
+    let disabled = core(json!({"mempool":{"tx_failures":{"enabled":false}}}));
+    let kinds = expected["kinds"].as_array().unwrap();
+    let reasons = expected["reasons"].as_array().unwrap();
+    assert_eq!((kinds.len(), reasons.len()), (28, 57));
+    for (i, kind) in kinds.iter().enumerate() {
+        let kind = kind.as_str().unwrap();
+        for (j, reason) in reasons.iter().enumerate() {
+            let reason = reason.as_str().unwrap();
+            for (mode, core) in [("defaults", &defaults), ("overrides", &configured)] {
+                let want = FailureThreshold::from(expected[mode][i][j].as_u64().unwrap());
+                assert_eq!(
+                    core.failures().limit(kind, reason),
+                    Some(&want),
+                    "{mode}/{kind}/{reason}"
+                );
+            }
+            assert_eq!(
+                disabled.failures().limit(kind, reason),
+                None,
+                "disabled/{kind}/{reason}"
+            );
+        }
+    }
+}
