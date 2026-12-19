@@ -1382,6 +1382,9 @@ pub(super) fn rollback(
         assert_eq!((suffix.len(), kept_depth, ancestry), (21, 80, 80));
     } else if matches!(target, Target::Micro(_)) && keep.last().unwrap()["height"] == 7355 {
         assert_eq!((suffix.len(), kept_depth, ancestry), (8, 80, 80));
+    } else if matches!(target, Target::Micro(_)) && keep.last().unwrap()["height"] == 7832 {
+        // The last of 80 micros keeps its entire generation. Only the following key is removed.
+        assert_eq!((suffix.len(), kept_depth, ancestry), (1, 81, 81));
     } else {
         assert_eq!(ancestry, suffix.len());
     }

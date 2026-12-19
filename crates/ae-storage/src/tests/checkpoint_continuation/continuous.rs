@@ -589,4 +589,6 @@ fn roma_genesis_through_spend_windows_commits_and_reopens_without_checkpoint_see
     mixed::check_reopened(&db, false);
     let db = spend_windows::after_mixed::extend(db, &directory, &identity, false);
     spend_windows::after_mixed::check_reopened(&db, false);
+    let db = spend_windows::payouts::extend(db, &directory, &identity, false);
+    spend_windows::payouts::check_reopened(&db, false);
 }

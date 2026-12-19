@@ -5,7 +5,7 @@ use ae_types::AccountPublicKey;
 
 const OPENING_DIGEST: &str = "04017b33a6d889457585603c634d21fae6bf93011af8a37eebb915496d771220";
 
-fn window() -> J {
+pub(super) fn window() -> J {
     let data = checked_json(
         "tests/fixtures/mainnet_spend_window_7790.json",
         "54729b472b7d7294c48041f914a458a2bb366b5163e855e4fad08d66a076eeba",
@@ -28,7 +28,7 @@ fn ledger(window: &J) -> (Vec<J>, Vec<Block>) {
     (ledger, blocks)
 }
 
-fn supply_at(view: &repo::View<Snapshot<'_>>, expected: &J) -> supply::Reply {
+pub(super) fn supply_at(view: &repo::View<Snapshot<'_>>, expected: &J) -> supply::Reply {
     let height = expected["height"].as_u64().unwrap();
     let reply = supply::at_height(
         view,
@@ -213,14 +213,16 @@ fn payments(view: &repo::View<Snapshot<'_>>, blocks: &[Block]) {
     );
 }
 
-pub(in super::super) fn extend(
+// Both spend windows continue from the database left by the preceding replay.
+pub(super) fn append(
     mut db: Database,
     directory: &Temp,
     identity: &Identity,
     anchor: bool,
-) -> Database {
-    let window = window();
-    let (ledger, blocks) = ledger(&window);
+    ledger: &[J],
+    blocks: &[Block],
+) -> (Database, BTreeMap<Vec<u8>, Vec<u8>>, u64) {
+    assert_eq!(ledger.len(), blocks.len());
     let opening = hash(&ledger[0]["hash"]);
     let (balances, revision) = {
         let view = db.view().unwrap();
@@ -231,18 +233,35 @@ pub(in super::super) fn extend(
             view.status().revision,
         )
     };
-    assert_eq!(balances.len(), 2204);
     execution::configured(|config| {
-        for (row, candidate) in ledger.iter().zip(&blocks).skip(1) {
+        for (row, candidate) in ledger.iter().zip(blocks).skip(1) {
             anchored::insert(&db, config, row, candidate);
             continuation::verify_history(&db, if anchor { 6742 } else { 0 });
         }
     });
     let status = db.view().unwrap().status();
-    assert_eq!(status.revision, revision + 163);
+    assert_eq!(
+        status.revision,
+        revision + u64::try_from(ledger.len() - 1).unwrap()
+    );
     drop(db);
     db = Database::open(&directory.0, identity.clone()).unwrap();
     assert_eq!(db.view().unwrap().status(), status);
+    (db, balances, revision)
+}
+
+pub(in super::super) fn extend(
+    db: Database,
+    directory: &Temp,
+    identity: &Identity,
+    anchor: bool,
+) -> Database {
+    let window = window();
+    let (ledger, blocks) = ledger(&window);
+    let opening = hash(&ledger[0]["hash"]);
+    let (mut db, balances, revision) = append(db, directory, identity, anchor, &ledger, &blocks);
+    assert_eq!(balances.len(), 2204);
+    assert_eq!(db.view().unwrap().status().revision, revision + 163);
     let verify = |db: &Database| {
         let view = db.view().unwrap();
         view.verify_tip().unwrap();
