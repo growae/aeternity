@@ -164,16 +164,15 @@ impl Session {
         if !self.assumed_event(&event)
             && matches!(&event,watcher::Notification::MinimumDepth{tag,..} if tag=="deposit"||tag=="withdraw")
         {
-            if matches!(
-                self.phase(),
-                Phase::AdjustmentHalf
-                    | Phase::AdjustmentDepth
-                    | Phase::AdjustmentLocked
-                    | Phase::Closed
-            ) {
-                return Err(Error::AdjustmentOuter);
+            match self.phase() {
+                Phase::AdjustmentHalf | Phase::AdjustmentDepth | Phase::AdjustmentLocked => {
+                    return Err(Error::AdjustmentOuter);
+                }
+                // A close supersedes the adjustment watch. Let channel_closed
+                // record this late callback in its ordinary drop history.
+                Phase::Closed => (),
+                _ => return Ok(true),
             }
-            return Ok(true);
         }
         let mode = self.flow().ok_or(Error::Phase)?.name();
         let assumed = self.assumed_event(&event);

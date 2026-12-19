@@ -4,6 +4,33 @@ use monitor::{
     test_support::{ObservationQuery, PublicationPoint},
 };
 
+// Only one query refusal may be armed. Park at each actual query before
+// arming it, then wait for the next query or the end of this observation.
+// A dispatch can yield before another lane gets its turn.
+async fn retry_refusing(
+    monitor: &monitor::Handle,
+    mut held: monitor::test_support::ObservationHold,
+    queries: &[ObservationQuery],
+) -> monitor::test_support::ObservationHold {
+    let probe = monitor.observation_probe();
+    let mut previous = None;
+    for &query in queries {
+        let mut next = probe.hold_query(query);
+        if let Some(previous) = previous {
+            probe.fail_next_query(previous);
+        }
+        held.release().unwrap();
+        within(next.entered()).await.unwrap();
+        held = next;
+        previous = Some(query);
+    }
+    let mut next = probe.hold_next();
+    probe.fail_next_query(previous.expect("at least one refused query"));
+    held.release().unwrap();
+    within(next.entered()).await.unwrap();
+    next
+}
+
 // Preserve the refused peer callback while real child completion crosses later
 // coordinator ticks. Every extra tick re-arms the same fault before release;
 // the returned acknowledged hold keeps all original prefix/effect assertions
@@ -13,7 +40,6 @@ async fn statistics_complete_while_refused(
     mut held: monitor::test_support::ObservationHold,
     query: ObservationQuery,
 ) -> monitor::test_support::ObservationHold {
-    let probe = monitor.observation_probe();
     within(async {
         for ticks in 0..32 {
             let state = monitor.status();
@@ -25,11 +51,7 @@ async fn statistics_complete_while_refused(
                 !state.joining,
                 "unexpected close at statistics barrier tick {ticks}"
             );
-            let mut next = probe.hold_next();
-            probe.fail_next_query(query);
-            held.release().unwrap();
-            next.entered().await.unwrap();
-            held = next;
+            held = retry_refusing(monitor, held, &[query]).await;
         }
         let state = monitor.status();
         panic!(
@@ -188,6 +210,8 @@ async fn committed_key_read_retries_emit_metric_prefix_once_and_retain_publisher
         probe.fail_next_query(ObservationQuery::PreviousTime);
         query.release().unwrap();
         within(retry.entered()).await.unwrap();
+        retry = statistics_complete_while_refused(&monitor, retry, ObservationQuery::PreviousTime)
+            .await;
         let status = monitor.status();
         assert_eq!(status.revision, Some(before));
         assert_eq!(
@@ -311,6 +335,8 @@ async fn pending_metric_prefix_is_abandoned_only_after_real_rollback_witness() {
     probe.fail_next_query(ObservationQuery::PreviousTime);
     query.release().unwrap();
     within(retry.entered()).await.unwrap();
+    retry =
+        statistics_complete_while_refused(&monitor, retry, ObservationQuery::PreviousTime).await;
     assert_eq!(monitor.status().revision, Some(before));
     assert_eq!(
         monitor.status().observation.unwrap().stage,
@@ -418,6 +444,23 @@ async fn retained_event_resumes_pending_callbacks_on_new_view_after_real_reorg()
     probe.fail_next_query(ObservationQuery::Generation(0));
     generation.release().unwrap();
     within(retry.entered()).await.unwrap();
+    // Dispatch yielded at the statistics turn. The next pass reaches the
+    // pending on-chain generation before the watcher. Refuse both again
+    // until the old snapshot's statistics have actually been applied.
+    for _ in 0..32 {
+        if monitor.status().observation.unwrap().statistics_stage == ObservationStage::Complete {
+            break;
+        }
+        retry = retry_refusing(
+            &monitor,
+            retry,
+            &[
+                ObservationQuery::Generation(0),
+                ObservationQuery::PreviousTime,
+            ],
+        )
+        .await;
+    }
     assert_eq!(
         monitor.status().observation.unwrap().watcher_stage,
         ObservationStage::PreviousTime
@@ -499,10 +542,16 @@ async fn retained_event_resumes_pending_callbacks_on_new_view_after_real_reorg()
     );
     drop(view);
 
-    let mut next = probe.hold_next();
-    probe.fail_next_query(ObservationQuery::Generation(0));
-    retry.release().unwrap();
-    within(next.entered()).await.unwrap();
+    let mut next = retry_refusing(&monitor, retry, &[ObservationQuery::Generation(0)]).await;
+    // Keep the original generation pending through any later worker
+    // replies for the reorganized view, including its new tip.
+    for _ in 0..32 {
+        if monitor.status().observation_window.frontiers[2].completed_revision == Some(reorganized)
+        {
+            break;
+        }
+        next = retry_refusing(&monitor, next, &[ObservationQuery::Generation(0)]).await;
+    }
     let status = monitor.status();
     let progress = status.observation.unwrap();
     assert_eq!((progress.revision, progress.block), (committed, old));
@@ -644,6 +693,8 @@ async fn timing_read_refusal_keeps_real_confirmation_expiry_and_owned_receipt_li
         probe.fail_next_query(ObservationQuery::PreviousTime);
         query.release().unwrap();
         within(retry.entered()).await.unwrap();
+        retry = statistics_complete_while_refused(&monitor, retry, ObservationQuery::PreviousTime)
+            .await;
         let status = monitor.status();
         let progress = status.observation.unwrap();
         assert_eq!(status.revision, Some(before));
@@ -1010,10 +1061,23 @@ async fn later_committed_events_progress_per_subscriber_with_a_real_owned_receip
         assert_eq!(later, first_event + 2);
         assert!(db.view().unwrap().location(first).unwrap().is_some());
         assert!(db.view().unwrap().location(second).unwrap().is_some());
-        let mut pending = probe.hold_next();
-        probe.fail_next_query(refused);
-        retry.release().unwrap();
-        within(pending.entered()).await.unwrap();
+        let mut pending = retry_refusing(&monitor, retry, &[refused]).await;
+        // The old event may already have statistics while the later key
+        // still awaits its own worker reply. Observe both other frontiers.
+        for _ in 0..32 {
+            let state = monitor.status();
+            let window = &state.observation_window;
+            assert_eq!(window.retired_revision, Some(before));
+            assert!(window.last_work_units <= 64);
+            if window
+                .frontiers
+                .iter()
+                .all(|f| f.subscriber == lane || f.completed_revision == Some(later))
+            {
+                break;
+            }
+            pending = retry_refusing(&monitor, pending, &[refused]).await;
+        }
         let state = monitor.status();
         let window = &state.observation_window;
         assert_eq!(window.snapshot_revision, Some(later));
@@ -1066,10 +1130,7 @@ async fn later_committed_events_progress_per_subscriber_with_a_real_owned_receip
         assert_eq!(state.generations, if lane == Lane::Watcher { 2 } else { 0 });
         assert_eq!((state.submitted, state.publication_attempts), (1, 2));
         assert!(!caller.is_finished());
-        let mut again = probe.hold_next();
-        probe.fail_next_query(refused);
-        pending.release().unwrap();
-        within(again.entered()).await.unwrap();
+        let again = retry_refusing(&monitor, pending, &[refused]).await;
         let after = monitor.status();
         assert_eq!(
             (after.confirmed, after.expired, after.generations),
@@ -1144,11 +1205,34 @@ async fn real_journal_quantum_and_full_window_keep_receipt_and_controls_owned() 
     let probe = monitor.observation_probe();
     let mut held = probe.hold_next();
     within(held.entered()).await.unwrap();
-    blocks(&h, 80, Kind::Key).await;
+    // Leave room for a complete 64-unit poll, then a full 64-entry
+    // window beyond the watcher prefix, plus undispatched events.
+    const KEYS: u64 = 96;
+    blocks(&h, KEYS as i64, Kind::Key).await;
     let tip = db.view().unwrap().status().revision;
-    assert_eq!(tip, initial.revision.unwrap() + 80);
-    let mut quantum = probe.hold_next();
+    assert_eq!(tip, initial.revision.unwrap() + KEYS);
+    let mut child = monitor
+        .statistics_probe()
+        .hold_next(monitor::test_support::StatisticsPoint::BeforeAcquisition);
+    let mut dispatched = probe.hold_next();
     held.release().unwrap();
+    within(child.entered()).await.unwrap();
+    within(dispatched.entered()).await.unwrap();
+    let first = monitor.status();
+    assert_eq!(first.observation_window.last_units_by_kind, [1, 2, 1, 1, 0]);
+    assert_eq!(first.observation_window.last_work_units, 5);
+    assert_eq!(
+        first.observation_window.work,
+        monitor::ObservationWork::Pending
+    );
+    assert_eq!(first.revision, initial.revision);
+    assert_eq!(first.last_error, initial.last_error);
+    assert_eq!(first.metric_errors, initial.metric_errors);
+    assert!(first.statistics.in_flight);
+    // The next tick can use its entire budget on a fresh view while
+    // the worker holds its original acquisition.
+    let mut quantum = probe.hold_next();
+    dispatched.release().unwrap();
     within(quantum.entered()).await.unwrap();
     let yielded = monitor.status();
     assert_eq!(yielded.observation_window.last_work_units, 64);
@@ -1159,6 +1243,15 @@ async fn real_journal_quantum_and_full_window_keep_receipt_and_controls_owned() 
     assert_eq!(yielded.last_error, initial.last_error);
     assert_eq!(yielded.metric_errors, initial.metric_errors);
     assert!(yielded.revision.unwrap() < tip);
+    assert_eq!(yielded.revision, initial.revision);
+    assert!(yielded.statistics.in_flight);
+    // Retirement trails the watcher while the first worker is held.
+    // A refused watcher read will fence retirement at this exact prefix.
+    let stalled = yielded.observation_window.frontiers[1]
+        .completed_revision
+        .unwrap();
+    assert!(stalled > initial.revision.unwrap() && stalled + 64 < tip);
+    child.release().unwrap();
     let mut query = probe.hold_query(ObservationQuery::PreviousTime);
     quantum.release().unwrap();
     within(query.entered()).await.unwrap();
@@ -1166,22 +1259,22 @@ async fn real_journal_quantum_and_full_window_keep_receipt_and_controls_owned() 
     probe.fail_next_query(ObservationQuery::PreviousTime);
     query.release().unwrap();
     within(pending.entered()).await.unwrap();
-    let stalled = monitor.status().revision.unwrap();
-    for _ in 0..16 {
+    // A successful generation acquisition yields its poll. Allow at
+    // least one tick per key plus bounded extra time for worker replies.
+    for _ in 0..KEYS * 2 {
         let state = monitor.status();
         let window = &state.observation_window;
         assert!(window.occupancy <= 64 && window.last_work_units <= 64);
+        assert_eq!(window.frontiers[1].completed_revision, Some(stalled));
+        assert!(state.revision.unwrap() <= stalled);
+        assert!(!caller.is_finished());
         if window.backpressured
             && window.frontiers[0].completed_revision == window.dispatched_revision
             && window.frontiers[2].completed_revision == window.dispatched_revision
         {
             break;
         }
-        let mut next = probe.hold_next();
-        probe.fail_next_query(ObservationQuery::PreviousTime);
-        pending.release().unwrap();
-        within(next.entered()).await.unwrap();
-        pending = next;
+        pending = retry_refusing(&monitor, pending, &[ObservationQuery::PreviousTime]).await;
     }
     let full = monitor.status();
     let dispatched = full.observation_window.dispatched_revision.unwrap();
@@ -1211,11 +1304,7 @@ async fn real_journal_quantum_and_full_window_keep_receipt_and_controls_owned() 
     monitor.stop_publishing().unwrap();
     receipt.release().unwrap();
     for _ in 0..16 {
-        let mut next = probe.hold_next();
-        probe.fail_next_query(ObservationQuery::PreviousTime);
-        pending.release().unwrap();
-        within(next.entered()).await.unwrap();
-        pending = next;
+        pending = retry_refusing(&monitor, pending, &[ObservationQuery::PreviousTime]).await;
         if caller.is_finished() {
             break;
         }
@@ -1243,7 +1332,7 @@ async fn real_journal_quantum_and_full_window_keep_receipt_and_controls_owned() 
         |s| s.revision == Some(tip),
     )
     .await;
-    assert_eq!(monitor.status().generations, 80);
+    assert_eq!(monitor.status().generations, KEYS);
     assert_eq!(
         (
             monitor.status().confirmed,

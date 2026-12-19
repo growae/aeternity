@@ -334,12 +334,24 @@ pub(super) async fn run(
     update_service::finish(a, b, 5).await;
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mismatch {
+    LockHash,
+    LockChannel,
+    LockBoth,
+    HalfSignedChannel,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Failure {
     Rejections,
     Outer(Change),
     Updates,
-    Lock(Change, bool),
+    Fatal {
+        kind: Change,
+        mismatch: Mismatch,
+        report_error: bool,
+    },
     AssumeDepth(Change),
     LateErrors(Change),
     DelayedFunding(Change),
@@ -732,8 +744,8 @@ pub(super) async fn failure(
     network: &ae_protocol::NetworkProfile,
     a: Established,
     b: Established,
-    mut ac: Receiver,
-    mut bc: Receiver,
+    (mut ac, mut bc): (Receiver, Receiver),
+    funding_error: Option<Arc<ae_channels::client::Report<Payload>>>,
 ) {
     use ae_channels::codec;
     let channel = a.channel.id();
@@ -744,6 +756,7 @@ pub(super) async fn failure(
         channel_id: &channel,
     });
     let from_b = b.channel.sender().unwrap().clone();
+    let local = matches!(case, Failure::Fatal { .. }).then(|| a.channel.sender().unwrap());
     let mut a = handle.start_channel_updates(a, Default::default()).unwrap();
     if matches!(case, Failure::Rejections) {
         let b = handle.start_channel_updates(b, Default::default()).unwrap();
@@ -924,7 +937,7 @@ pub(super) async fn failure(
                 Err(service::Error::ProtocolError)
             ));
         }
-        Failure::Lock(kind, _)
+        Failure::Fatal { kind, .. }
         | Failure::AssumeDepth(kind)
         | Failure::LateErrors(kind)
         | Failure::DelayedFunding(kind) => {
@@ -937,14 +950,41 @@ pub(super) async fn failure(
                     .unwrap();
                 late_errors(&a.handle, &mut ac, &from_b, &channel, None).await;
             }
-            let wrong_channel = matches!(case, Failure::Lock(_, true));
             let r = prepare(&a.handle, &mut ac, kind, None).await;
             submit(&a.handle, kind.tag(), sign(&r, network, false)).await;
             let frame = peer(&mut b).await;
-            assert!(matches!(
-                frame.message().unwrap(),
-                codec::Message::DepositCreated(_) | codec::Message::WithdrawCreated(_)
-            ));
+            match (kind, frame.message().unwrap()) {
+                (Change::Deposit, codec::Message::DepositCreated(m))
+                | (Change::Withdraw, codec::Message::WithdrawCreated(m)) => {
+                    assert_eq!(m.channel_id, channel);
+                }
+                _ => panic!("unexpected adjustment proposal"),
+            }
+            let mut other = channel;
+            other[0] ^= 1;
+            if matches!(
+                case,
+                Failure::Fatal {
+                    mismatch: Mismatch::HalfSignedChannel,
+                    ..
+                }
+            ) {
+                phase(&a.handle, Phase::AdjustmentHalf).await;
+                let rejection = codec::Rejected {
+                    channel_id: &other,
+                    round: 999.into(),
+                    error_code: 2.into(),
+                };
+                let message = match kind {
+                    Change::Deposit => codec::Message::DepositError(rejection),
+                    Change::Withdraw => codec::Message::WithdrawError(rejection),
+                };
+                from_b.post(&message, deadline()).unwrap();
+                terminal(&mut a, &mut b, &mut ac, channel, case, None, funding_error).await;
+                assert!(!local.unwrap().is_running());
+                b.shutdown().await;
+                return;
+            }
             let signed = sign(&r, network, true);
             let bytes = signed.encode();
             let ack = codec::Signed {
@@ -1092,11 +1132,17 @@ pub(super) async fn failure(
                 b.shutdown().await;
                 return;
             }
-            let id = if wrong_channel { [255; 32] } else { channel };
-            let hash = if wrong_channel {
-                signed.hash().0
-            } else {
-                [255; 32]
+            let Failure::Fatal { mismatch, .. } = case else {
+                unreachable!()
+            };
+            let valid = signed.hash().0;
+            let mut different = valid;
+            different[0] ^= 1;
+            let (id, hash) = match mismatch {
+                Mismatch::LockHash => (channel, different),
+                Mismatch::LockChannel => (other, valid),
+                Mismatch::LockBoth => (other, different),
+                Mismatch::HalfSignedChannel => unreachable!(),
             };
             let locked = codec::Data {
                 channel_id: &id,
@@ -1112,7 +1158,7 @@ pub(super) async fn failure(
                     deadline(),
                 )
                 .unwrap();
-            quiet(&mut ac).await;
+            barrier(&from_b, &mut ac, &channel).await;
             let query = ae_node::channels::client::HistoryQuery::new(
                 1,
                 Some(vec!["rcv".into()]),
@@ -1125,85 +1171,156 @@ pub(super) async fn failure(
             mine(handle, Kind::Micro).await;
             onchain(&mut ac, "channel_changed", &signed).await;
             mine(handle, Kind::Key).await;
-            info(
+            let own = ac.recv(deadline()).await.unwrap();
+            assert_eq!(own.message.channel, Some(channel));
+            assert_eq!(own.message.tag, "info");
+            assert_eq!(
+                own.message.info,
+                Payload::Info(format!("own_{}_locked", kind.name()))
+            );
+            terminal(
+                &mut a,
+                &mut b,
                 &mut ac,
-                if kind == Change::Deposit {
-                    "own_deposit_locked"
-                } else {
-                    "own_withdraw_locked"
-                },
+                channel,
+                case,
+                Some(valid),
+                funding_error,
             )
             .await;
-            use ae_node::channels::client::{self, ExitReason, HistoryValue};
-            let reason = if wrong_channel {
-                "channel_id_mismatch"
-            } else if kind == Change::Deposit {
-                "deposit_tx_hash_mismatch"
-            } else {
-                "withdraw_tx_hash_mismatch"
-            };
-            let error = ac.recv(deadline()).await.unwrap();
-            assert_eq!(error.message.channel, Some(channel));
-            assert_eq!(error.message.tag, "error");
-            assert_eq!(error.message.info, Payload::Info(reason.into()));
-            assert!(matches!(
-                peer(&mut b).await.message().unwrap(),
-                codec::Message::DepositLocked(_) | codec::Message::WithdrawLocked(_)
-            ));
-            let frame = peer(&mut b).await;
-            assert!(
-                matches!(frame.message().unwrap(), codec::Message::Error(m) if m.channel_id == channel && m.data == reason.as_bytes())
-            );
-            assert!(matches!(
-                a.finish(deadline()).await,
-                Err(service::Error::ProtocolError)
-            ));
-            let died = ac.recv(deadline()).await.unwrap();
-            assert_eq!(died.message.channel, Some(channel));
-            assert_eq!(died.message.tag, "info");
-            assert_eq!(
-                died.message.info,
-                Payload::Died(ExitReason::Error(reason.into()))
-            );
-            let debug = ac.recv(deadline()).await.unwrap();
-            assert_eq!(debug.message.channel, Some(channel));
-            assert_eq!(debug.message.tag, "debug");
-            let Payload::Log(entries) = &debug.message.info else {
-                panic!("terminal adjustment history")
-            };
-            let rows: Vec<_> = entries
-                .iter()
-                .map(|l| (l.entry.operation.as_str(), l.entry.tag.as_str()))
-                .collect();
-            let tag = if kind == Change::Deposit {
-                "deposit_locked"
-            } else {
-                "withdraw_locked"
-            };
-            assert_eq!(
-                &rows[..4],
-                &[
-                    ("rpt", "error"),
-                    ("evt", "close"),
-                    ("snd", tag),
-                    ("rpt", "info")
-                ]
-            );
-            assert_eq!(entries[0].entry.value.as_report(), Some(&error.message));
-            assert!(matches!(entries[1].entry.value.as_ref(),
-                HistoryValue::Event(client::Event::CloseError(r)) if r == reason));
-            assert_eq!(
-                entries[3].entry.value.as_report().unwrap().info,
-                Payload::Info(format!("own_{tag}"))
-            );
-            assert!(!rows.contains(&("rcv", tag)));
-            assert!(!rows.contains(&("snd", "error")));
-            assert!(matches!(
-                ac.recv(deadline()).await,
-                Err(client::Error::Closed)
-            ));
+            assert!(!local.unwrap().is_running());
         }
         Failure::Rejections => unreachable!(),
     }
     b.shutdown().await;
+}
+
+async fn terminal(
+    a: &mut service::Running,
+    b: &mut ae_node::channels::update_session::Session,
+    ac: &mut Receiver,
+    channel: [u8; 32],
+    case: Failure,
+    local_hash: Option<[u8; 32]>,
+    funding_error: Option<Arc<ae_channels::client::Report<Payload>>>,
+) {
+    use ae_channels::codec::Message;
+    use ae_node::channels::client::{self, ExitReason, HistoryValue};
+    let Failure::Fatal {
+        kind,
+        mismatch,
+        report_error,
+    } = case
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        local_hash.is_none(),
+        mismatch == Mismatch::HalfSignedChannel
+    );
+    let reason = match mismatch {
+        Mismatch::LockHash if kind == Change::Deposit => "deposit_tx_hash_mismatch",
+        Mismatch::LockHash => "withdraw_tx_hash_mismatch",
+        Mismatch::LockChannel | Mismatch::LockBoth => "channel_id_mismatch",
+        Mismatch::HalfSignedChannel => "chain_id_mismatch",
+    };
+    let error = if report_error {
+        let error = ac.recv(deadline()).await.unwrap();
+        assert_eq!(error.message.channel, Some(channel));
+        assert_eq!(error.message.tag, "error");
+        assert_eq!(error.message.info, Payload::Info(reason.into()));
+        Some(error)
+    } else {
+        None
+    };
+    if let Some(hash) = local_hash {
+        let frame = peer(b).await;
+        let lock = match (kind, frame.message().unwrap()) {
+            (Change::Deposit, Message::DepositLocked(m))
+            | (Change::Withdraw, Message::WithdrawLocked(m)) => m,
+            _ => panic!("expected local adjustment lock"),
+        };
+        assert_eq!(lock.channel_id, channel);
+        assert_eq!(lock.data, hash);
+    }
+    let frame = peer(b).await;
+    assert!(
+        matches!(frame.message().unwrap(), Message::Error(m) if m.channel_id == channel && m.data == reason.as_bytes())
+    );
+    assert!(matches!(
+        a.finish(deadline()).await,
+        Err(service::Error::ProtocolError)
+    ));
+    let died = ac.recv(deadline()).await.unwrap();
+    assert_eq!(died.message.channel, Some(channel));
+    assert_eq!(died.message.tag, "info");
+    assert_eq!(
+        died.message.info,
+        Payload::Died(ExitReason::Error(reason.into()))
+    );
+    let debug = ac.recv(deadline()).await.unwrap();
+    assert_eq!(debug.message.channel, Some(channel));
+    assert_eq!(debug.message.tag, "debug");
+    let Payload::Log(entries) = &debug.message.info else {
+        panic!("terminal adjustment history")
+    };
+    let rows: Vec<_> = entries
+        .iter()
+        .map(|l| (l.entry.operation.as_str(), l.entry.tag.as_str()))
+        .collect();
+    // The close event remains in the native snapshot even with error reports off.
+    let close = usize::from(report_error);
+    // This session also retains the earlier funding rejection. History is
+    // newest first, so compare both reports with the actual client deliveries.
+    assert_eq!(funding_error.is_some(), report_error);
+    let errors: Vec<_> = entries
+        .iter()
+        .filter(|row| row.entry.operation == "rpt" && row.entry.tag == "error")
+        .map(|row| row.entry.value.as_report().expect("error report"))
+        .collect();
+    if let Some(error) = error {
+        assert_eq!(rows[0], ("rpt", "error"));
+        assert_eq!(entries[0].entry.value.as_report(), Some(&error.message));
+        assert_eq!(errors, [&error.message, funding_error.as_ref().unwrap()]);
+    } else {
+        assert!(errors.is_empty());
+    }
+    assert_eq!(rows[close], ("evt", "close"));
+    assert!(matches!(entries[close].entry.value.as_ref(),
+        HistoryValue::Event(client::Event::CloseError(r)) if r == reason));
+    let tag = format!("{}_locked", kind.name());
+    if mismatch == Mismatch::HalfSignedChannel {
+        assert!(!rows.contains(&("snd", tag.as_str())));
+        let rejected = format!("{}_error", kind.name());
+        assert!(!rows.contains(&("rcv", rejected.as_str())));
+    } else {
+        assert_eq!(rows[close + 1], ("snd", tag.as_str()));
+        let HistoryValue::Peer(sent) = entries[close + 1].entry.value.as_ref() else {
+            panic!("missing sent lock in history")
+        };
+        match (kind, sent.message().unwrap()) {
+            (Change::Deposit, Message::DepositLocked(lock))
+            | (Change::Withdraw, Message::WithdrawLocked(lock)) => {
+                assert_eq!(lock.channel_id, channel);
+                assert_eq!(lock.data, local_hash.unwrap());
+            }
+            _ => panic!("unexpected adjustment lock in history"),
+        }
+        assert_eq!(rows[close + 2], ("rpt", "info"));
+        assert_eq!(
+            entries[close + 2].entry.value.as_report().unwrap().info,
+            Payload::Info(format!("own_{tag}"))
+        );
+    }
+    assert!(!rows.contains(&("rcv", tag.as_str())));
+    assert!(!rows.contains(&("snd", "error")));
+    for entry in entries.iter() {
+        if let Some(report) = entry.entry.value.as_report() {
+            assert!(!matches!(&report.info, Payload::Died(_)));
+        }
+    }
+    assert!(matches!(
+        ac.recv(deadline()).await,
+        Err(client::Error::Closed)
+    ));
 }

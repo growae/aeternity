@@ -153,6 +153,156 @@ async fn stable_publication_child_exits_preserve_real_receipts_without_duplicate
 }
 
 #[tokio::test]
+async fn periodic_publisher_reports_real_admission_expiry_only_to_its_named_counter() {
+    use ae_node::operational_log::{Limits, Owner, Settings, Sink};
+    use ae_storage::pool::{Failure, worker};
+    use ae_sync::{
+        observe::registry,
+        routing::{Name, Part},
+    };
+
+    let lab = Lab::new();
+    let (mut p, settings) = prepared(&lab, false, ownership_config());
+    let db = p.configured().chain().database().clone();
+    let logger = Owner::open(
+        Settings {
+            root: lab.0.join("publisher-expiry-log"),
+            level: None,
+            hwm: None,
+            history_layout: None,
+        },
+        Limits {
+            console: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let log = logger.handle();
+    p.configure_monitor_logging(Some(log.clone()));
+    let running = p.launch(settings, || Ok(Default::default())).unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let monitor = h.monitoring().unwrap();
+    receipt_observed(&monitor, &db).await;
+    let registry = h.metrics().unwrap().registry().unwrap();
+    let counter = |reason| -> Name {
+        ["ae", "epoch", "aemon", "publisher", "post_tx", reason]
+            .into_iter()
+            .map(Part::atom)
+            .collect()
+    };
+    let generic = counter("error");
+    let expired = counter("ttl_expired");
+    for name in [&generic, &expired] {
+        assert!(matches!(
+            registry.metric_info(name),
+            Err(registry::Error::NotFound)
+        ));
+    }
+    within(
+        registry
+            .ensure(&generic, registry::Kind::Counter, true)
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    registry
+        .update(&generic, &registry::Value::Integer(7.into()))
+        .unwrap();
+
+    // Preparation fixes TTL at height + 2. Admission reads the new tip.
+    // The first two jobs miss the deadline by one key. The third meets it.
+    for (attempt, advance, height) in [(1u64, 3, 3), (2, 3, 6), (3, 2, 8)] {
+        if attempt == 2 {
+            within(
+                registry
+                    .ensure(&expired, registry::Kind::Counter, true)
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        }
+        let mut held = monitor
+            .publication_probe()
+            .hold_next(PublicationPoint::BeforeAdmission);
+        monitor.start_publishing().unwrap();
+        within(held.entered()).await.unwrap();
+        blocks(&h, advance, Kind::Key).await;
+        receipt_observed(&monitor, &db).await;
+        {
+            let view = db.view().unwrap();
+            assert_eq!(view.canonical_key(height).unwrap(), view.status().tip);
+        }
+        let waiting = monitor.status();
+        assert!(waiting.publishing && waiting.publication_in_flight && waiting.publisher_running);
+        assert_eq!(waiting.publication_attempts, attempt - 1);
+        held.release().unwrap();
+        observed(&monitor, "periodic admission receipt joined", |s| {
+            s.publication_attempts >= attempt && !s.publication_in_flight
+        })
+        .await;
+        let status = monitor.status();
+        assert!(status.running && status.publishing && status.publisher_joined);
+        assert!(!status.publisher_running && status.failure.is_none());
+        assert_eq!(
+            (status.publication_attempts, status.publisher_restarts),
+            (attempt, 0)
+        );
+        assert_eq!(
+            (status.metric_errors, status.expired, status.confirmed),
+            (1, 0, 0)
+        );
+        assert_eq!(metric(&h, "publisher.post_tx.error"), 7.into());
+        if attempt == 1 {
+            assert!(matches!(
+                registry.metric_info(&expired),
+                Err(registry::Error::NotFound)
+            ));
+        } else {
+            assert_eq!(metric(&h, "publisher.post_tx.ttl_expired"), 1.into());
+        }
+        if attempt < 3 {
+            assert_eq!(
+                status.last_error,
+                Some(monitor::Error::Pool(worker::Error::Service(
+                    Failure::Policy(ae_mempool::pool::Error::TtlExpired)
+                )))
+            );
+            assert_eq!(
+                (status.submitted, status.queued, status.last_transaction),
+                (0, 0, None)
+            );
+            assert!(receipt_transactions(&h).await.is_empty());
+            assert_eq!(metric(&h, "publisher.post_tx.success"), 0.into());
+        } else {
+            assert_eq!((status.submitted, status.queued), (1, 1));
+            let accepted = receipt_transactions(&h).await;
+            assert_eq!(accepted.len(), 1);
+            assert_eq!(status.last_transaction, Some(accepted[0].hash()));
+            let TransactionLeaf::Spend(spend) = accepted[0].transaction().leaf() else {
+                panic!("expected a publisher spend")
+            };
+            assert_eq!(spend.ttl(), &height.into());
+            assert_eq!(metric(&h, "publisher.post_tx.success"), 1.into());
+        }
+        monitor.stop_publishing().unwrap();
+        observed(&monitor, "periodic publisher stopped", |s| !s.publishing).await;
+    }
+    assert!(h.status().ready);
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+    assert!(monitor.status().publisher_joined && monitor.status().joined);
+    let done = within(logger.shutdown()).await.unwrap();
+    assert_eq!((done.written, done.failed_records), (1, 0));
+    let path = log.settings().root.join(Sink::General.filename());
+    let record: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(record["level"], "error");
+    assert_eq!(
+        record["message"],
+        "Monitoring metric update failed: ae.epoch.aemon.publisher.post_tx.ttl_expired; error = NotFound"
+    );
+}
+
+#[tokio::test]
 async fn stop_publishing_keeps_dispatched_single_fee_retry_alive() {
     let lab = Lab::new();
     let (p, settings) = prepared_with_metrics(&lab, false, ownership_config(), false);

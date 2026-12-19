@@ -283,7 +283,10 @@ pub(super) async fn run(
             })
             .await
         }
-        Case::Closed | Case::ClosedZombie | Case::MissingAtSignature(_) => {
+        Case::Closed
+        | Case::ClosedAdjustmentDepth
+        | Case::ClosedZombie
+        | Case::MissingAtSignature(_) => {
             boxed_case(|| {
                 closed(
                     handle,
@@ -1495,6 +1498,59 @@ async fn missing_at_signature(
     b.shutdown().await;
 }
 
+async fn late_adjustment_depth(
+    handle: &node::Handle,
+    running: service::Running,
+    channel: [u8; 32],
+    tag: &str,
+    transaction: Hash256,
+) -> service::Running {
+    use ae_node::channels::{
+        client::{HistoryQuery, HistoryValue},
+        funding::Event,
+        watcher::Notification,
+    };
+    // Resume puts this synthetic watcher callback ahead of the next command.
+    // The original close watch stays live for the actual key block.
+    let mut handoff = take(running).await;
+    handoff.reason = service::Reason::Event(Event::Chain(Notification::MinimumDepth {
+        channel,
+        transaction: Some(transaction),
+        tag: tag.into(),
+    }));
+    let running = handle
+        .resume_channel_updates(handoff, Default::default())
+        .unwrap();
+    let query = HistoryQuery::new(
+        2,
+        Some(vec!["drop".into()]),
+        Some(vec!["minimum_depth_achieved".into()]),
+    )
+    .unwrap();
+    let service::Reply::History(history) = running
+        .handle
+        .history(query, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("expected raw watcher history")
+    };
+    assert_eq!(running.handle.status().phase, Phase::Closed);
+    assert_eq!(history.entries().len(), 1);
+    assert_eq!(
+        history.entries()[0].entry.value.as_ref(),
+        &HistoryValue::DroppedDepth {
+            channel_id: channel,
+            transaction: Some(transaction),
+            tag: tag.into(),
+        }
+    );
+    assert_eq!(history.json(4096).unwrap(), b"[]");
+    running
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn closed(
     handle: &node::Handle,
@@ -1542,6 +1598,10 @@ async fn closed(
     report(b_client, "channel_closed", &close).await;
     phase(&a.handle, Phase::Closed).await;
     phase(&b.handle, Phase::Closed).await;
+    if matches!(case, Case::ClosedAdjustmentDepth) {
+        a = late_adjustment_depth(handle, a, channel, "deposit", Hash256([71; 32])).await;
+        b = late_adjustment_depth(handle, b, channel, "withdraw", Hash256([72; 32])).await;
+    }
     assert!(matches!(
         a.finish(Instant::now() + Duration::from_millis(10)).await,
         Err(service::Error::Timeout)
@@ -1613,6 +1673,14 @@ async fn closed(
         );
         assert_eq!(rows[info_index].value.as_report(), Some(&info));
         assert_eq!(rows.iter().filter(|row| row.tag == "close").count(), 1);
+        if matches!(case, Case::ClosedAdjustmentDepth) {
+            assert_eq!(
+                rows.iter()
+                    .filter(|row| row.operation == "drop" && row.tag == "minimum_depth_achieved")
+                    .count(),
+                1
+            );
+        }
         // A rollback to the creation microblock delivers the original
         // watcher change again. Both histories retain the funding receipt.
         let changes: Vec<_> = rows
