@@ -155,6 +155,7 @@ enum Case {
     SoloRejections,
     MutualClose,
     MutualClosing,
+    MutualLate(mutual::Late),
     MutualTimeout,
     MutualDepthTimeout,
     MutualWrongChannel,
@@ -599,6 +600,7 @@ async fn run_inner(case: Case) {
             | Case::ClosedZombie
             | Case::MutualClose
             | Case::MutualClosing
+            | Case::MutualLate(_)
             | Case::MutualTimeout
             | Case::MutualDepthTimeout
             | Case::Leave(
@@ -720,6 +722,7 @@ async fn run_inner(case: Case) {
         let mut responder_config = config;
         let timer = match case {
             Case::ClosingTimeout => Some("channel_closing"),
+            Case::MutualLate(mutual::Late::Timeout) => Some("mutual_closing"),
             Case::MutualDepthTimeout => Some("channel_closed"),
             Case::MutualTimeout => Some("mutual_closed"),
             _ => None,
@@ -859,6 +862,7 @@ async fn run_inner(case: Case) {
             | Case::SoloRejections
             | Case::MutualClose
             | Case::MutualClosing
+            | Case::MutualLate(_)
             | Case::MutualTimeout
             | Case::MutualDepthTimeout
             | Case::MutualQueued
@@ -1186,6 +1190,7 @@ async fn run_inner(case: Case) {
                     case,
                     Case::MutualClose
                         | Case::MutualClosing
+                        | Case::MutualLate(_)
                         | Case::MutualTimeout
                         | Case::MutualDepthTimeout
                 ) {

@@ -797,7 +797,7 @@ impl Driver {
     fn replay(&mut self, state: State) -> Option<Input> {
         self.inbox.events.replay(state.name())
     }
-    async fn finish(self, result: Result<Exit, Error>) -> Result<Outcome, Error> {
+    async fn finish(mut self, result: Result<Exit, Error>) -> Result<Outcome, Error> {
         let deadline = self.deadline();
         match result {
             Ok(Exit::Handoff(reason)) => Ok(self.handoff(reason)),
@@ -839,7 +839,14 @@ impl Driver {
                         .or_else(|| self.session.failed_adjustment_reason())
                     {
                         Some(reason) => client::ExitReason::Error(reason.into()),
-                        None => client::ExitReason::Atom("protocol_error".into()),
+                        None => {
+                            if self.session.phase() == Phase::MutualClosing {
+                                // The bare atom sends no peer error. Keep the
+                                // original stop reason even if ownership ended.
+                                let _ = self.session.reports().log_mutual_protocol_error();
+                            }
+                            client::ExitReason::Atom("protocol_error".into())
+                        }
                     },
                     Error::Stopped => client::ExitReason::Local("stopped".into()),
                     Error::NativeException(reason) => {
@@ -1639,6 +1646,17 @@ impl Driver {
                     }
                 }
                 Input::Event(funding::Event::Chain(event)) => {
+                    // Before the acknowledgement these casts are errors.
+                    // Afterwards OTP replays them on the next state change.
+                    if matches!(state, State::MutualClosing | State::MutualClosed)
+                        && self.session.unmatched_mutual_watch(&event)
+                    {
+                        if state == State::MutualClosing {
+                            return Err(Error::ProtocolError);
+                        }
+                        self.postpone(state, Input::Event(funding::Event::Chain(event)))?;
+                        continue;
+                    }
                     let started = match self.session.postpone_chain(&event) {
                         Ok(true) => {
                             self.postpone(state, Input::Event(funding::Event::Chain(event)))?;

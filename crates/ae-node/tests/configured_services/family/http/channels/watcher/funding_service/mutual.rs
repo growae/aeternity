@@ -9,6 +9,20 @@ use ae_node::channels::{
 };
 use ae_types::Hash256;
 
+#[path = "mutual/late.rs"]
+mod late;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Late {
+    Ordered,
+    Reversed,
+    Timeout,
+    Deposit,
+    Withdraw,
+    Unlock,
+    Leave,
+}
+
 async fn phase(h: &service::Handle, expected: Phase) {
     within(async {
         while h.status().phase != expected {
@@ -646,7 +660,7 @@ pub(super) async fn run(
     mut bc: Receiver,
     case: Case,
 ) {
-    let closing = matches!(case, Case::MutualClosing);
+    let closing = matches!(case, Case::MutualClosing | Case::MutualLate(_));
     let channel = a.channel.id();
     let peer = b.channel.sender().unwrap().clone();
     let mut a = handle.start_channel_updates(a, Default::default()).unwrap();
@@ -703,10 +717,12 @@ pub(super) async fn run(
                 status: Status::basic(record, &previous),
             }
         };
-        b = closing_depths(handle, b, channel).await;
-        b = unmatched_unlock(handle, b, &callback, Phase::Closing).await;
+        if matches!(case, Case::MutualClosing) {
+            b = closing_depths(handle, b, channel).await;
+            b = unmatched_unlock(handle, b, &callback, Phase::Closing).await;
+            passive_drops(&a.handle, &mut ac, &peer, &channel, Phase::Closing).await;
+        }
         late_unlock = Some(callback);
-        passive_drops(&a.handle, &mut ac, &peer, &channel, Phase::Closing).await;
     }
     if matches!(case, Case::MutualClose) {
         let r = request(&a.handle, &mut ac, None, 0).await;
@@ -857,6 +873,33 @@ pub(super) async fn run(
     submit(&a.handle, Tag::Shutdown, half.clone()).await;
     info(&mut bc, "shutdown").await;
     let r = signing(&mut bc, Tag::ShutdownAck).await;
+    if let Case::MutualLate(which) = case {
+        match which {
+            Late::Ordered | Late::Reversed => (),
+            Late::Timeout => {
+                late::returned(&a.handle, &mut ac, &peer, &channel).await;
+                super::update_service::finish(a, b, 1).await;
+                return;
+            }
+            _ => {
+                late::rejected(
+                    handle,
+                    a,
+                    &mut ac,
+                    &peer,
+                    late_unlock.as_ref().unwrap(),
+                    which,
+                )
+                .await;
+                b.stop();
+                assert!(matches!(
+                    b.finish(deadline()).await,
+                    Err(service::Error::Stopped)
+                ));
+                return;
+            }
+        }
+    }
     let signed = sign(&r, network, true);
     let held = handle
         .importer()
@@ -991,6 +1034,17 @@ pub(super) async fn run(
             Some(notice)
         );
     }
+    if let Case::MutualLate(which) = case {
+        a = late::postpone(
+            handle,
+            a,
+            &mut ac,
+            &peer,
+            late_unlock.as_ref().unwrap(),
+            which,
+        )
+        .await;
+    }
     mine(handle, Kind::Micro).await;
     for c in [&mut ac, &mut bc] {
         onchain(c, "channel_closed", &signed).await;
@@ -1012,7 +1066,9 @@ pub(super) async fn run(
     }
     phase(&a.handle, Phase::Closed).await;
     watched_close(&a.handle, &signed).await;
-    if let Some(callback) = late_unlock {
+    if let Case::MutualLate(which) = case {
+        late::replayed(&a.handle, late_unlock.as_ref().unwrap(), which).await;
+    } else if let Some(callback) = late_unlock {
         a = unmatched_unlock(handle, a, &callback, Phase::Closed).await;
         passive_drops(&a.handle, &mut ac, &peer, &channel, Phase::Closed).await;
     }

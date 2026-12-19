@@ -561,6 +561,13 @@ impl Session {
         self.log_close_atom(reason)
     }
 
+    pub(in crate::channels) fn log_mutual_protocol_error(&mut self) -> Result<(), Error> {
+        self.check_owner()?;
+        let reason = "protocol_error";
+        self.reserve_log_space(256 + reason.len() + self.close_delivery_bytes(0, reason))?;
+        self.log_close_atom(reason)
+    }
+
     // An expired close timer is terminal. The local byte cap must not turn it
     // into a client failure. Keep the newest rows and reserve space for the
     // close event, optional info/timeout, died and the final debug snapshot.

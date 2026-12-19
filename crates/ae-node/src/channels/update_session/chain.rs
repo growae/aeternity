@@ -132,6 +132,20 @@ impl Session {
         matches!(event, watcher::Notification::MinimumDepth { transaction: Some(hash), tag, .. }
             if tag != "snapshot_solo" && self.established.channel.depth_state.was_assumed(*hash))
     }
+    // Snapshot confirmations and assumed depths have their own common
+    // callbacks. The other casts follow the current mutual close policy.
+    pub(in crate::channels) fn unmatched_mutual_watch(
+        &self,
+        event: &watcher::Notification,
+    ) -> bool {
+        match event {
+            watcher::Notification::Unlocked(_) => true,
+            watcher::Notification::MinimumDepth { tag, .. } => {
+                tag != "snapshot_solo" && !self.assumed_event(event)
+            }
+            _ => false,
+        }
+    }
     pub(in crate::channels) fn postpone_chain(
         &mut self,
         event: &watcher::Notification,
