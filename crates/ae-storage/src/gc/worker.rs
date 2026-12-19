@@ -163,16 +163,29 @@ impl Scan {
 }
 struct Control {
     info: Info,
+    switch_error: Option<String>,
+    startup_discovery: bool,
     pending: bool,
     stop: bool,
 }
 pub(crate) struct Shared {
-    reachability: Reachability,
+    config: Config,
+    pub(super) baseline: u64,
+    pub(super) limits: Limits,
     admission: Option<Arc<dyn ScanAdmission>>,
     control: Mutex<Control>,
     changed: Condvar,
 }
 impl Shared {
+    fn policy(&self) -> Option<(bool, bool)> {
+        let control = self.lock();
+        // The native public gate is fixed at startup. A live enable can
+        // resume a paused owner but cannot open a disabled startup gate.
+        (!control.stop && control.info.running).then_some((
+            self.config.enabled && control.info.enabled && !control.info.faulted,
+            control.info.synced,
+        ))
+    }
     pub(super) fn regulated(&self) -> bool {
         self.admission.is_some()
     }
@@ -216,7 +229,13 @@ impl Client {
     pub fn reachability(&self) -> Option<Reachability> {
         let shared = self.shared.upgrade()?;
         let running = shared.lock().info.running;
-        running.then_some(shared.reachability)
+        running.then_some(if shared.config.enabled {
+            Reachability::Enabled {
+                initial_height: shared.baseline,
+            }
+        } else {
+            Reachability::Disabled
+        })
     }
     pub fn info(&self) -> Option<Info> {
         self.shared.upgrade().map(|s| s.lock().info.clone())
@@ -259,6 +278,29 @@ impl Worker {
         limits: Limits,
         admission: Option<Arc<dyn ScanAdmission>>,
     ) -> Result<Self, Error> {
+        let shared = Self::register(&db, config, limits, admission)?;
+        let thread_shared = shared.clone();
+        let thread_db = db.clone();
+        let join = thread::Builder::new()
+            .name("ae-state-gc".into())
+            .spawn(move || run(thread_db, thread_shared))
+            .map_err(|e| {
+                let _policy = db.writer.lock().unwrap_or_else(|e| e.into_inner());
+                shared.lock().info.running = false;
+                Error::Backend(e.to_string())
+            })?;
+        Ok(Self {
+            database: Arc::downgrade(&db),
+            shared,
+            join: Some(join),
+        })
+    }
+    pub(super) fn register(
+        db: &Database,
+        config: Config,
+        limits: Limits,
+        admission: Option<Arc<dyn ScanAdmission>>,
+    ) -> Result<Arc<Shared>, Error> {
         config.validate()?;
         if limits.rows == 0 || limits.bytes == 0 {
             return Err(Error::ResourceLimit);
@@ -279,15 +321,12 @@ impl Worker {
                 .unwrap_or(0),
         );
         let shared = Arc::new(Shared {
-            reachability: if config.enabled {
-                Reachability::Enabled {
-                    initial_height: baseline,
-                }
-            } else {
-                Reachability::Disabled
-            },
+            config,
+            baseline,
+            limits,
             admission,
             control: Mutex::new(Control {
+                startup_discovery: state.scans.is_some() && state.phase != Phase::Cancelled,
                 info: Info {
                     version: 0,
                     running: true,
@@ -300,6 +339,7 @@ impl Worker {
                     state,
                     last_error: None,
                 },
+                switch_error: None,
                 pending: true,
                 stop: false,
             }),
@@ -315,25 +355,19 @@ impl Worker {
         }
         *registration = Arc::downgrade(&shared);
         drop(registration);
-        drop(policy);
-        let thread_shared = shared.clone();
-        let thread_db = db.clone();
-        let join = thread::Builder::new()
-            .name("ae-state-gc".into())
-            .spawn(move || run(thread_db, thread_shared, config, limits, baseline))
-            .map_err(|e| {
-                let _policy = db.writer.lock().unwrap_or_else(|e| e.into_inner());
-                shared.lock().info.running = false;
-                Error::Backend(e.to_string())
-            })?;
-        Ok(Self {
-            database: Arc::downgrade(&db),
-            shared,
-            join: Some(join),
-        })
+        Ok(shared)
     }
     pub fn info(&self) -> Info {
         self.shared.lock().info.clone()
+    }
+    /// Explicit maintenance for the selected generation, including a micro tip.
+    /// Uses this owner's startup floor, live policy and scan admission.
+    pub fn maybe_collect_selected_generation(&self) -> Result<bool, Error> {
+        let Some(db) = self.database.upgrade() else {
+            return Ok(false);
+        };
+        let mut policy = db.writer.lock().map_err(|_| backend_lock())?;
+        db.start_for_owner(&mut policy, &self.shared)
     }
     // Serialize with cycle starts: after disabling returns, later commits cannot
     // start collection using an earlier enabled snapshot. Active work drains.
@@ -415,26 +449,85 @@ impl Database {
         if !Arc::ptr_eq(&registered, owner) {
             return None;
         }
-        let control = registered.lock();
-        (!control.stop && control.info.running).then_some((
-            control.info.enabled && !control.info.faulted,
-            control.info.synced,
-        ))
+        registered.policy()
     }
     pub(super) fn gc_admission_enabled(&self, owner: Option<&Arc<Shared>>) -> bool {
-        let registered = self
+        let Some(registered) = self
             .gc_worker
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .upgrade();
-        let Some(registered) = registered else {
+            .upgrade()
+        else {
             return false;
         };
-        if owner.is_some_and(|owner| !Arc::ptr_eq(owner, &registered)) {
-            return false;
+        owner.is_none_or(|o| Arc::ptr_eq(o, &registered))
+            && registered.policy().is_some_and(|(enabled, _)| enabled)
+    }
+    fn start_for_owner(
+        &self,
+        policy: &mut resilience::Snapshot,
+        owner: &Arc<Shared>,
+    ) -> Result<bool, Error> {
+        let Some((true, synced)) = self.gc_owner_policy(owner) else {
+            return Ok(false);
+        };
+        // Discovery must first bind the previous epoch's sibling scopes.
+        // A key can commit after registration but before the first worker turn.
+        if (!synced && !owner.config.during_sync) || owner.lock().startup_discovery {
+            return Ok(false);
         }
-        let control = registered.lock();
-        !control.stop && control.info.running && control.info.enabled && !control.info.faulted
+        let result = self.begin_gc_locked(
+            policy,
+            owner.config.trees,
+            Some((owner.config, synced)),
+            Some(owner),
+            || Ok(()),
+        );
+        if !matches!(result, Ok(false)) {
+            let mut control = owner.lock();
+            let error = result.as_ref().err().map(|e| format!("{e:?}"));
+            if error.is_some() || control.switch_error.is_some() {
+                control.switch_error = error.clone();
+                control.info.last_error = error;
+                owner.signal(&mut control);
+            }
+        }
+        result
+    }
+    pub(crate) fn gc_after_commit(&self, policy: &mut resilience::Snapshot, update: &Update) {
+        use ae_chain::publication::{Kind, Origin};
+        let context = update.publication();
+        let Some(block) = context.block else {
+            return;
+        };
+        let change = update.change();
+        // aec_conductor offers a newly selected key only from its PoW
+        // transition. Unchanged-tip siblings use the insertion barrier.
+        if matches!(
+            context.origin,
+            Origin::Created | Origin::Received | Origin::Synced
+        ) && block.kind == Kind::Key
+            && change.inserted == Some(block.hash)
+            && change.new_tip == block.hash
+            && change.old_tip != Some(block.hash)
+            && self.identity.algorithm_at(block.height) != ConsensusAlgorithm::Hyperchain
+        {
+            self.offer_key_locked(policy);
+        }
+    }
+    pub(super) fn offer_key_locked(&self, policy: &mut resilience::Snapshot) {
+        let Some(owner) = self
+            .gc_worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()
+        else {
+            return;
+        };
+        // Decide before releasing this commit's writer. A wake, scan completion
+        // or sync notification must never re-offer a skipped height. Failure
+        // belongs to the switch, not to the already durable chain commit.
+        let _ = self.start_for_owner(policy, &owner);
     }
     pub(crate) fn wake_gc(&self) {
         // A notification cannot turn an acknowledged durable commit into an
@@ -467,7 +560,8 @@ fn observe(db: &Database) -> Result<(Status, State), Error> {
     let view = db.view()?;
     Ok((view.status(), view.retention()?))
 }
-fn run(db: Arc<Database>, shared: Arc<Shared>, config: Config, limits: Limits, baseline: u64) {
+fn run(db: Arc<Database>, shared: Arc<Shared>) {
+    let limits = shared.limits;
     let _running = Running(shared.clone(), db.clone());
     let mut scan = shared.admission.as_ref().map(|admission| Scan {
         admission: admission.clone(),
@@ -479,7 +573,7 @@ fn run(db: Arc<Database>, shared: Arc<Shared>, config: Config, limits: Limits, b
     });
     let mut cleanup_turn = true;
     let mut discovery = None;
-    let mut start_discovery = true;
+    let mut start_discovery = shared.lock().startup_discovery;
     loop {
         let (enabled, faulted) = {
             let mut control = shared
@@ -517,6 +611,7 @@ fn run(db: Arc<Database>, shared: Arc<Shared>, config: Config, limits: Limits, b
                     scan.clear();
                 }
                 discovery = db.gc_start_discovery(&shared)?;
+                shared.lock().startup_discovery = false;
                 shared.wake();
                 // Reload after the acknowledged startup disposition; do not
                 // use the preceding state to skip its metadata work.
@@ -574,14 +669,12 @@ fn run(db: Arc<Database>, shared: Arc<Shared>, config: Config, limits: Limits, b
                 return db.gc_cleanup_page(limits, || Ok(())).map(|s| s.is_some());
             }
             if enabled {
-                db.begin_gc_at(
-                    config.trees,
-                    Some((config, false)),
-                    Some(baseline),
-                    Some(&shared),
-                    limits,
-                    || Ok(()),
-                )?;
+                // Keep checking the selected generation when idle without
+                // treating an observation as a new key insertion.
+                let view = db.view()?;
+                if let Some(top) = view.status().tip {
+                    selected_generation(&view, top)?;
+                }
             }
             Ok(false)
         });
@@ -603,11 +696,11 @@ fn run(db: Arc<Database>, shared: Arc<Shared>, config: Config, limits: Limits, b
         match result.and_then(|page| observed.map(|_| page)) {
             Ok(page) => {
                 control.info.pages = control.info.pages.saturating_add(u64::from(page));
-                // Discovery also runs between failed scheduling attempts. An
+                // Discovery also runs between failed scan attempts. An
                 // empty scan queue there says nothing about the next retry.
                 if !discovery_turn && !control.info.state.has_work() && !control.info.faulted {
                     control.info.failures = 0;
-                    control.info.last_error = None;
+                    control.info.last_error = control.switch_error.clone();
                 }
                 control.pending |= control.info.state.has_work() && !control.info.faulted;
             }

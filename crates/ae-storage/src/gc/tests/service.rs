@@ -22,7 +22,7 @@ fn config() -> Config {
 // An already-admitted selected generation, optionally with a micro top, is
 // installed atomically. Consensus validity is covered by real replay elsewhere.
 pub(crate) fn advance(db: &Database, height: u64, micro: bool) -> Status {
-    let guard = db.writer.lock().unwrap();
+    let mut guard = db.writer.lock().unwrap();
     let view = db.view_locked(&guard).unwrap();
     let previous = view.status().tip.unwrap();
     let record = view.require_record(previous).unwrap();
@@ -85,6 +85,9 @@ pub(crate) fn advance(db: &Database, height: u64, micro: bool) -> Status {
         .encode(),
     );
     db.db.write_opt(batch, &write_options()).unwrap();
+    // This fixture writes a key and its optional micro in one batch,
+    // bypassing commit_extra. Deliver the corresponding key offer once.
+    db.offer_key_locked(&mut guard);
     db.wake_gc();
     status
 }
@@ -111,22 +114,19 @@ fn worker_latches_sync_and_collects_coalesced_key_micro_generations() {
     assert!(info.pages > 0 && info.state.removed > 0);
     assert!(client.on_sync_done(true));
     assert!(worker.info().synced);
-    assert!(worker.set_enabled(false));
-    let status = advance(&db, 104, true);
-    until(&worker, |i| i.observed_revision == status.revision);
-    assert_eq!(db.gc_state().unwrap().height, 54);
-    assert!(!worker.set_enabled(true));
-    until(&worker, |i| {
-        i.state.height == 104 && i.state.phase == Phase::Complete
-    });
-    for height in [154, 204, 254] {
+    for due in [104, 155, 206, 257] {
         assert!(worker.set_enabled(false));
-        let status = advance(&db, height, true);
+        let status = advance(&db, due, true);
         until(&worker, |i| i.observed_revision == status.revision);
-        assert_eq!(db.gc_state().unwrap().height, height - 50);
+        assert_eq!(db.gc_state().unwrap().height, due - 50);
         assert!(!worker.set_enabled(true));
+        let version = worker.info().version;
+        db.wake_gc();
+        until(&worker, |i| i.version > version);
+        assert_eq!(db.gc_state().unwrap().height, due - 50);
+        advance(&db, due + 1, true);
         until(&worker, |i| {
-            i.state.height == height && i.state.phase == Phase::Complete
+            i.state.height == due + 1 && i.state.phase == Phase::Complete
         });
     }
     assert!(!worker.shutdown().unwrap().running);
@@ -198,8 +198,7 @@ fn first_start_uses_current_height_without_claiming_pruned_history() {
             Limits::default(),
         )
         .unwrap();
-        // With no control messages, the first version change follows the
-        // startup scheduling attempt. A missing baseline would collect at 500.
+        // Initial observation alone cannot start a collection.
         until(&worker, |i| i.version > 0);
         assert_eq!(db.gc_state().unwrap(), State::default());
         let access = worker.client().reachability().unwrap();
@@ -214,6 +213,39 @@ fn first_start_uses_current_height_without_claiming_pruned_history() {
             until(&worker, |i| i.observed_revision == status.revision);
             assert_eq!(db.gc_state().unwrap().epoch, 0);
             assert!(!worker.set_enabled(true));
+            let status = advance(&db, 551, false);
+            until(&worker, |i| {
+                i.enabled && i.observed_revision == status.revision
+            });
+            assert_eq!(db.gc_state().unwrap().epoch, 0);
+            assert_eq!(worker.client().reachability(), Some(Reachability::Disabled));
+            assert!(!worker.maybe_collect_selected_generation().unwrap());
+            worker.shutdown().unwrap();
+            let replacement = Worker::spawn(
+                db.clone(),
+                Config {
+                    enabled: true,
+                    during_sync: true,
+                    ..config()
+                },
+                Limits::default(),
+            )
+            .unwrap();
+            assert_eq!(
+                replacement.client().reachability(),
+                Some(Reachability::Enabled {
+                    initial_height: 551
+                })
+            );
+            advance(&db, 600, false);
+            assert_eq!(db.gc_state().unwrap().epoch, 0);
+            advance(&db, 601, false);
+            until(&replacement, |i| {
+                i.state.height == 601 && i.state.phase == Phase::Complete
+            });
+            assert!(access.allows(&db.view().unwrap(), 549).unwrap());
+            replacement.shutdown().unwrap();
+            continue;
         }
         until(&worker, |i| {
             i.state.height == 550 && i.state.phase == Phase::Complete

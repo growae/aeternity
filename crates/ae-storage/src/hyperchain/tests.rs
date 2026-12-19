@@ -213,9 +213,8 @@ fn hc_gc_worker(db: &Arc<Database>) -> (GcWorker, GcInfo) {
         ..Default::default()
     };
     let worker = GcWorker::spawn(db.clone(), config, Default::default()).unwrap();
-    // On a fresh retention state the first turn only checks for unfinished
-    // scans. Wait through the first actual scheduling pass.
-    let info = until(&worker, |i| i.version >= 2);
+    // With no prior scans the first turn checks the selected generation.
+    let info = until(&worker, |i| i.version > 0);
     (worker, info)
 }
 

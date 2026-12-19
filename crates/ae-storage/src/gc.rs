@@ -123,6 +123,31 @@ struct Page {
     state: State,
     visited: usize,
 }
+fn selected_generation(
+    view: &View<Snapshot<'_>>,
+    mut top: Hash256,
+) -> Result<(Hash256, ae_codec::headers::Header), Error> {
+    let mut header = view.require_block(top)?.header();
+    if matches!(header, ae_codec::headers::Header::Micro(_)) {
+        // HC micros precede the next key at their height. Both PoW
+        // algorithms emit micros at the height of the preceding key.
+        let micro_height = header.common().height;
+        let expected = match view.identity().algorithm_at(micro_height) {
+            ConsensusAlgorithm::Hyperchain => micro_height.checked_sub(1),
+            ConsensusAlgorithm::Cuckoo | ConsensusAlgorithm::OnDemand => Some(micro_height),
+        };
+        top = Hash256(header.common().previous_key_hash);
+        header = view.require_block(top)?.header();
+        let key_height = header.common().height;
+        if !matches!(header, ae_codec::headers::Header::Key(_))
+            || Some(key_height) != expected
+            || view.canonical_key(key_height)? != Some(top)
+        {
+            return Err(Error::Corrupt("GC selected generation"));
+        }
+    }
+    Ok((top, header))
+}
 impl Database {
     pub fn gc_state(&self) -> Result<State, Error> {
         self.view()?.retention()
@@ -154,8 +179,8 @@ impl Database {
         }
         Ok(())
     }
-    // Explicit maintenance starts at the current selected key top. Automatic
-    // service scheduling uses maybe_begin_gc with the original height policy.
+    // Explicit maintenance starts at the current selected key top. The worker
+    // handles automatic offers under the chain writer that committed the key.
     pub fn begin_gc(&self, trees: Selection) -> Result<bool, Error> {
         self.begin_gc_checked(trees, None, || Ok(()))
     }
@@ -168,67 +193,38 @@ impl Database {
         configured: Option<(Config, bool)>,
         check: impl FnOnce() -> Result<(), Error>,
     ) -> Result<bool, Error> {
-        self.begin_gc_at(trees, configured, None, None, Limits::default(), check)
+        let mut policy = self.writer.lock().map_err(|_| backend_lock())?;
+        self.begin_gc_locked(&mut policy, trees, configured, None, check)
     }
-    fn begin_gc_at(
+    fn begin_gc_locked(
         &self,
+        policy: &mut resilience::Snapshot,
         trees: Selection,
         configured: Option<(Config, bool)>,
-        generation_baseline: Option<u64>,
         owner: Option<&Arc<worker::Shared>>,
-        limits: Limits,
         check: impl FnOnce() -> Result<(), Error>,
     ) -> Result<bool, Error> {
-        let mut policy = self.writer.lock().map_err(|_| backend_lock())?;
+        let limits = owner.map_or_else(Limits::default, |o| o.limits);
         self.ensure_policy_recovered()?;
-        let view = self.view_locked(&policy)?;
+        let view = self.view_locked(policy)?;
         let prior = view.retention()?;
-        // The writer serializes the exact current owner latch with insertion,
-        // epoch publication, disable and retirement. No control lock waits for it.
-        let configured = if let Some(owner) = owner {
-            let Some((enabled, synced)) = self.gc_owner_policy(owner) else {
-                return Ok(false);
-            };
-            if !enabled {
-                return Ok(false);
-            }
-            configured.map(|(config, _)| (Config { enabled, ..config }, synced))
-        } else {
-            configured
-        };
         if let Some((config, _)) = configured {
             config.validate()?;
         }
-        let Some(mut top) = view.status().tip else {
+        let Some(top) = view.status().tip else {
             return Ok(false);
         };
-        let mut header = view.require_block(top)?.header();
-        // Worker notifications may coalesce a selected key and its microblocks.
-        // Resolve the currently selected generation while holding the writer.
-        if generation_baseline.is_some() && matches!(header, ae_codec::headers::Header::Micro(_)) {
-            // HC micros precede the next key at their height. Both PoW
-            // algorithms emit micros at the height of the preceding key.
-            let micro_height = header.common().height;
-            let expected = match view.identity().algorithm_at(micro_height) {
-                ConsensusAlgorithm::Hyperchain => micro_height.checked_sub(1),
-                ConsensusAlgorithm::Cuckoo | ConsensusAlgorithm::OnDemand => Some(micro_height),
-            };
-            top = Hash256(header.common().previous_key_hash);
-            header = view.require_block(top)?.header();
-            let key_height = header.common().height;
-            if !matches!(header, ae_codec::headers::Header::Key(_))
-                || Some(key_height) != expected
-                || view.canonical_key(key_height)? != Some(top)
-            {
-                return Err(Error::Corrupt("GC selected generation"));
-            }
-        }
+        let (top, header) = if owner.is_some() {
+            selected_generation(&view, top)?
+        } else {
+            (top, view.require_block(top)?.header())
+        };
         let key_block = matches!(header, ae_codec::headers::Header::Key(_));
         let height = header.common().height;
         if let Some((config, synced)) = configured {
             let mut schedule = prior.clone();
-            if let Some(baseline) = generation_baseline {
-                schedule.height = schedule.height.max(baseline);
+            if let Some(o) = owner {
+                schedule.height = schedule.height.max(o.baseline);
             }
             if !config.eligible(height, key_block, synced, &schedule)? {
                 return Ok(false);
@@ -578,7 +574,10 @@ impl Database {
         protect_writes(&self.db, &mut state, &mut writes, update.writes())?;
         logical::insertion(self, update, &mut state, &mut writes)?;
         if state == prior && writes.is_empty() {
-            return Ok(None);
+            // Even when every root is already marked, the active barrier
+            // observed this revision. Advance its diagnostic after commit
+            // without writing unchanged metadata or emitting a milestone.
+            return Ok(state.active().then_some((prior, state)));
         }
         let mut total = reserved_bytes;
         let encoded = state.encode();

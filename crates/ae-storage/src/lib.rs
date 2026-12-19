@@ -634,7 +634,7 @@ impl Database {
         extra: Option<(&[u8], &[u8])>,
         mut check: impl FnMut() -> Result<(), Error>,
     ) -> Result<Committed, Error> {
-        let guard = self
+        let mut guard = self
             .writer
             .lock()
             .map_err(|_| Error::Backend("poisoned chain writer".into()))?;
@@ -717,6 +717,7 @@ impl Database {
         }
         self.events.publish(&update, publication);
         self.observe_commit(&update);
+        self.gc_after_commit(&mut guard, &update);
         Ok(Committed { update })
     }
     fn observe_commit(&self, update: &Update) {

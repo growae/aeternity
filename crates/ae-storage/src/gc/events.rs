@@ -98,7 +98,7 @@ impl std::error::Error for Error {}
 #[derive(Debug, Clone)]
 pub struct Info {
     pub state: State,
-    // Revision observed at the last GC mutation, not necessarily the latest tip.
+    // Revision observed at the last GC mutation or active collection barrier.
     pub chain: Status,
     pub sequence: u64,
     pub records: usize,

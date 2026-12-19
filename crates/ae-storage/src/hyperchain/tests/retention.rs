@@ -32,7 +32,7 @@ fn start(db: &Arc<Database>) -> (GcWorker, GcInfo) {
     )
     .unwrap();
     let info = until(&worker, |i| {
-        i.faulted || (i.version >= 2 && !i.state.has_work())
+        i.faulted || (i.version > 0 && !i.state.has_work())
     });
     assert!(
         info.enabled && !info.faulted && info.failures == 0,
@@ -128,11 +128,11 @@ fn coalesced_hc_micro_prunes_at_key_height_and_advances_after_reopen() {
     let micro50 = append(&owner, &mut keys, 50, true);
     still_below_history();
 
-    // Hold off the switch until the worker can see both the eligible key and
-    // its successor micro. The actual history interval is 50 selected keys.
-    assert!(worker.set_enabled(false));
+    // A changed PoS top does not generate the conductor's PoW GC offer.
     let key50 = append(&owner, &mut keys, 50, false);
+    still_below_history();
     let micro51 = append(&owner, &mut keys, 51, true);
+    still_below_history();
     let held = db.view().unwrap();
     let status = held.status();
     let checkpoint = held.hyperchain_checkpoint().unwrap();
@@ -160,7 +160,14 @@ fn coalesced_hc_micro_prunes_at_key_height_and_advances_after_reopen() {
         }
     }
     assert!(expected.is_subset(&before) && expected.len() < before.len());
+    assert!(worker.set_enabled(false));
+    assert!(!worker.maybe_collect_selected_generation().unwrap());
     assert!(!worker.set_enabled(true));
+    let version = worker.info().version;
+    db.wake_gc();
+    until(&worker, |i| i.version > version);
+    assert_eq!(db.gc_state().unwrap().epoch, 0);
+    assert!(worker.maybe_collect_selected_generation().unwrap());
     let done = until(&worker, |i| i.faulted || i.state.phase == Phase::Complete);
     assert!(!done.faulted && done.enabled, "{done:?}");
     assert_eq!(done.state.epoch, 1);

@@ -469,7 +469,7 @@ fn page_refusal_or_stale_observation_cannot_consume_a_cursor() {
 
 #[test]
 fn sibling_predicate_distinguishes_actual_unchanged_tip_from_same_height_reorg() {
-    actual_committed_siblings_keep_captured_roots_through_rollback();
+    with_ledger(actual_committed_siblings_keep_captured_roots_through_rollback);
     let temp = Temp::new();
     let (db, blocks) = setup(&temp.0);
     let state = start(&db, &[(blocks[4].0, blocks[4].1.clone())], accounts());
@@ -533,7 +533,9 @@ fn sibling_predicate_distinguishes_actual_unchanged_tip_from_same_height_reorg()
 
 // A finite local OnDemand chain drives actual ledger Updates and the production
 // gc_barrier. It does not claim historical PoW/fork fixture equivalence.
-fn actual_committed_siblings_keep_captured_roots_through_rollback() {
+type Candidate<'a> = dyn Fn(Hash256, u64) -> ae_chain::block::Block + 'a;
+type Prepare<'a> = dyn Fn(&ae_chain::block::Block) -> Option<Update> + 'a;
+fn with_ledger(run: impl FnOnce(Arc<Database>, &Candidate<'_>, &Prepare<'_>)) {
     use ae_chain::{
         block::Block,
         key,
@@ -625,17 +627,26 @@ fn actual_committed_siblings_keep_captured_roots_through_rollback() {
         ae_consensus::on_demand::seal(&mut header);
         Block::Key(header)
     };
-    let insert = |block: &Block| {
-        let update = ledger::prepare(
+    let prepare = |block: &Block| {
+        ledger::prepare(
             &db.view().unwrap(),
             block,
             &execution,
             &rules,
             Default::default(),
         )
-        .unwrap();
-        db.commit(update).unwrap()
+        .ok()
     };
+    run(db.clone(), &candidate, &prepare);
+}
+
+fn actual_committed_siblings_keep_captured_roots_through_rollback(
+    db: Arc<Database>,
+    candidate: &Candidate<'_>,
+    prepare: &Prepare<'_>,
+) {
+    let genesis_hash = db.view().unwrap().status().tip.unwrap();
+    let insert = |block: &ae_chain::block::Block| db.commit(prepare(block).unwrap()).unwrap();
     let first = candidate(genesis_hash, 10_000);
     let first_hash = first.hash().unwrap();
     insert(&first);
@@ -672,16 +683,7 @@ fn actual_committed_siblings_keep_captured_roots_through_rollback() {
         .get(scope_key(state.epoch, sibling_hash, 0))
         .unwrap()
         .unwrap();
-    assert!(
-        ledger::prepare(
-            &db.view().unwrap(),
-            &sibling,
-            &execution,
-            &rules,
-            Default::default()
-        )
-        .is_err()
-    );
+    assert!(prepare(&sibling).is_none());
     assert_eq!(db.gc_state().unwrap().scans.unwrap().rows, 2);
 
     assert!(owner.set_enabled(false));
@@ -956,6 +958,10 @@ fn enabled_startup_discovers_siblings_but_runtime_reenable_does_not() {
     assert_eq!(db.gc_state().unwrap(), completed);
     assert!(!owner.set_enabled(true));
     wait(&owner, |i| i.enabled && i.version > 1);
+    {
+        let _writer = db.writer.lock().unwrap();
+        assert!(!db.gc_admission_enabled(None));
+    }
     assert_eq!(db.gc_state().unwrap(), completed);
     assert!(!owner.shutdown().unwrap().running);
     let reader = db.gc_events();
@@ -1406,4 +1412,211 @@ fn startup_snapshot_excludes_later_insertions_and_disabled_restart_reports_aband
     assert!(!enabled.shutdown().unwrap().running);
     assert!(!state.state.scans.as_ref().unwrap().discovery_abandoned);
     assert_eq!(reader.after(&cursor, 16).unwrap().records.len(), 1);
+}
+
+fn append_key(db: &Database, candidate: &Candidate<'_>, prepare: &Prepare<'_>, height: u64) {
+    let parent = db.view().unwrap().status().tip.unwrap();
+    let block = candidate(parent, height * 10_000);
+    let commit = db
+        .commit(prepare(&block).expect("valid local key"))
+        .unwrap();
+    assert_eq!(commit.change().new_tip, block.hash().unwrap());
+}
+fn settle(db: &Database, owner: &worker::Worker) {
+    // Account for an observation already in progress when the control changed.
+    for _ in 0..2 {
+        let version = owner.info().version;
+        db.wake_gc();
+        wait(owner, |i| i.version > version);
+    }
+}
+#[test]
+fn only_fresh_key_commits_offer_collection_after_control_changes_and_restart() {
+    with_ledger(|db, candidate, prepare| {
+        let append = |height| append_key(&db, candidate, prepare, height);
+        append(1);
+        append(2);
+        let spawn = || {
+            worker::Worker::spawn(
+                db.clone(),
+                Config {
+                    enabled: true,
+                    history: 50,
+                    ..Default::default()
+                },
+                Limits::default(),
+            )
+            .unwrap()
+        };
+        let owner = spawn();
+        for height in 3..=52 {
+            append(height);
+        }
+        settle(&db, &owner);
+        assert_eq!(db.gc_state().unwrap().epoch, 0);
+        owner.on_sync_done(false);
+        settle(&db, &owner);
+        assert!(owner.info().synced);
+        assert_eq!(db.gc_state().unwrap().epoch, 0, "sync replayed height 52");
+        assert!(owner.set_enabled(false));
+        append(53);
+        assert!(!owner.set_enabled(true));
+        settle(&db, &owner);
+        assert_eq!(db.gc_state().unwrap().epoch, 0, "enable replayed height 53");
+        append(54);
+        assert_eq!(db.gc_state().unwrap().height, 54);
+        wait(&owner, |i| i.state.height == 54 && !i.state.has_work());
+        owner.shutdown().unwrap();
+        for height in 55..=104 {
+            append(height);
+        }
+        let replacement = spawn();
+        replacement.on_sync_done(false);
+        settle(&db, &replacement);
+        assert_eq!(
+            db.gc_state().unwrap().height,
+            54,
+            "startup replayed height 104"
+        );
+        append(105);
+        assert_eq!(db.gc_state().unwrap().height, 105);
+        wait(&replacement, |i| {
+            i.state.height == 105 && !i.state.has_work()
+        });
+        replacement.shutdown().unwrap();
+        db.view().unwrap().verify_tip().unwrap();
+    });
+}
+#[test]
+fn completing_a_scan_does_not_reoffer_the_tip_reached_while_busy() {
+    with_ledger(|db, candidate, prepare| {
+        let append = |height| append_key(&db, candidate, prepare, height);
+        append(1);
+        append(2);
+        let (owner, trace) = worker(&db, true, 0);
+        owner.on_sync_done(false);
+        for height in 3..=52 {
+            append(height);
+        }
+        let (seen, timeout) = trace
+            .1
+            .wait_timeout_while(trace.0.lock().unwrap(), Duration::from_secs(10), |t| {
+                t.asks.is_empty()
+            })
+            .unwrap();
+        assert!(!timeout.timed_out());
+        drop(seen);
+        for height in 53..=102 {
+            append(height);
+        }
+        assert_eq!(db.gc_state().unwrap().height, 52);
+        trace.0.lock().unwrap().allow = 1024;
+        trace.1.notify_all();
+        wait(&owner, |i| i.state.height >= 52 && !i.state.has_work());
+        settle(&db, &owner);
+        assert_eq!(
+            db.gc_state().unwrap().height,
+            52,
+            "completion replayed height 102"
+        );
+        append(103);
+        assert_eq!(db.gc_state().unwrap().height, 103);
+        wait(&owner, |i| i.state.height == 103 && !i.state.has_work());
+        owner.shutdown().unwrap();
+        db.view().unwrap().verify_tip().unwrap();
+    });
+}
+#[test]
+fn switch_write_failures_do_not_reject_committed_keys_or_retry_on_wake() {
+    for (failure, explicit) in [(1, false), (1, true), (2, false)] {
+        with_ledger(|db, candidate, prepare| {
+            let append = |height| append_key(&db, candidate, prepare, height);
+            let owner = worker::Worker::spawn(
+                db.clone(),
+                Config {
+                    enabled: true,
+                    during_sync: true,
+                    history: 50,
+                    ..Default::default()
+                },
+                Limits::default(),
+            )
+            .unwrap();
+            for height in 1..50 {
+                append(height);
+            }
+            settle(&db, &owner);
+            db.gc_write_failure.store(failure, Ordering::Relaxed);
+            append(50);
+            settle(&db, &owner);
+            let expected = if failure == 1 { 0 } else { 50 };
+            assert_eq!(db.gc_state().unwrap().height, expected);
+            assert!(
+                owner
+                    .info()
+                    .last_error
+                    .as_deref()
+                    .is_some_and(|s| s.contains("injected GC"))
+            );
+            if failure == 1 {
+                let target = if explicit {
+                    assert!(owner.maybe_collect_selected_generation().unwrap());
+                    50
+                } else {
+                    append(51);
+                    51
+                };
+                wait(&owner, |i| i.state.height == target && !i.state.has_work());
+                assert!(owner.info().last_error.is_none());
+            } else {
+                wait(&owner, |i| i.state.height == 50 && !i.state.has_work());
+            }
+            owner.shutdown().unwrap();
+            db.view().unwrap().verify_tip().unwrap();
+        });
+    }
+}
+
+#[test]
+fn an_immediate_key_cannot_replace_an_epoch_awaiting_startup_discovery() {
+    let temp = Temp::new();
+    let (db, blocks) = setup(&temp.0);
+    let db = Arc::new(db);
+    start(&db, &[(blocks[4].0, blocks[4].1.clone())], accounts());
+    drain(&db);
+    for i in [4, 6] {
+        let mut suffix = 4u64.to_be_bytes().to_vec();
+        suffix.extend(blocks[i].0.0);
+        db.db.put(repo::key(repo::HEIGHTS, suffix), []).unwrap();
+    }
+    let prior = db.gc_state().unwrap();
+    assert!(!prior.has_work());
+    let config = Config {
+        enabled: true,
+        during_sync: true,
+        history: 50,
+        trees: accounts(),
+        ..Default::default()
+    };
+    // Suspend between registration and thread launch. The missing sibling
+    // at height 4 has no pending descriptor until discovery takes a snapshot.
+    let registered = worker::Worker::register(&db, config, Limits::default(), None).unwrap();
+    crate::gc::tests::service::advance(&db, 54, false);
+    assert_eq!(db.gc_state().unwrap(), prior);
+    drop(registered);
+    let owner = worker::Worker::spawn(db.clone(), config, Limits::default()).unwrap();
+    let info = wait(&owner, |i| {
+        !i.state.has_work() && i.state.scans.as_ref().is_some_and(|s| s.rows == 2)
+    });
+    assert_eq!(info.state.height, 4);
+    assert!(
+        db.db
+            .get(scope_key(prior.epoch, blocks[6].0, 0))
+            .unwrap()
+            .is_some()
+    );
+    crate::gc::tests::service::advance(&db, 55, false);
+    wait(&owner, |i| i.state.height == 55 && !i.state.has_work());
+    owner.shutdown().unwrap();
+    db.validate_gc().unwrap();
 }
