@@ -5,6 +5,8 @@ use std::collections::{BTreeSet, HashMap};
 mod anchored;
 mod expiry;
 mod gas;
+mod mixed;
+mod mixed_prefixes;
 mod receipts;
 mod recovery;
 mod spend_windows;
@@ -583,4 +585,6 @@ fn roma_genesis_through_spend_windows_commits_and_reopens_without_checkpoint_see
         recovery::rollback_and_reapply(rolled, &directory, identity.clone(), &tail)
     });
     spend_windows::check_final(&db);
+    let db = mixed::extend(db, &directory, &identity, false);
+    mixed::check_reopened(&db, false);
 }

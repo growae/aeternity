@@ -244,7 +244,7 @@ pub(super) fn extend(
 pub(super) fn check_final(db: &Database) {
     let windows = windows();
     let total = &windows.last().unwrap()["total"];
-    let (keys, micros, transactions, roots) = check_chain(db, &windows, &SEGMENTS, 0);
+    let (keys, micros, transactions, roots) = check_chain(db, &windows, &SEGMENTS, 0, Vec::new());
     assert_eq!(total["keys"], keys);
     assert_eq!(total["micros"], micros);
     assert_eq!(total["transactions"], transactions);
@@ -263,9 +263,28 @@ pub(super) fn check_reopened_anchor(db: &Database) {
     assert_eq!(view.status().revision, 4698);
     let suffix = &SEGMENTS[AFTER_7013 - 1..];
     assert_eq!(
-        check_chain(db, &windows, suffix, 6999),
+        check_chain(db, &windows, suffix, 6999, Vec::new()),
         (536, 1876, 49_276, 2431)
     );
+}
+
+pub(super) fn last_key() -> J {
+    rows(windows().last().unwrap()).pop().unwrap()
+}
+
+pub(super) fn check_extended(db: &Database, suffix: Vec<J>, anchor: bool) {
+    let windows = windows();
+    if anchor {
+        assert_eq!(
+            check_chain(db, &windows, &SEGMENTS[AFTER_7013 - 1..], 6999, suffix),
+            (664, 1997, 49_416, 2691)
+        );
+    } else {
+        assert_eq!(
+            check_chain(db, &windows, &SEGMENTS, 0, suffix),
+            (7663, 5727, 67_077, 13_381)
+        );
+    }
 }
 
 fn check_chain(
@@ -273,6 +292,7 @@ fn check_chain(
     windows: &[J],
     segments: &[(&str, &str)],
     first_key: u64,
+    suffix: Vec<J>,
 ) -> (u64, usize, usize, usize) {
     let view = db.view().unwrap();
     expiry::boundary(&view);
@@ -283,7 +303,10 @@ fn check_chain(
     let previous = segments.iter().map(|&(path, digest)| {
         std::mem::take(checked_json(path, digest)["rows"].as_array_mut().unwrap())
     });
-    for group in previous.chain(windows.iter().map(rows)) {
+    for group in previous
+        .chain(windows.iter().map(rows))
+        .chain(std::iter::once(suffix))
+    {
         for row in group {
             let candidate = block(&row);
             check_stored(&view, &row, &candidate);
