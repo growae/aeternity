@@ -54,6 +54,18 @@ mod text;
 pub mod transaction;
 mod transactions;
 mod transport;
+
+// Keep large response matrices out of the unit test executable. Resolve
+// against the package directory even when the runner changes directories.
+#[cfg(test)]
+fn json_fixture(name: &str) -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    let data = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::from_slice(&data).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
 pub use configured::Limits as ConfiguredLimits;
 pub use dry_run::service::Config as DryRunConfig;
 pub(crate) use listeners::Running;

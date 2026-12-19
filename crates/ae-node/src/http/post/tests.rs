@@ -5,10 +5,7 @@ fn value(response: &Response) -> Value {
 }
 #[test]
 fn original_post_body_schema_and_integer_query_cases_match() {
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/erlang_http_post_schema.json"
-    ))
-    .unwrap();
+    let fixture: Value = crate::http::json_fixture("erlang_http_post_schema.json");
     let rows = fixture["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 10648);
     let mut rejected = 0;

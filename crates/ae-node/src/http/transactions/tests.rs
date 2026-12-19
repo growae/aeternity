@@ -2,10 +2,7 @@ use super::*;
 
 #[test]
 fn original_transaction_request_and_response_schemas_match_both_versions() {
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/erlang_transaction_schemas.json"
-    ))
-    .unwrap();
+    let fixture: Value = crate::http::json_fixture("erlang_transaction_schemas.json");
     let rows = fixture["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 1644);
     let mut compared = 0;

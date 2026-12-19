@@ -157,10 +157,7 @@ fn native_transaction_info_selection_identifiers_and_dispatch_errors_match() {
 }
 #[test]
 fn all_native_transaction_info_http_schemas_match_exact_integer_and_gc_behavior() {
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/erlang_transaction_info_schemas.json"
-    ))
-    .unwrap();
+    let fixture: Value = crate::http::json_fixture("erlang_transaction_info_schemas.json");
     let rows = fixture["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 8276);
     let mut path_rejections = 0;

@@ -409,10 +409,7 @@ fn original_cowboy_paths_preserve_segment_boundaries_dots_and_error_bodies() {
 
 #[test]
 fn original_block_request_coercion_and_schema_wrappers_match_both_versions() {
-    let corpus: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/erlang_http_block_schema.json"
-    ))
-    .unwrap();
+    let corpus: serde_json::Value = crate::http::json_fixture("erlang_http_block_schema.json");
     let mut checked = 0;
     for row in corpus["rows"].as_array().unwrap() {
         let input = corpus["inputs"]
@@ -1070,10 +1067,7 @@ fn original_cowboy_queries_match_supported_operations_and_error_headers() {
 fn original_oracle_http_wrapper_matches_all_parameters_schemas_versions_and_error_headers() {
     use super::super::oracles::Selection;
     use ae_state::oracles::QueryFilter;
-    let f: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/erlang_http_oracle_schema.json"
-    ))
-    .unwrap();
+    let f: serde_json::Value = crate::http::json_fixture("erlang_http_oracle_schema.json");
     let inputs = f["inputs"].as_array().unwrap();
     let rows = f["schema"].as_array().unwrap();
     assert_eq!(inputs.len(), 716);
@@ -1189,10 +1183,7 @@ fn original_oracle_http_wrapper_matches_all_parameters_schemas_versions_and_erro
 fn original_name_http_wrapper_matches_all_raw_bindings_schemas_versions_and_errors() {
     use super::super::names;
     use ae_chain::name::Kind;
-    let f: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/erlang_http_name_schema.json"
-    ))
-    .unwrap();
+    let f: serde_json::Value = crate::http::json_fixture("erlang_http_name_schema.json");
     let inputs = f["inputs"].as_array().unwrap();
     let rows = f["schema"].as_array().unwrap();
     assert_eq!(inputs.len(), 747);
@@ -1299,10 +1290,7 @@ fn original_name_http_wrapper_matches_all_raw_bindings_schemas_versions_and_erro
 
 #[test]
 fn original_channel_http_wrapper_matches_every_version_schema_integer_mode_and_error() {
-    let f: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/erlang_http_channel_schema.json"
-    ))
-    .unwrap();
+    let f: serde_json::Value = crate::http::json_fixture("erlang_http_channel_schema.json");
     let inputs = f["inputs"].as_array().unwrap();
     let rows = f["schema"].as_array().unwrap();
     assert_eq!(inputs.len(), 338);
@@ -1537,10 +1525,8 @@ fn original_node_settings_wrapper_matches_integer_modes_required_fields_and_erro
 
 #[test]
 fn original_protocol_parameters_wrapper_matches_integer_modes_required_fields_and_errors() {
-    let f: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/erlang_http_protocol_parameters_schema.json"
-    ))
-    .unwrap();
+    let f: serde_json::Value =
+        crate::http::json_fixture("erlang_http_protocol_parameters_schema.json");
     let inputs = f["inputs"].as_array().unwrap();
     let rows = f["schema"].as_array().unwrap();
     assert_eq!(inputs.len(), 184);

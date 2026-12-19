@@ -16,10 +16,7 @@ static FIXTURE: LazyLock<Value> = LazyLock::new(|| {
             v => v.clone(),
         }
     }
-    let v: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/erlang_http_construction_schema.json"
-    ))
-    .unwrap();
+    let v: Value = crate::http::json_fixture("erlang_http_construction_schema.json");
     unpack(&v["root"], v["values"].as_array().unwrap())
 });
 

@@ -5,10 +5,7 @@ use ae_tx::{SignedTransaction, Spend, Transaction, TransactionLeaf};
 use ae_types::{Id, IdTag};
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!(
-        "../../../tests/fixtures/erlang_http_accounts.json"
-    ))
-    .unwrap()
+    crate::http::json_fixture("erlang_http_accounts.json")
 }
 fn operation(name: &str, bindings: &Value) -> Operation {
     let key = bindings["pubkey"].as_str().unwrap().as_bytes().to_vec();
