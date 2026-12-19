@@ -315,6 +315,32 @@ impl Command {
         }
     }
 }
+// aecore_env reads the setup-expanded aeutils user map. Expand only
+// the selected field here. The Rust command-line path is always literal.
+fn database_path(
+    cwd: &Path,
+    explicit: Option<&Path>,
+    configuration: &Configuration,
+    context: &Context,
+) -> Result<PathBuf, Error> {
+    if let Some(path) = explicit {
+        return Ok(cwd.join(path));
+    }
+    let Some(value) = configuration.get(&["chain", "db_path"]) else {
+        return Ok(cwd.join("data/chain"));
+    };
+    let expanded = context
+        .expand("aeutils", value)
+        .map_err(|e| Error::at("database path", e))?;
+    let path = expanded
+        .as_str()
+        .ok_or_else(|| Error::at("database path", "expected string"))?;
+    Ok(cwd.join(path))
+}
+
+#[cfg(test)]
+mod database_tests;
+
 impl Arguments {
     pub fn capture_operator(
         &self,
@@ -429,13 +455,7 @@ impl Arguments {
             .apply(&mut context)
             .map_err(|e| Error::at("operator application input", e))?;
         let context = Arc::new(context);
-        let database = self.database.unwrap_or_else(|| {
-            configuration
-                .get(&["chain", "db_path"])
-                .and_then(serde_json::Value::as_str)
-                .map_or_else(|| cwd.join("data/chain"), PathBuf::from)
-        });
-        let database = cwd.join(database);
+        let database = database_path(cwd, self.database.as_deref(), &configuration, &context)?;
         let worker = self.worker.map_or_else(
             || {
                 executable.with_file_name(if cfg!(windows) {
