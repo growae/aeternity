@@ -8,7 +8,7 @@ pub(super) fn distribution(node: &Node, height: u64) -> BigInt {
         12 => (7, 3_000_005_785_436_000_007u64),
         15 => (7, 3_000_005_785_628_000_007u64),
         18 | 21 => (7, 3_000_005_796_154_000_007u64),
-        24 => (7, 3_000_005_785_611_000_007u64),
+        24 | 27 => (7, 3_000_005_785_611_000_007u64),
         _ => unreachable!("fixture payout height"),
     };
     let view = node.db.view().unwrap();
@@ -70,7 +70,7 @@ pub(super) fn check_rewards(node: &Node, latest: u64) {
                 height,
                 reward,
                 epoch,
-                ..
+                recipient,
             } = event
             {
                 let h = u64::try_from(height).unwrap();
@@ -79,6 +79,19 @@ pub(super) fn check_rewards(node: &Node, latest: u64) {
                     view.canonical_key(h).unwrap(),
                     Some(record.context.block.unwrap().hash)
                 );
+                // The seventh reward goes to the previous producer. The
+                // eighth belongs to the restaking leader at the next payout.
+                if matches!(h, 24 | 27) {
+                    let expected = if h == 24 {
+                        validators::PRODUCER
+                    } else {
+                        validators::RESTAKING
+                    };
+                    assert_eq!(
+                        recipient,
+                        ObjectPayload::Bytes(hex::decode(expected).unwrap())
+                    );
+                }
                 rewards.push((h, reward));
             }
         }

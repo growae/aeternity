@@ -9,6 +9,9 @@ pub(super) const PRODUCER: &str =
     "9035dd13c4c9eb3d8f71adf9cfd629abbcb6849a4d8ec9ed772996aaeab8fa65";
 const LOCKED_9: u64 = 1_000_001_178_562_801_000;
 const LOCKED_10: u64 = 2_000_002_358_178_201_000;
+// The producer of key 25 receives 20% of key 24 fees at key 27.
+// The new stake first applies to the lock for epoch 13.
+const LOCKED_13: u64 = LOCKED_10 + 957_122_200_000;
 
 fn address(bytes: Vec<u8>) -> Fate {
     Fate::Object(ObjectKind::Address, ObjectPayload::Bytes(bytes))
@@ -30,10 +33,12 @@ pub(super) fn check(node: &Node, epoch: u64) {
         7 => (1_000_004_516_538_602_007u64, unchanged),
         8 => (4_000_010_312_692_602_014, unchanged),
         9 => (5_000_010_412_692_602_014, 14_000_025_731_731_203_035),
+        10 => (6_000_011_591_253_702_014, 16_000_029_381_658_903_042),
         _ => unreachable!("validator snapshot"),
     };
+    let restaked = if epoch == 10 { LOCKED_13 } else { LOCKED_10 };
     for (owner, signer, balance, stake, restake) in [
-        (2, RESTAKING, LOCKED_10, LOCKED_10, true),
+        (2, RESTAKING, restaked, restaked, true),
         (3, RECIPIENT, recipient_balance, 2_000, false),
         (4, PRODUCER, producer_balance, 3_000, false),
     ] {
@@ -51,6 +56,7 @@ pub(super) fn check(node: &Node, epoch: u64) {
                 let amount = match (restake, e) {
                     (true, 6..=8) => 1_000,
                     (true, 9) => LOCKED_9,
+                    (true, 10..=12) => LOCKED_10,
                     _ => stake,
                 };
                 (Fate::Integer(e.into()), Fate::Integer(amount.into()))

@@ -103,6 +103,12 @@ fn advance(
             "eighth-epoch-finalized-reopened",
             38,
         ),
+        8 => (
+            "seventh_pin",
+            "eighth",
+            "ninth-epoch-finalized-reopened",
+            43,
+        ),
         _ => unreachable!("fixture pin"),
     };
     let epoch = number + 1;
@@ -134,6 +140,10 @@ fn advance(
     } else if number == 7 {
         assert_eq!(prior["epoch8_leaders"], json!(selected));
         validators::check(&node, 8);
+    } else if number == 8 {
+        assert_eq!(prior["epoch9_leaders"], json!(selected));
+        assert_eq!(selected, [validators::RESTAKING; 3]);
+        validators::check(&node, 9);
     }
     let pending = &prior["parent_after"];
     let post = &pending["posted"][number as usize - 1];
@@ -274,6 +284,9 @@ fn advance(
         assert!(before <= BigInt::from(u64::MAX));
         assert!(balance > BigInt::from(u64::MAX));
         assert_eq!(balance, BigInt::from(21_000_038_502_602_006_049u128));
+    } else if number == 8 {
+        assert_eq!(before, BigInt::from(21_000_038_502_602_006_049u128));
+        assert_eq!(balance, BigInt::from(24_000_044_288_213_006_056u128));
     }
     let distributed = balance - before;
     assert_eq!(distributed, payout::distribution(&node, height));
@@ -309,6 +322,12 @@ fn advance(
             let leaders = schedule(node, 9, &next_seed, None, &upcoming, None);
             assert_eq!(leaders, [validators::RESTAKING; 3]);
             Some(leaders)
+        } else if number == 8 {
+            validators::check(node, 10);
+            // P36 uses the epoch 10 lock. Today's restaking credit enters at 13.
+            let leaders = schedule(node, 10, &next_seed, None, &upcoming, None);
+            assert_eq!(leaders, [validators::RESTAKING; 3]);
+            Some(leaders)
         } else {
             None
         }
@@ -337,8 +356,8 @@ fn advance(
     assert_eq!(check(&node), next_leaders);
     check_leaders(&node, first, &selected);
     assert_eq!(staking(&node, epoch + 1).1, after_state);
-    if number == 7 {
-        // The eighth post is still pending. The reopened agent must retain
+    if matches!(number, 7 | 8) {
+        // The next post is still pending. The reopened agent must retain
         // its hash and the new epoch's last leader before any note is sent.
         let pending = SignedTransaction::<Spend>::decode(
             &hex::decode(post["wire"].as_str().unwrap()).unwrap(),
@@ -358,7 +377,7 @@ fn advance(
         let active = saved.state.active.unwrap();
         assert!(saved.state.enabled && !active.child_note && saved.pending.is_none());
         assert_eq!(active.parent_hash.as_deref(), Some(encoded.as_bytes()));
-        assert_eq!(active.next_last, BigInt::from(26));
+        assert_eq!(active.next_last, BigInt::from(height + 2));
         assert_eq!(hex::encode(active.leader.0), validators::RESTAKING);
     }
     assert_eq!(records(&node), custody);
@@ -401,6 +420,7 @@ pub(super) fn finish(
         Scenario::FifthPin => (5, 30),
         Scenario::SixthPin => (6, 35),
         Scenario::SeventhPin => (7, 40),
+        Scenario::EighthPin => (8, 45),
         _ => unreachable!("fixture pin"),
     };
     let (mut node, mut custody) = advance(node, control, endpoint, drive, &mut result, previous, 5);

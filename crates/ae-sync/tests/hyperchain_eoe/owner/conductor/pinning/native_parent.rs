@@ -35,6 +35,7 @@ enum Scenario {
     FifthPin,
     SixthPin,
     SeventhPin,
+    EighthPin,
     SecondPin,
     ProcessRecovery,
 }
@@ -81,7 +82,7 @@ impl Control {
     }
     fn command(&mut self, operation: &str, hash: Option<&str>) -> Value {
         self.sequence += 1;
-        assert!(self.sequence <= 22);
+        assert!(self.sequence <= 24);
         self.write(
             &format!("command-{}.json", self.sequence),
             &json!({"sequence":self.sequence,"operation":operation,"hash":hash}),
@@ -399,6 +400,12 @@ fn live_native_ae_parent_seventh_pin_advances_the_schedule_and_pays_the_sixth() 
 }
 
 #[test]
+#[ignore = "requires the pinned original AE parent with the eighth pin inclusion command"]
+fn live_native_ae_parent_eighth_pin_uses_restaked_weights_and_pays_the_seventh() {
+    exercise(Scenario::EighthPin);
+}
+
+#[test]
 #[ignore = "requires the pinned original AE parent owners and bounded localhost coordinator"]
 fn live_native_ae_parent_second_pin_pays_next_epoch_and_preserves_staking_rewards() {
     exercise(Scenario::SecondPin);
@@ -443,6 +450,7 @@ fn exercise(scenario: Scenario) {
             | Scenario::FifthPin
             | Scenario::SixthPin
             | Scenario::SeventhPin
+            | Scenario::EighthPin
             | Scenario::SecondPin
             | Scenario::ProcessRecovery
     ) {

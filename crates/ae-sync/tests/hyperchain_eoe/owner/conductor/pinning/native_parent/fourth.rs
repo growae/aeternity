@@ -33,6 +33,7 @@ pub(super) fn admit(
         5 => "fifth",
         6 => "sixth",
         7 => "seventh",
+        8 => "eighth",
         _ => unreachable!("fixture pin"),
     };
     assert_eq!(previous.len() as u64, 2 * (pin - 1));
@@ -275,7 +276,7 @@ pub(super) fn finish(
     });
     if matches!(
         scenario,
-        Scenario::FifthPin | Scenario::SixthPin | Scenario::SeventhPin
+        Scenario::FifthPin | Scenario::SixthPin | Scenario::SeventhPin | Scenario::EighthPin
     ) {
         return fifth::finish(node, control, endpoint, drive, result, &custody, scenario);
     }
