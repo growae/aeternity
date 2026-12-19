@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(test)]
+mod regulators;
+
 // A staged assembly retains actual decoded genesis and execution resources.
 // Opening it never rereads the profile, allocation or historical override files.
 // It does not reserve storage, bind services or promise activation will succeed.
@@ -351,6 +354,29 @@ impl Plan {
     }
 }
 impl Assembly {
+    fn configure_regulators(
+        settings: &mut runtime::Settings,
+        resolved: &configuration::resolution::Resolved<'_>,
+        cpu: Option<&ae_sync::tx_pool_feedback::CpuConfig>,
+    ) -> Result<(), Error> {
+        settings
+            .configure_gossip_regulator(resolved)
+            .map_err(|e| Error::at("gossip regulator", e))?;
+        settings
+            .configure_ping_regulator(resolved)
+            .map_err(|e| Error::at("sync ping regulator", e))?;
+        settings
+            .configure_tasks_regulator(resolved)
+            .map_err(|e| Error::at("sync tasks regulator", e))?;
+        settings
+            .configure_gc_regulator(resolved)
+            .map_err(|e| Error::at("GC scan regulator", e))?;
+        settings
+            .configure_pool_sampler(resolved, cpu)
+            .map_err(|e| Error::at("transaction pool sampler", e))?;
+        Ok(())
+    }
+
     fn finish(
         self,
         open: bootstrap::configured::Open,
@@ -421,21 +447,7 @@ impl Assembly {
             .apply_core(&core)
             .map_err(|e| Error::at("core services", e))?;
         settings.retain_resilience(storage.parent());
-        settings
-            .configure_gossip_regulator(&resolved)
-            .map_err(|e| Error::at("gossip regulator", e))?;
-        settings
-            .configure_ping_regulator(&resolved)
-            .map_err(|e| Error::at("sync ping regulator", e))?;
-        settings
-            .configure_tasks_regulator(&resolved)
-            .map_err(|e| Error::at("sync tasks regulator", e))?;
-        settings
-            .configure_gc_regulator(&resolved)
-            .map_err(|e| Error::at("GC scan regulator", e))?;
-        settings
-            .configure_pool_sampler(&resolved, options.cpu_sampler.as_ref())
-            .map_err(|e| Error::at("transaction pool sampler", e))?;
+        Self::configure_regulators(&mut settings, &resolved, options.cpu_sampler.as_ref())?;
         settings
             .retain_gossip_configuration(Arc::new(storage.configuration()))
             .map_err(|e| Error::at("gossip configuration", e))?;
