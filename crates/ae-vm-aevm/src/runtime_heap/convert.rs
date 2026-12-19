@@ -524,15 +524,16 @@ pub(super) fn run(
     }
     Err(Error::InvalidValue)
 }
+// typerep uses the variant lookup in aevm_data. Unknown tags fail in lists:nth/2.
 fn rep_fields(source: &Source<'_>, ptr: &BigUint) -> Result<Vec<Plan>, Error> {
     Ok(
-        match source.word(ptr)?.to_u8().ok_or(Error::InvalidValue)? {
+        match source.word(ptr)?.to_u8().ok_or(Error::FunctionClause)? {
             0 | 1 | 5 => vec![Plan::Word],
             2 => vec![Plan::Word, Plan::Rep],
             3 => vec![Plan::Word, Plan::RepList],
             4 => vec![Plan::Word, Plan::RepLists],
             6 => vec![Plan::Word, Plan::Rep, Plan::Rep],
-            _ => return Err(Error::InvalidValue),
+            _ => return Err(Error::FunctionClause),
         },
     )
 }
