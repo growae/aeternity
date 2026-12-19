@@ -31,9 +31,11 @@ const FIELDS: [&str; 18] = [
 
 fn field_config(field: &str, value: Option<&Value>) -> Value {
     // The item probe supplies the entire array. No item means an empty array.
-    if field == "fee_distribution.items" {
-        return json!({"fee_distribution":value.cloned().unwrap_or_else(||json!([]))});
-    }
+    let empty = json!([]);
+    let (field, value) = match field.strip_suffix(".items") {
+        Some(parent) => (parent, value.or(Some(&empty))),
+        None => (field, value),
+    };
     let mut names = field.rsplit('.');
     let leaf = names.next().unwrap();
     let mut config = json!({});
@@ -54,6 +56,10 @@ fn original_schedule_schema_outcomes_at_literal_zero_and_positive_height() {
     .unwrap();
     let rows = fixture["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 310);
+    check_schema(rows, &FIELDS, 41);
+}
+
+fn check_schema(rows: &[Value], fields: &[&str], expected_rejections: usize) {
     let mut rejected = 0;
     let mut positive_only = BTreeSet::new();
     let mut pairs: BTreeMap<(&str, &str), [Option<&Value>; 2]> = BTreeMap::new();
@@ -61,7 +67,7 @@ fn original_schedule_schema_outcomes_at_literal_zero_and_positive_height() {
         let field = row["field"].as_str().unwrap();
         let height = row["height"].as_str().unwrap();
         let case = row["case"].as_str().unwrap();
-        assert!(FIELDS.contains(&field), "{field}");
+        assert!(fields.contains(&field), "{field}");
         assert_eq!(
             row.get("value").is_none(),
             case == "missing",
@@ -105,8 +111,8 @@ fn original_schedule_schema_outcomes_at_literal_zero_and_positive_height() {
             "{field} {case} at height {height}"
         );
     }
-    assert_eq!(rejected, 41);
-    for field in FIELDS {
+    assert_eq!(rejected, expected_rejections);
+    for &field in fields {
         assert!(
             positive_only.contains(field),
             "no contrasting case for {field}"
@@ -167,5 +173,89 @@ fn selected_activation_and_literal_user_timing_have_distinct_inputs() {
         let literal = child_timing::Input::resolve(&resolved).unwrap();
         assert_eq!(literal.interval, interval);
         assert_eq!(literal.production, production);
+    }
+}
+
+fn parent_network() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../tests/fixtures/erlang_hc_parent_network.json"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn original_parent_network_shapes_at_genesis_and_positive_height() {
+    let fixture = parent_network();
+    let rows = fixture["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 104);
+    let fields = [
+        "parent_chain",
+        "parent_chain.consensus",
+        "parent_chain.consensus.network_id",
+        "parent_chain.consensus.type",
+        "parent_chain.polling.nodes",
+        "parent_chain.polling.nodes.items",
+    ];
+    check_schema(rows, &fields, 29);
+}
+
+#[test]
+fn parent_polling_preserves_origin_order_and_discards_relative_suffixes() {
+    use ae_sync::{chain::hyperchain::configuration::Configuration as Parent, parent_pins::Chain};
+    let fixture = parent_network();
+    let expected = fixture["urls"].as_array().unwrap();
+    assert_eq!(expected.len(), 20);
+    let urls: Vec<_> = expected
+        .iter()
+        .map(|r| r["input"].as_str().unwrap())
+        .collect();
+    let contract = ae_codec::api::encode(ae_codec::api::ApiType::ContractPubkey, &[42; 32]);
+    for (kind, chain) in [
+        ("AE2AE", Chain::Aeternity),
+        ("AE2BTC", Chain::Bitcoin),
+        ("AE2DOGE", Chain::Dogecoin),
+    ] {
+        let mut config = json!({"parent_chain":{"consensus":{"type":kind,"network_id":"test-parent"},"polling":{"nodes":urls}},"election_contract":contract});
+        let settings = Parent::parse(&serde_json::to_vec(&config).unwrap()).unwrap();
+        assert_eq!(settings.network, b"test-parent");
+        assert_eq!(settings.chain, chain);
+        assert_eq!(settings.nodes.len(), expected.len());
+        for (node, case) in settings.nodes.iter().zip(expected) {
+            let url = node.origin();
+            assert_eq!(node.chain(), chain);
+            assert!(
+                url.scheme()
+                    .eq_ignore_ascii_case(case["scheme"].as_str().unwrap())
+            );
+            assert!(
+                url.host_str()
+                    .unwrap()
+                    .eq_ignore_ascii_case(case["host"].as_str().unwrap())
+            );
+            if let Some(port) = case["port"].as_u64() {
+                assert_eq!(
+                    url.port_or_known_default(),
+                    Some(u16::try_from(port).unwrap())
+                );
+            } else {
+                assert_eq!(url.port(), None);
+            }
+            assert_eq!(url.path(), "/");
+            assert!(url.query().is_none() && url.fragment().is_none());
+        }
+        config["parent_chain"]
+            .as_object_mut()
+            .unwrap()
+            .remove("consensus");
+        let defaults = Parent::parse(&serde_json::to_vec(&config).unwrap()).unwrap();
+        assert_eq!(defaults.chain, Chain::Aeternity);
+        assert_eq!(defaults.network, b"ae_mainnet");
+        assert_eq!(defaults.nodes.len(), 20);
+        assert!(
+            defaults
+                .nodes
+                .iter()
+                .all(|node| node.chain() == Chain::Aeternity)
+        );
     }
 }

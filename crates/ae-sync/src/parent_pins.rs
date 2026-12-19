@@ -52,12 +52,15 @@ impl Node {
         }
         let (scheme, rest) = if let Some(rest) = value.strip_prefix("//") {
             ("http", rest)
-        } else if let Some(parts) = value.split_once("://") {
-            parts
-        } else if value.contains(':') {
-            return Err(Error::Configuration);
         } else {
-            return Self::from_config_url(chain, "http://localhost");
+            // Only the first segment can introduce a scheme. Colons in a
+            // discarded path, query or fragment do not change the origin.
+            match value.split_once(':') {
+                Some((scheme, tail)) if !scheme.contains(['/', '?', '#']) => {
+                    (scheme, tail.strip_prefix("//").ok_or(Error::Configuration)?)
+                }
+                _ => ("http", "localhost"),
+            }
         };
         if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
             return Err(Error::Configuration);
