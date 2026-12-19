@@ -52,6 +52,8 @@ mod ga_reorg;
 pub mod ga_switch;
 #[path = "canonical_ga.rs"]
 mod generalized;
+#[path = "canonical_minerva_rollback.rs"]
+mod minerva_rollback;
 #[path = "canonical_mutable.rs"]
 pub mod mutable;
 #[path = "canonical_names.rs"]
@@ -845,7 +847,7 @@ async fn replay_phases(
     profile_index: usize,
     on_reopen: Option<ReopenCheck>,
     check_ga_client: bool,
-) {
+) -> (Lab, Specification, J) {
     let has_naming = fixture.get("naming").is_some();
     let has_auction = fixture.get("auction").is_some();
     let has_shared_maps = fixture.get("shared_map").is_some();
@@ -1337,6 +1339,7 @@ async fn replay_phases(
     if fixture.get("ga_oracles").is_some() {
         ga_oracles::replay(&lab, &specification, &fixture).await;
     }
+    (lab, specification, fixture)
 }
 
 struct Lab(PathBuf);
