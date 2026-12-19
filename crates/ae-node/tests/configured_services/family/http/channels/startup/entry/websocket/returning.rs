@@ -17,6 +17,8 @@ mod force_progress;
 #[cfg(unix)]
 #[path = "returning/linger.rs"]
 mod linger;
+#[path = "returning/lock_conflict.rs"]
+mod lock_conflict;
 #[path = "returning/messages.rs"]
 mod messages;
 #[path = "returning/onchain.rs"]
