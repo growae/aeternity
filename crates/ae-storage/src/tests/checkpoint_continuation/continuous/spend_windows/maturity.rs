@@ -3,7 +3,7 @@ use ae_codec::headers::Header;
 
 const OPENING_DIGEST: &str = "4633fd68d7f2ee81ce9672041e9d0d03e57c2985a8d5209828ce1cc866937702";
 
-fn window() -> J {
+pub(super) fn window() -> J {
     let data = checked_json(
         "tests/fixtures/mainnet_spend_window_8174.json",
         "dfd1539df68f867593571ac85c96f3efa158c682827141739d3626fc859cb905",
@@ -18,7 +18,10 @@ fn window() -> J {
 
 // Reconstruct both shares from the beneficiaries of the old generation.
 // When the two keys pay the same account there is just one balance delta.
-fn payouts(view: &repo::View<Snapshot<'_>>, ledger: &[J]) {
+pub(super) fn payouts(
+    view: &repo::View<Snapshot<'_>>,
+    ledger: &[J],
+) -> (usize, usize, Unsigned, Unsigned) {
     let beneficiary = |h| {
         let key = view.canonical_key(h).unwrap().unwrap();
         let Header::Key(header) = view.require_header(key).unwrap() else {
@@ -77,19 +80,14 @@ fn payouts(view: &repo::View<Snapshot<'_>>, ledger: &[J]) {
         fees_paid = fees_paid.add(&fees);
         paid = paid.add(&reward);
     }
-    assert_eq!((same, split), (81, 29));
-    assert_eq!(fees_paid, 406_595_000_032_788_370u64.into());
-    assert_eq!(
-        paid,
-        Unsigned::from_decimal("81629000000000000000000").unwrap()
-    );
+    (same, split, fees_paid, paid)
 }
 
-fn supply(view: &repo::View<Snapshot<'_>>, w: &J) {
+pub(super) fn supply(view: &repo::View<Snapshot<'_>>, w: &J, start: u64, end: u64, total: &str) {
     let points = w["supply"].as_array().unwrap();
-    assert_eq!(points.len(), 175);
+    assert_eq!(points.len(), (end - start + 1) as usize);
     let mut previous = after_mixed::supply_at(view, &points[0]);
-    assert_eq!(previous.height, 8000);
+    assert_eq!(previous.height, start);
     let issued = Unsigned::from(469u64).mul_u64(1_000_000_000_000_000_000);
     for row in &points[1..] {
         let current = after_mixed::supply_at(view, row);
@@ -113,11 +111,8 @@ fn supply(view: &repo::View<Snapshot<'_>>, w: &J) {
         );
         previous = current;
     }
-    assert_eq!(previous.height, 8174);
-    assert_eq!(
-        previous.total,
-        Unsigned::from_decimal("93082514822397976634367408").unwrap()
-    );
+    assert_eq!(previous.height, end);
+    assert_eq!(previous.total, Unsigned::from_decimal(total).unwrap());
 }
 
 pub(in super::super) fn extend(
@@ -139,7 +134,13 @@ pub(in super::super) fn extend(
     let verify = |db: &Database| {
         let view = db.view().unwrap();
         view.verify_tip().unwrap();
-        payouts(&view, &ledger);
+        let (same, split, fees_paid, paid) = payouts(&view, &ledger);
+        assert_eq!((same, split), (81, 29));
+        assert_eq!(fees_paid, 406_595_000_032_788_370u64.into());
+        assert_eq!(
+            paid,
+            Unsigned::from_decimal("81629000000000000000000").unwrap()
+        );
         anchored::verify_window(db, &ledger, &blocks, &balances, Some((OPENING_DIGEST, &w)))
     };
     let expected = verify(&db);
@@ -186,17 +187,22 @@ pub(in super::super) fn extend(
     db
 }
 
-pub(in super::super) fn check_reopened(db: &Database, anchor: bool) {
-    let w = window();
+pub(super) fn through_8174(w: &J) -> Vec<J> {
     let mut suffix = issuance::through_7867(&issuance::window());
     suffix.extend(rows(&generations::window()));
     suffix.extend(rows(&rounding::window()));
-    suffix.extend(rows(&w));
+    suffix.extend(rows(w));
+    suffix
+}
+
+pub(in super::super) fn check_reopened(db: &Database, anchor: bool) {
+    let w = window();
+    let suffix = through_8174(&w);
     let view = db.view().unwrap();
     view.verify_tip().unwrap();
     assert_eq!(view.status().revision, if anchor { 15235 } else { 38979 });
     assert_eq!(view.status().tip, Some(hash(&w["tip"])));
-    supply(&view, &w);
+    supply(&view, &w, 8000, 8174, "93082514822397976634367408");
     let windows = windows();
     if anchor {
         assert_eq!(

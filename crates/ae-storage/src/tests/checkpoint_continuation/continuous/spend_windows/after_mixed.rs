@@ -215,12 +215,24 @@ fn payments(view: &repo::View<Snapshot<'_>>, blocks: &[Block]) {
 
 // Both spend windows continue from the database left by the preceding replay.
 pub(super) fn append(
+    db: Database,
+    directory: &Temp,
+    identity: &Identity,
+    anchor: bool,
+    ledger: &[J],
+    blocks: &[Block],
+) -> (Database, BTreeMap<Vec<u8>, Vec<u8>>, u64) {
+    append_observing(db, directory, identity, anchor, ledger, blocks, |_, _| {})
+}
+
+pub(super) fn append_observing(
     mut db: Database,
     directory: &Temp,
     identity: &Identity,
     anchor: bool,
     ledger: &[J],
     blocks: &[Block],
+    observe: impl Fn(&Database, &J),
 ) -> (Database, BTreeMap<Vec<u8>, Vec<u8>>, u64) {
     assert_eq!(ledger.len(), blocks.len());
     let opening = hash(&ledger[0]["hash"]);
@@ -236,6 +248,7 @@ pub(super) fn append(
     execution::configured(|config| {
         for (row, candidate) in ledger.iter().zip(blocks).skip(1) {
             anchored::insert(&db, config, row, candidate);
+            observe(&db, row);
             continuation::verify_history(&db, if anchor { 6742 } else { 0 });
         }
     });
