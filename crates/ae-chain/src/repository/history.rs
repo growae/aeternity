@@ -11,12 +11,25 @@ use std::{
     sync::Arc,
 };
 
+pub(super) const VM_KEY_WINDOW: u64 = 256;
+
 // Pin the selected index and the candidate's branch from the same database
 // view. Historical FATE still observes selected-versus-branch differences.
 pub fn vm_history<S: Read>(
     view: &View<S>,
     branch: &KeyHeader,
     limit: usize,
+) -> Result<Snapshot, Error> {
+    vm_history_with_keys(view, branch, limit, |_, _| {})
+}
+
+// Observe only full key blocks authenticated by this view. The supplied
+// candidate and cached header links are not stored block reads.
+pub(super) fn vm_history_with_keys<S: Read>(
+    view: &View<S>,
+    branch: &KeyHeader,
+    limit: usize,
+    mut observe: impl FnMut(Hash256, KeyHeader),
 ) -> Result<Snapshot, Error> {
     if limit == 0 {
         return Err(Error::ResourceLimit);
@@ -37,25 +50,22 @@ pub fn vm_history<S: Read>(
         }
     }
     let mut cached = BTreeMap::from([(branch_hash.0, link(branch))]);
-    fn get<S: Read>(
-        view: &View<S>,
-        cache: &mut BTreeMap<[u8; 32], HeaderLink>,
-        h: Hash256,
-        limit: usize,
-    ) -> Result<HeaderLink, Error> {
-        if let Some(k) = cache.get(&h.0) {
-            return Ok(*k);
-        }
-        if cache.len() >= limit {
-            return Err(Error::ResourceLimit);
-        }
-        let super::Block::Key(k) = view.require_block(h)? else {
-            return Err(Error::Corrupt("key history"));
+    let mut get =
+        |cache: &mut BTreeMap<[u8; 32], HeaderLink>, h: Hash256| -> Result<HeaderLink, Error> {
+            if let Some(k) = cache.get(&h.0) {
+                return Ok(*k);
+            }
+            if cache.len() >= limit {
+                return Err(Error::ResourceLimit);
+            }
+            let super::Block::Key(k) = view.require_block(h)? else {
+                return Err(Error::Corrupt("key history"));
+            };
+            let entry = link(&k);
+            cache.insert(h.0, entry);
+            observe(h, k);
+            Ok(entry)
         };
-        let k = link(&k);
-        cache.insert(h.0, k);
-        Ok(k)
-    }
     let mut seen = [BTreeSet::new(), BTreeSet::new()];
     let mut next = [Some(branch_hash), Some(top_hash)];
     'common: loop {
@@ -67,7 +77,7 @@ pub fn vm_history<S: Read>(
             if seen[1 - side].contains(&h) {
                 break 'common;
             }
-            let k = get(view, &mut cached, h, limit)?;
+            let k = get(&mut cached, h)?;
             if h == view.identity().genesis {
                 next[side] = None;
             } else {
@@ -75,7 +85,7 @@ pub fn vm_history<S: Read>(
                     return Err(Error::Corrupt("foreign key genesis"));
                 }
                 let p = Hash256(k.previous_key);
-                let previous = get(view, &mut cached, p, limit)?;
+                let previous = get(&mut cached, p)?;
                 if previous.height.checked_add(1) != Some(k.height) {
                     return Err(Error::Corrupt("key history height"));
                 }
@@ -86,15 +96,15 @@ pub fn vm_history<S: Read>(
             return Err(Error::Corrupt("no common key ancestor"));
         }
     }
-    let floor = branch.common.height.saturating_sub(256);
+    let floor = branch.common.height.saturating_sub(VM_KEY_WINDOW);
     let mut cursor = branch_hash;
     loop {
-        let k = get(view, &mut cached, cursor, limit)?;
+        let k = get(&mut cached, cursor)?;
         if k.height <= floor {
             break;
         }
         let p = Hash256(k.previous_key);
-        let previous = get(view, &mut cached, p, limit)?;
+        let previous = get(&mut cached, p)?;
         if previous.height.checked_add(1) != Some(k.height) {
             return Err(Error::Corrupt("key history height"));
         }
@@ -110,7 +120,7 @@ pub fn vm_history<S: Read>(
         let hash = view
             .canonical_key(height)?
             .ok_or(Error::Corrupt("missing canonical generation"))?;
-        let k = get(view, &mut cached, hash, limit)?;
+        let k = get(&mut cached, hash)?;
         if k.height != height {
             return Err(Error::Corrupt("canonical generation height"));
         }

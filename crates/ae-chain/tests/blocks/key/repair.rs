@@ -329,6 +329,92 @@ fn repair_native_key_expiry_reward_and_custom_transition_roots_without_accountin
 }
 
 #[test]
+fn repair_with_vm_history_matches_uncached_delayed_rewards_and_limits() {
+    // The complete histories here reach genesis. Shorter fixture fragments
+    // can settle the award but cannot supply all the VM's previous keys.
+    for (height, delay, second_fraud) in [(3u64, 2u64, false), (181, 180, false), (181, 180, true)]
+    {
+        let case = KEY["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| {
+                r["protocol"] == 6
+                    && r["height"] == height
+                    && r["delay"] == delay
+                    && r["mode"] == "rich"
+                    && r["first_fraud"] == false
+                    && r["second_fraud"] == second_fraud
+                    && r["same_beneficiary"] == false
+            })
+            .unwrap();
+        with_context(case, |_, config| {
+            assert!(config.fate.is_some() && config.aevm.is_some());
+            let (memory, target, after) =
+                key_memory(case, config.network, ConsensusAlgorithm::Cuckoo);
+            let view = memory.view();
+            let mut rules = settings(case);
+            let ancestors = case["history"].as_array().unwrap().len();
+            assert_eq!(ancestors as u64, delay + 1);
+            rules.max_reward_history = ancestors;
+            let limits = repair::Limits {
+                history: ancestors + 1, // VM history also counts the target.
+                ..Default::default()
+            };
+            let cached = repair::prepare(&view, target, config, &rules, limits).unwrap();
+            check_plan(&memory, target, &after, &cached);
+
+            let mut short = limits;
+            short.history -= 1;
+            assert!(matches!(
+                repair::prepare(&view, target, config, &rules, short),
+                Err(repair::Failure::Repository(repo::Error::ResourceLimit))
+            ));
+            rules.max_reward_history -= 1;
+            assert!(matches!(
+                repair::prepare(&view, target, config, &rules, limits),
+                Err(repair::Failure::Key(e))
+                    if matches!(*e, transition::Error::Rewards(rewards::Error::ResourceLimit))
+            ));
+            rules.max_reward_history = ancestors;
+
+            // The closing key's VM header remains readable. Its fee record
+            // must still be fetched from this view for the delayed award.
+            let closing = view.canonical_key(1).unwrap().unwrap();
+            let mut missing = memory.clone();
+            missing
+                .rows
+                .remove(&repo::key(repo::RECORDS, closing.0))
+                .unwrap();
+            let incomplete = missing.view();
+            assert!(matches!(
+                repair::prepare(&incomplete, target, config, &rules, limits),
+                Err(repair::Failure::Repository(repo::Error::Missing(h))) if h == closing
+            ));
+
+            config.fate = None;
+            config.aevm = None;
+            let plain = repair::prepare(&view, target, config, &rules, short).unwrap();
+            check_plan(&memory, target, &after, &plain);
+            assert_eq!(cached.identity(), plain.identity());
+            assert_eq!(cached.source_id(), plain.source_id());
+            assert_eq!(cached.policy_generation(), plain.policy_generation());
+            assert_eq!(cached.expected(), plain.expected());
+            assert_eq!(cached.retention(), plain.retention());
+            assert_eq!(cached.target(), plain.target());
+            assert_eq!(cached.record_before(), plain.record_before());
+            assert_eq!(cached.record_after(), plain.record_after());
+            assert_eq!(cached.writes(), plain.writes());
+            assert_eq!(cached.commit_bytes_limit(), plain.commit_bytes_limit());
+            assert!(matches!(
+                repair::prepare(&incomplete, target, config, &rules, short),
+                Err(repair::Failure::Repository(repo::Error::Missing(h))) if h == closing
+            ));
+        });
+    }
+}
+
+#[test]
 fn repair_native_micro_roots_restore_missing_nodes_and_skip_insertion_only_admission() {
     let mut cases = 0;
     for protocol in 1..=6 {

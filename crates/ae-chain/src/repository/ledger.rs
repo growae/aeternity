@@ -562,18 +562,87 @@ pub(super) fn reward_history<S: Read>(
     delay: u64,
     limit: usize,
 ) -> Result<rewards::History, Error> {
-    let mut history = rewards::History::new();
-    if height > delay {
-        let count = delay.checked_add(1).ok_or(Error::ResourceLimit)?;
-        if count > limit as u64 {
+    RewardHistory::new(view, key_hash, height, delay, limit).load()
+}
+
+// Keep a verified prefix of the candidate's own ancestry for one transition.
+// A selected-chain header at the same height can belong to a different fork.
+pub(super) struct RewardHistory<'a, S> {
+    view: &'a View<S>,
+    start: Hash256,
+    height: u64,
+    delay: u64,
+    limit: usize,
+    prefix: Vec<(Hash256, KeyHeader)>,
+}
+
+impl<'a, S: Read> RewardHistory<'a, S> {
+    fn new(view: &'a View<S>, start: Hash256, height: u64, delay: u64, limit: usize) -> Self {
+        Self {
+            view,
+            start,
+            height,
+            delay,
+            limit,
+            prefix: Vec::new(),
+        }
+    }
+
+    pub(super) fn for_execution<O: MapOrder>(
+        view: &'a View<S>,
+        block: &Block,
+        previous_key: &KeyHeader,
+        config: &transactions::Config<'_, O>,
+        delay: u64,
+        limit: usize,
+    ) -> Result<(std::sync::Arc<ae_execution::chain_history::Snapshot>, Self), Error> {
+        let branch = match block {
+            Block::Key(k) => k,
+            Block::Micro(_) => previous_key,
+        };
+        let height = branch.common.height;
+        let mut next = Hash256(branch.common.previous_key_hash);
+        let mut rewards = Self::new(view, next, height, delay, limit);
+        let vm = if config.fate.is_none() && config.aevm.is_none() {
+            Default::default()
+        } else if matches!(block, Block::Key(_)) && height > delay {
+            // The fork walk can run deeper than the VM window. Bound
+            // retained headers even when the configured delay is larger.
+            let retain = (delay + 1).min(super::history::VM_KEY_WINDOW) as usize;
+            super::history::vm_history_with_keys(view, branch, limit, |hash, key| {
+                if hash == next && rewards.prefix.len() < retain {
+                    next = Hash256(key.common.previous_key_hash);
+                    rewards.prefix.push((hash, key));
+                }
+            })?
+        } else {
+            super::history::vm_history(view, branch, limit)?
+        };
+        Ok((std::sync::Arc::new(vm), rewards))
+    }
+
+    // Read fee and fraud metadata here, after the VM walk and any repair
+    // parent check. Neither the VM limit nor its selected index replaces
+    // the reward walk's independent bound and linkage checks.
+    pub(super) fn load(self) -> Result<rewards::History, Error> {
+        let mut history = rewards::History::new();
+        if self.height <= self.delay {
+            return Ok(history);
+        }
+        let count = self.delay + 1;
+        if count > self.limit as u64 {
             return Err(Error::ResourceLimit);
         }
-        let mut next = key_hash;
+        let mut next = self.start;
+        let mut prefix = self.prefix.into_iter();
         for _ in 0..count {
-            let header = require_key(view, next)?;
-            let r = view.require_record(next)?;
+            let header = match prefix.next() {
+                Some((hash, header)) if hash == next => header,
+                _ => require_key(self.view, next)?,
+            };
+            let r = self.view.require_record(next)?;
             let prev = Hash256(header.common.previous_key_hash);
-            let genesis = next == view.identity.genesis;
+            let genesis = next == self.view.identity.genesis;
             history.insert(
                 next,
                 rewards::Record {
@@ -587,8 +656,8 @@ pub(super) fn reward_history<S: Read>(
             }
             next = prev;
         }
+        Ok(history)
     }
-    Ok(history)
 }
 fn keep_pow_tip(old: &Unsigned, new: &Unsigned) -> bool {
     old >= new
@@ -889,7 +958,6 @@ pub fn prepare_observed_with_height<S: Read, O: MapOrder>(
         previous_key,
         recent_keys: recent,
     } = context;
-    let previous_key_hash = Hash256(header.common().previous_key_hash);
     let headers = ae_consensus::headers::Context {
         previous: &previous,
         previous_key: &previous_key,
@@ -965,15 +1033,14 @@ pub fn prepare_observed_with_height<S: Read, O: MapOrder>(
     };
     let mut state =
         view.insertion_trees(parent_hash, matches!(block, Block::Key(_)), limits.overlay)?;
-    let vm_key = match block {
-        Block::Key(k) => k,
-        Block::Micro(_) => &previous_key,
-    };
-    let vm_history = if config.fate.is_some() || config.aevm.is_some() {
-        std::sync::Arc::new(super::history::vm_history(view, vm_key, limits.history)?)
-    } else {
-        Default::default()
-    };
+    let (vm_history, reward_inputs) = RewardHistory::for_execution(
+        view,
+        block,
+        &previous_key,
+        config,
+        rules.reward_delay,
+        limits.history,
+    )?;
     let (fees, fraud, events) = super::history::with_history(
         config,
         vm_history,
@@ -996,14 +1063,8 @@ pub fn prepare_observed_with_height<S: Read, O: MapOrder>(
                         r.events().to_vec(),
                     )
                 }
-                Block::Key(k) => {
-                    let history = reward_history(
-                        view,
-                        previous_key_hash,
-                        k.common.height,
-                        rules.reward_delay,
-                        limits.history,
-                    )?;
+                Block::Key(_) => {
+                    let history = reward_inputs.load()?;
                     let r = key_execution::key_validated(
                         checked_key.expect("key context for key block"),
                         &mut state,

@@ -97,8 +97,8 @@ fn insert(
     db.apply(writes);
     hash
 }
-fn snapshot(db: &Memory, id: &Identity, config: ReadConfig) -> repo::execution::Snapshot<Memory> {
-    let aevm = aevm::Config {
+fn aevm_template() -> aevm::Config {
+    aevm::Config {
         control: None,
         environment: aevm::Environment {
             genesis_height: 99,
@@ -114,13 +114,15 @@ fn snapshot(db: &Memory, id: &Identity, config: ReadConfig) -> repo::execution::
         event_context: ae_execution::aevm_chain::EventContext::None,
         float_profile: ae_vm_aevm::gas::FloatProfile::Otp26Word64,
         store_order: ae_vm_aevm::store::OrderProfile::Otp26Word64Jenkins,
-    };
+    }
+}
+fn snapshot(db: &Memory, id: &Identity, config: ReadConfig) -> repo::execution::Snapshot<Memory> {
     repo::execution::snapshot(
         View::load_with_config(db.clone(), config).unwrap(),
         id,
         &network(id.algorithm),
         repo::execution::Config {
-            aevm: Some(aevm),
+            aevm: Some(aevm_template()),
             ..Default::default()
         },
     )
@@ -363,10 +365,14 @@ fn repository_selection_keeps_corruption_distinct_from_unavailable_state() {
     assert!(good.dry_run_view(&Selector::Top).is_ok());
 }
 
-#[test]
-fn vm_history_limits_count_distinct_keys_across_a_fork_and_candidate() {
-    use ae_execution::chain_history::{self, Error as HistoryError};
+struct Fork {
+    view: View<Memory>,
+    selected: Vec<Hash256>,
+    branch: Vec<Hash256>,
+    header: KeyHeader,
+}
 
+fn fork() -> Fork {
     let add = |db: &mut Memory, height: u64, parents, balance, micro: bool| {
         let time = height * 1000 + if micro { 100 } else { 0 };
         insert(
@@ -419,6 +425,25 @@ fn vm_history_limits_count_distinct_keys_across_a_fork_and_candidate() {
     let header = require_key(&View::load(db).unwrap(), candidate).unwrap();
     assert!(view.block(candidate).unwrap().is_none());
 
+    Fork {
+        view,
+        selected,
+        branch,
+        header,
+    }
+}
+
+#[test]
+fn vm_history_limits_count_distinct_keys_across_a_fork_and_candidate() {
+    use ae_execution::chain_history::{self, Error as HistoryError};
+
+    let Fork {
+        view,
+        selected,
+        branch,
+        header,
+    } = fork();
+    let candidate = branch[258];
     // Heights 2 through 257 on the selected chain, two distinct fork keys
     // and the unstored candidate. Neither micro counts against the budget.
     assert!(matches!(
@@ -450,4 +475,55 @@ fn vm_history_limits_count_distinct_keys_across_a_fork_and_candidate() {
             Err(HistoryError::NeedHeight(missing)) if missing == height
         ));
     }
+}
+
+#[test]
+fn rewards_beyond_the_vm_window_follow_the_fork_and_read_older_keys() {
+    let Fork {
+        view,
+        selected,
+        branch,
+        header,
+    } = fork();
+    let candidate = Block::Key(header);
+    let parent = require_key(&view, branch[257]).unwrap();
+    let network = NetworkProfile::mainnet();
+    let vm = aevm_template();
+    let mut config = transactions::Config::primitives(&network);
+    config.aevm = Some(&vm);
+    let mut db = view.source().clone();
+    let trace = ReadTrace::default();
+    db.reads = Some(trace.clone());
+    let source = View::load(db.clone()).unwrap();
+
+    // VM history reaches key 2. A delay of 256 needs key 1 as well.
+    let (snapshot, rewards) =
+        RewardHistory::for_execution(&source, &candidate, &parent, &config, 256, 259).unwrap();
+    assert_eq!(snapshot.headers.len(), 259);
+    assert_eq!(snapshot.selected[&256], selected[256].0);
+    assert!(!snapshot.headers.contains_key(&branch[1].0));
+    trace.lock().unwrap().clear();
+    let actual = rewards.load().unwrap();
+    let expected = reward_history(&view, branch[257], 258, 256, 259).unwrap();
+    assert_eq!(actual.len(), 257);
+    for (hash, record) in expected {
+        assert_eq!(actual[&hash].header, record.header);
+        assert_eq!(actual[&hash].fees, record.fees);
+        assert_eq!(actual[&hash].reported_fraud, record.reported_fraud);
+    }
+    let mut reads: Vec<_> = branch[2..=257]
+        .iter()
+        .rev()
+        .map(|k| key(RECORDS, k.0))
+        .collect();
+    reads.push(key(BLOCKS, branch[1].0));
+    reads.push(key(RECORDS, branch[1].0));
+    assert_eq!(*trace.lock().unwrap(), reads);
+
+    // A missing key outside the VM range must still stop the reward walk.
+    Arc::make_mut(&mut db.kv).remove(&key(BLOCKS, branch[1].0));
+    let missing = View::load(db).unwrap();
+    let (_, rewards) =
+        RewardHistory::for_execution(&missing, &candidate, &parent, &config, 256, 259).unwrap();
+    assert!(matches!(rewards.load(), Err(Error::Missing(h)) if h == branch[1]));
 }

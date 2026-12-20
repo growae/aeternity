@@ -209,15 +209,14 @@ pub fn prepare<S: Read, O: MapOrder>(
         limits.overlay,
     )?;
     let network = view.protocol_profile(config.network, header.common().height, limits.history)?;
-    let vm_key = match &input.block {
-        Block::Key(key) => key,
-        Block::Micro(_) => &previous_key,
-    };
-    let history = if config.fate.is_some() || config.aevm.is_some() {
-        std::sync::Arc::new(vm_history(view, vm_key, limits.history)?)
-    } else {
-        Default::default()
-    };
+    let (history, reward_inputs) = ledger::RewardHistory::for_execution(
+        view,
+        &input.block,
+        &previous_key,
+        config,
+        rules.reward_delay,
+        limits.history,
+    )?;
     let state =
         super::history::with_history(config, history, &network, |config| match &input.block {
             Block::Micro(block) => micro::micro_state(
@@ -235,13 +234,7 @@ pub fn prepare<S: Read, O: MapOrder>(
                 if state.roots().hash().0 != previous.common().state_hash {
                     return Err(Failure::Key(Box::new(key_execution::Error::ParentState)));
                 }
-                let history = ledger::reward_history(
-                    view,
-                    Hash256(key.common.previous_key_hash),
-                    key.common.height,
-                    rules.reward_delay,
-                    limits.history,
-                )?;
+                let history = reward_inputs.load()?;
                 let execute = if on_demand {
                     key_execution::prepare_on_demand
                 } else {

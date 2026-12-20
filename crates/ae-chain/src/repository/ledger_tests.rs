@@ -1622,3 +1622,6 @@ fn saved_pow_context_precedes_height_source_and_parent_accounting() {
     }
     assert_eq!(tested, 18);
 }
+
+#[path = "ledger_tests/reward_reuse.rs"]
+mod reward_reuse;
