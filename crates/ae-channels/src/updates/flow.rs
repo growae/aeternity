@@ -53,6 +53,11 @@ pub enum PeerKind {
     Shutdown,
 }
 impl State {
+    // Both local transfers and contract operations request an active
+    // update signature. Keep the existing variant names for callers that
+    // model the passive callback with ongoing_update cleared.
+    pub const SIGNING_UPDATE: Self = Self::SigningContract;
+
     pub fn passive(self) -> bool {
         matches!(self, Self::Closing | Self::Closed)
     }
@@ -184,6 +189,35 @@ pub fn signing_error_respond(tag: Tag, code: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_update_signing_recovers_while_a_passive_callback_postpones() {
+        let active = State::SIGNING_UPDATE;
+        let passive = State::SigningTransfer;
+        assert_eq!(active.name(), passive.name());
+        assert_eq!(active.signing_tag(), Some(Tag::Update));
+        assert_eq!(passive.signing_tag(), active.signing_tag());
+        assert!(active.ongoing());
+        assert!(!passive.ongoing());
+        assert_eq!(active.local_update(), LocalUpdate::Conflict);
+        assert_eq!(passive.local_update(), LocalUpdate::Postpone);
+        assert_eq!(active.peer_update(), PeerUpdate::Conflict);
+        assert_eq!(passive.peer_update(), PeerUpdate::Postpone);
+        for role in [Role::Initiator, Role::Responder] {
+            for keep in [false, true] {
+                assert_eq!(
+                    active.timeout(role, keep),
+                    Timeout::Recover { respond: false }
+                );
+                let passive_timeout = if role == Role::Responder && keep {
+                    Timeout::Keep
+                } else {
+                    Timeout::Close
+                };
+                assert_eq!(passive.timeout(role, keep), passive_timeout);
+            }
+        }
+    }
+
     #[test]
     fn native_callback_timeouts_races_and_signing_errors_match() {
         let data: serde_json::Value = serde_json::from_str(include_str!(

@@ -418,19 +418,14 @@ impl Session {
                 if let Some(p) = self.solo.as_ref().filter(|p| p.active) {
                     return Some(State::SigningSolo(p.tag));
                 }
-                let pending = self.pending.as_ref().unwrap();
-                Some(if pending.request.tag == signing::Tag::UpdateAck {
-                    State::SigningAck
-                } else if pending.input.updates.iter().any(|u| {
-                    matches!(
-                        u,
-                        Update::CreateContract { .. } | Update::CallContract { .. }
-                    )
-                }) {
-                    State::SigningContract
-                } else {
-                    State::SigningTransfer
-                })
+                // aesc_fsm sets ongoing_update before handle_upd_transfer
+                // and preserves it through the deferred signing request.
+                // Local transfers and contracts both use retain_preparation.
+                match self.pending.as_ref()?.request.tag {
+                    signing::Tag::Update => Some(State::SIGNING_UPDATE),
+                    signing::Tag::UpdateAck => Some(State::SigningAck),
+                    _ => None,
+                }
             }
             _ => None,
         }

@@ -258,6 +258,72 @@ async fn contract_dry_run_race_acknowledges_before_conflict_and_restores_stable_
 }
 
 #[tokio::test]
+async fn pending_transfer_recovers_from_single_and_batched_contract_dry_runs() {
+    let mut world = World::new(false).await;
+    let call = create(&mut world).await;
+    let a_before = state(&mut world.a).await;
+    let b_before = state(&mut world.b).await;
+    let from = api::encode(ApiType::AccountPubkey, payer().public_key().as_ref());
+    let to = api::encode(ApiType::AccountPubkey, responder().public_key().as_ref());
+    let transfer = json!({"from":from,"to":to,"amount":1});
+    let dry = json!({
+        "jsonrpc":"2.0","id":0,"method":"channels.dry_run.call_contract","params":call
+    });
+    let ping = json!({
+        "jsonrpc":"2.0","id":"ping","method":"channels.system","params":{"action":"ping"}
+    });
+    // The explicit pong suppresses the implicit ok for the racing request.
+    for (frame, id, result) in [
+        (dry.clone(), json!(0), json!("ok")),
+        (
+            json!([dry, ping]),
+            json!("ping"),
+            json!({"action":"system","tag":"pong"}),
+        ),
+    ] {
+        let reply = request(&mut world.a, "channels.update.new", transfer.clone()).await;
+        assert_eq!(reply["result"], "ok", "{reply}");
+        let signing = next(&mut world.a).await;
+        assert_eq!(signing["method"], "channels.sign.update", "{signing}");
+        assert_eq!(
+            signing["params"]["data"]["updates"],
+            json!([{"op":"OffChainTransfer","from":from,"to":to,"amount":1}])
+        );
+        send(&mut world.a, frame).await;
+        assert_eq!(
+            next(&mut world.a).await,
+            json!({"jsonrpc":"2.0","version":1,"channel_id":world.channel,"id":id,"result":result})
+        );
+        assert_eq!(
+            next(&mut world.a).await,
+            json!({
+                "jsonrpc":"2.0","version":1,"method":"channels.conflict",
+                "params":{
+                    "channel_id":world.channel,
+                    "data":{"channel_id":world.channel,"round":2,"error_code":2,"error_msg":"conflict"}
+                }
+            })
+        );
+        assert_eq!(state(&mut world.a).await, a_before);
+        assert_eq!(state(&mut world.b).await, b_before);
+    }
+
+    // Both attempts left round three available for the same contract call.
+    let preview = request(&mut world.a, "channels.dry_run.call_contract", call.clone()).await;
+    assert_eq!(preview["result"]["return_type"], "ok", "{preview}");
+    assert_eq!(preview["result"]["caller_nonce"], 3, "{preview}");
+    let query = json!({"contract_id":call["contract_id"],"caller_id":from,"round":3});
+    let reply = request(&mut world.a, "channels.update.call_contract", call).await;
+    assert_eq!(reply["result"], "ok", "{reply}");
+    complete(&mut world).await;
+    for socket in [&mut world.a, &mut world.b] {
+        let receipt = request(socket, "channels.get.contract_call", query.clone()).await;
+        assert_eq!(receipt["result"], preview["result"], "{receipt}");
+    }
+    world.stop().await;
+}
+
+#[tokio::test]
 async fn contract_websocket_cleanup_is_local_preserves_state_and_allows_later_call() {
     let native: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

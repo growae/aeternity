@@ -11,6 +11,8 @@ mod after_lock;
 mod protocol;
 #[path = "adjustment_flow/shutdown_ack.rs"]
 mod shutdown_ack;
+#[path = "adjustment_flow/transfer.rs"]
+mod transfer;
 
 async fn phase(h: &service::Handle, expected: Phase) {
     within(async {
@@ -377,6 +379,11 @@ pub(super) enum Follow {
 
 #[derive(Clone, Copy)]
 pub(super) enum Failure {
+    Transfer {
+        role: Role,
+        report: bool,
+        keep_running: bool,
+    },
     ShutdownAck {
         kind: Change,
         action: Follow,
@@ -797,7 +804,10 @@ pub(super) async fn failure(
     let channel = a.channel.id();
     let reversed = matches!(
         case,
-        Failure::ShutdownAck {
+        Failure::Transfer {
+            role: Role::Responder,
+            ..
+        } | Failure::ShutdownAck {
             action: Follow::PeerLock {
                 role: Role::Responder,
                 ..
@@ -929,6 +939,12 @@ pub(super) async fn failure(
     }
     let mut b = b.updates(handle, Default::default()).unwrap();
     match case {
+        Failure::Transfer { role, report, .. } => {
+            Box::pin(transfer::exercise(
+                &mut a, &mut b, &mut ac, &from_b, &channel, role, report,
+            ))
+            .await;
+        }
         Failure::ShutdownControl { closing } => {
             Box::pin(shutdown_ack::control(
                 handle,

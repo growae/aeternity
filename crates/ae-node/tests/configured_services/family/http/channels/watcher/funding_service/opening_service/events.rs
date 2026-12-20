@@ -5,6 +5,7 @@ use ae_execution::channels::state::Signed;
 #[derive(Clone, Copy)]
 pub(in super::super) enum Case {
     Replay,
+    EarlyLeaveAck,
     Capacity,
     PeerDisconnect,
     ClientDisconnect,
@@ -17,6 +18,10 @@ async fn check(case: Case) {
 #[tokio::test]
 async fn opening_early_commands_and_peer_frames_survive_funding_replay() {
     check(Case::Replay).await;
+}
+#[tokio::test]
+async fn opening_early_leave_ack_closes_before_funding_depth() {
+    check(Case::EarlyLeaveAck).await;
 }
 #[tokio::test]
 async fn opening_commands_and_peer_frames_share_bounded_retention() {
@@ -158,8 +163,17 @@ pub(super) async fn run(
         ));
         return;
     }
-    let unexpected = Message::LeaveAck {
-        channel_id: &[9; 32],
+    // An adjustment lock stays postponed through both funding lock waits.
+    // LeaveAck survives signing but closes the channel in awaiting_locked.
+    let unexpected = if matches!(case, Case::Replay) {
+        Message::DepositLocked(ae_channels::codec::Data {
+            channel_id: &[9; 32],
+            data: &[6; 32],
+        })
+    } else {
+        Message::LeaveAck {
+            channel_id: &[9; 32],
+        }
     };
     peer.sender()
         .try_send(&unexpected, deadline())
@@ -243,6 +257,36 @@ pub(super) async fn run(
         transaction_report(&mut other_client, "funding_created").await,
         both.encode()
     );
+    if matches!(case, Case::EarlyLeaveAck) {
+        use ae_node::channels::client::{self, ExitReason};
+        let died = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(
+            died.channel,
+            Some(ae_execution::channels::channel_key(&both).unwrap())
+        );
+        assert_eq!(died.tag, "info");
+        assert_eq!(
+            died.info,
+            Payload::Died(ExitReason::Atom("protocol_error".into()))
+        );
+        assert!(matches!(
+            client.recv(deadline()).await,
+            Err(client::Error::Closed)
+        ));
+        assert!(matches!(
+            service.finish(deadline()).await,
+            Err(Error::Opening(opening::Error::Protocol))
+        ));
+        assert!(matches!(
+            other.finish(deadline()).await,
+            Err(Error::Funding(error)) if matches!(error.as_ref(), ae_node::channels::funding::Error::Closed)
+        ));
+        assert_eq!(
+            other_client.recv(deadline()).await.unwrap().message.info,
+            Payload::Died(ExitReason::Atom("disconnect".into()))
+        );
+        return;
+    }
     mine(handle, Kind::Micro).await;
     mine(handle, Kind::Key).await;
     let (a, b) = tokio::join!(service.finish(deadline()), other.finish(deadline()));

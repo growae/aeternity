@@ -197,10 +197,14 @@ async fn closing_observations_follow_real_solo_close_unlock_height_rollback_and_
         .unwrap()
         .unwrap();
     assert_eq!(closing.kind, ChangeKind::Closing);
-    // Native ETS compares (height, block hash), not microblock chain position.
-    // Both transactions are at the same height, so the earlier create may
-    // remain selected even though the channel object is now closing.
+    // Historical lookups retain native ETS ordering at a shared height.
+    // Runtime observations follow the latest effect on the observed branch.
     assert_eq!(active.height, closed.height);
+    let indexed =
+        ae_chain::channel::history::latest(&db.view().unwrap(), channel, Default::default())
+            .unwrap()
+            .unwrap()
+            .entry;
     let selected_close = closed.tip > active.tip;
     let expected_block = if selected_close {
         closed.tip
@@ -212,17 +216,19 @@ async fn closing_observations_follow_real_solo_close_unlock_height_rollback_and_
     } else {
         create.hash()
     };
-    assert_eq!(closing.transaction_hash(), expected_tx);
-    assert_eq!(closing.latest.block, expected_block);
-    assert_eq!(
+    assert_eq!(indexed.transaction, expected_tx);
+    assert_eq!(indexed.block, expected_block);
+    assert_eq!(closing.transaction_hash(), close.hash());
+    assert_eq!(closing.latest.block, closed.tip);
+    assert_eq!(closing.latest.transaction.encode(), close.encode());
+    assert!(
         reports
             .deliver(
                 report_key.clone(),
                 closing.transaction_hash(),
                 || Ok::<_, ()>(())
             )
-            .unwrap(),
-        selected_close
+            .unwrap()
     );
     let until = closed.height + 2;
     assert_eq!(
@@ -260,7 +266,7 @@ async fn closing_observations_follow_real_solo_close_unlock_height_rollback_and_
     assert_ne!(still_closing.tip, closed.tip);
     assert_eq!(
         still_closing.status.unwrap().latest.unwrap().block,
-        expected_block
+        closed.tip
     );
     assert_eq!(
         unlock_request.check(&boundary.height.into(), &boundary.status()),
@@ -325,15 +331,15 @@ async fn closing_observations_follow_real_solo_close_unlock_height_rollback_and_
         .unwrap();
     assert_eq!(restored_report.transaction_hash(), create.hash());
     assert_eq!(restored_report.kind, ChangeKind::Changed);
-    assert_eq!(
+    assert_eq!(restored_report.latest.block, active.tip);
+    assert!(
         reports
             .deliver(
                 report_key,
                 restored_report.transaction_hash(),
                 || Ok::<_, ()>(())
             )
-            .unwrap(),
-        selected_close
+            .unwrap()
     );
     assert!(matches!(
         h.channel_change_observation(

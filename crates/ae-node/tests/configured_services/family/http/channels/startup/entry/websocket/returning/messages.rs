@@ -242,7 +242,7 @@ async fn awaiting_open_message_admission_runs_after_payload_validation() {
 }
 
 #[tokio::test]
-async fn pre_funding_message_is_logged_with_temporary_id_and_discarded_by_peer() {
+async fn websocket_messages_switch_to_the_final_channel_id_at_the_first_signature() {
     let lab = Lab::new();
     let (mut running, profile, _) = launch_mode(&lab, true).await;
     let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -266,59 +266,95 @@ async fn pre_funding_message_is_logged_with_temporary_id_and_discarded_by_peer()
     )
     .await;
     token(&next(&mut a).await);
-    sign(
+    let (from, to) = (account(false), account(true));
+    let ack = |id: &str, channel: Option<&str>| {
+        json!({
+            "jsonrpc":"2.0","version":1,"id":id,"channel_id":channel,"result":"ok"
+        })
+    };
+    // History encodes the channel and participants twice.
+    let logged = |id: &str, info: &str| {
+        json!({
+            "channel_id":id, "info":info,
+            "from":api::encode(ApiType::AccountPubkey, from.as_bytes()),
+            "to":api::encode(ApiType::AccountPubkey, to.as_bytes())
+        })
+    };
+
+    let create = event(&mut a, "channels.sign.initiator_sign").await;
+    let opening = super::onchain::request(
         &mut a,
-        "channels.sign.initiator_sign",
-        "channels.initiator_sign",
-        &profile,
-        false,
+        "channels.history.fetch",
+        json!({"n":1,"type":["snd"]}),
     )
     .await;
+    assert_eq!(opening["result"][0]["tag"], "channel_open");
+    let temporary = opening["result"][0]["info"]["temporary_channel_id"]
+        .as_str()
+        .unwrap();
+    send(&mut a, message("early", json!("before signing"), None, &to)).await;
+    assert_eq!(next(&mut a).await, ack("early", None));
+    let sent = history(&mut a, "send").await;
+    assert_eq!(sent.as_array().unwrap().len(), 1);
+    assert_eq!(sent[0]["info"], logged(temporary, "before signing"));
+
+    // funding_created follows the temporary message on the same peer stream.
+    sign_report(&mut a, create, "channels.initiator_sign", &profile, false).await;
+    let funding = loop {
+        let frame = next(&mut b).await;
+        if frame["method"] == "channels.sign.responder_sign" {
+            break frame;
+        }
+        assert_eq!(frame["method"], "channels.info", "{frame}");
+    };
+    assert_eq!(history(&mut b, "receive").await, json!([]));
+    let channel = funding["params"]["channel_id"].as_str().unwrap().to_owned();
+    let encoded = api::encode(ApiType::Channel, channel.as_bytes());
+    assert_ne!(temporary, encoded.as_str());
+    let delivered = |info: &str| {
+        json!({
+            "jsonrpc":"2.0","version":1,"method":"channels.message",
+            "params":{"channel_id":channel,
+                "data":{"message":{"channel_id":channel,"from":from,"to":to,"info":info}}}
+        })
+    };
+
+    // The initiator's socket learns the final ID on a later report.
     send(
         &mut a,
-        message("early", json!("before funding"), None, &account(true)),
+        message("pending", json!("before funding"), None, &to),
     )
     .await;
-    assert_eq!(next(&mut a).await["result"], "ok");
+    assert_eq!(next(&mut a).await, ack("pending", None));
+    assert_eq!(next(&mut b).await, delivered("before funding"));
     let sent = history(&mut a, "send").await;
-    assert_eq!(sent.as_array().unwrap().len(), 1, "{sent}");
-    sign(
-        &mut b,
-        "channels.sign.responder_sign",
-        "channels.responder_sign",
-        &profile,
-        true,
-    )
-    .await;
+    let received = history(&mut b, "receive").await;
+    assert_eq!(sent.as_array().unwrap().len(), 2);
+    assert_eq!(received.as_array().unwrap().len(), 1);
+    assert_eq!(sent[0]["info"], logged(&encoded, "before funding"));
+    assert_eq!(received[0]["info"], sent[0]["info"]);
+    assert_eq!(sent[1]["info"], logged(temporary, "before signing"));
+
+    sign_report(&mut b, funding, "channels.responder_sign", &profile, true).await;
     event(&mut a, "channels.on_chain_tx").await;
     event(&mut b, "channels.on_chain_tx").await;
     let h = running.handle();
     info::mine(&h, 1, Kind::Micro).await;
     info::mine(&h, 1, Kind::Key).await;
-    let opened = event(&mut a, "channels.update").await;
-    event(&mut b, "channels.update").await;
-    let channel = opened["params"]["channel_id"].as_str().unwrap();
-    assert_ne!(
-        sent[0]["info"]["channel_id"],
-        api::encode(ApiType::Channel, channel.as_bytes())
-    );
-    send(
-        &mut a,
-        message("after", json!("after funding"), None, &account(true)),
-    )
-    .await;
-    assert_eq!(next(&mut a).await["result"], "ok");
-    received(
-        &mut b,
-        channel,
-        &account(false),
-        &account(true),
-        "after funding",
-    )
-    .await;
-    assert_eq!(
-        history(&mut b, "receive").await.as_array().unwrap().len(),
-        1
-    );
+    for socket in [&mut a, &mut b] {
+        let opened = event(socket, "channels.update").await;
+        assert_eq!(opened["params"]["channel_id"], channel);
+    }
+    send(&mut a, message("after", json!("after funding"), None, &to)).await;
+    assert_eq!(next(&mut a).await, ack("after", Some(&channel)));
+    assert_eq!(next(&mut b).await, delivered("after funding"));
+    for (socket, direction, before) in [(&mut a, "send", sent), (&mut b, "receive", received)] {
+        let after = history(socket, direction).await;
+        assert_eq!(after[0]["info"], logged(&encoded, "after funding"));
+        assert_eq!(
+            &after.as_array().unwrap()[1..],
+            before.as_array().unwrap().as_slice()
+        );
+    }
     assert!(running.shutdown().await.unwrap().status().joined);
 }

@@ -630,7 +630,8 @@ async fn run_inner(case: Case) {
     }
     if let Case::AdjustmentFailure(
         adjustment_flow::Failure::ShutdownAck { .. }
-        | adjustment_flow::Failure::ShutdownControl { .. },
+        | adjustment_flow::Failure::ShutdownControl { .. }
+        | adjustment_flow::Failure::Transfer { .. },
     ) = case
     {
         config.reports.flags.set("debug", true).unwrap();
@@ -641,6 +642,16 @@ async fn run_inner(case: Case) {
                 ae_channels::timers::Value::Milliseconds(10_000.into()),
             )]))
             .unwrap();
+    }
+    if let Case::AdjustmentFailure(adjustment_flow::Failure::Transfer {
+        report,
+        keep_running,
+        ..
+    }) = case
+    {
+        config.reports.flags.set("conflict", report).unwrap();
+        config.reports.keep_running = Some(keep_running);
+        config.reports.log_keep = 128;
     }
     if let Case::ClosedAdjustmentDepth { info, debug, .. } = case {
         config.reports.flags.set("info", info).unwrap();

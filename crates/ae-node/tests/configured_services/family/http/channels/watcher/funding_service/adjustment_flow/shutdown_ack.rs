@@ -131,17 +131,12 @@ async fn expire_signature() {
     tokio::time::resume();
 }
 
-pub(super) async fn recover(
-    network: &ae_protocol::NetworkProfile,
-    owner: &mut service::Running,
-    other: &mut Session,
-    client: &mut Receiver,
+pub(super) async fn compete(
+    owner: &service::Running,
     sender: &Sender,
     channel: &[u8; 32],
     action: Follow,
 ) {
-    phase(&owner.handle, Phase::AdjustmentLocked).await;
-    let before = shutdown(network, owner, other, client, sender, channel).await;
     match action {
         Follow::PeerUpdate | Follow::PeerDeposit | Follow::PeerWithdraw => {
             send(sender, &incoming(channel, action)).await;
@@ -169,6 +164,20 @@ pub(super) async fn recover(
             ));
         }
     }
+}
+
+pub(super) async fn recover(
+    network: &ae_protocol::NetworkProfile,
+    owner: &mut service::Running,
+    other: &mut Session,
+    client: &mut Receiver,
+    sender: &Sender,
+    channel: &[u8; 32],
+    action: Follow,
+) {
+    phase(&owner.handle, Phase::AdjustmentLocked).await;
+    let before = shutdown(network, owner, other, client, sender, channel).await;
+    compete(owner, sender, channel, action).await;
     let timeout = matches!(action, Follow::Timeout);
     let code = if timeout { 3 } else { 2 };
     let conflict = client.recv(deadline()).await.unwrap().message;
