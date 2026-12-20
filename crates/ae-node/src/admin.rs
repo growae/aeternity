@@ -11,6 +11,7 @@ mod logging;
 mod peers;
 mod plugins;
 mod recording;
+mod scan;
 mod split_check;
 mod status;
 pub mod whitelist;
@@ -20,13 +21,14 @@ use std::{ffi::OsString, io, path::PathBuf, time::Duration};
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-pub use unix::{Listener, ModeChange, Server, execute};
+pub use unix::{Listener, ModeChange, Server, execute, execute_with_progress};
 #[cfg(not(unix))]
 mod unsupported;
 #[cfg(not(unix))]
 pub use unsupported::{Listener, ModeChange, Server, execute};
 
 pub const USAGE: &str = concat!(
+    "ae-node db_safe_access_scan --socket PATH [-t|--tree all|accounts|calls|contracts|oracles|channels|ns]\n       ae-node admin --socket PATH db_safe_access_scan [--tree TREE]\nCheck the selected key's stored tree nodes with garbage collection off. Defaults to all six trees. The scan has a one-hour deadline.\n       ",
     "ae-node admin --socket PATH offline on|off|status [-t MILLISECONDS]\n       ae-node admin --socket PATH maintenance on|off|status [-t MILLISECONDS]\nOn selects the requested mode. Off selects normal. Status prints on or off. Changes restart services over retained storage and keep live settings. The timeout defaults to 10000 ms and applies only to waiting for changes. A change can finish after timeout.\n       ",
     "ae-node admin --socket PATH split-check rewards|balance-mainnet|balance-testnet|run-mainnet|run-testnet HEIGHT [-t MILLISECONDS]\n       ae-node admin --socket PATH split-check balance HEIGHT IDENTIFIER [-t MILLISECONDS]\nHistorical reward diagnostic: uses one selected snapshot, recorded fees and the fixed 109/1000 split, not the current developer reward policy. Named operations choose an account, not another network. The range is Fortuna+1 through HEIGHT-reward_delay; every current/previous fraud flag must be false. Limits: 2,000,000 rows, 20,000,000 point reads, 64 GiB cumulative input, 1 MiB per node/record and 4096-byte integers. Unavailable/pruned state, reported fraud, exhausted budgets or cancellation fail without a partial sum. Default timeout 10000 ms, maximum 60000 ms; no chain mutation.\n       ",
     "ae-node admin --socket PATH channels trace start [--records N] [--bytes N] [--event-bytes N] [-t MILLISECONDS]\n       ae-node admin --socket PATH channels trace status | stop | clear [-t MILLISECONDS]\n       ae-node admin --socket PATH channels trace marker TEXT | save PATH [-t MILLISECONDS]\nRecord peer events on existing and new channel connections. Defaults: 4096 records, 8 MiB logical retained bytes, 256 KiB per event. Limits stop capture while retaining its prefix. Stop before saving, and clear before starting another capture. Save creates a new file on the node host, never overwrites, and retains the recording on success or failure. Versioned NDJSON preserves logical fields, decimal integers, hexadecimal binaries, connection identities and monotonic elapsed time; a final complete record marks the full export. Export is limited to 64 MiB. A failed export may leave a partial new file. Node shutdown stops capture; cold restart does not retain it. A lost command response does not authorize automatic retries.\n       ",
@@ -65,6 +67,7 @@ enum Operation {
     Forks(ae_chain::repository::forks::Request),
     Whitelist(ae_sync::chain::query::whitelist::Request),
     SplitCheck(ae_chain::split_check::Request),
+    Scan(Option<ae_chain::repository::retention::Tree>),
     Peer(peers::Operation),
     Plugin(plugins::Operation),
     Size(Selection),
@@ -193,6 +196,9 @@ impl Request {
         }
         if arguments.first().map(String::as_str) == Some("cli") {
             return interactive::parse(arguments);
+        }
+        if arguments.first().map(String::as_str) == Some("db_safe_access_scan") {
+            return scan::parse(arguments);
         }
         if arguments.first().map(String::as_str) == Some("split-check") {
             return split_check::parse(arguments);
@@ -383,6 +389,7 @@ enum Pending {
     Forks(Box<forks::Pending>),
     Whitelist(Box<whitelist::Pending>),
     SplitCheck(Box<split_check::Pending>),
+    Scan(Option<ae_chain::repository::retention::Tree>),
     Peer(peers::Pending),
     Plugin(crate::plugins::Ticket),
     Size(worker::Ticket<ae_storage::pool::Inspection>, Selection),
@@ -431,6 +438,7 @@ impl Pending {
             Self::Forks(pending) => return pending.finish().await,
             Self::Whitelist(pending) => return pending.finish().await,
             Self::SplitCheck(pending) => return pending.finish().await,
+            Self::Scan(_) => unreachable!("scan progress uses the streaming response path"),
             Self::Peer(pending) => return pending.finish(cpu).await,
             Self::Size(ticket, show) => ticket
                 .await

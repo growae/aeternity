@@ -32,6 +32,57 @@ impl<S: Read> StateScan<S> {
     }
 }
 impl<S: Read> View<S> {
+    /// The operator scan starts at the selected key, even when the tip is a
+    /// microblock. Its counts exclude auxiliary expiry trees.
+    pub fn scan_key_tree(
+        &self,
+        tree: retention::Tree,
+        limits: Limits,
+    ) -> Result<StateScan<S>, Error> {
+        use ae_codec::headers::Header;
+        use retention::Tree;
+
+        let tip = self.status.tip.ok_or(Error::Uninitialized)?;
+        let (block, key) = match self.require_header(tip)? {
+            Header::Key(key) => (tip, key),
+            Header::Micro(micro) => {
+                let block = Hash256(micro.common.previous_key_hash);
+                match self.require_header(block)? {
+                    Header::Key(key) if key.common.height == micro.common.height => (block, key),
+                    _ => return Err(Error::Corrupt("generation key")),
+                }
+            }
+        };
+        if self.canonical_key(key.common.height)? != Some(block) {
+            return Err(Error::Corrupt("selected generation key"));
+        }
+        self.require_retained(key.common.height)?;
+        let state = self.require_record(block)?.roots.state;
+        if state.hash().0 != key.common.state_hash {
+            return Err(Error::Corrupt("state binding"));
+        }
+        let root = match tree {
+            Tree::Accounts => state.accounts,
+            Tree::Calls => state.calls,
+            Tree::Contracts => state.contracts,
+            Tree::Oracles => state.oracles,
+            Tree::Channels => state.channels,
+            Tree::Names => state.names,
+        };
+        // Match aeu_mp_trees:new/2 before requesting admission to the walk.
+        if let Some(hash) = root {
+            self.source
+                .node(&hash)?
+                .ok_or(ae_trie::Error::MissingNode(hash))?;
+        }
+        Ok(StateScan {
+            source: self.source.clone(),
+            block,
+            revision: self.status.revision,
+            cursor: Cursor::new(root, limits)?,
+        })
+    }
+
     pub fn scan_state(&self, block: Hash256, limits: Limits) -> Result<StateScan<S>, Error> {
         let record = self.require_record(block)?;
         let header = self.require_block(block)?.header();

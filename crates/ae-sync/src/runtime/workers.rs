@@ -139,6 +139,7 @@ pub struct Bindings {
     pub tx_pool_push: Option<crate::jobs::feedback::Handle>,
     pub received: Option<crate::tx_pool_push::Regulator>,
     pub gc: Option<bindings::GarbageCollection>,
+    pub gc_scan: Option<crate::jobs::Handle>,
 }
 pub struct Ticket(oneshot::Receiver<Result<u64, Error>>);
 impl Ticket {
@@ -392,6 +393,7 @@ fn create_inner(
                 admission,
                 tx_pool_push: tx_pool_handle,
                 received: tx_pool_regulator.clone(),
+                gc_scan: gc_scan.as_ref().map(crate::jobs::Owner::handle),
                 gc,
                 keys,
                 routing,

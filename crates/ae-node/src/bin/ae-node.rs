@@ -173,6 +173,14 @@ async fn admin(
     arguments: ae_node::admin::Arguments,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let status = arguments.is_status();
+    #[cfg(unix)]
+    let response = ae_node::admin::execute_with_progress(arguments, |text| {
+        let mut out = io::stdout().lock();
+        out.write_all(text.as_bytes())?;
+        out.flush()
+    })
+    .await?;
+    #[cfg(not(unix))]
     let response = ae_node::admin::execute(arguments).await?;
     if response.success {
         io::stdout().lock().write_all(response.text.as_bytes())?;

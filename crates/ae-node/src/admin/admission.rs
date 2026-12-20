@@ -28,6 +28,7 @@ pub(super) fn decode(operation: Operation) -> Result<Decoded, Response> {
         | Operation::Forks(_)
         | Operation::Whitelist(_)
         | Operation::SplitCheck(_)
+        | Operation::Scan(_)
         | Operation::Interactive(_) => {
             return Err(Response::error("Invalid transaction pool command"));
         }

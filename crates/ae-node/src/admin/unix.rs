@@ -14,6 +14,7 @@ use tokio::{
 };
 
 mod modes;
+mod state_scan;
 pub use modes::ModeChange;
 use modes::Modes;
 
@@ -44,6 +45,7 @@ impl Generation {
 }
 #[derive(Clone)]
 struct Services {
+    scans: blocking::Pool,
     logging: Option<crate::operational_log::Handle>,
     modes: Option<Modes>,
     generation: Arc<Mutex<Option<Arc<Generation>>>>,
@@ -53,6 +55,7 @@ pub struct Listener {
     listener: UnixListener,
     path: SocketPath,
     cpu: blocking::Pool,
+    scans: blocking::Pool,
     logging: Option<crate::operational_log::Handle>,
 }
 impl Listener {
@@ -62,10 +65,13 @@ impl Listener {
         let Bound { listener, path } = Bound::bind(path)?;
         let cpu = blocking::Pool::named("ae-admin", 2, CLIENTS, 512 << 20)
             .map_err(|_| io::Error::other("cannot start admin preparation workers"))?;
+        let scans = blocking::Pool::named("ae-admin-scan", 1, 1, 128 << 20)
+            .map_err(|_| io::Error::other("cannot start database scan worker"))?;
         Ok(Self {
             listener,
             path,
             cpu,
+            scans,
             logging: None,
             mode_changes: false,
         })
@@ -109,6 +115,7 @@ impl Listener {
     ) -> Server {
         let (stop, stopped) = watch::channel(false);
         let services = Services {
+            scans: self.scans.clone(),
             logging: self.logging.clone(),
             modes: self.mode_changes.then(|| Modes::new(parent.mode())),
             generation: Arc::new(Mutex::new(Some(Generation::new(
@@ -154,12 +161,14 @@ impl Listener {
         drop(self.listener);
         drop(self.path);
         self.cpu.stop();
+        self.scans.stop();
         while let Some(joined) = clients.join_next().await {
             if joined.is_err() && result.is_ok() {
                 result = Err(io::Error::other("admin client task failed"));
             }
         }
         self.cpu.join().await;
+        self.scans.join().await;
         result
     }
 }
@@ -257,10 +266,16 @@ async fn serve(
     };
     // The reservation covers JSON, API/RLP/state decoding, storage-record
     // preflight and retained output. Client capacity also retains raw frames.
-    let Services { logging, modes, .. } = services;
+    let Services {
+        logging,
+        modes,
+        scans,
+        ..
+    } = services;
     let selection = modes.clone();
     let lease = generation.upgrade();
     let bindings = lease.clone();
+    let shutdown = stopped.clone();
     let job = cpu
         .reserve((64 << 20) + bytes.len() * 24)
         .and_then(|reservation| {
@@ -286,6 +301,8 @@ async fn serve(
                     "Status not available {error,unavailable}"
                 } else if matches!(request.operation, Operation::SplitCheck(_)) {
                     "Split check unavailable"
+                } else if matches!(request.operation, Operation::Scan(_)) {
+                    "Database scan unavailable"
                 } else if matches!(request.operation, Operation::Forks(_)) {
                     "Fork analysis unavailable"
                 } else if matches!(request.operation, Operation::Whitelist(_)) {
@@ -330,6 +347,9 @@ async fn serve(
                     return Err(Response::error(unavailable));
                 }
                 let parent = bindings.parent.clone();
+                if let Operation::Scan(tree) = request.operation {
+                    return Ok((Pending::Scan(tree), request.timeout, false, outcome));
+                }
                 let configuration = bindings.configuration.clone();
                 let plugins = bindings.plugins.clone();
                 if let Operation::Interactive(plan) = request.operation {
@@ -534,6 +554,15 @@ async fn serve(
         write_response(&mut socket, response).await;
         return;
     }
+    if let Pending::Scan(tree) = pending {
+        drop(_credits);
+        if let Some(generation) = lease {
+            state_scan::serve(socket, generation, shutdown, &scans, tree, timeout).await;
+        } else {
+            write_response(&mut socket, Response::error("Database scan unavailable")).await;
+        }
+        return;
+    }
     let maximum = if matches!(pending, Pending::Whitelist(_)) {
         whitelist::MAX_RESPONSE_BYTES
     } else {
@@ -583,6 +612,22 @@ async fn respond<T: Into<Completed>>(
     }
 }
 pub async fn execute(arguments: Arguments) -> io::Result<Response> {
+    let mut text = String::new();
+    let mut response = execute_with_progress(arguments, |part| {
+        text.push_str(part);
+        Ok(())
+    })
+    .await?;
+    if !text.is_empty() {
+        text.push_str(&response.text);
+        response.text = text;
+    }
+    Ok(response)
+}
+pub async fn execute_with_progress(
+    arguments: Arguments,
+    mut progress: impl FnMut(&str) -> io::Result<()>,
+) -> io::Result<Response> {
     let timeout = arguments.request.timeout + IO_TIMEOUT;
     let mut attempted = false;
     let mutates = arguments.request.operation.mutates();
@@ -608,12 +653,28 @@ pub async fn execute(arguments: Arguments) -> io::Result<Response> {
             FRAME_BYTES,
         )
         .await?;
-        let success = match socket.read_u8().await? {
-            0 => true,
-            1 => false,
-            _ => return Err(invalid("invalid admin response status")),
+        let mut remaining = maximum;
+        let success = loop {
+            match socket.read_u8().await? {
+                0 => break true,
+                1 => break false,
+                state_scan::PROGRESS
+                    if matches!(arguments.request.operation, Operation::Scan(_)) =>
+                {
+                    let part = read_frame(&mut socket, remaining).await?;
+                    if part.is_empty() {
+                        return Err(invalid("empty scan progress frame"));
+                    }
+                    remaining -= part.len();
+                    progress(
+                        std::str::from_utf8(&part)
+                            .map_err(|_| invalid("invalid scan progress encoding"))?,
+                    )?;
+                }
+                _ => return Err(invalid("invalid admin response status")),
+            }
         };
-        let text = String::from_utf8(read_frame(&mut socket, maximum).await?)
+        let text = String::from_utf8(read_frame(&mut socket, remaining).await?)
             .map_err(|_| invalid("invalid admin response encoding"))?;
         Ok(Response { success, text })
     })

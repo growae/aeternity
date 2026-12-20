@@ -109,12 +109,49 @@ fn snapshot_scan_covers_all_eight_roots_and_reports_missing_cache_nodes() {
     for node in actual {
         assert_eq!(nodes.get(&node.hash), Some(&node.bytes));
     }
+    use retention::Tree;
+    assert!(matches!(
+        view.scan_key_tree(Tree::Accounts, Default::default()),
+        Err(Error::Corrupt("selected generation key"))
+    ));
+    db.apply(BTreeMap::from([(
+        key(KEYS, 0u64.to_be_bytes()),
+        Some(hash.0.to_vec()),
+    )]));
+    let selected = View::load(db.clone()).unwrap();
+    for (tree, expected) in [
+        (Tree::Accounts, roots.state.accounts),
+        (Tree::Calls, roots.state.calls),
+        (Tree::Channels, roots.state.channels),
+        (Tree::Contracts, roots.state.contracts),
+        (Tree::Names, roots.state.names),
+        (Tree::Oracles, roots.state.oracles),
+    ] {
+        let mut walk = selected.scan_key_tree(tree, Default::default()).unwrap();
+        assert_eq!(walk.block(), hash);
+        let page = walk.next_page(Default::default()).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(Some(page[0].hash), expected);
+        assert!(walk.is_complete());
+    }
+    let missing = roots.state.accounts.unwrap();
+    db.apply(BTreeMap::from([(key(NODES, missing.0), None)]));
+    assert!(matches!(
+        View::load(db.clone()).unwrap().scan_key_tree(Tree::Accounts, Default::default()),
+        Err(Error::Trie(ae_trie::Error::MissingNode(h))) if h == missing
+    ));
     let mut wrong = record;
     wrong.roots.state.accounts = None;
     db.apply(BTreeMap::from([(
         key(RECORDS, hash.0),
         Some(wrong.encode()),
     )]));
+    assert!(matches!(
+        View::load(db.clone())
+            .unwrap()
+            .scan_key_tree(Tree::Calls, Default::default()),
+        Err(Error::Corrupt("state binding"))
+    ));
     assert!(matches!(
         View::load(db).unwrap().scan_state(hash, Default::default()),
         Err(Error::Corrupt("state binding"))

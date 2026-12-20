@@ -173,10 +173,16 @@ impl Command {
                 .map(Self::Cli)
                 .map_err(|e| Error::at("cli arguments", e));
         }
-        if args.first().is_some_and(|s| s == "admin") {
-            args.remove(0);
+        if args
+            .first()
+            .is_some_and(|s| s == "admin" || s == "db_safe_access_scan")
+        {
+            let command = args.remove(0);
             if args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h")) {
                 return Ok(Self::Help);
+            }
+            if command == "db_safe_access_scan" && args.len() >= 2 {
+                args.insert(2, command);
             }
             return crate::admin::Arguments::parse(args)
                 .map(|a| Self::Admin(Box::new(a)))

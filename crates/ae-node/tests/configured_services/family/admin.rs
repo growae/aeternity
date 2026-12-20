@@ -5,6 +5,8 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
 };
+#[path = "admin/db_scan.rs"]
+mod db_scan;
 #[path = "admin/forks.rs"]
 mod forks;
 #[path = "admin/gas_price.rs"]

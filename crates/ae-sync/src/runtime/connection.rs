@@ -249,6 +249,7 @@ where
         tx_pool_push: None,
         received: None,
         admission: crate::bindings::Admission::fixed(&inputs.database, inputs.admission.clone()),
+        gc_scan: None,
         gc: inputs.gc.as_ref().map(|client| {
             crate::bindings::GarbageCollection::fixed(&inputs.database, client.clone())
         }),
@@ -315,6 +316,7 @@ where
         tx_pool_push: None,
         received: None,
         admission: producer.pool_binding(),
+        gc_scan: None,
         gc: None,
     };
     create_inner(inputs, config, outputs, dependencies, Some(cache))
