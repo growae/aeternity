@@ -363,3 +363,226 @@ fn protected_oracle_write_storage_failures_escape_catch_and_retry_to_original_re
         );
     }
 }
+
+#[test]
+fn sponsored_oracle_query_debits_by_vm_and_always_refunds_the_contract() {
+    use ae_execution::{Event, Origin, aevm_chain, fate_chain::TransferEvent, oracles};
+    use ae_protocol::Protocol;
+    use ae_state::{
+        Trees,
+        accounts::Account,
+        oracles::{Oracle, Query},
+    };
+    use ae_types::{AccountPublicKey, Id, IdTag};
+    use ae_vm_aevm::{
+        execution::Budget,
+        heap::Value as AevmValue,
+        opcode::Version,
+        primops::{OracleTtl, OracleWrite},
+        word::Word,
+    };
+    use ae_vm_fate::types::Type;
+
+    // Start at the host boundary after the payer and GA wrappers. The
+    // authenticated caller is distinct from the contract issuing the query.
+    let contract = AccountPublicKey(small(1));
+    let oracle = small(2);
+    let sponsor = AccountPublicKey(small(3));
+    let caller = AccountPublicKey(small(9));
+    let expected = Query::new(
+        Id::new(IdTag::Oracle, oracle),
+        contract,
+        8.into(),
+        b"question".to_vec(),
+        7.into(),
+        310.into(),
+        5.into(),
+    )
+    .unwrap();
+    for available in [6u64, 7] {
+        // Original case 165 has the payer ID, but no funded account for it.
+        let mut fate = context_tests::chain_base(&selected(165));
+        assert_eq!(fate.height, 300);
+        assert_eq!(fate.authentication.payer, Some(sponsor));
+        fate.authentication.ga_authenticated.insert(caller);
+        fate.authentication
+            .ga_nonces
+            .insert(caller, small(42).to_vec());
+        fate.accounts
+            .enter(&Account::new(sponsor, available.into()))
+            .unwrap();
+        // ABI 0 gives both VMs the same string payload and query identifier.
+        fate.oracles
+            .enter_oracle(&Oracle {
+                public_key: oracle,
+                query_format: vec![],
+                response_format: vec![],
+                query_fee: 7.into(),
+                expires_by: 350.into(),
+                abi_version: 0.into(),
+            })
+            .unwrap();
+        let publish = |host: &Chain| {
+            host.final_trees(&Default::default(), &Default::default(), Limits::default())
+                .unwrap()
+                .0
+        };
+        let initial = publish(&fate);
+        let mut context = ae_execution::Context::transaction(fate.height, Protocol::Ceres);
+        context.origin = Origin::Contract;
+        context.payer = fate.authentication.payer;
+        context.ga_authenticated = fate.authentication.ga_authenticated.clone();
+        context.ga_nonces = fate.authentication.ga_nonces.clone();
+        let chain = aevm_chain::State {
+            account: contract,
+            context: context.into(),
+            trees: initial.clone(),
+            onchain: None,
+            vm_version: Version::Sophia4,
+            network_id: fate.environment.network_id.clone().into(),
+            event_context: Default::default(),
+            events: Default::default(),
+        };
+        let mut budget = Budget::new(Default::default());
+        let host = aevm_chain::Host::default();
+        let (tx, _) = host
+            .prepare_oracle_write(
+                OracleWrite::Query {
+                    oracle: Word(oracle),
+                    value: &AevmValue::String(expected.query.clone()),
+                    fee: &7.into(),
+                    query_ttl: &OracleTtl {
+                        absolute: false,
+                        value: 10u64.into(),
+                    },
+                    response_ttl: &OracleTtl {
+                        absolute: false,
+                        value: 5u64.into(),
+                    },
+                },
+                &chain,
+                &mut budget,
+            )
+            .unwrap()
+            .unwrap();
+        let (_, aevm) = host
+            .apply_oracle_write(&tx, None, &chain, &mut budget)
+            .unwrap()
+            .unwrap();
+        assert_eq!(aevm.events.len(), 1);
+        assert_eq!(
+            aevm.events[0].event,
+            Event::FeeDebit {
+                account: contract,
+                amount: 7.into()
+            }
+        );
+
+        let check = |mut trees: Trees, contract_balance: u64, sponsor_balance: u64| {
+            let account = |trees: &Trees, key| trees.accounts.lookup(key).unwrap().unwrap();
+            assert_eq!(
+                account(&trees, contract).balance(),
+                &contract_balance.into()
+            );
+            assert_eq!(account(&trees, contract).nonce(), &8.into());
+            assert_eq!(
+                account(&trees, sponsor),
+                Account::new(sponsor, sponsor_balance.into())
+            );
+            assert!(
+                oracles::prune(&mut trees.accounts, &mut trees.oracles, 310)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                trees.oracles.query(oracle, expected.id).unwrap().as_ref(),
+                Some(&expected)
+            );
+            assert_eq!(
+                oracles::prune(&mut trees.accounts, &mut trees.oracles, 311).unwrap(),
+                [Event::OracleRefund {
+                    account: contract,
+                    amount: 7.into()
+                }]
+            );
+            assert_eq!(
+                account(&trees, contract).balance(),
+                &(contract_balance + 7).into()
+            );
+            assert_eq!(account(&trees, contract).nonce(), &8.into());
+            assert_eq!(
+                account(&trees, sponsor),
+                Account::new(sponsor, sponsor_balance.into())
+            );
+            assert_eq!(trees.oracles.root_hash(), initial.oracles.root_hash());
+            assert_eq!(
+                trees.oracles.cache_root_hash(),
+                initial.oracles.cache_root_hash()
+            );
+            assert!(
+                oracles::prune(&mut trees.accounts, &mut trees.oracles, 312)
+                    .unwrap()
+                    .is_empty()
+            );
+        };
+        check(aevm.trees.clone(), 93, available);
+
+        let result = fate.oracle_write(
+            &Request::Query {
+                key: oracle.to_vec(),
+                sender: contract.0,
+                content: Value::String(expected.query.clone()),
+                fee: 7.into(),
+                query_ttl: Ttl {
+                    relative: true,
+                    value: 10.into(),
+                },
+                response_ttl: 5.into(),
+                question_type: Value::TypeRep(Type::String),
+                response_type: Value::TypeRep(Type::String),
+            },
+            6,
+            Limits::default(),
+        );
+        if available < 7 {
+            assert!(matches!(
+                result,
+                Err(HostFailure::Primop {
+                    operation: "oracle_query",
+                    reason: "insufficient_funds",
+                })
+            ));
+            assert!(fate.events.is_empty());
+            let after = publish(&fate);
+            assert_eq!(after.roots(), initial.roots());
+            assert_eq!(
+                after.oracles.cache_root_hash(),
+                initial.oracles.cache_root_hash()
+            );
+        } else {
+            result.unwrap();
+            assert_eq!(
+                fate.events,
+                [
+                    TransferEvent::OracleCall {
+                        info: "Oracle.query",
+                        transaction: tx
+                    },
+                    TransferEvent::OracleDelta {
+                        info: "Chain.fee",
+                        account: sponsor,
+                        debit: true,
+                        amount: 7.into()
+                    },
+                ]
+            );
+            let after = publish(&fate);
+            assert_eq!(after.oracles.root_hash(), aevm.trees.oracles.root_hash());
+            assert_eq!(
+                after.oracles.cache_root_hash(),
+                aevm.trees.oracles.cache_root_hash()
+            );
+            check(after, 100, 0);
+        }
+    }
+}
