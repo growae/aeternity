@@ -12,6 +12,8 @@ use ae_node::channels::{
     startup::fresh::{Settings, StartError},
 };
 
+#[path = "entry/signed_relay.rs"]
+mod signed_relay;
 #[path = "entry/websocket.rs"]
 mod websocket;
 

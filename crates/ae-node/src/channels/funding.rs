@@ -81,7 +81,7 @@ pub struct Funding {
     timeouts: timers::Policy,
     clock: timers::Clock,
     expired: Option<String>,
-    defer_own_locked: bool,
+    service_owns_locks: bool,
 }
 pub(super) struct Restored {
     pub exchange: Exchange,
@@ -140,7 +140,7 @@ impl runtime::Handle {
             timeouts,
             clock: timers::Clock::default(),
             expired: None,
-            defer_own_locked: false,
+            service_owns_locks: false,
         })
     }
 }
@@ -201,7 +201,7 @@ impl Funding {
             early_locks: VecDeque::new(),
             clock: timers::Clock::default(),
             expired: None,
-            defer_own_locked: false,
+            service_owns_locks: false,
         })
     }
     pub fn cache(&self) -> Option<&cache::Lease> {
@@ -303,8 +303,8 @@ impl Funding {
         self.expired = None;
         self.client_event()
     }
-    pub(super) fn defer_own_locked(&mut self) {
-        self.defer_own_locked = true;
+    pub(super) fn delegate_locks_to_service(&mut self) {
+        self.service_owns_locks = true;
     }
     pub(super) fn has_assumed_depth(&self) -> bool {
         self.assumed.is_some()
@@ -384,7 +384,11 @@ impl Funding {
 
     fn peer_event(&mut self, message: session::Received) -> Result<Option<Event>, Error> {
         self.clock.on_event();
-        if self.exchange.phase() == Phase::AwaitingLocked
+        // The funding service postpones locks in the same inbox as local
+        // calls. A separate queue here would move every call ahead of its
+        // lock on replay. Standalone funding owns its own postponed frames.
+        if !self.service_owns_locks
+            && self.exchange.phase() == Phase::AwaitingLocked
             && matches!(message.message(), Ok(codec::Message::FundingLocked { .. }))
         {
             if self.early_locks.len() == 32 {
@@ -581,7 +585,7 @@ impl Funding {
                 self.clock.on_event();
             }
             if let Some(notification) = self.assumed.as_ref().or(self.pending_chain.as_ref()) {
-                if self.defer_own_locked
+                if self.service_owns_locks
                     && self.exchange.phase() == Phase::AwaitingLocked
                     && let watcher::Notification::MinimumDepth {
                         channel,

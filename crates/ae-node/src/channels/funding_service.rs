@@ -781,7 +781,7 @@ impl Driver {
         if let Some(logged) = logged {
             self.reports.commit_history(logged);
         }
-        funding.defer_own_locked();
+        funding.delegate_locks_to_service();
         let report = if self.role == Role::Initiator {
             "funding_signed"
         } else {
