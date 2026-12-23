@@ -75,29 +75,41 @@ async fn relay(
 }
 
 async fn fund(
+    handle: &node::Handle,
     address: std::net::SocketAddr,
     keys: [&Ed25519SecretKey; 2],
     policies: [Policy; 2],
     network: &NetworkProfile,
 ) -> Pair {
-    let guard = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = guard.local_addr().unwrap().port();
-    drop(guard);
     let [left, right] = keys.map(account);
-    let query = |role: &str, policy: Policy| {
+    let query = |role: &str, policy: Policy, port: u16| {
         format!(
             "protocol=json-rpc&role={role}&host=127.0.0.1&port={port}&initiator_id={left}&responder_id={right}&lock_period=5&channel_reserve=2&initiator_amount=1000000000000000&responder_amount=2000000000000000&push_amount=10&minimum_depth_strategy=plain&minimum_depth=1&fee=100000000000000&ttl=0&log_keep=64&keep_running=false&{}",
             policy.query()
         )
     };
-    let mut b = connect(address, &query("responder", policies[1])).await;
+    // Let the responder keep the port it binds. The first link can still
+    // own a listener while the second link starts.
+    let previous = handle.channels().unwrap().listeners.bindings;
+    let mut b = connect(address, &query("responder", policies[1], 0)).await;
     let b_token = if policies[1].info {
         Some(token(&next(&mut b).await))
     } else {
         ping(&mut b).await;
         None
     };
-    let mut a = connect(address, &query("initiator", policies[0])).await;
+    let mut bindings = handle.channels().unwrap().listeners.bindings;
+    bindings.retain(|b| !previous.iter().any(|old| old.address == b.address));
+    assert_eq!(bindings.len(), 1, "{bindings:?}");
+    let binding = bindings[0];
+    assert_eq!(
+        binding.status,
+        ae_channels::listener::manager::Status::Listening
+    );
+    assert_eq!(binding.owners, 1);
+    let port = binding.address.port();
+    assert_ne!(port, 0);
+    let mut a = connect(address, &query("initiator", policies[0], port)).await;
     let a_token = if policies[0].info {
         let id = token(&next(&mut a).await);
         assert_eq!(
@@ -279,8 +291,8 @@ async fn scenario(hub_first: bool, profile: Option<[Policy; 4]>) {
     let mixed = profile.is_some();
     let [left, via, other, right] =
         profile.unwrap_or_else(|| [hub_first, true, true, !hub_first].map(Policy::coupled));
-    let mut ab = Box::pin(fund(address, [a, b], [left, via], &network)).await;
-    let mut bc = Box::pin(fund(address, [b, c], [other, right], &network)).await;
+    let mut ab = Box::pin(fund(&h, address, [a, b], [left, via], &network)).await;
+    let mut bc = Box::pin(fund(&h, address, [b, c], [other, right], &network)).await;
     assert_eq!(h.channels().unwrap().admitted, 4);
     let first = usize::from(hub_first);
     for link in [&ab, &bc] {

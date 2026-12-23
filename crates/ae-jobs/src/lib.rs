@@ -70,6 +70,8 @@ struct State {
     interval_ms: Option<f64>,
     max_wait_us: Option<i64>,
     last_dispatch: Option<u64>,
+    // Accepted enqueues since a depleted counter armed the head's timer.
+    timed_enqueues: Option<u8>,
 }
 fn bound(value: &Option<BigInt>) -> usize {
     match value {
@@ -106,11 +108,20 @@ impl State {
                 .store(EXPIRED, Ordering::Relaxed);
             changed = true;
         }
+        if changed {
+            self.timed_enqueues = None;
+        }
         changed
     }
     fn pump(&mut self, now: u64, limits: Limits) -> bool {
         let mut changed = self.expire(now);
         if self.closed || self.queue.is_empty() {
+            return changed;
+        }
+        // jobs_server does not revisit a queue with a timer on counter
+        // release. At the timer, expire the head before granting successors.
+        // A local concurrency ceiling is not a depleted native counter.
+        if self.timed_enqueues.is_some() {
             return changed;
         }
         let mut count = self.counter.min(limits.active).saturating_sub(self.active);
@@ -128,6 +139,13 @@ impl State {
             self.active += count;
             self.last_dispatch = Some(now);
             changed = true;
+        }
+        if !self.queue.is_empty()
+            && self.active >= self.counter
+            && self.interval_ms.is_none()
+            && self.max_wait_us.is_some_and(|limit| limit > 0)
+        {
+            self.timed_enqueues = Some(0);
         }
         changed
     }
@@ -193,7 +211,16 @@ impl Drop for Lease {
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         let was_active = self.entry.state.load(Ordering::Relaxed) == ACTIVE;
         match self.entry.state.load(Ordering::Relaxed) {
-            WAITING => state.queue.retain(|e| !Arc::ptr_eq(e, &self.entry)),
+            WAITING => {
+                if state
+                    .queue
+                    .front()
+                    .is_some_and(|e| Arc::ptr_eq(e, &self.entry))
+                {
+                    state.timed_enqueues = None;
+                }
+                state.queue.retain(|e| !Arc::ptr_eq(e, &self.entry));
+            }
             ACTIVE => state.active -= 1,
             _ => (),
         }
@@ -253,6 +280,7 @@ impl Owner {
                 interval_ms,
                 max_wait_us,
                 last_dispatch: None,
+                timed_enqueues: None,
             }),
             changes: watch::channel(()).0,
             epoch,
@@ -317,6 +345,11 @@ impl Handle {
                 since: now,
             });
             state.queue.push_back(entry.clone());
+            // jobs_server:job_queued/5 forces a check after ten further
+            // accepted enqueues on the normal (non-overloaded) path.
+            if let Some(n) = state.timed_enqueues {
+                state.timed_enqueues = (n < 10).then_some(n + 1);
+            }
             self.0.changed();
             Lease {
                 shared: self.0.clone(),

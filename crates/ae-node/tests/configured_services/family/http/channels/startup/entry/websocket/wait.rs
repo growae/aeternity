@@ -190,3 +190,47 @@ async fn websocket_close_while_waiting_keeps_the_queue_slot_until_grant() {
 async fn tcp_disconnect_while_waiting_keeps_the_queue_slot_until_expiry() {
     disconnected_waiter(false).await;
 }
+
+#[tokio::test]
+async fn early_release_does_not_disarm_the_finite_wait_timer() {
+    let lab = Lab::new();
+    let (running, _, _) = launch(&lab).await;
+    let (manager, settings) = settings();
+    let settings = Arc::new(settings);
+    let owner = ws::jobs::Owner::new(
+        ws::jobs::Policy {
+            counter: Some(1.into()),
+            max_size: Some(1.into()),
+            max_time_ms: Some(10_000.into()),
+            ..Default::default()
+        },
+        Default::default(),
+    )
+    .unwrap();
+    let jobs = owner.handle();
+    let active = jobs.ask().await.unwrap();
+    let (address, task) = queued_listener(running.handle(), settings.clone(), jobs.clone()).await;
+    let mut client = connect(address, &query_string("responder", 0, "")).await;
+    waiting(&jobs, 1).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    drop(active);
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::task::yield_now().await;
+    assert_eq!((jobs.status().waiting, jobs.status().active), (1, 0));
+    assert!(!task.is_finished());
+    assert!(matches!(jobs.ask().await, Err(ws::jobs::Error::Rejected)));
+    tokio::time::advance(Duration::from_secs(8)).await;
+    tokio::time::resume();
+    assert!(matches!(
+        timeout_at(deadline(), task).await.unwrap().unwrap(),
+        Err(ws::Error::Startup)
+    ));
+    expect_close(&mut client, 1000).await;
+    assert_eq!(settings.admission.admitted().unwrap(), 0);
+    assert_eq!((jobs.status().waiting, jobs.status().active), (0, 0));
+    drop(timeout_at(deadline(), jobs.ask()).await.unwrap().unwrap());
+    assert!(running.shutdown().await.unwrap().status().joined);
+    manager.shutdown().await;
+    owner.shutdown().await;
+}
