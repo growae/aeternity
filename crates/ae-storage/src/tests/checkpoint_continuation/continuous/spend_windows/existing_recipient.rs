@@ -1,7 +1,7 @@
 use super::*;
 use ae_types::AccountPublicKey;
 
-fn window() -> J {
+pub(super) fn window() -> J {
     let data = checked_json(
         "tests/fixtures/mainnet_spend_window_8430.json",
         "d19733c3651e68fd21ec85e172f04158477e192bf0a4ff6b74e5ab9c6fda6e12",
@@ -14,7 +14,7 @@ fn window() -> J {
     data
 }
 
-fn account(
+pub(super) fn account(
     view: &repo::View<Snapshot<'_>>,
     block: &Block,
     key: AccountPublicKey,
@@ -284,10 +284,15 @@ pub(in super::super) fn extend(
     db
 }
 
+pub(super) fn through_8430(w: &J) -> Vec<J> {
+    let mut suffix = consecutive::through_8401(&consecutive::window());
+    suffix.extend(rows(w));
+    suffix
+}
+
 pub(in super::super) fn check_reopened(db: &Database, anchor: bool) {
     let w = window();
-    let mut suffix = consecutive::through_8401(&consecutive::window());
-    suffix.extend(rows(&w));
+    let suffix = through_8430(&w);
     let view = db.view().unwrap();
     view.verify_tip().unwrap();
     assert_eq!(view.status().revision, if anchor { 22442 } else { 46186 });

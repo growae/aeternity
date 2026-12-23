@@ -609,4 +609,6 @@ fn roma_genesis_through_spend_windows_commits_and_reopens_without_checkpoint_see
     spend_windows::consecutive::check_reopened(&db, false);
     let db = spend_windows::existing_recipient::extend(db, &directory, &identity, false);
     spend_windows::existing_recipient::check_reopened(&db, false);
+    let db = spend_windows::self_payments::extend(db, &directory, &identity, false);
+    spend_windows::self_payments::check_reopened(&db, false);
 }
