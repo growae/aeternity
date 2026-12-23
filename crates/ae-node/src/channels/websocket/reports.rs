@@ -48,6 +48,27 @@ fn update(u: &Update) -> Result<Value, Error> {
         }
     })
 }
+pub(super) fn observed(
+    report: &Report<client::Payload>,
+    channel: Option<&str>,
+    observer: &crate::channels::recording::Observer,
+) -> Option<Value> {
+    // sc_ws_api:process_from_fsm/3 runs even for suppressed reports.
+    let trace=observer.report(|| {
+        let kind=match report.kind {Kind::Sign => "sign",Kind::Report => "report"};
+        json!({"kind":kind, "tag":observation::bounded(&report.tag), "has_channel":channel.is_some()})
+    });
+    let message = message(report).ok().flatten()?;
+    observation::reply(
+        trace.as_deref(),
+        jsonrpc::ReplyStep::Notify {
+            action: &message.action,
+            tag: message.tag.as_deref(),
+        },
+    );
+    Some(jsonrpc::notify(&message, channel))
+}
+
 pub(super) fn message(report: &Report<client::Payload>) -> Result<Option<jsonrpc::Message>, Error> {
     use client::Payload as P;
     let mut token = false;

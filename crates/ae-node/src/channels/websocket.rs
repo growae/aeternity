@@ -319,7 +319,7 @@ where
                     report = session.client.recv(Instant::now() + config.idle_timeout) => {
                         match report {
                             Ok(report) => {
-                                if let Some(value) = session.report(&report.message)? {
+                                if let Some(value) = session.report(&report.message,observer)? {
                                     send(&mut socket, value, &config, observer).await?;
                                 }
                             }

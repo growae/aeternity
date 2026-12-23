@@ -144,23 +144,71 @@ pub fn finish(
     outcomes: &[Outcome],
     channel: Option<&str>,
 ) -> Option<Value> {
+    finish_observed(requests, outcomes, channel, |_| {})
+}
+
+// Entries into sc_ws_api_jsonrpc:reply/3 and notify/2. Keep the original
+// request position even when no_reply removes an item from a mixed batch.
+#[derive(Debug, Clone, Copy)]
+pub enum ReplyStep<'a> {
+    NoReply,
+    List,
+    Item {
+        index: usize,
+        error: bool,
+        has_id: bool,
+    },
+    Notify {
+        action: &'a str,
+        tag: Option<&'a str>,
+    },
+}
+pub fn finish_observed(
+    requests: &[Map<String, Value>],
+    outcomes: &[Outcome],
+    channel: Option<&str>,
+    mut observe: impl FnMut(ReplyStep<'_>),
+) -> Option<Value> {
     if requests.len() != outcomes.len() {
         return None;
     }
     let explicit = outcomes.iter().any(|r| !matches!(r, Outcome::NoReply));
     let mut responses = Vec::new();
-    for (request, outcome) in requests.iter().zip(outcomes) {
+    if !explicit {
+        observe(ReplyStep::NoReply);
+    }
+    for (index, (request, outcome)) in requests.iter().zip(outcomes).enumerate() {
+        let has_id = request.contains_key("id");
+        if matches!(outcome, Outcome::NoReply) && (explicit || !has_id) {
+            continue;
+        }
+        if responses.is_empty() {
+            observe(ReplyStep::List);
+        }
+        // A formatter exception aborts this list here, after all requests ran.
+        observe(ReplyStep::Item {
+            index,
+            error: matches!(outcome, Outcome::Error(_)),
+            has_id,
+        });
         match outcome {
-            Outcome::Reply(message) => responses.push(response(message, request, channel)),
+            Outcome::Reply(message) => {
+                if !has_id {
+                    observe(ReplyStep::Notify {
+                        action: &message.action,
+                        tag: message.tag.as_deref(),
+                    });
+                }
+                responses.push(response(message, request, channel));
+            }
             Outcome::Error(error) => responses.push(error_response(error, Some(request), channel)?),
-            Outcome::NoReply if !explicit && request.contains_key("id") => {
+            Outcome::NoReply => {
                 responses.push(response(
                     &Message::new("", None, Some(json!("ok"))),
                     request,
                     channel,
                 ));
             }
-            _ => (),
         }
     }
     match responses.len() {

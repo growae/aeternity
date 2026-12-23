@@ -35,6 +35,7 @@ impl Session {
     pub fn report(
         &mut self,
         report: &ae_channels::client::Report<client::Payload>,
+        observer: &crate::channels::recording::Observer,
     ) -> Result<Option<Value>, Error> {
         if let Some(channel) = report.channel {
             let id = api::encode(ApiType::Channel, &channel);
@@ -44,10 +45,7 @@ impl Session {
             self.channel = Some(id);
         }
         // An ordinary formatter failure drops this report, as sc_ws_api does.
-        Ok(reports::message(report)
-            .ok()
-            .flatten()
-            .map(|message| jsonrpc::notify(&message, self.channel.as_deref())))
+        Ok(reports::observed(report, self.channel.as_deref(), observer))
     }
     pub async fn frame(
         &mut self,
@@ -111,10 +109,11 @@ impl Session {
             }
             results.push(result);
         }
-        Ok(jsonrpc::finish(
+        Ok(jsonrpc::finish_observed(
             &requests,
             &results,
             self.channel.as_deref(),
+            |step| observation::reply(trace, step),
         ))
     }
     async fn invoke(

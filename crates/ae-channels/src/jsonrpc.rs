@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 mod params;
 mod reply;
 mod request;
-pub use reply::{Message, Outcome, error_response, finish, notify};
+pub use reply::{Message, Outcome, ReplyStep, error_response, finish, finish_observed, notify};
 pub use request::decode;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

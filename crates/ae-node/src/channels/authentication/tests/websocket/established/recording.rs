@@ -137,6 +137,7 @@ async fn configured_ga_channel_records_phases_frontends_and_listener_ownership()
             .filter(|(component, _)| *component == "websocket")
             .collect();
         assert_eq!(frontends.len(), 2);
+        let mut signing = BTreeSet::new();
         let mut ping_roundtrip = false;
         for (_, events) in frontends {
             assert_eq!(events[0]["name"], "started");
@@ -144,6 +145,24 @@ async fn configured_ga_channel_records_phases_frontends_and_listener_ownership()
             assert_eq!(events[2]["name"], "attached");
             assert!(owner_ids.contains(&events[2]["fields"]["owner"].as_u64().unwrap()));
             assert_eq!(events.last().unwrap()["name"], "returned");
+            let sign = events
+                .windows(3)
+                .find(|items| {
+                    items[0]["name"] == "process_from_fsm" && items[0]["fields"]["kind"] == "sign"
+                })
+                .unwrap();
+            let tag = match sign[0]["fields"]["tag"].as_str().unwrap() {
+                "create_tx" => "initiator_sign",
+                "funding_created" => "responder_sign",
+                other => panic!("unexpected opening tag {other}"),
+            };
+            assert!(signing.insert(tag));
+            assert_eq!(sign[0]["fields"].as_object().unwrap().len(), 3);
+            assert_eq!(sign[1]["name"], "notify");
+            assert_eq!(sign[1]["fields"], json!({"action":"sign","tag":tag}));
+            assert_eq!(sign[2]["name"], "send_admitted");
+            let wire: J = serde_json::from_str(sign[2]["fields"].as_str().unwrap()).unwrap();
+            assert_eq!(wire["method"], format!("channels.sign.{tag}"));
             let texts: Vec<_> = events
                 .iter()
                 .filter_map(|e| {
@@ -165,6 +184,7 @@ async fn configured_ga_channel_records_phases_frontends_and_listener_ownership()
                 ping_roundtrip = true;
             }
         }
+        assert_eq!(signing.len(), 2);
         assert!(ping_roundtrip);
         let listeners: Vec<_> = sources
             .values()
@@ -277,7 +297,7 @@ async fn established_websocket_records_process_request_in_batch_order_after_unpa
         .iter()
         .filter(|row| row["event"]["component"] == "websocket")
         .collect();
-    assert_eq!(events.len(), 12);
+    assert_eq!(events.len(), 21);
     assert!(
         events
             .iter()
@@ -292,9 +312,18 @@ async fn established_websocket_records_process_request_in_batch_order_after_unpa
     assert_eq!(
         names[8..],
         [
+            "reply",
+            "reply",
+            "reply",
+            "reply",
+            "reply",
+            "reply",
             "send_admitted",
             "receive",
             "process_request",
+            "reply",
+            "reply",
+            "notify",
             "send_admitted"
         ]
     );
@@ -315,10 +344,36 @@ async fn established_websocket_records_process_request_in_batch_order_after_unpa
         );
     }
     assert_eq!(
-        events[10]["event"]["fields"],
+        events[16]["event"]["fields"],
         json!({
             "index":0,"batch_size":1,"method":"channels.system","method_bytes":15,"has_id":false
         })
+    );
+
+    assert_eq!(events[8]["event"]["fields"], json!({"kind":"list"}));
+    for (offset, (index, kind)) in [
+        (0, "item"),
+        (1, "error"),
+        (3, "error"),
+        (4, "error"),
+        (5, "item"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            events[9 + offset]["event"]["fields"],
+            json!({"kind":kind,"index":index,"has_id":true})
+        );
+    }
+    assert_eq!(events[17]["event"]["fields"], json!({"kind":"list"}));
+    assert_eq!(
+        events[18]["event"]["fields"],
+        json!({"kind":"item","index":0,"has_id":false})
+    );
+    assert_eq!(
+        events[19]["event"]["fields"],
+        json!({"action":"system","tag":"pong"})
     );
 
     // Hitting the limit at the first item must not interrupt the second.
@@ -338,5 +393,106 @@ async fn established_websocket_records_process_request_in_batch_order_after_unpa
     assert_eq!(rows[1]["event"]["name"], "receive");
     assert_eq!(rows[2]["event"]["name"], "process_request");
     assert_eq!(rows[2]["event"]["fields"]["index"], 0);
+    world.stop().await;
+}
+
+#[tokio::test]
+async fn websocket_reply_callbacks_stop_at_formatter_failure_and_preserve_implicit_ids() {
+    let mut world = Established::new(3).await;
+    let control = world
+        .world
+        .fixture
+        .node
+        .handle
+        .information
+        .channel_services
+        .recording();
+    let socket = &mut world.world.a;
+    ping(socket).await;
+    control.start(Limits::default()).unwrap();
+    let history = json!({"jsonrpc":"2.0","method":"channels.history.fetch","params":null});
+    send(socket, history.clone()).await;
+    send(
+        socket,
+        json!([
+            {"jsonrpc":"2.0","method":"channels.history.fetch","params":null,"id":1},
+            history,
+            {"jsonrpc":"2.0","method":"channels.history.fetch","params":null,"id":null}
+        ]),
+    )
+    .await;
+    let ok = next(socket).await;
+    assert_eq!(ok.as_array().unwrap().len(), 2);
+    assert_eq!(ok[0]["id"], 1);
+    assert_eq!(ok[1].get("id"), Some(&J::Null));
+    assert_eq!(ok[0]["result"], "ok");
+    assert_eq!(ok[1]["result"], "ok");
+
+    // The missing tx_hash error mapping drops the frame, even though the
+    // first item already entered notify/2. The following ping still works.
+    send(socket,json!([
+        {"jsonrpc":"2.0","method":"channels.system","params":{"action":"ping"}},
+        {"jsonrpc":"2.0","method":"channels.assume_minimum_depth","params":{"tx_hash":"invalid"}},
+        {"jsonrpc":"2.0","id":3,"method":"channels.system","params":{"action":"ping"}}
+    ])).await;
+    ping(socket).await;
+    let rows = export(control, "reply-callbacks");
+    let events: Vec<_> = rows
+        .iter()
+        .map(|row| &row["event"])
+        .filter(|e| e["component"] == "websocket")
+        .collect();
+    let steps: Vec<_> = events
+        .iter()
+        .map(|e| {
+            if e["name"] == "reply" {
+                e["fields"]["kind"].as_str().unwrap()
+            } else {
+                e["name"].as_str().unwrap()
+            }
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "receive",
+            "process_request",
+            "no_reply",
+            "receive",
+            "process_request",
+            "process_request",
+            "process_request",
+            "no_reply",
+            "list",
+            "item",
+            "item",
+            "send_admitted",
+            "receive",
+            "process_request",
+            "process_request",
+            "process_request",
+            "list",
+            "item",
+            "notify",
+            "error",
+            "receive",
+            "process_request",
+            "list",
+            "item",
+            "send_admitted"
+        ]
+    );
+    assert_eq!(
+        events[9]["fields"],
+        json!({"kind":"item","index":0,"has_id":true})
+    );
+    assert_eq!(
+        events[10]["fields"],
+        json!({"kind":"item","index":2,"has_id":true})
+    );
+    assert_eq!(
+        events[19]["fields"],
+        json!({"kind":"error","index":1,"has_id":false})
+    );
     world.stop().await;
 }

@@ -1,5 +1,30 @@
 use super::*;
 
+#[test]
+fn owner_diagnostics_record_suppressed_reports_without_notification() {
+    let control = crate::channels::recording::Control::new(None);
+    let observer = control.observer("websocket");
+    control.start(Default::default()).unwrap();
+    let mut report = Report {
+        kind: Kind::Report,
+        tag: "debug".into(),
+        info: client::Payload::Info("open".into()),
+        notice: None,
+        channel: None,
+        fsm_id: None,
+    };
+    assert!(observed(&report, None, &observer).is_none());
+    report.tag = "error".into();
+    assert!(observed(&report, None, &observer).is_none());
+    assert_eq!(control.status()["records"], 2);
+    report.tag = "info".into();
+    assert_eq!(
+        observed(&report, None, &observer).unwrap()["method"],
+        "channels.info"
+    );
+    assert_eq!(control.status()["records"], 4);
+}
+
 #[tokio::test]
 async fn snapshot_and_assumed_depth_live_and_history_match_original_websocket_frames() {
     let cases: Vec<Value> = serde_json::from_str(include_str!(concat!(

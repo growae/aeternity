@@ -96,17 +96,29 @@ pub(super) struct Observer {
 }
 impl Observer {
     pub fn event(&self, event: &'static str, fields: impl FnOnce() -> Value) {
-        let Some((shared, source)) = self.shared.upgrade().zip(self.source) else {
-            return;
-        };
+        let _ = self.record_event(event, fields, |_, _| ());
+    }
+    // Bind any later notify callback to the same capture as its FSM report.
+    pub fn report(&self, fields: impl FnOnce() -> Value) -> Option<Arc<dyn Output>> {
+        self.record_event("process_from_fsm", fields, Capture::output)
+    }
+    fn record_event<T>(
+        &self,
+        event: &'static str,
+        fields: impl FnOnce() -> Value,
+        admitted: impl FnOnce(&Capture, u64) -> T,
+    ) -> Option<T> {
+        let (shared, source) = self.shared.upgrade().zip(self.source)?;
         let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(capture) = &state.capture
-            && capture.status().stop.is_none()
-        {
-            // Callers construct fixed, small metadata here. Raw frontend text
-            // uses text(), which checks its size before copying it.
-            capture.observe(source, self.component, event, &fields());
+        let capture = state.capture.as_ref()?;
+        if capture.status().stop.is_some() {
+            return None;
         }
+        // Callers construct fixed, small metadata here. Raw frontend text
+        // uses text(), which checks its size before copying it.
+        capture
+            .observe(source, self.component, event, &fields())
+            .then(|| admitted(capture, source))
     }
     pub fn text(&self, event: &'static str, text: &str) {
         let _ = self.record_text(event, text, |_, _| ());

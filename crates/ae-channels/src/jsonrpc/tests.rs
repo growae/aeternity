@@ -150,3 +150,57 @@ fn frame_limits_are_distinct_from_silent_native_parse_failures() {
     let bad=b"[{\"jsonrpc\":\"2.0\",\"method\":\"channels.system\",\"params\":{\"action\":\"stop\"}},{}]";
     assert_eq!(unpack(bad, Default::default()), Ok(None));
 }
+
+#[test]
+fn original_reply_callbacks_and_wire_values_for_all_short_batches() {
+    // OTP sc_ws_api:process_from_client/4 with local reply/3 and notify/2
+    // entry tracing. Each symbol selects one complete request from inputs.
+    let reference: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/erlang_channel_reply_steps.json"
+    ))
+    .unwrap();
+    let mut batches = std::collections::BTreeSet::new();
+    assert_eq!(reference["inputs"].as_object().unwrap().len(), 6);
+    for row in reference["cases"].as_array().unwrap() {
+        let names = row["name"].as_array().unwrap();
+        assert!(names.len() <= 3 && batches.insert(row["name"].to_string()));
+        let batch: Vec<_> = names
+            .iter()
+            .map(|name| &reference["inputs"][name.as_str().unwrap()])
+            .collect();
+        let bytes = serde_json::to_vec(&batch).unwrap();
+        let requests = unpack(&bytes, Default::default()).unwrap().unwrap();
+        let outcomes: Vec<_> = requests
+            .iter()
+            .map(|request| match decode(request) {
+                Action::Reply(message) => Outcome::Reply(message),
+                Action::Error(error) => Outcome::Error(error),
+                Action::NoReply => Outcome::NoReply,
+                Action::Invoke(_) => panic!("unexpected actor dispatch in {row}"),
+            })
+            .collect();
+
+        let mut observed = Vec::new();
+        let result = finish_observed(&requests, &outcomes, None, |step| {
+            observed.push(match step {
+                ReplyStep::NoReply => json!(["reply", "no_reply"]),
+                ReplyStep::List => json!(["reply", "list"]),
+                ReplyStep::Item {
+                    index,
+                    error,
+                    has_id,
+                } => {
+                    assert_eq!(has_id, requests[index].contains_key("id"));
+                    let kind = if error { "error" } else { "item" };
+                    json!(["reply", kind])
+                }
+                ReplyStep::Notify { action, tag } => json!(["notify", action, tag]),
+            });
+        });
+        let (dispatch, callbacks) = row["events"].as_array().unwrap().split_at(requests.len());
+        assert!(dispatch.iter().all(|step| step == "process_request"));
+        assert_eq!(observed, callbacks, "{row}");
+        assert_eq!(result.unwrap_or(Value::Null), row["result"], "{row}");
+    }
+    assert_eq!(batches.len(), 1 + 6 + 36 + 216);
+}

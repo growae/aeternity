@@ -1,6 +1,37 @@
 use super::*;
 use serde_json::json;
 
+pub(super) fn bounded(name: &str) -> Option<&str> {
+    (name.len() <= 64).then_some(name)
+}
+
+pub(super) fn reply(
+    trace: Option<&dyn ae_channels::diagnostics::Output>,
+    step: jsonrpc::ReplyStep<'_>,
+) {
+    use jsonrpc::ReplyStep;
+    let Some(trace) = trace.filter(|trace| trace.enabled()) else {
+        return;
+    };
+    let (name, fields) = match step {
+        ReplyStep::NoReply => ("reply", json!({"kind":"no_reply"})),
+        ReplyStep::List => ("reply", json!({"kind":"list"})),
+        ReplyStep::Item {
+            index,
+            error,
+            has_id,
+        } => (
+            "reply",
+            json!({"kind":if error {"error"} else {"item"},"index":index,"has_id":has_id}),
+        ),
+        ReplyStep::Notify { action, tag } => (
+            "notify",
+            json!({"action":bounded(action),"tag":tag.and_then(bounded)}),
+        ),
+    };
+    trace.observe("websocket", name, &fields);
+}
+
 pub(super) struct Scope {
     pub observer: crate::channels::recording::Observer,
     returned: bool,

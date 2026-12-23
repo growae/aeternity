@@ -71,6 +71,25 @@ fn component_observers_use_distinct_sources_and_export_exact_fields_across_gener
     frontend.text("receive", "after owner drop");
     assert!(!listener.enabled());
 }
+#[test]
+fn delayed_owner_notify_cannot_enter_the_next_recording() {
+    let control = Control::new(None);
+    let frontend = control.observer("websocket");
+    assert!(frontend.report(|| panic!("inactive observation")).is_none());
+    control.start(Limits::default()).unwrap();
+    let trace = frontend
+        .report(|| json!({"kind":"report","tag":"info"}))
+        .unwrap();
+    control.stop().unwrap();
+    assert_eq!(control.status()["records"], 1);
+    control.clear().unwrap();
+    control.start(Limits::default()).unwrap();
+    trace.observe("websocket", "notify", &json!({"action":"info","tag":null}));
+    assert_eq!(control.status()["records"], 0);
+    assert!(frontend.report(|| json!({})).is_some());
+    assert_eq!(control.status()["records"], 1);
+}
+
 fn lines(bytes: &[u8]) -> Vec<Value> {
     std::str::from_utf8(bytes)
         .unwrap()
