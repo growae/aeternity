@@ -12,6 +12,8 @@ type Client = WebSocketStream<TcpStream>;
 mod listener_start;
 #[path = "websocket/returning.rs"]
 mod returning;
+#[path = "websocket/wait.rs"]
+mod wait;
 
 fn query_string(role: &str, port: u16, extra: &str) -> String {
     format!(
@@ -124,11 +126,19 @@ async fn queued_listener(
     settings: Arc<Settings>,
     jobs: ws::jobs::Handle,
 ) -> (std::net::SocketAddr, JoinHandle<Result<(), ws::Error>>) {
+    queued_listener_with_config(parent, settings, jobs, Config::default()).await
+}
+async fn queued_listener_with_config(
+    parent: node::Handle,
+    settings: Arc<Settings>,
+    jobs: ws::jobs::Handle,
+    config: Config,
+) -> (std::net::SocketAddr, JoinHandle<Result<(), ws::Error>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let task = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        ws::serve_queued(stream, parent, settings, Default::default(), jobs).await
+        ws::serve_queued(stream, parent, settings, config, jobs).await
     });
     (address, task)
 }

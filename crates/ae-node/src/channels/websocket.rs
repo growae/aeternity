@@ -172,7 +172,11 @@ where
             },
         )
         .map_err(Error::NativeStartup)?;
-        let deadline = Instant::now() + config.operation_timeout;
+        let timing = if queued {
+            startup::StartupDeadline::AfterQueue(config.operation_timeout)
+        } else {
+            startup::StartupDeadline::Fixed(Instant::now() + config.operation_timeout)
+        };
         // sc_ws_handler keeps the job through terminate/3 if startup fails.
         // The actor must also retain it across cancellation before acknowledgement.
         // Share ownership without requiring the caller's lease to be Sync.
@@ -185,7 +189,7 @@ where
                 job
             }))
         };
-        let mut prepared = match parent.prepare_channel_startup(&params, ask, deadline).await {
+        let (mut prepared, deadline) = match parent.prepare_channel_startup_timed(&params, ask, timing).await {
             Ok(prepared) => prepared,
             Err(core::PrepareError::Native(core::Failure::Rejected(error))) => {
                 if matches!(&error, jsonrpc::Error::Atom(a) if a == "too_many_ws_sockets") {

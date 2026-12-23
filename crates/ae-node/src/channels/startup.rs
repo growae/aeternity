@@ -10,8 +10,9 @@ use num_bigint::{BigInt, Sign};
 use std::{
     future::Future,
     sync::{Arc, Weak},
+    time::Duration,
 };
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, sleep_until, timeout_at};
 
 pub mod fresh;
 mod ownership;
@@ -204,7 +205,16 @@ fn current(
         .importer()
         .filter(|live| Arc::ptr_eq(live, &expected))
 }
+// Explicit caller deadlines include admission. A configured WebSocket waits
+// under sc_ws_handlers policy, then starts its operation timeout.
+pub(super) enum StartupDeadline {
+    Fixed(Instant),
+    AfterQueue(Duration),
+}
+
 struct Context<'a, A, L> {
+    deadline: Instant,
+    after_queue: Option<Duration>,
     parent: &'a runtime::Handle,
     importer: Weak<chain::Importer>,
     ask: Option<A>,
@@ -227,9 +237,18 @@ where
     type Fault = Fault<E>;
     async fn admit(&mut self) -> Result<bool, Self::Fault> {
         self.live()?;
-        self.admission = self.ask.take().expect("one native jobs ask")()
-            .await
-            .map_err(Fault::Admission)?;
+        let request = self.ask.take().expect("one native jobs ask")();
+        self.admission = match self.after_queue {
+            Some(timeout) => {
+                let result = request.await.map_err(Fault::Admission)?;
+                self.deadline = Instant::now().checked_add(timeout).ok_or(Fault::Timeout)?;
+                result
+            }
+            None => timeout_at(self.deadline, request)
+                .await
+                .map_err(|_| Fault::Timeout)?
+                .map_err(Fault::Admission)?,
+        };
         self.live()?;
         Ok(self.admission.is_some())
     }
@@ -252,7 +271,10 @@ where
             .map_err(Fault::Importer)?
             .submit(channel, |result| result.map(metadata))
             .map_err(Fault::Importer)?;
-        let reply = ticket.wait_retained().await.map_err(Fault::Importer)?;
+        let reply = timeout_at(self.deadline, ticket.wait_retained())
+            .await
+            .map_err(|_| Fault::Timeout)?
+            .map_err(Fault::Importer)?;
         self.live()?;
         self.reads = Some(reply.credits);
         match reply.value {
@@ -300,6 +322,34 @@ impl runtime::Handle {
         L: Send,
         E: Send,
     {
+        self.prepare_channel_startup_timed(params, ask, StartupDeadline::Fixed(deadline))
+            .await
+            .map(|(prepared, _)| prepared)
+    }
+
+    pub(super) async fn prepare_channel_startup_timed<A, F, L, E>(
+        &self,
+        params: &core::Params,
+        ask: A,
+        timing: StartupDeadline,
+    ) -> Result<(Prepared<L>, Instant), Error<E>>
+    where
+        A: FnOnce() -> F + Send,
+        F: Future<Output = Result<Option<L>, E>> + Send,
+        L: Send,
+        E: Send,
+    {
+        // Option lookup can run even if the protocol parameter is missing
+        // and no job is requested. Keep that path bounded as well.
+        let (deadline, after_queue) = match timing {
+            StartupDeadline::Fixed(at) => (at, None),
+            StartupDeadline::AfterQueue(timeout) => (
+                Instant::now()
+                    .checked_add(timeout)
+                    .ok_or(Error::Context(Fault::Timeout))?,
+                Some(timeout),
+            ),
+        };
         if deadline <= Instant::now() {
             return Err(Error::Context(Fault::Timeout));
         }
@@ -308,6 +358,8 @@ impl runtime::Handle {
             .map(|i| Arc::downgrade(&i))
             .unwrap_or_default();
         let mut context = Context {
+            deadline,
+            after_queue,
             parent: self,
             importer: expected.clone(),
             ask: Some(ask),
@@ -325,7 +377,6 @@ impl runtime::Handle {
                     // node readiness when no runtime operation is requested.
                     biased;
                     result = &mut future => break result?,
-                    _ = sleep_until(deadline) => return Err(Error::Context(Fault::Timeout)),
                     changed = observed.changed() => {
                         if changed.is_err() || current(self, &expected).is_none() { return Err(Error::Context(Fault::Unavailable)); }
                     }
@@ -351,16 +402,19 @@ impl runtime::Handle {
                 }),
             }
         };
-        Ok(Prepared {
-            parsed,
-            target,
-            parent: self.clone().without_http(),
-            importer: expected,
-            _admission: context
-                .admission
-                .take()
-                .expect("successful handler admission"),
-            _reads: context.reads.take(),
-        })
+        Ok((
+            Prepared {
+                parsed,
+                target,
+                parent: self.clone().without_http(),
+                importer: expected,
+                _admission: context
+                    .admission
+                    .take()
+                    .expect("successful handler admission"),
+                _reads: context.reads.take(),
+            },
+            context.deadline,
+        ))
     }
 }
