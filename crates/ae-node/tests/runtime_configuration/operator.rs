@@ -245,3 +245,136 @@ fn captured_pool_policy_preserves_signed_wide_and_strict_boolean_domains() {
     input.write("[{aecore,[{mempool_allow_reentry,true}]}].");
     assert!(policy(&input.capture(), json!({})).unwrap().allow_reentry);
 }
+
+#[test]
+fn captured_keys_directory_matches_native_setup_and_shared_path_expansion() {
+    use ae_node::configuration::{Error as InputError, auxiliary};
+
+    let fixture: Value =
+        serde_json::from_str(include_str!("../fixtures/erlang_directory_paths.json")).unwrap();
+    let cases = fixture["rows"].as_array().unwrap();
+    assert_eq!(cases.len(), 21);
+    let cwd = Path::new("/startup");
+    for case in cases {
+        let label = case["name"].as_str().unwrap();
+        let input = Input::new(case["application"].as_str().unwrap());
+        let snapshot = input.capture();
+        let mut ctx = context();
+        snapshot.apply(&mut ctx).unwrap();
+        let file = Configuration::from_value(case["user"].clone());
+        if case["error"] == "schema" {
+            assert!(matches!(file, Err(InputError::Schema { .. })), "{label}");
+            continue;
+        }
+        let env = serde_json::from_value(case["env"].clone()).unwrap();
+        let config = file.unwrap().with_environment(&env).unwrap();
+        let resolved = config.resolve(&ctx).unwrap();
+        let core = Core::resolve(&resolved, cwd);
+        if case["error"] == "directory" {
+            assert!(
+                matches!(core, Err(Error::Resolution(resolution::Error::Directory))),
+                "{label}"
+            );
+            continue;
+        }
+        let expected = hex::decode(case["path_hex"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            core.unwrap()
+                .keys()
+                .directory
+                .as_os_str()
+                .as_encoded_bytes(),
+            expected,
+            "{label}"
+        );
+        assert_eq!(
+            resolved.data_directory("aecore").unwrap(),
+            Path::new(case["resource_dir"].as_str().unwrap()),
+            "{label}"
+        );
+        if let Some(secondary) = case["secondary"].as_str() {
+            let plan = auxiliary::Plan::resolve(&resolved, b"custom", cwd).unwrap();
+            assert_eq!(plan.whitelist, cwd.join(secondary), "{label}");
+            assert_eq!(
+                config.get(&["sync", "whitelist_file"]).unwrap(),
+                "$DATA_DIR/comparison.json"
+            );
+        }
+        assert!(!snapshot.retained_only().contains(&("aecore", "keys_dir")));
+    }
+}
+
+#[test]
+fn captured_keys_directory_honors_arguments_and_embedding_before_file_replacement() {
+    use ae_node::configuration::application_input::AecoreArguments;
+
+    let input = Input::new(r#"[{setup,[{data_dir,"/from-file"}]},{aecore,[{keys_dir,"file"}]}]."#);
+    let file = input.capture();
+    let mut arguments = AecoreArguments::default();
+    arguments
+        .push(&["keys_dir".into(), r#"<<"$DATA_DIR/argument">>"#.into()])
+        .unwrap();
+    let args = Snapshot::capture_with_aecore(
+        &["pool.config".into()],
+        &input.0,
+        &input.0,
+        &BTreeMap::new(),
+        &arguments,
+    )
+    .unwrap();
+    input.write(r#"[{aecore,[{keys_dir,"replacement"}]}]."#);
+    let mut ctx = context();
+    let resolve = |ctx: &Context| {
+        let configuration = Configuration::empty();
+        let selection = configuration.resolve(ctx).unwrap();
+        Core::resolve(&selection, Path::new("/startup"))
+            .unwrap()
+            .keys()
+            .directory
+            .clone()
+    };
+    file.apply(&mut ctx).unwrap();
+    assert_eq!(resolve(&ctx), Path::new("/startup/file"));
+    args.apply(&mut ctx).unwrap();
+    assert_eq!(resolve(&ctx), Path::new("/from-file/argument"));
+    input.capture().apply(&mut ctx).unwrap();
+    assert_eq!(resolve(&ctx), Path::new("/startup/replacement"));
+    ctx.set("setup".into(), "data_dir".into(), json!("/explicit"))
+        .unwrap();
+    ctx.set(
+        "aecore".into(),
+        "keys_dir".into(),
+        json!("$DATA_DIR/embedded"),
+    )
+    .unwrap();
+    args.apply(&mut ctx).unwrap();
+    assert_eq!(resolve(&ctx), Path::new("/explicit/embedded"));
+    let user = Configuration::from_value(json!({"keys":{"dir":"$DATA_DIR/user"}})).unwrap();
+    let selection = user.resolve(&ctx).unwrap();
+    assert_eq!(
+        selection.keys().unwrap().directory,
+        Path::new("/explicit/user")
+    );
+}
+
+#[test]
+fn captured_keys_directory_rejects_unusable_paths_only_when_selected() {
+    for raw in ["<<>>", "<<97,0,98>>", "<<1:1>>", "[1114112]"] {
+        let input = Input::new(&format!("[{{aecore,[{{keys_dir,{raw}}}]}}]."));
+        let mut ctx = context();
+        input.capture().apply(&mut ctx).unwrap();
+        let config = Configuration::empty();
+        assert!(
+            matches!(
+                config.resolve(&ctx).unwrap().keys(),
+                Err(resolution::Error::Directory)
+            ),
+            "{raw}"
+        );
+        let user = Configuration::from_value(json!({"keys":{"dir":"selected"}})).unwrap();
+        assert_eq!(
+            user.resolve(&ctx).unwrap().keys().unwrap().directory,
+            Path::new("selected")
+        );
+    }
+}

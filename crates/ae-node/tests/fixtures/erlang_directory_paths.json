@@ -1,0 +1,251 @@
+{
+  "otp": "26",
+  "rows": [
+    {
+      "application": "[].",
+      "env": {},
+      "name": "default",
+      "path_hex": "2F737461727475702F646174612F6165636F72652F6B657973",
+      "resource_dir": "data/aecore",
+      "secondary": null,
+      "user": {}
+    },
+    {
+      "application": "[{setup,[{data_dir,[47,99,117,115,116,111,109,47,100,97,116,97]}]}].",
+      "env": {},
+      "name": "custom_data",
+      "path_hex": "2F637573746F6D2F646174612F6165636F72652F6B657973",
+      "resource_dir": "/custom/data/aecore",
+      "secondary": "/custom/data/comparison.json",
+      "user": {
+        "sync": {
+          "whitelist_file": "$DATA_DIR/comparison.json"
+        }
+      }
+    },
+    {
+      "application": "[{aecore,[{keys_dir,[114,101,108,97,116,105,118,101,45,101,110,116,114,121]}]}].",
+      "env": {},
+      "name": "app_charlist",
+      "path_hex": "2F737461727475702F72656C61746976652D656E747279",
+      "resource_dir": "data/aecore",
+      "secondary": null,
+      "user": {}
+    },
+    {
+      "application": "[{aecore,[{keys_dir,<<47,97,98,115,111,108,117,116,101,47,101,110,116,114,121>>}]}].",
+      "env": {},
+      "name": "app_binary",
+      "path_hex": "2F6162736F6C7574652F656E747279",
+      "resource_dir": "data/aecore",
+      "secondary": null,
+      "user": {}
+    },
+    {
+      "application": "[{aecore,[{keys_dir,[[116,101,97,109,47],archive,[47,115,104,97,114,101,100]]}]}].",
+      "env": {},
+      "name": "app_deep",
+      "path_hex": "2F737461727475702F7465616D2F617263686976652F736861726564",
+      "resource_dir": "data/aecore",
+      "secondary": null,
+      "user": {}
+    },
+    {
+      "application": "[{aecore,[{keys_dir,workspace}]}].",
+      "env": {},
+      "name": "app_atom",
+      "path_hex": "2F737461727475702F776F726B7370616365",
+      "resource_dir": "data/aecore",
+      "secondary": null,
+      "user": {}
+    },
+    {
+      "application": "[{aecore,[{keys_dir,[26085,26412,47,233]}]}].",
+      "env": {},
+      "name": "app_codepoints",
+      "path_hex": "2F737461727475702FE697A5E69CAC2FC3A9",
+      "resource_dir": "data/aecore",
+      "secondary": null,
+      "user": {}
+    },
+    {
+      "application": "[{aecore,[{keys_dir,<<255,47,97>>}]}].",
+      "env": {},
+      "name": "app_raw",
+      "path_hex": "2F737461727475702FFF2F61",
+      "resource_dir": "data/aecore",
+      "secondary": null,
+      "user": {}
+    },
+    {
+      "application": "[{setup,[{data_dir,[47,99,117,115,116,111,109,47,100,97,116,97]}]}].",
+      "env": {},
+      "name": "user_expansion",
+      "path_hex": "2F637573746F6D2F646174612F75736572",
+      "resource_dir": "/custom/data/aecore",
+      "secondary": "/custom/data/comparison.json",
+      "user": {
+        "keys": {
+          "dir": "$DATA_DIR/user"
+        },
+        "sync": {
+          "whitelist_file": "$DATA_DIR/comparison.json"
+        }
+      }
+    },
+    {
+      "application": "[{setup,[{data_dir,[47,99,117,115,116,111,109,47,100,97,116,97]}]}].",
+      "env": {
+        "AE__KEYS__DIR": "$DATA_DIR/override"
+      },
+      "name": "env_expansion",
+      "path_hex": "2F637573746F6D2F646174612F6F76657272696465",
+      "resource_dir": "/custom/data/aecore",
+      "secondary": "/custom/data/comparison.json",
+      "user": {
+        "keys": {
+          "dir": "user-entry"
+        },
+        "sync": {
+          "whitelist_file": "$DATA_DIR/comparison.json"
+        }
+      }
+    },
+    {
+      "application": "[{setup,[{home,[47,98,97,115,101]},{data_dir,[36,72,79,77,69,47,118,111,108,117,109,101]}]}].",
+      "env": {},
+      "name": "setup_reference",
+      "path_hex": "2F626173652F766F6C756D652F6368696C64",
+      "resource_dir": "/base/volume/aecore",
+      "secondary": "/base/volume/comparison.json",
+      "user": {
+        "keys": {
+          "dir": "$DATA_DIR/child"
+        },
+        "sync": {
+          "whitelist_file": "$DATA_DIR/comparison.json"
+        }
+      }
+    },
+    {
+      "application": "[{setup,[{data_dir,<<47,111,116,104,101,114>>}]}].",
+      "env": {},
+      "name": "setup_binary",
+      "path_hex": "2F6F746865722F6368696C64",
+      "resource_dir": "/other/aecore",
+      "secondary": "/other/comparison.json",
+      "user": {
+        "keys": {
+          "dir": "$DATA_DIR/child"
+        },
+        "sync": {
+          "whitelist_file": "$DATA_DIR/comparison.json"
+        }
+      }
+    },
+    {
+      "application": "[{setup,[{data_dir,[47,99,117,115,116,111,109,47,100,97,116,97]}]}].",
+      "env": {},
+      "name": "setup_literal",
+      "path_hex": "2F737461727475702F72656C61746976652F70617468",
+      "resource_dir": "/custom/data/aecore",
+      "secondary": "/custom/data/comparison.json",
+      "user": {
+        "keys": {
+          "dir": "relative/path"
+        },
+        "sync": {
+          "whitelist_file": "$DATA_DIR/comparison.json"
+        }
+      }
+    },
+    {
+      "application": "[{setup,[{data_dir,[47,99,117,115,116,111,109,47,100,97,116,97]}]},{aecore,[{keys_dir,<<36,68,65,84,65,95,68,73,82,47,97,112,112>>}]}].",
+      "env": {},
+      "name": "app_expansion",
+      "path_hex": "2F637573746F6D2F646174612F617070",
+      "resource_dir": "/custom/data/aecore",
+      "secondary": "/custom/data/comparison.json",
+      "user": {
+        "sync": {
+          "whitelist_file": "$DATA_DIR/comparison.json"
+        }
+      }
+    },
+    {
+      "application": "[{aecore,[{root,[47,97,112,112,108,105,99,97,116,105,111,110]},{keys_dir,[36,101,110,118,40,114,111,111,116,41,47,101,110,116,114,121]}]}].",
+      "env": {},
+      "name": "app_reference",
+      "path_hex": "2F6170706C69636174696F6E2F656E747279",
+      "resource_dir": "data/aecore",
+      "secondary": null,
+      "user": {}
+    },
+    {
+      "application": "[{aecore,[{keys_dir,[97,112,112,45,101,110,116,114,121]}]}].",
+      "env": {},
+      "name": "user_over_app",
+      "path_hex": "2F737461727475702F757365722D656E747279",
+      "resource_dir": "data/aecore",
+      "secondary": null,
+      "user": {
+        "keys": {
+          "dir": "user-entry"
+        }
+      }
+    },
+    {
+      "application": "[{aecore,[{keys_dir,17}]}].",
+      "env": {},
+      "name": "user_over_invalid",
+      "path_hex": "2F737461727475702F757365722D656E747279",
+      "resource_dir": "data/aecore",
+      "secondary": null,
+      "user": {
+        "keys": {
+          "dir": "user-entry"
+        }
+      }
+    },
+    {
+      "application": "[{aecore,[{keys_dir,<<97,112,112,45,101,110,116,114,121>>}]}].",
+      "env": {
+        "AE__KEYS__DIR": "env-entry"
+      },
+      "name": "env_over_user",
+      "path_hex": "2F737461727475702F656E762D656E747279",
+      "resource_dir": "data/aecore",
+      "secondary": null,
+      "user": {
+        "keys": {
+          "dir": "user-entry"
+        }
+      }
+    },
+    {
+      "application": "[{aecore,[{keys_dir,17}]}].",
+      "env": {},
+      "error": "directory",
+      "name": "invalid_app",
+      "user": {}
+    },
+    {
+      "application": "[{aecore,[{keys_dir,{bad,shape}}]}].",
+      "env": {},
+      "error": "directory",
+      "name": "invalid_tuple",
+      "user": {}
+    },
+    {
+      "application": "[].",
+      "env": {},
+      "error": "schema",
+      "name": "invalid_user",
+      "user": {
+        "keys": {
+          "dir": 99
+        }
+      }
+    }
+  ]
+}

@@ -32,6 +32,7 @@ pub(super) struct State<'a> {
     context: &'a Context,
     nodes: usize,
     bytes: usize,
+    data_directory: Option<String>,
 }
 impl<'a> State<'a> {
     pub(super) fn new(context: &'a Context) -> Self {
@@ -39,6 +40,7 @@ impl<'a> State<'a> {
             context,
             nodes: 0,
             bytes: 0,
+            data_directory: None,
         }
     }
     fn charge(&mut self, nodes: usize, bytes: usize) -> Result<(), Error> {
@@ -346,6 +348,18 @@ impl<'a> State<'a> {
             let mut next = visited.to_vec();
             next.push(mark);
             self.value("setup", v, &next, depth + 1)
+        } else if matches!(kind, Builtin::Data) {
+            // Resolve the captured setup term once per expansion. A path can
+            // reference DATA_DIR more than once, or several fields can use it.
+            if self.data_directory.is_none() {
+                self.data_directory = Some(
+                    typed::captured_data_directory(self.context)?
+                        .unwrap_or_else(|| fallback.clone()),
+                );
+            }
+            let path = self.data_directory.as_ref().expect("set above").clone();
+            self.charge(0, path.len())?;
+            Ok(Value::String(path))
         } else {
             self.charge(0, fallback.len())?;
             Ok(Value::String(fallback.clone()))

@@ -225,6 +225,7 @@ impl Snapshot {
                         "aecore",
                         "config"
                             | "network_id"
+                            | "keys_dir"
                             | "persist"
                             | "sync_port"
                             | "ext_sync_port"

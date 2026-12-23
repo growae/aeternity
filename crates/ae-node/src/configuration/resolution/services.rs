@@ -90,20 +90,20 @@ impl Resolved<'_> {
     // Returns the actual key worker configuration; no files are created until
     // its existing owned worker is spawned. Password diagnostics stay redacted.
     pub fn keys(&self) -> Result<keys::Config, Error> {
-        let data = self.context.expand("setup", &json!("$DATA_DIR"))?;
-        let default = path(&data)?.join("aecore").join("keys");
-        let directory = self
-            .find(
-                &["keys", "dir"],
-                &[
-                    Strategy::User,
-                    Strategy::Application {
-                        app: "aecore",
-                        key: "keys_dir",
-                    },
-                ],
-            )?
-            .map_or(Ok(default), |v| path(&v))?;
+        let default = self.data_directory("aecore")?.join("keys");
+        let directory = match self.find(
+            &["keys", "dir"],
+            &[
+                Strategy::User,
+                Strategy::Application {
+                    app: "aecore",
+                    key: "keys_dir",
+                },
+            ],
+        )? {
+            Some(v) => path(&v)?,
+            None => typed::key_directory(self.context)?.unwrap_or(default),
+        };
         let pwd = self.user_or_application(
             &["keys", "peer_password"],
             "aecore",

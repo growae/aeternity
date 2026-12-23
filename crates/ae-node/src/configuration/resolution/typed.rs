@@ -186,6 +186,70 @@ pub(super) fn application_term(
     let value = State::new(context)?.expand(app, raw, &[], 0)?;
     Ok(lookup(&value, rest)?.cloned())
 }
+// setup:env_value("DATA_DIR", Vis) delegates to setup:data_dir_ with loop
+// detection. Keep the capture lazy so unused operator terms stay unexpanded.
+pub(super) fn captured_data_directory(context: &Context) -> Result<Option<String>, Error> {
+    if context
+        .operator_environment()
+        .and_then(|env| env.get("setup", "data_dir"))
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let mut state = State::new(context)?;
+    let dir = state.builtin(Builtin::Data, "setup", &[], 0)?;
+    if !matches!(dir, Term::List(_)) {
+        return Err(Error::Directory);
+    }
+    let raw = value::stringify(&dir, &mut state.work)?;
+    String::from_utf8(raw)
+        .map(Some)
+        .map_err(|_| Error::Encoding)
+}
+
+pub(super) fn key_directory(context: &Context) -> Result<Option<PathBuf>, Error> {
+    // OTP filename:join accepts a raw binary or a deep character list with
+    // atoms. Character-list integers denote Unicode code points, not bytes.
+    fn append(
+        term: &Term,
+        out: &mut Vec<u8>,
+        work: &mut value::Work,
+        depth: usize,
+    ) -> Result<(), Error> {
+        work.visit(depth)?;
+        match term {
+            Term::Atom(name) => work.append(out, name.as_bytes()),
+            Term::List(items) => {
+                for item in items {
+                    append(item, out, work, depth + 1)?;
+                }
+                Ok(())
+            }
+            Term::Integer(code) if depth > 0 => {
+                let ch = code
+                    .to_u32()
+                    .and_then(char::from_u32)
+                    .ok_or(Error::Directory)?;
+                work.append(out, ch.encode_utf8(&mut [0; 4]).as_bytes())
+            }
+            _ => Err(Error::Directory),
+        }
+    }
+    let Some(term) = application_term(context, "aecore", &["keys_dir"])? else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    if let Term::Bits { bytes: raw, length } = term {
+        if !length.is_multiple_of(8) {
+            return Err(Error::Directory);
+        }
+        bytes = raw;
+    } else {
+        append(&term, &mut bytes, &mut value::Work::default(), 0)?;
+    }
+    path_bytes(bytes).map(Some)
+}
+
 pub(super) fn auction_timeout(context: &Context) -> Result<Option<Value>, Error> {
     let Some(value) = application_term(context, "aecore", &["name_claim_bid_timeout"])? else {
         return Ok(None);

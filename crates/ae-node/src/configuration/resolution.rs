@@ -722,7 +722,9 @@ fn bytes(value: &Value) -> Result<Vec<u8>, Error> {
     text::iolist(value).ok_or(Error::Encoding)
 }
 fn path(value: &Value) -> Result<PathBuf, Error> {
-    let bytes = bytes(value)?;
+    path_bytes(bytes(value)?)
+}
+fn path_bytes(bytes: Vec<u8>) -> Result<PathBuf, Error> {
     if bytes.is_empty() || bytes.contains(&0) {
         return Err(Error::Directory);
     }
