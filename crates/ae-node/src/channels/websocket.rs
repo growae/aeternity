@@ -163,19 +163,13 @@ where
     let observer = &observation.observer;
     let result = async {
         config.validate()?;
-        let (mut socket, query) = handshake::accept(stream, &config).await?;
+        let handshake::Upgrade { mut socket, query_bytes, params } =
+            handshake::accept(stream, &config, observer).await?;
         // Cowboy starts the idle timer at takeover. Its timeout message
         // waits for websocket_init to return, even when jobs:ask blocks.
         let mut idle = Instant::now() + config.idle_timeout;
-        observer.event("upgraded", || serde_json::json!({"query_bytes":query.len()}));
-        let params = core::Params::parse(
-            &query,
-            core::Limits {
-                query_bytes: config.header_bytes,
-                pairs: 128,
-            },
-        )
-        .map_err(Error::NativeStartup)?;
+        observer.event("upgraded", || serde_json::json!({"query_bytes":query_bytes}));
+        let params = params.map_err(Error::NativeStartup)?;
         let timing = if queued {
             startup::StartupDeadline::AfterQueue(config.operation_timeout)
         } else {

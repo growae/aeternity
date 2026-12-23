@@ -95,6 +95,14 @@ pub(super) struct Observer {
     component: &'static str,
 }
 impl Observer {
+    // The application installs the operational logger as the downstream
+    // output. Its shipped Lager traces evaluate startup arguments even at
+    // quiet levels. Starting a channel recording alone never installs it.
+    pub fn has_channel_logger(&self) -> bool {
+        self.shared
+            .upgrade()
+            .is_some_and(|shared| shared.downstream.is_some())
+    }
     pub fn event(&self, event: &'static str, fields: impl FnOnce() -> Value) {
         let _ = self.record_event(event, fields, |_, _| ());
     }

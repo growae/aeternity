@@ -81,7 +81,17 @@ impl AsyncWrite for Stream {
         Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
-pub(super) async fn accept(stream: TcpStream, config: &Config) -> Result<(Socket, Vec<u8>), Error> {
+pub(super) struct Upgrade {
+    pub socket: Socket,
+    pub query_bytes: usize,
+    pub params: Result<core::Params, core::Failure>,
+}
+
+pub(super) async fn accept(
+    stream: TcpStream,
+    config: &Config,
+    observer: &crate::channels::recording::Observer,
+) -> Result<Upgrade, Error> {
     let upgraded = Arc::new(AtomicBool::new(false));
     let io = Stream {
         inner: stream,
@@ -89,14 +99,43 @@ pub(super) async fn accept(stream: TcpStream, config: &Config) -> Result<(Socket
         upgraded: upgraded.clone(),
         last_read: Instant::now(),
     };
-    let mut query = Vec::new();
+    let mut query = None;
     let callback = |request: &Request, response: Response| {
-        if request.uri().path() != "/channel" {
+        let reject = |status| {
             let mut error = tungstenite::http::Response::new(None);
-            *error.status_mut() = StatusCode::NOT_FOUND;
-            return Err(error);
+            *error.status_mut() = status;
+            error.headers_mut().insert(
+                tungstenite::http::header::CONTENT_LENGTH,
+                tungstenite::http::HeaderValue::from_static("0"),
+            );
+            Err(error)
+        };
+        // Cowboy routes first and accepts a single trailing slash.
+        if !matches!(request.uri().path(), "/channel" | "/channel/") {
+            return reject(StatusCode::NOT_FOUND);
         }
-        query = request.uri().query().unwrap_or("").as_bytes().to_vec();
+        // sc_ws_handler:init/2 calls cowboy_req:parse_qs before requesting
+        // an upgrade. A syntax error gets an empty HTTP 400. Local limits
+        // and semantic option checks keep their post-upgrade behavior.
+        let bytes = request.uri().query().unwrap_or("").as_bytes();
+        let params = core::Params::parse(
+            bytes,
+            core::Limits {
+                query_bytes: config.header_bytes,
+                pairs: 128,
+            },
+        );
+        if matches!(params, Err(core::Failure::MalformedQuery)) {
+            return reject(StatusCode::BAD_REQUEST);
+        }
+        // cow_qs returns [] only for an absent, empty or separator-only
+        // query. The configured sc_ws_handler:init/2 evaluates
+        // censor_init_opts([]), which has no matching censor_init_opt/2
+        // clause. Match Cowboy's empty HTTP 500 without logging the query.
+        if bytes.iter().all(|b| *b == b'&') && observer.has_channel_logger() {
+            return reject(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        query = Some((bytes.len(), params));
         upgraded.store(true, Ordering::Release);
         Ok(response)
     };
@@ -111,6 +150,20 @@ pub(super) async fn accept(stream: TcpStream, config: &Config) -> Result<(Socket
         accept_hdr_async_with_config(io, callback, Some(ws)),
     )
     .await
-    .map_err(|_| Error::Timeout)??;
-    Ok((socket, query))
+    .map_err(|_| Error::Timeout)?
+    .map_err(|error| match error {
+        tungstenite::Error::Http(ref response) if response.status() == StatusCode::BAD_REQUEST => {
+            Error::NativeStartup(core::Failure::MalformedQuery)
+        }
+        other => other.into(),
+    })?;
+    let (query_bytes, params) = query.ok_or(Error::Startup)?;
+    Ok(Upgrade {
+        socket,
+        query_bytes,
+        params,
+    })
 }
+
+#[cfg(test)]
+mod tests;
