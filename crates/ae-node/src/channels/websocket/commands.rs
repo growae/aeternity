@@ -388,6 +388,12 @@ impl Session {
             Ok(reply) => reply,
             Err(CommandError::Capacity) => return Err(Error::Capacity),
             Err(CommandError::Timeout) => return Err(Error::Timeout),
+            // An original gen_statem:call after stop exits the request fold.
+            // No part of the pending batch reaches the reply formatter.
+            // Local pings, repeated stops and casts do not wait on this path.
+            Err(CommandError::Closed) if self.actor.handle().stopping() => {
+                return Err(Error::OwnerClosed);
+            }
             Err(error @ CommandError::NativeException(_)) => {
                 return Err(Error::Reconnect(Box::new(error)));
             }

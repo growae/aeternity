@@ -86,6 +86,7 @@ pub enum Error {
     ReturningChannel,
     Unsupported(jsonrpc::Method),
     ChannelChanged,
+    OwnerClosed,
     Report,
 }
 impl From<tungstenite::Error> for Error {

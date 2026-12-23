@@ -50,6 +50,7 @@ fn category(error: &Error) -> &'static str {
         Error::ReturningChannel => "returning_channel",
         Error::Unsupported(_) => "unsupported",
         Error::ChannelChanged => "channel_changed",
+        Error::OwnerClosed => "owner_closed",
         Error::Report => "report",
     }
 }

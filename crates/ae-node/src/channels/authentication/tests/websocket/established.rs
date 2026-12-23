@@ -362,3 +362,63 @@ async fn funded_ga_channels_execute_native_programs_for_both_participants_and_co
         world.stop().await;
     }
 }
+
+// The native frontend builds replies only after the entire batch has run.
+// A synchronous call on the stopped owner interrupts that fold. A local
+// ping and a second idempotent stop can still complete.
+#[tokio::test]
+async fn stop_in_batch_preserves_local_results_but_drops_interrupted_callbacks() {
+    let stop = |id: u64| json!({"jsonrpc":"2.0","id":id,"method":"channels.system","params":{"action":"stop"}});
+    let pong = |id: u64| json!({"jsonrpc":"2.0","id":id,"method":"channels.system","params":{"action":"ping"}});
+    let history =
+        |id: u64| json!({"jsonrpc":"2.0","id":id,"method":"channels.history.fetch","params":{}});
+    let leave = json!({"jsonrpc":"2.0","id":2,"method":"channels.leave"});
+    for (batch, retained) in [
+        (json!([stop(1), history(2)]), None),
+        (json!([pong(1), stop(2), history(3)]), None),
+        (json!([history(1), stop(2), history(3)]), None),
+        (json!([stop(1), leave]), None),
+        (json!([history(1), stop(2)]), Some("history")),
+        (json!([stop(1), pong(2)]), Some("pong")),
+        (json!([stop(1), stop(2)]), Some("both")),
+    ] {
+        let mut pair = Established::new(3).await;
+        let owner = pair.owner(Role::Initiator);
+        let socket = &mut pair.world.a;
+        ping(socket).await;
+        send(socket, batch.clone()).await;
+        let frames = closed(socket).await;
+        assert!(owner.handle().stopping(), "{batch}");
+        assert!(
+            !matches!(
+                owner.status(),
+                registry::Status::Running | registry::Status::Handoff
+            ),
+            "{batch}"
+        );
+        if let Some(kind) = retained {
+            let replies: Vec<_> = frames
+                .iter()
+                .filter(|m| m.get("method").is_none())
+                .collect();
+            assert_eq!(replies.len(), 1, "{batch}: {frames:?}");
+            let reply = replies[0];
+            let result = |id: u64, v: J| json!({"jsonrpc":"2.0","version":1,"channel_id":pair.channel,"id":id,"result":v});
+            match kind {
+                "history" => {
+                    assert_eq!(reply["id"], 1);
+                    assert!(reply["result"].is_array(), "{reply}");
+                }
+                "pong" => assert_eq!(*reply, result(2, json!({"action":"system","tag":"pong"}))),
+                "both" => assert_eq!(
+                    *reply,
+                    json!([result(1, json!("ok")), result(2, json!("ok"))])
+                ),
+                _ => unreachable!(),
+            }
+        } else {
+            assert!(frames.is_empty(), "{batch}: {frames:?}");
+        }
+        pair.stop().await;
+    }
+}
