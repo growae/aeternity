@@ -150,7 +150,7 @@ async fn check_staged_inputs(kind: &str) {
         std::fs::write(lab.0.join(name), b"invalid replacement").unwrap();
     }
     let mut identity = None;
-    for _ in 0..2 {
+    for first_open in [true, false] {
         let prepared = plan.clone().open().unwrap();
         let configured = prepared.configured();
         assert_eq!(configured.execution().fingerprint(), fingerprint);
@@ -184,11 +184,39 @@ async fn check_staged_inputs(kind: &str) {
             .unwrap()[0]
             .status()
             .address;
+        // The development emitter imports its first key after HTTP starts.
+        // Its reservation and the account read cannot fit in the importer
+        // budget together. Reopening above genesis starts no bootstrap.
+        if kind == "on_demand" && first_open {
+            let mut emitter = running.handle().development_emitter().unwrap();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let status = emitter.status();
+                    assert!(status.running && status.failure.is_none(), "{status:?}");
+                    if status.bootstrap_commands > 0
+                        && status.completed_commands > status.unsuccessful_commands
+                        && !status.command_in_flight
+                    {
+                        break;
+                    }
+                    emitter.changed().await.unwrap();
+                }
+            })
+            .await
+            .expect("development bootstrap did not finish");
+            let view = running.storage().database().view().unwrap();
+            let tip = view.require_header(view.status().tip.unwrap()).unwrap();
+            assert_eq!(tip.common().height, 1);
+        }
         let status = query(address, "/v3/status").await;
         assert_eq!(status.0, 200);
         assert_eq!(status.1["network_id"], "ae_application_tests");
         let balance = query(address, &format!("/v3/accounts/{account}")).await;
-        assert_eq!(balance.0, 200);
+        assert_eq!(
+            balance.0, 200,
+            "{kind} account lookup failed: {:?}",
+            balance.1
+        );
         assert_eq!(balance.1["balance"], 12345);
         let dry_run = tokio::task::spawn_blocking(move || request(address,
             "POST /v3/dry-run HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{\"txs\":[]}"))
