@@ -1,7 +1,7 @@
 // aec_chain / aehttp_dispatch_ext block queries, aeternity fa2a6d7.
 // Copyright (c) Aeternity developers. ISC: repository LICENSE.
 use super::*;
-use ae_chain::repository::{Read, View, serving};
+use ae_chain::repository::{HeaderRecord, Read, View, serving};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Request {
@@ -15,6 +15,19 @@ pub enum Request {
     GenerationHash(Hash256),
     GenerationHeight(u128),
 }
+impl Request {
+    fn header_only(self) -> bool {
+        matches!(
+            self,
+            Self::Top
+                | Self::CurrentKey
+                | Self::KeyHash(_)
+                | Self::KeyHeight(_)
+                | Self::MicroHeader(_)
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Key,
@@ -56,9 +69,13 @@ pub enum Reply {
 
 fn header<S: Read>(
     view: &View<S>,
-    header: Header,
+    record: HeaderRecord,
     genesis: bool,
 ) -> Result<Reply, repository::Error> {
+    let HeaderRecord {
+        header,
+        seal_present,
+    } = record;
     let previous = if genesis && header.common().height == 0 {
         Kind::Key
     } else {
@@ -67,16 +84,10 @@ fn header<S: Read>(
         };
         Kind::of(&previous)
     };
-    let hash = header
-        .hash()
-        .map_err(|_| repository::Error::Corrupt("header hash"))?;
-    let stored = view
-        .header_record(hash)?
-        .ok_or(repository::Error::Missing(hash))?;
     Ok(Reply::Header(ClientHeader {
         header,
         previous,
-        seal_present: stored.seal_present,
+        seal_present,
     }))
 }
 fn canonical<S: Read>(view: &View<S>, height: u128) -> Result<Option<Hash256>, repository::Error> {
@@ -93,31 +104,36 @@ pub fn read<S: Read>(
     limits: serving::Limits,
 ) -> Result<Reply, repository::Error> {
     let missing = |why| Ok(Reply::Missing(why));
-    let block = match request {
+    // A single header never needs the transaction bodies. Read one bounded,
+    // authenticated record at a time, including the previous header's kind.
+    let record = match request {
         Request::Top | Request::CurrentKey => {
             let Some(top) = view.status().tip else {
                 return missing(Missing::Block);
             };
-            let block = view.require_block(top)?;
-            if request == Request::CurrentKey {
-                match block {
-                    Block::Key(_) => Some(block),
-                    Block::Micro(micro) => {
-                        view.block(Hash256(micro.header.common.previous_key_hash))?
-                    }
-                }
+            let record = view
+                .header_record(top)?
+                .ok_or(repository::Error::Missing(top))?;
+            if request == Request::CurrentKey
+                && let Header::Micro(micro) = &record.header
+            {
+                view.header_record(Hash256(micro.common.previous_key_hash))?
             } else {
-                Some(block)
+                Some(record)
             }
         }
-        Request::KeyHash(hash) | Request::MicroHeader(hash) | Request::MicroCount(hash) => {
-            view.block(hash)?
-        }
+        Request::KeyHash(hash) | Request::MicroHeader(hash) => view.header_record(hash)?,
         Request::KeyHeight(height) => {
             let Some(hash) = canonical(view, height)? else {
                 return missing(Missing::ChainTooShort);
             };
-            view.block(hash)?
+            view.header_record(hash)?
+        }
+        Request::MicroCount(hash) => {
+            return match view.block(hash)? {
+                Some(Block::Micro(micro)) => Ok(Reply::Count(micro.transactions.len())),
+                _ => missing(Missing::Micro),
+            };
         }
         Request::CurrentGeneration | Request::GenerationHash(_) | Request::GenerationHeight(_) => {
             let hash = match request {
@@ -144,7 +160,10 @@ pub fn read<S: Read>(
                     Missing::Block
                 });
             };
-            return match header(view, Header::Key(generation.key), true)? {
+            let key = view
+                .header_record(hash)?
+                .ok_or(repository::Error::Missing(hash))?;
+            return match header(view, key, true)? {
                 Reply::Header(key) => Ok(Reply::Generation {
                     key,
                     micros: generation.micros,
@@ -153,39 +172,36 @@ pub fn read<S: Read>(
             };
         }
     };
-    let Some(block) = block else {
-        return missing(
-            if matches!(request, Request::MicroHeader(_) | Request::MicroCount(_)) {
-                Missing::Micro
-            } else {
-                Missing::Block
-            },
-        );
+    let Some(record) = record else {
+        return missing(if matches!(request, Request::MicroHeader(_)) {
+            Missing::Micro
+        } else {
+            Missing::Block
+        });
     };
-    match (&block, request) {
-        (Block::Micro(_), Request::KeyHash(_)) => return missing(Missing::Key),
-        (Block::Key(_), Request::MicroHeader(_) | Request::MicroCount(_)) => {
-            return missing(Missing::Micro);
-        }
-        (Block::Micro(micro), Request::MicroCount(_)) => {
-            return Ok(Reply::Count(micro.transactions.len()));
-        }
-        _ => (),
+    match (&record.header, request) {
+        (Header::Micro(_), Request::KeyHash(_)) => missing(Missing::Key),
+        (Header::Key(_), Request::MicroHeader(_)) => missing(Missing::Micro),
+        _ => header(view, record, !matches!(request, Request::MicroHeader(_))),
     }
-    let value = block.header();
-    drop(block);
-    header(view, value, !matches!(request, Request::MicroHeader(_)))
 }
 
 pub struct Permit<'a, O> {
     importer: &'a Importer<O>,
     reservation: blocking::Reservation,
+    header_only: bool,
     limits: serving::Limits,
 }
 impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
     // Reserve before callback-level parameter decoding, matching the native
     // read queue. Dropping a permit on an invalid hash releases its budget.
     pub fn block_query(&self) -> Result<Permit<'_, O>, Error> {
+        self.reserve_blocks(false)
+    }
+    pub fn block_header_query(&self) -> Result<Permit<'_, O>, Error> {
+        self.reserve_blocks(true)
+    }
+    fn reserve_blocks(&self, header_only: bool) -> Result<Permit<'_, O>, Error> {
         let context = &self.context;
         let limits = serving::Limits {
             items: context.config.blocks.min(context.config.messages.items),
@@ -195,22 +211,28 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
                 .body_bytes
                 .min(context.config.messages.work_bytes),
         };
-        // Hash vector capacity is retained alongside a single full-block read.
-        let weight = limits
-            .items
-            .checked_mul(64)
-            .and_then(|n| n.checked_add(context.config.messages.body_bytes))
-            .and_then(|n| n.checked_add(context.config.messages.work_bytes))
-            .ok_or(Error::Busy)?;
-        self.check_open()?;
+        let reservation = if header_only {
+            self.reserve_header()?
+        } else {
+            // Hash vector capacity is retained alongside a single full-block read.
+            let weight = limits
+                .items
+                .checked_mul(64)
+                .and_then(|n| n.checked_add(context.config.messages.body_bytes))
+                .and_then(|n| n.checked_add(context.config.messages.work_bytes))
+                .ok_or(Error::Busy)?;
+            self.check_open()?;
+            self.jobs.reserve(weight)?
+        };
         Ok(Permit {
             importer: self,
-            reservation: self.jobs.reserve(weight)?,
+            header_only,
+            reservation,
             limits,
         })
     }
     pub fn blocks(&self, request: Request) -> Result<Ticket<Reply>, Error> {
-        self.block_query()?.submit(request)
+        self.reserve_blocks(request.header_only())?.submit(request)
     }
     pub fn micro_blocks_between(&self, from: u64, to: u64) -> Result<Ticket<Vec<Block>>, Error> {
         self.block_query()?.submit_micro_history(from, to)
@@ -222,6 +244,9 @@ impl<O: MapOrder + Send + Sync + 'static> Permit<'_, O> {
     pub fn submit_micro_history(self, from: u64, to: u64) -> Result<Ticket<Vec<Block>>, Error> {
         self.importer.check_open()?;
         let context = self.importer.context.clone();
+        if self.header_only {
+            return Err(Error::Configuration);
+        }
         let limits = serving::MicroHistoryLimits {
             key_headers: self.limits.items,
             blocks: self.limits,
@@ -241,6 +266,9 @@ impl<O: MapOrder + Send + Sync + 'static> Permit<'_, O> {
     pub fn submit(self, request: Request) -> Result<Ticket<Reply>, Error> {
         self.importer.check_open()?;
         let context = self.importer.context.clone();
+        if self.header_only && !request.header_only() {
+            return Err(Error::Configuration);
+        }
         let limits = self.limits;
         let pending = self.reservation.submit(move |cancel| {
             context.check(&cancel, None)?;

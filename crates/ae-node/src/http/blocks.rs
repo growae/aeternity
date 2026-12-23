@@ -254,7 +254,18 @@ pub(super) async fn query(
         return Err(Response::unavailable(false));
     }
     let importer = captured.ok_or_else(|| Response::unavailable(false))?;
-    let permit = importer.block_query().map_err(super::transport::failure)?;
+    let permit = match operation {
+        Operation::Top { .. }
+        | Operation::CurrentKey
+        | Operation::KeyHash(_)
+        | Operation::KeyHeight(_)
+        | Operation::MicroHeader(_) => importer.block_header_query(),
+        Operation::MicroCount(_)
+        | Operation::CurrentGeneration
+        | Operation::GenerationHash(_)
+        | Operation::GenerationHeight(_) => importer.block_query(),
+    }
+    .map_err(super::transport::failure)?;
     let request = operation.request(v3)?;
     let read = async {
         let result = permit

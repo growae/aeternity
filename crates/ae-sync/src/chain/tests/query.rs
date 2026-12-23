@@ -881,7 +881,17 @@ async fn block_queries_cancel_queued_reads_share_capacity_and_apply_generation_l
 
 #[tokio::test]
 async fn header_queries_fit_beside_a_pending_generation_with_default_budgets() {
+    use crate::chain::query::blocks::{Reply, Request};
     let (_temp, importer) = setup(Default::default());
+    let blocks = fixtures::blocks(&NetworkProfile::mainnet());
+    for block in &blocks[..2] {
+        importer
+            .import_block(block.encode().unwrap(), NOW)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+    }
     let pending_download = importer.reserve().unwrap();
     assert!(matches!(importer.reserve(), Err(Error::Busy)));
     let current = importer.current().unwrap().wait().await.unwrap();
@@ -889,6 +899,36 @@ async fn header_queries_fit_beside_a_pending_generation_with_default_budgets() {
         importer.top_key().unwrap().wait().await.unwrap().selected,
         current
     );
+    assert_ne!(current.top, current.key);
+    for (request, expected) in [
+        (Request::Top, current.top),
+        (Request::CurrentKey, current.key),
+        (Request::KeyHash(current.key), current.key),
+        (Request::KeyHeight(current.height.into()), current.key),
+        (Request::MicroHeader(current.top), current.top),
+    ] {
+        let Reply::Header(result) = importer.blocks(request).unwrap().wait().await.unwrap() else {
+            panic!("expected a header for {request:?}");
+        };
+        assert_eq!(result.header.hash().unwrap(), expected);
+    }
+    for request in [Request::MicroCount(current.top), Request::CurrentGeneration] {
+        assert!(matches!(importer.blocks(request), Err(Error::Busy)));
+    }
+    assert!(matches!(
+        importer.micro_blocks_between(0, 1),
+        Err(Error::Busy)
+    ));
+    let header = importer.block_header_query().unwrap();
+    assert!(matches!(
+        header.submit(Request::MicroCount(current.top)),
+        Err(Error::Configuration)
+    ));
+    let header = importer.block_header_query().unwrap();
+    assert!(matches!(
+        header.submit_micro_history(0, 1),
+        Err(Error::Configuration)
+    ));
     drop(pending_download);
     importer.stop();
     importer.join().await;
