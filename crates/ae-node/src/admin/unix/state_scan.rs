@@ -15,26 +15,21 @@ async fn progress(socket: &mut UnixStream, text: &str) -> io::Result<()> {
     .map_err(|_| io::ErrorKind::TimedOut)?
 }
 
-fn current(
-    parent: &runtime::Handle,
-    importer: &Arc<chain::Importer>,
-    owner: Option<&Client>,
-) -> bool {
-    if !parent.status().ready || !parent.importer().is_some_and(|i| Arc::ptr_eq(&i, importer)) {
-        return false;
-    }
-    match (owner, parent.worker_bindings().and_then(|b| b.gc)) {
-        (None, None) => true,
-        (Some(owner), Some(binding)) => {
-            binding
-                .current()
-                .is_some_and(|live| owner.same_worker(&live))
-                && owner
-                    .info()
-                    .is_some_and(|i| i.running && !i.enabled && !i.faulted)
-        }
-        _ => false,
-    }
+fn gc_disabled(owner: &Client) -> bool {
+    owner
+        .info()
+        .is_some_and(|i| i.running && !i.enabled && !i.faulted)
+}
+
+fn current(parent: &runtime::Handle, importer: &Arc<chain::Importer>, owner: &Client) -> bool {
+    parent.status().ready
+        && parent.importer().is_some_and(|i| Arc::ptr_eq(&i, importer))
+        && parent
+            .worker_bindings()
+            .and_then(|b| b.gc)
+            .and_then(|binding| binding.current())
+            .is_some_and(|live| owner.same_worker(&live))
+        && gc_disabled(owner)
 }
 
 fn failure(error: chain::Error) -> &'static str {
@@ -71,24 +66,18 @@ async fn run(
     };
     let workers = parent.worker_bindings();
     let queue = workers.as_ref().and_then(|w| w.gc_scan.clone());
-    let owner = match workers.and_then(|w| w.gc) {
-        Some(binding) => {
-            // The escript requires an explicit false from gc_enabled/0.
-            let client = binding.current();
-            if !client
-                .as_ref()
-                .and_then(Client::info)
-                .is_some_and(|i| i.running && !i.enabled && !i.faulted)
-            {
-                return Ok(Response::ok(
-                    "Aborted! Scan is only available when Garbage Collect is OFF!\n".into(),
-                ));
-            }
-            client
-        }
-        None => None,
+    // The escript requires an explicit false from gc_enabled/0, even
+    // when an embedded runtime has no collection worker configured.
+    let Some(owner) = workers
+        .and_then(|w| w.gc)
+        .and_then(|binding| binding.current())
+        .filter(gc_disabled)
+    else {
+        return Ok(Response::ok(
+            "Aborted! Scan is only available when Garbage Collect is OFF!\n".into(),
+        ));
     };
-    let valid = || current(parent, &importer, owner.as_ref());
+    let valid = || current(parent, &importer, &owner);
     for (name, tree) in scan::TREES {
         if selected.is_some_and(|t| t != tree) {
             continue;
@@ -104,7 +93,7 @@ async fn run(
         let reader = importer.clone();
         let gc = owner.clone();
         let result = match importer.scan_key_tree(worker, tree, queue.clone(), timeout, move || {
-            !*lease.stopped.borrow() && current(&lease.parent, &reader, gc.as_ref())
+            !*lease.stopped.borrow() && current(&lease.parent, &reader, &gc)
         }) {
             Ok(ticket) => {
                 let wait = ticket.wait();

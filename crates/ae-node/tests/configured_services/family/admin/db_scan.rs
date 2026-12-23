@@ -189,3 +189,38 @@ async fn scan_aborts_while_gc_is_enabled() {
     assert_eq!(db.view().unwrap().status(), initial);
     stop(running, server).await;
 }
+
+#[tokio::test]
+async fn scan_requires_a_live_disabled_gc_worker() {
+    let lab = Lab::new();
+    let p = prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()));
+    let db = p.configured().chain().database().clone();
+    let mut settings = commands(&lab);
+    let node::Settings::OnDemand(s) = &mut settings else {
+        unreachable!()
+    };
+    s.config.workers.gc = None;
+    let running = p.launch(settings, || Ok(Default::default())).unwrap();
+    let mut handle = running.handle();
+    ready(&mut handle).await;
+    assert!(handle.importer().is_some());
+    assert!(
+        handle
+            .pow()
+            .unwrap()
+            .workers()
+            .unwrap()
+            .bindings()
+            .gc
+            .is_none()
+    );
+    let directory = socket::Directory::new();
+    let path = directory.path();
+    let server = Listener::bind(&path).unwrap().start(handle);
+    let initial = db.view().unwrap().status();
+    let aborted = ok("Aborted! Scan is only available when Garbage Collect is OFF!\n");
+    assert_eq!(scan(&path, &[]).await, aborted);
+    assert_eq!(scan(&path, &["--tree", "accounts"]).await, aborted);
+    assert_eq!(db.view().unwrap().status(), initial);
+    stop(running, server).await;
+}
