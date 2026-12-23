@@ -436,3 +436,68 @@ async fn grant_that_fills_the_counter_arms_the_next_rate_check() {
     ));
     owner.shutdown().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn overdue_rate_check_observes_the_counter_before_release() {
+    use std::task::Poll;
+
+    for ready in [false, true] {
+        for (interval, release, grant) in [(100, 232, true), (100, 327, false), (250, 232, false)] {
+            for poll_timer in [false, true] {
+                let owner = Owner::new(
+                    Policy {
+                        rate: Some((1000u64 / interval).into()),
+                        max_time_ms: Some(200.into()),
+                        ..timed(3)
+                    },
+                    Limits::default(),
+                )
+                .unwrap();
+                let queue = owner.handle();
+                let held = queue.ask().await.unwrap();
+                if ready {
+                    tokio::time::advance(Duration::from_millis(interval + 40)).await;
+                }
+                let mut first = Box::pin(queue.ask());
+                let mut second = Box::pin(queue.ask());
+                let mut third = Box::pin(queue.ask());
+                assert!(poll_once(first.as_mut()).await.is_pending());
+                tokio::time::advance(Duration::from_millis(25)).await;
+                drop(held);
+                tokio::time::advance(Duration::from_millis(100)).await;
+                assert!(poll_once(second.as_mut()).await.is_pending());
+                tokio::time::advance(Duration::from_millis(35)).await;
+                assert!(poll_once(third.as_mut()).await.is_pending());
+                tokio::time::advance(Duration::from_millis(41)).await;
+                assert!(matches!(first.await, Err(Error::Timeout)));
+                // With cold credit the second grant can be delayed to 250.
+                let mut now = if ready { 201 } else { 201.max(interval) };
+                tokio::time::advance(Duration::from_millis(now - 201)).await;
+                let Poll::Ready(Ok(next)) = poll_once(second.as_mut()).await else {
+                    panic!("expected a second grant");
+                };
+                assert!(poll_once(third.as_mut()).await.is_pending());
+                if poll_timer && release > 301 {
+                    tokio::time::advance(Duration::from_millis(301 - now)).await;
+                    now = 301;
+                    assert!(poll_once(third.as_mut()).await.is_pending());
+                }
+                let release = if now == 250 { 281 } else { release };
+                tokio::time::advance(Duration::from_millis(release - now)).await;
+                drop(next);
+                assert_eq!(queue.status().active, 0);
+                let end = if grant { 301 } else { 361 };
+                tokio::time::advance(Duration::from_millis(end - release - 1)).await;
+                assert!(poll_once(third.as_mut()).await.is_pending());
+                tokio::time::advance(Duration::from_millis(1)).await;
+                match poll_once(third.as_mut()).await {
+                    Poll::Ready(Ok(_)) => assert!(grant),
+                    Poll::Ready(Err(Error::Timeout)) => assert!(!grant),
+                    _ => panic!("unexpected third reply"),
+                }
+                assert_eq!((queue.status().waiting, queue.status().active), (0, 0));
+                owner.shutdown().await;
+            }
+        }
+    }
+}

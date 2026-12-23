@@ -235,7 +235,18 @@ impl Drop for Lease {
                 }
                 state.queue.retain(|e| !Arc::ptr_eq(e, &self.entry));
             }
-            ACTIVE => state.active -= 1,
+            ACTIVE => {
+                // A waiter may not have polled its timer yet. If a check
+                // fell due while the counter was full, it must still see
+                // the occupied slot before this lease returns it.
+                if self.shared.feedback.is_none() && state.active >= state.counter {
+                    let now = self.shared.now();
+                    if state.timer.as_ref().is_some_and(|timer| timer.due <= now) {
+                        state.pump(now, self.shared.limits);
+                    }
+                }
+                state.active -= 1;
+            }
             _ => (),
         }
         if let Some(mode) = &self.shared.feedback {
