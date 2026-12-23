@@ -291,7 +291,15 @@ where
                             Some(Ok(Message::Text(text))) => {
                                 registration.dispatched();
                                 let trace = observer.receive(text.as_str());
-                                let reply = session.frame(text.as_bytes(), &config, trace.as_deref()).await?;
+                                let reply = match session.frame(text.as_bytes(), &config, trace.as_deref()).await {
+                                    // Cowboy sends 1011 when an owner exit escapes the request
+                                    // callback. Ordinary owner shutdown closes normally below.
+                                    Err(Error::OwnerClosed) => {
+                                        close(&mut socket, &config, Some(CloseCode::Error)).await;
+                                        return Err(Error::OwnerClosed);
+                                    }
+                                    result => result?,
+                                };
                                 if let Some(value) = reply { send(&mut socket, value, &config, observer).await?; }
                             }
                             Some(Ok(Message::Close(_))) => {

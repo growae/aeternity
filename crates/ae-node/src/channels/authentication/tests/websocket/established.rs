@@ -368,18 +368,27 @@ async fn funded_ga_channels_execute_native_programs_for_both_participants_and_co
 // ping and a second idempotent stop can still complete.
 #[tokio::test]
 async fn stop_in_batch_preserves_local_results_but_drops_interrupted_callbacks() {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
     let stop = |id: u64| json!({"jsonrpc":"2.0","id":id,"method":"channels.system","params":{"action":"stop"}});
     let pong = |id: u64| json!({"jsonrpc":"2.0","id":id,"method":"channels.system","params":{"action":"ping"}});
     let history =
         |id: u64| json!({"jsonrpc":"2.0","id":id,"method":"channels.history.fetch","params":{}});
     let leave = json!({"jsonrpc":"2.0","id":2,"method":"channels.leave"});
+    let state = json!({"jsonrpc":"2.0","id":2,"method":"channels.get.offchain_state","params":{}});
+    let prune =
+        json!({"jsonrpc":"2.0","id":2,"method":"channels.clean_contract_calls","params":{}});
     for (batch, retained) in [
         (json!([stop(1), history(2)]), None),
         (json!([pong(1), stop(2), history(3)]), None),
         (json!([history(1), stop(2), history(3)]), None),
         (json!([stop(1), leave]), None),
+        (json!([stop(1), state]), None),
+        (json!([stop(1), prune]), None),
         (json!([history(1), stop(2)]), Some("history")),
         (json!([stop(1), pong(2)]), Some("pong")),
+        (json!([pong(1), stop(2)]), Some("first_pong")),
+        (json!([stop(1)]), Some("stop")),
         (json!([stop(1), stop(2)]), Some("both")),
     ] {
         let mut pair = Established::new(3).await;
@@ -387,7 +396,22 @@ async fn stop_in_batch_preserves_local_results_but_drops_interrupted_callbacks()
         let socket = &mut pair.world.a;
         ping(socket).await;
         send(socket, batch.clone()).await;
-        let frames = closed(socket).await;
+        let mut frames = Vec::<J>::new();
+        let until = deadline();
+        let close = loop {
+            match timeout_at(until, socket.next()).await.unwrap() {
+                Some(Ok(Message::Text(text))) => frames.push(serde_json::from_str(&text).unwrap()),
+                Some(Ok(Message::Close(Some(frame)))) => break frame,
+                other => panic!("expected a close status for {batch}, received {other:?}"),
+            }
+        };
+        let expected = if retained.is_some() {
+            CloseCode::Normal
+        } else {
+            CloseCode::Error
+        };
+        assert_eq!(close.code, expected, "{batch}");
+        assert!(close.reason.is_empty(), "{batch}");
         assert!(owner.handle().stopping(), "{batch}");
         assert!(
             !matches!(
@@ -409,7 +433,11 @@ async fn stop_in_batch_preserves_local_results_but_drops_interrupted_callbacks()
                     assert_eq!(reply["id"], 1);
                     assert!(reply["result"].is_array(), "{reply}");
                 }
-                "pong" => assert_eq!(*reply, result(2, json!({"action":"system","tag":"pong"}))),
+                "pong" | "first_pong" => {
+                    let id = if kind == "pong" { 2 } else { 1 };
+                    assert_eq!(*reply, result(id, json!({"action":"system","tag":"pong"})));
+                }
+                "stop" => assert_eq!(*reply, result(1, json!("ok"))),
                 "both" => assert_eq!(
                     *reply,
                     json!([result(1, json!("ok")), result(2, json!("ok"))])
