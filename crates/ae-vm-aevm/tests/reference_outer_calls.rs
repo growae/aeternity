@@ -960,3 +960,95 @@ fn suspended_invocations_match_original_states_native_failures_and_host_order() 
         assert_eq!(chain, original);
     }
 }
+
+#[test]
+fn map_empty_returns_the_stored_successor_at_exact_call_gas() {
+    use ae_vm_aevm::{runtime_heap::Type, store};
+    use std::sync::Arc;
+
+    let initial = fixture(include_str!("fixtures/erlang_maps.json"));
+    let updated = fixture(include_str!("fixtures/erlang_store_reads.json"));
+    let loaded = initial["stored"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row, &row["store"], &row["heap"]));
+    let changed = ["updates", "competing_updates"]
+        .into_iter()
+        .flat_map(|part| updated[part].as_array().unwrap())
+        .map(|row| {
+            let result = &row["result"]["value"];
+            (row, field(result, "contents"), field(result, "heap"))
+        });
+    let mut cases = 0;
+    let chain = map(vec![(atom("balance"), int(0))]);
+    for (row, contents, captured) in loaded.chain(changed) {
+        let version = Version::from_id(row["vm"].as_u64().unwrap().try_into().unwrap()).unwrap();
+        let raw = support::store(contents);
+        let original = heap(captured);
+        let observed = store::load(&raw, Limits::default()).unwrap();
+        assert_eq!(observed, original);
+        let id = &original.maps.next_id;
+        let expected = Word::from_unsigned(id);
+
+        for gas in [741u64, 742, 743, 20_000] {
+            // CALL the map-empty primitive with two word types, then return its ID.
+            // The six-word input costs 18 twice. CALL costs 700, PUSH1 and RETURN cost 3 each.
+            let mut s = State::new(
+                version,
+                vec![0xf1, 0x60, 0, 0xf3],
+                gas.into(),
+                FloatProfile::Otp26Word64,
+            );
+            s.context.caller = 2.into();
+            s.context.origin = 3.into();
+            s.context.creator = 4.into();
+            s.maps = observed.maps.clone();
+            s.map_store = raw.clone();
+            s.stack = [10_000u64, 0, 0, 32, 0, 0, 0].map(Word::from).to_vec();
+            s.out_type = Some(Arc::new(Type::Word));
+            for (address, value) in [(32u32, 300u64), (64, 128), (96, 160), (160, 0)] {
+                s.memory.store(&address.into(), Word::from(value));
+            }
+            let source = Source {
+                mode: "local_empty",
+                events: RefCell::new(vec![]),
+                fail: Cell::new(None),
+            };
+            let result = outer_call::evaluate(&s, &chain, &source, Limits::default()).unwrap();
+            assert_eq!(
+                source.events.into_inner(),
+                vec![tuple(vec![atom("balance"), binary(Word::from(1).0)])]
+            );
+            if gas < 742 {
+                assert_eq!(
+                    result,
+                    Outcome::Error {
+                        reason: Failure::OutOfGas,
+                        gas: 0u8.into()
+                    }
+                );
+            } else {
+                let Outcome::Complete {
+                    state,
+                    chain: after,
+                } = result
+                else {
+                    panic!("expected a successful map allocation")
+                };
+                assert_eq!(after, chain);
+                assert_eq!(state.gas, num_bigint::BigUint::from(gas - 742));
+                assert_eq!(state.output, expected.0);
+                assert_eq!(state.maps.next_id, id + 1u8);
+                let fresh = state.maps.get_map(id).unwrap();
+                assert_eq!(fresh.key_type.as_ref(), &Type::Word);
+                assert_eq!(fresh.value_type.as_ref(), &Type::Word);
+                assert_eq!(fresh.size, BigInt::from(0));
+                assert!(state.stack.is_empty() && state.logs.is_empty());
+                assert_eq!(state.map_store, raw);
+            }
+            cases += 1;
+        }
+    }
+    assert_eq!(cases, 272);
+}

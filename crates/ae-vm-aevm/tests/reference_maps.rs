@@ -76,6 +76,66 @@ fn native_binary_runtime_maps_and_relocations_match_original() {
     }
 }
 
+fn check_index(contents: &Store, expected: &BigUint) {
+    let index = contents
+        .get([2].as_slice())
+        .map(|ids| (vec![2], ids.clone()))
+        .into_iter()
+        .collect::<Store>();
+    for s in [contents, &index] {
+        assert_eq!(&store::next_map_id(s, Limits::default()).unwrap(), expected);
+    }
+}
+
+#[test]
+fn next_map_id_uses_only_the_compact_index_and_preserves_full_width() {
+    let mut s = Store::new();
+    check_index(&s, &0u8.into());
+    s.insert(vec![0], vec![0; 32]);
+    check_index(&s, &0u8.into());
+    s.insert(vec![2], vec![]);
+    check_index(&s, &0u8.into());
+
+    let mut only = Store::new();
+    only.insert(vec![2], vec![0; 32]);
+    check_index(&only, &1u8.into());
+    only.insert(vec![2], [word(8), word(2), word(13), word(3)].concat());
+    check_index(&only, &14u8.into());
+    assert_eq!(
+        store::load(&only, Limits::default()),
+        Err(Error::InvalidValue)
+    );
+    assert_eq!(
+        store::next_map_id(
+            &only,
+            Limits {
+                max_work: 3,
+                ..Limits::default()
+            }
+        ),
+        Err(Error::ResourceLimit)
+    );
+    let large = (BigUint::from(1u8) << 80usize) + 4u8;
+    let encoded = ae_vm_aevm::word::Word::from_unsigned(&large).0;
+    only.insert(
+        vec![2],
+        [word(1).as_ref(), &encoded, word(12).as_ref()].concat(),
+    );
+    check_index(&only, &(large + 1u8));
+    only.insert(vec![2], vec![255; 32]);
+    assert_eq!(
+        store::next_map_id(
+            &only,
+            Limits {
+                max_bytes: 32,
+                ..Limits::default()
+            }
+        ),
+        Err(Error::ResourceLimit)
+    );
+    check_index(&only, &(BigUint::from(1u8) << 256usize));
+}
+
 #[test]
 fn stored_map_loading_and_versioned_nested_serialization_match_original() {
     let rows = DATA["stored"].as_array().unwrap();
@@ -86,6 +146,7 @@ fn stored_map_loading_and_versioned_nested_serialization_match_original() {
         let s = store(&row["store"]);
         let actual = store::load(&s, Limits::default()).unwrap();
         assert_eq!(actual, heap(&row["heap"]));
+        check_index(&s, &actual.maps.next_id);
         assert_eq!(
             store::state_type(&s, Limits::default()).unwrap(),
             Some(ty(&row["stored_type"]))
@@ -126,6 +187,7 @@ fn stored_map_loading_and_versioned_nested_serialization_match_original() {
         let s = store(field(v, "contents"));
         let h = store::load(&s, Limits::default()).unwrap();
         assert_eq!(h, heap(field(v, "heap")));
+        check_index(&s, &h.maps.next_id);
         let t = store::state_type(&s, Limits::default()).unwrap().unwrap();
         for (profile, name) in [
             (MapSerialization::Legacy, "return_old"),

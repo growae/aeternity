@@ -67,11 +67,7 @@ fn types(id: &BigUint, store: &Store, b: &mut Budget) -> Result<(TypeRef, TypeRe
 }
 fn old_counts(store: &Store, b: &mut Budget) -> Result<BTreeMap<BigUint, BigInt>, Error> {
     let mut counts = BTreeMap::new();
-    for chunk in store
-        .get([2].as_slice())
-        .map_or(&[][..], Vec::as_slice)
-        .chunks_exact(32)
-    {
+    for chunk in super::map_ids(store) {
         b.work(1)?;
         b.bytes(96)?;
         let id = BigUint::from_bytes_be(chunk);

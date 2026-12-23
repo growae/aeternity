@@ -200,6 +200,27 @@ pub(crate) fn state_type_inner(store: &Store, b: &mut Budget) -> Result<Option<T
     };
     parse_type(bytes, word(bytes, &BigUint::zero())?, None, b).map(Some)
 }
+fn map_ids(store: &Store) -> std::slice::ChunksExact<'_, u8> {
+    store
+        .get([2].as_slice())
+        .map_or(&[][..], Vec::as_slice)
+        .chunks_exact(32)
+}
+
+// Both original next_map_id/1 helpers accept a raw index without map metadata.
+// Equal-width big-endian chunks sort numerically. The successor can need 257 bits.
+pub fn next_map_id(store: &Store, limits: Limits) -> Result<BigUint, Error> {
+    let mut budget = Budget::new(limits);
+    let ids = map_ids(store);
+    budget.work(ids.len())?;
+    match ids.max() {
+        None => Ok(BigUint::zero()),
+        Some(highest) => {
+            budget.bytes(33)?;
+            Ok(BigUint::from_bytes_be(highest) + 1u8)
+        }
+    }
+}
 pub fn load(store: &Store, limits: Limits) -> Result<Heap, Error> {
     load_inner(store, &mut Budget::new(limits))
 }
@@ -209,11 +230,7 @@ pub(crate) fn load_inner(store: &Store, b: &mut Budget) -> Result<Heap, Error> {
     b.bytes(state.len())?;
     let memory = state[32..].to_vec();
     let mut maps = Maps::default();
-    for id in store
-        .get([2].as_slice())
-        .map_or(&[][..], Vec::as_slice)
-        .chunks_exact(32)
-    {
+    for id in map_ids(store) {
         b.work(1)?;
         b.bytes(32)?;
         let id = BigUint::from_bytes_be(id);
