@@ -1402,6 +1402,10 @@ pub(super) fn rollback(
     } else if matches!(target, Target::Micro(_)) && keep.last().unwrap()["height"] == 7903 {
         // The 173rd micro needs its key as well as the preceding 172 micros.
         assert_eq!((suffix.len(), kept_depth, ancestry), (102, 174, 174));
+    } else if matches!(target, Target::Micro(_)) && keep.last().unwrap()["height"] == 9289 {
+        // The 245th microblock keeps the key and 245 micros. Only the last
+        // microblock and the next key need to be detached.
+        assert_eq!((suffix.len(), kept_depth, ancestry), (2, 246, 246));
     } else {
         assert_eq!(ancestry, suffix.len());
     }

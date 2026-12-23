@@ -3,7 +3,12 @@ use ae_state::channels::{Nonce, channel_id};
 use ae_tx::{TransactionLeaf, channels::Operation};
 use continuation::{account, advance_accounts, entries, pairs};
 
+mod payments;
+
 const CREATE: usize = 129;
+const PREFIX: usize = 201;
+const READER: &str = "AE_STORAGE_REOPEN_ROMA_CHANNEL";
+const VERIFIED: &str = "Reopened all channel and payment states through";
 
 fn check_channel(view: &repo::View<Snapshot<'_>>, id: Hash256, fixture: &J, present: bool) {
     let state = view.trees(id, Default::default()).unwrap();
@@ -149,30 +154,43 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], fixture: &J, revision: u6
             );
         }
         prior = state;
+        if i + 1 == PREFIX {
+            assert_eq!((height, micros, txs.len()), (9220, 30, 32));
+            assert_eq!(counts, HashMap::from([(Spend, 31), (ChannelCreate, 1)]));
+            assert_eq!((changes, touched.len(), balances.len()), (249, 56, 3370));
+        }
     }
-    assert_eq!((height, micros, txs.len()), (9220, 30, 32));
-    assert_eq!(counts, HashMap::from([(Spend, 31), (ChannelCreate, 1)]));
-    assert_eq!((changes, touched.len(), balances.len()), (249, 56, 3370));
+    assert_eq!(rows.len(), blocks.len());
+    if rows.len() != PREFIX {
+        assert_eq!(rows.len(), 815);
+        assert_eq!((height, micros, txs.len()), (9290, 574, 720));
+        assert_eq!(counts, HashMap::from([(Spend, 719), (ChannelCreate, 1)]));
+        assert_eq!((changes, touched.len(), balances.len()), (1570, 741, 3422));
+        payments::verify(
+            &view,
+            &rows[PREFIX - 1..],
+            &blocks[PREFIX - 1..],
+            &fixture["payments"],
+        );
+    }
     check_create(&view, rows, blocks, fixture);
 }
 
 #[test]
-fn roma_9050_channel_creation_through_9220_survives_rollback_and_reopen() {
+fn roma_9050_channel_creation_and_payments_through_9290_survive_rollback_and_reopen() {
     let checked = seed::Checked::fixture_9050();
     let mut fixture = channel_window();
     let mut ledger = vec![rows(&settlement::window()).pop().unwrap()];
     ledger.append(fixture["rows"].as_array_mut().unwrap());
     assert_eq!(ledger.len(), 201);
-    let blocks: Vec<_> = ledger.iter().map(block).collect();
+    let mut blocks: Vec<_> = ledger.iter().map(block).collect();
     let key = hash(&ledger[CREATE - 1]["hash"]);
     let micro = hash(&ledger[CREATE]["hash"]);
     assert_eq!(ledger[CREATE - 1]["kind"], "key");
     assert_eq!(ledger[CREATE - 1]["height"], 9155);
     assert_eq!(ledger[CREATE + 1]["height"], 9156);
     let identity = checked.identity().clone();
-    const READER: &str = "AE_STORAGE_REOPEN_ROMA_CHANNEL_9220";
-    const VERIFIED: &str = "Reopened channel creation and all 200 blocks after key 9050";
-    if std::env::var_os(READER).is_some() {
+    if let Ok(tip) = std::env::var(READER) {
         // The writer owns the directory. Reopen only its existing test store.
         let path = std::env::current_dir().unwrap();
         assert!(path.join("CURRENT").is_file());
@@ -184,8 +202,15 @@ fn roma_9050_channel_creation_through_9220_survives_rollback_and_reopen() {
                 .starts_with("ae-store-unit-")
         );
         let db = Database::open(path, identity).unwrap();
-        verify(&db, &ledger, &blocks, &fixture, 418);
-        println!("{VERIFIED}");
+        match tip.as_str() {
+            "9220" => verify(&db, &ledger, &blocks, &fixture, 418),
+            "9290" => {
+                payments::append(&mut ledger, &mut blocks, &mut fixture);
+                verify(&db, &ledger, &blocks, &fixture, 1285);
+            }
+            _ => panic!("unexpected reader height"),
+        }
+        println!("{VERIFIED} {tip}");
         return;
     }
     let directory = Temp::new();
@@ -230,18 +255,25 @@ fn roma_9050_channel_creation_through_9220_survives_rollback_and_reopen() {
         verify(&db, &ledger, &blocks, &fixture, revision);
     }
     drop(db);
-    let test = "tests::checkpoint_continuation::continuous::spend_windows::channel_create::roma_9050_channel_creation_through_9220_survives_rollback_and_reopen";
+    reopen(&directory, 9220);
+    payments::extend(&directory, &identity, ledger, blocks, fixture);
+    reopen(&directory, 9290);
+}
+
+fn reopen(directory: &Temp, height: u64) {
+    let test = "tests::checkpoint_continuation::continuous::spend_windows::channel_create::roma_9050_channel_creation_and_payments_through_9290_survive_rollback_and_reopen";
     let reader = std::process::Command::new(std::env::current_exe().unwrap())
         .current_dir(&directory.0)
-        .env(READER, "1")
+        .env(READER, height.to_string())
         .args([test, "--exact", "--test-threads=1", "--nocapture"])
         .output()
         .unwrap();
     let output = String::from_utf8_lossy(&reader.stdout);
+    let expected = format!("{VERIFIED} {height}");
     assert!(
-        reader.status.success() && output.matches(VERIFIED).count() == 1,
+        reader.status.success() && output.matches(&expected).count() == 1,
         "{output} {}",
         String::from_utf8_lossy(&reader.stderr)
     );
-    println!("{VERIFIED}");
+    println!("{expected}");
 }
