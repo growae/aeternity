@@ -308,10 +308,15 @@ pub(in super::super) fn extend(
     db
 }
 
+pub(super) fn through_8867(w: &J) -> Vec<J> {
+    let mut suffix = nonce_boundary::through_8819(&nonce_boundary::window());
+    suffix.extend(rows(w));
+    suffix
+}
+
 pub(in super::super) fn check_reopened(db: &Database, anchor: bool) {
     let w = window();
-    let mut suffix = nonce_boundary::through_8819(&nonce_boundary::window());
-    suffix.extend(rows(&w));
+    let suffix = through_8867(&w);
     let view = db.view().unwrap();
     view.verify_tip().unwrap();
     assert_eq!(view.status().revision, if anchor { 30567 } else { 54311 });

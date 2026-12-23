@@ -14,6 +14,7 @@ mod prefixes;
 pub(super) mod rounding;
 pub(super) mod selected;
 pub(super) mod self_payments;
+pub(super) mod settlement;
 pub(super) mod zero_then_spend;
 use repo::rollback::Target;
 
