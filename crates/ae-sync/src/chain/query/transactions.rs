@@ -119,12 +119,25 @@ pub struct Permit<'a, O> {
     importer: &'a Importer<O>,
     reservation: blocking::Reservation,
     reachability: Option<Reachability>,
+    micro_only: bool,
 }
 impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
     // Rendering executes on the same joined worker as the database read.
     // Reserve before API hash validation. Rendering credit is supplied by the
     // adapter and added to the repository read admission estimate.
     pub fn transaction_query(&self, rendering_bytes: usize) -> Result<Permit<'_, O>, Error> {
+        self.reserve_transactions(rendering_bytes, false)
+    }
+    // The adapter already knows the route before it validates the hash.
+    // Only reads of a stored microblock can use the download read worker.
+    pub fn micro_transaction_query(&self, rendering_bytes: usize) -> Result<Permit<'_, O>, Error> {
+        self.reserve_transactions(rendering_bytes, true)
+    }
+    fn reserve_transactions(
+        &self,
+        rendering_bytes: usize,
+        micro_only: bool,
+    ) -> Result<Permit<'_, O>, Error> {
         self.check_open()?;
         let config = &self.context.config;
         let reads = self.context.db.read_config();
@@ -136,7 +149,12 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             .ok_or(Error::Busy)?;
         Ok(Permit {
             importer: self,
-            reservation: self.jobs.reserve(weight)?,
+            reservation: if micro_only {
+                self.reserve_snapshot(weight)?
+            } else {
+                self.jobs.reserve(weight)?
+            },
+            micro_only,
             reachability: Some(Reachability::from(true)),
         })
     }
@@ -152,6 +170,9 @@ impl<O: MapOrder + Send + Sync + 'static> Permit<'_, O> {
         render: impl FnOnce(Reply) -> T + Send + 'static,
     ) -> Result<Ticket<T>, Error> {
         self.importer.check_open()?;
+        if self.micro_only && !matches!(request, Request::Micro(_) | Request::MicroIndex { .. }) {
+            return Err(Error::Configuration);
+        }
         let context = self.importer.context.clone();
         let reachability = self.reachability;
         let pending = self.reservation.submit(move |cancel| {

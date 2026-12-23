@@ -1181,3 +1181,315 @@ async fn http_download_admission_honors_deadlines_cancellation_and_retirement() 
     drop(download);
     importer.join().await;
 }
+
+#[tokio::test]
+async fn download_reads_serve_committed_accounts_and_full_blocks_while_importer_is_busy() {
+    use crate::chain::query::{accounts, blocks, transactions};
+    use ae_chain::account::Selection;
+    use tokio::time::timeout;
+
+    let (_temp, importer) = setup(Default::default());
+    let importer = importer.with_download_reads().unwrap();
+    let (account, balance) = genesis::allocations(Network::Mainnet).unwrap().remove(0);
+    let fixtures = fixtures::blocks(&NetworkProfile::mainnet());
+    for block in &fixtures[..2] {
+        importer
+            .import_block(block.encode().unwrap(), NOW)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+    }
+    let hash = fixtures[1].hash().unwrap();
+    let mut expected = vec![];
+    for request in [
+        blocks::Request::MicroHeader(hash),
+        blocks::Request::MicroCount(hash),
+        blocks::Request::CurrentGeneration,
+    ] {
+        expected.push((
+            request,
+            importer.blocks(request).unwrap().wait().await.unwrap(),
+        ));
+    }
+    let full = importer.available();
+    let (entered_tx, entered) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let busy = importer
+        .reserve_generation()
+        .unwrap()
+        .submit(move |_| {
+            entered_tx.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(15)).unwrap();
+        })
+        .unwrap();
+    entered.await.unwrap();
+    let during = importer.available();
+    let reader = importer.borrowed();
+    assert!(matches!(
+        reader.blocks(blocks::Request::MicroCount(hash)),
+        Err(Error::Busy)
+    ));
+    assert!(matches!(
+        reader.micro_blocks_between(0, 1),
+        Err(Error::Busy)
+    ));
+    assert!(matches!(reader.account_query(80 << 20), Err(Error::Busy)));
+    assert!(matches!(reader.reserve_generation(), Err(Error::Busy)));
+    let header = reader.block_header_query().unwrap();
+    assert_eq!(reader.available().0, during.0 - 1);
+    drop(header);
+
+    timeout(Duration::from_secs(5), async {
+        for (request, reply) in expected {
+            let result = reader
+                .block_query()
+                .unwrap()
+                .submit(request)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            assert_eq!(result, reply);
+        }
+        assert!(matches!(
+            reader.transaction_query(16 << 20),
+            Err(Error::Busy)
+        ));
+        for request in [
+            transactions::Request::Hash(hash),
+            transactions::Request::Info(hash),
+        ] {
+            let permit = reader.micro_transaction_query(16 << 20).unwrap();
+            assert!(matches!(
+                permit.submit(request, |reply| reply),
+                Err(Error::Configuration)
+            ));
+        }
+        let Block::Micro(micro) = &fixtures[1] else {
+            panic!("fixture microblock")
+        };
+        let read = |request| {
+            reader
+                .micro_transaction_query(16 << 20)
+                .unwrap()
+                .submit(request, |reply| reply)
+                .unwrap()
+        };
+        let held = read(transactions::Request::Micro(hash))
+            .wait_retained()
+            .await
+            .unwrap();
+        assert_eq!(
+            held.value,
+            transactions::Reply::Transactions {
+                transactions: micro.transactions.clone(),
+                header: fixtures[1].header(),
+            }
+        );
+        assert!(matches!(reader.block_query(), Err(Error::Busy)));
+        drop(held);
+        assert_eq!(
+            read(transactions::Request::MicroIndex {
+                hash,
+                index: Some(1)
+            })
+            .wait()
+            .await
+            .unwrap(),
+            transactions::Reply::Transaction {
+                transaction: Box::new(micro.transactions[0].clone()),
+                header: Some(fixtures[1].header()),
+            }
+        );
+        let ticket = reader
+            .account_state_query(80 << 20)
+            .unwrap()
+            .submit(
+                accounts::Request {
+                    account,
+                    kind: accounts::Kind::State(Selection::Height(0)),
+                },
+                false,
+                None,
+                Duration::ZERO,
+                |reply| match reply {
+                    accounts::Reply::Account(info) => info.account.balance().clone(),
+                    _ => panic!("expected a funded account"),
+                },
+            )
+            .unwrap();
+        let held = ticket.wait_retained().await.unwrap();
+        assert_eq!(held.value.value, balance);
+        assert!(held.value.pool_credits.is_none());
+        assert_eq!(reader.available(), during);
+        assert!(matches!(importer.block_query(), Err(Error::Busy)));
+        let mut next =
+            Box::pin(importer.admit_read(Duration::from_secs(3), || importer.block_query()));
+        assert!(
+            timeout(Duration::from_millis(10), next.as_mut())
+                .await
+                .is_err()
+        );
+        drop(held);
+        // No change in download count. Only the isolated reply was released.
+        let permit = next.await.unwrap();
+        assert!(matches!(
+            reader.account_state_query(80 << 20),
+            Err(Error::Busy)
+        ));
+        drop(permit);
+        assert_eq!(reader.available(), during);
+    })
+    .await
+    .unwrap();
+    release.send(()).unwrap();
+    busy.await.unwrap();
+    assert_eq!(importer.available(), full);
+    importer.stop();
+    importer.join().await;
+}
+
+#[tokio::test]
+async fn download_reads_keep_permit_scope_overload_and_recovery_checks() {
+    use crate::chain::query::{accounts, blocks};
+    use ae_mempool::pool::accounts::Strategy;
+
+    let (_temp, importer) = setup(Default::default());
+    assert!(matches!(
+        importer.borrowed().with_download_reads(),
+        Err(Error::Configuration)
+    ));
+    let importer = importer.with_download_reads().unwrap();
+    let account = ae_types::AccountPublicKey([3; 32]);
+    let local = importer.reserve().unwrap();
+    assert!(matches!(importer.block_query(), Err(Error::Busy)));
+    assert!(matches!(
+        importer.account_state_query(80 << 20),
+        Err(Error::Busy)
+    ));
+    drop(local);
+    let download = importer.reserve_generation().unwrap();
+    for kind in [
+        accounts::Kind::Pending,
+        accounts::Kind::Nonce(Strategy::Max),
+    ] {
+        let permit = importer.account_state_query(80 << 20).unwrap();
+        assert!(matches!(
+            permit.submit(
+                accounts::Request { account, kind },
+                false,
+                None,
+                Duration::ZERO,
+                |_| ()
+            ),
+            Err(Error::Configuration)
+        ));
+    }
+    let permit = importer.block_query().unwrap();
+    *importer.context.recovery.lock().unwrap() = Some(Error::RecoveryRequired);
+    assert!(matches!(
+        permit.submit(blocks::Request::CurrentGeneration),
+        Err(Error::RecoveryRequired)
+    ));
+    assert!(matches!(
+        importer.account_state_query(80 << 20),
+        Err(Error::RecoveryRequired)
+    ));
+    *importer.context.recovery.lock().unwrap() = None;
+    let held = importer
+        .block_query()
+        .unwrap()
+        .submit(blocks::Request::CurrentGeneration)
+        .unwrap()
+        .wait_retained()
+        .await
+        .unwrap();
+    drop(download);
+    assert_eq!(*importer.context.downloads.borrow(), 0);
+    let local = importer.reserve().unwrap();
+    drop(held);
+    assert!(matches!(importer.block_query(), Err(Error::Busy)));
+    drop(local);
+    let _download = importer.reserve_generation().unwrap();
+    let permit = importer.block_query().unwrap();
+    importer.stop();
+    assert!(matches!(
+        permit.submit(blocks::Request::CurrentGeneration),
+        Err(Error::Closed)
+    ));
+    importer.join().await;
+}
+
+#[tokio::test]
+async fn download_reads_respect_the_individual_read_budget() {
+    let (_temp, importer) = setup(Config {
+        bytes: 80 << 20,
+        ..Default::default()
+    });
+    let importer = importer.with_download_reads().unwrap();
+    let _download = importer.reserve_generation().unwrap();
+    // A full generation vector requires slightly more than the packet itself.
+    assert!(matches!(importer.block_query(), Err(Error::Busy)));
+    assert!(matches!(
+        importer.account_state_query(80 << 20),
+        Err(Error::Busy)
+    ));
+    assert!(matches!(
+        importer.account_state_query(usize::MAX),
+        Err(Error::Busy)
+    ));
+    drop(importer.account_state_query(0).unwrap());
+    importer.stop();
+    importer.join().await;
+}
+
+#[tokio::test]
+async fn download_reads_cancellation_keeps_capacity_until_render_and_joins_on_shutdown() {
+    use crate::chain::query::accounts;
+    use ae_chain::account::Selection;
+    use tokio::time::timeout;
+
+    let (_temp, importer) = setup(Default::default());
+    let importer = importer.with_download_reads().unwrap();
+    let borrowed = importer.borrowed();
+    let _download = importer.reserve_generation().unwrap();
+    let (entered_tx, entered) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let ticket = importer
+        .account_state_query(80 << 20)
+        .unwrap()
+        .submit(
+            accounts::Request {
+                account: ae_types::AccountPublicKey([3; 32]),
+                kind: accounts::Kind::State(Selection::Current),
+            },
+            false,
+            None,
+            Duration::ZERO,
+            move |_| {
+                entered_tx.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(15)).unwrap();
+            },
+        )
+        .unwrap();
+    entered.await.unwrap();
+    drop(ticket);
+    assert!(matches!(borrowed.block_query(), Err(Error::Busy)));
+    let short = Duration::from_millis(10);
+    assert!(timeout(short, borrowed.settle()).await.is_err());
+    assert!(timeout(short, importer.drain_intake()).await.is_err());
+    let mut waiting =
+        Box::pin(importer.admit_read(Duration::from_secs(3), || importer.block_query()));
+    assert!(timeout(short, waiting.as_mut()).await.is_err());
+    importer.stop();
+    assert!(matches!(waiting.await, Err(Error::Closed)));
+    assert!(timeout(short, importer.join()).await.is_err());
+    release.send(()).unwrap();
+    timeout(Duration::from_secs(3), importer.join())
+        .await
+        .unwrap();
+    let reads = importer.download_reads.as_ref().unwrap();
+    assert_eq!(*reads.active.borrow(), 0);
+    assert!(reads.jobs.stopped());
+}

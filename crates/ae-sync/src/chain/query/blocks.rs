@@ -196,16 +196,21 @@ pub struct Permit<'a, O> {
     header_only: bool,
     limits: serving::Limits,
 }
+enum Budget {
+    Header,
+    Full,
+    HttpSnapshot,
+}
 impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
     // Reserve before callback-level parameter decoding, matching the native
     // read queue. Dropping a permit on an invalid hash releases its budget.
     pub fn block_query(&self) -> Result<Permit<'_, O>, Error> {
-        self.reserve_blocks(false)
+        self.reserve_blocks(Budget::HttpSnapshot)
     }
     pub fn block_header_query(&self) -> Result<Permit<'_, O>, Error> {
-        self.reserve_blocks(true)
+        self.reserve_blocks(Budget::Header)
     }
-    fn reserve_blocks(&self, header_only: bool) -> Result<Permit<'_, O>, Error> {
+    fn reserve_blocks(&self, budget: Budget) -> Result<Permit<'_, O>, Error> {
         let context = &self.context;
         let limits = serving::Limits {
             items: context.config.blocks.min(context.config.messages.items),
@@ -215,6 +220,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
                 .body_bytes
                 .min(context.config.messages.work_bytes),
         };
+        let header_only = matches!(budget, Budget::Header);
         let reservation = if header_only {
             self.reserve_header()?
         } else {
@@ -226,7 +232,11 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
                 .and_then(|n| n.checked_add(context.config.messages.work_bytes))
                 .ok_or(Error::Busy)?;
             self.check_open()?;
-            self.jobs.reserve(weight)?
+            if matches!(budget, Budget::HttpSnapshot) {
+                self.reserve_snapshot(weight)?
+            } else {
+                self.jobs.reserve(weight)?
+            }
         };
         Ok(Permit {
             importer: self,
@@ -236,10 +246,16 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         })
     }
     pub fn blocks(&self, request: Request) -> Result<Ticket<Reply>, Error> {
-        self.reserve_blocks(request.header_only())?.submit(request)
+        let budget = if request.header_only() {
+            Budget::Header
+        } else {
+            Budget::Full
+        };
+        self.reserve_blocks(budget)?.submit(request)
     }
     pub fn micro_blocks_between(&self, from: u64, to: u64) -> Result<Ticket<Vec<Block>>, Error> {
-        self.block_query()?.submit_micro_history(from, to)
+        self.reserve_blocks(Budget::Full)?
+            .submit_micro_history(from, to)
     }
 }
 impl<O: MapOrder + Send + Sync + 'static> Permit<'_, O> {

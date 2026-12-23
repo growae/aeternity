@@ -186,6 +186,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         reserve: impl Fn() -> Result<T, Error>,
     ) -> Result<T, Error> {
         let mut downloads = self.context.downloads.subscribe();
+        let mut snapshots = self.download_reads.as_ref().map(|r| r.active.subscribe());
         let mut stopped = self.context.shutdown.subscribe();
         let wait = async {
             loop {
@@ -198,12 +199,32 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
                 tokio::select! {
                     _ = stopped.changed() => return Err(Error::Closed),
                     _ = downloads.changed() => (),
+                    // A retained snapshot reply can release its slot while
+                    // the very same download is still in flight.
+                    _ = async {
+                        match &mut snapshots {
+                            Some(active) => { let _ = active.changed().await; }
+                            None => std::future::pending().await,
+                        }
+                    } => (),
                 }
             }
         };
         tokio::time::timeout(timeout.min(self.context.config.timeout), wait)
             .await
             .map_err(|_| Error::Busy)?
+    }
+    fn reserve_snapshot(&self, weight: usize) -> Result<blocking::Reservation, Error> {
+        let result = self.jobs.reserve(weight);
+        if matches!(result, Err(blocking::Error::Busy))
+            && let Some(reads) = &self.download_reads
+            && *self.context.downloads.borrow() != 0
+        {
+            // Use a separate counter. A socket retaining this reply must
+            // never make an already finished download appear active.
+            return Ok(reads.jobs.reserve(weight)?.tracked(&reads.active));
+        }
+        result.map_err(Into::into)
     }
     fn reserve_header(&self) -> Result<blocking::Reservation, Error> {
         self.check_open()?;

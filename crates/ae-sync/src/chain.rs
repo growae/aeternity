@@ -44,6 +44,8 @@ pub use generation::Direction;
 
 pub type OrphanLog = Arc<dyn Fn(Hash256) + Send + Sync>;
 
+const DEFAULT_JOB_BYTES: usize = 128 << 20;
+
 #[derive(Clone)]
 pub struct Config {
     pub jobs: usize,
@@ -60,7 +62,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             jobs: 8,
-            bytes: 128 << 20,
+            bytes: DEFAULT_JOB_BYTES,
             blocks: 4096,
             conflicts: 4,
             timeout: Duration::from_secs(60),
@@ -218,10 +220,16 @@ type PolicyHook = Arc<
         + Send
         + Sync,
 >;
+#[derive(Clone)]
+struct DownloadReads {
+    jobs: blocking::Pool,
+    active: tokio::sync::watch::Sender<usize>,
+}
 pub struct Importer<O = Otp26> {
     context: Arc<Context<O>>,
     jobs: blocking::Pool,
     writes: blocking::Pool,
+    download_reads: Option<DownloadReads>,
     owns_shutdown: bool,
 }
 pub struct Ticket {
@@ -301,6 +309,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             context: self.context.clone(),
             jobs: self.jobs.clone(),
             writes: self.writes.clone(),
+            download_reads: self.download_reads.clone(),
             owns_shutdown: self.owns_shutdown,
         }
     }
@@ -309,6 +318,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             context: self.context.clone(),
             jobs: self.jobs.clone(),
             writes: self.writes.clone(),
+            download_reads: self.download_reads.clone(),
             owns_shutdown: false,
         }
     }
@@ -371,6 +381,9 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         } else {
             self.jobs.drain().await;
             self.writes.drain().await;
+            if let Some(reads) = &self.download_reads {
+                reads.jobs.drain().await;
+            }
         }
     }
     pub fn new(
@@ -474,8 +487,29 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             }),
             jobs,
             writes,
+            download_reads: None,
             owns_shutdown: true,
         })
+    }
+    /// Enable before sharing the importer. One committed snapshot read can
+    /// accompany a download without increasing the budget for sync speculation.
+    pub fn with_download_reads(mut self) -> Result<Self, Error> {
+        if self.download_reads.is_none() {
+            if !self.owns_shutdown || Arc::get_mut(&mut self.context).is_none() {
+                return Err(Error::Configuration);
+            }
+            self.check_open()?;
+            self.download_reads = Some(DownloadReads {
+                jobs: blocking::Pool::named(
+                    "ae-chain-snapshot",
+                    1,
+                    1,
+                    self.context.config.bytes.min(DEFAULT_JOB_BYTES),
+                )?,
+                active: tokio::sync::watch::channel(0).0,
+            });
+        }
+        Ok(self)
     }
     pub fn recovery_required(&self) -> bool {
         self.context.db.events().info().failure.is_some()
@@ -516,6 +550,9 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
     pub async fn drain_intake(&self) {
         self.close_intake();
         self.jobs.drain().await;
+        if let Some(reads) = &self.download_reads {
+            reads.jobs.drain().await;
+        }
     }
     pub fn stop(&self) {
         self.close_intake();
@@ -524,10 +561,16 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         pow::producer::intake::Registry::close(&self.context.intake_requests);
         self.jobs.stop();
         self.writes.stop();
+        if let Some(reads) = &self.download_reads {
+            reads.jobs.stop();
+        }
     }
     pub async fn join(&self) {
         self.jobs.join().await;
         self.writes.join().await;
+        if let Some(reads) = &self.download_reads {
+            reads.jobs.join().await;
+        }
     }
 
     // Offline/retained packets use the same decoder and actual ledger as live
@@ -702,6 +745,9 @@ impl<O> Drop for Importer<O> {
             pow::producer::intake::Registry::close(&self.context.intake_requests);
             self.jobs.stop();
             self.writes.stop();
+            if let Some(reads) = &self.download_reads {
+                reads.jobs.stop();
+            }
         }
     }
 }

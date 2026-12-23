@@ -242,7 +242,9 @@ impl Prepared {
             self.execution.as_ref().clone(),
             self.rules.clone(),
             self.importer_config.clone(),
-        ) {
+        )
+        .and_then(chain::Importer::with_download_reads)
+        {
             Ok(importer) => Ok(Services {
                 importer: Arc::new(importer),
                 prepared: self,

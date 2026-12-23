@@ -32,6 +32,7 @@ pub struct Permit<'a, O> {
     importer: &'a Importer<O>,
     reservation: blocking::Reservation,
     limits: account::Limits,
+    state_only: bool,
 }
 pub fn limits() -> account::Limits {
     account::Limits {
@@ -48,6 +49,17 @@ pub fn limits() -> account::Limits {
 }
 impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
     pub fn account_query(&self, rendering_bytes: usize) -> Result<Permit<'_, O>, Error> {
+        self.reserve_account(rendering_bytes, false)
+    }
+    /// Reserve a committed account read without access to the pool actor.
+    pub fn account_state_query(&self, rendering_bytes: usize) -> Result<Permit<'_, O>, Error> {
+        self.reserve_account(rendering_bytes, true)
+    }
+    fn reserve_account(
+        &self,
+        rendering_bytes: usize,
+        state_only: bool,
+    ) -> Result<Permit<'_, O>, Error> {
         self.check_open()?;
         let limits = limits();
         // Point-read bytes plus bounded RLP/FATE value metadata and adapter
@@ -62,8 +74,13 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             .ok_or(Error::Busy)?;
         Ok(Permit {
             importer: self,
-            reservation: self.jobs.reserve(weight)?,
+            reservation: if state_only {
+                self.reserve_snapshot(weight)?
+            } else {
+                self.jobs.reserve(weight)?
+            },
             limits,
+            state_only,
         })
     }
 }
@@ -77,6 +94,9 @@ impl<O: MapOrder + Send + Sync + 'static> Permit<'_, O> {
         render: impl FnOnce(Reply) -> T + Send + 'static,
     ) -> Result<Ticket<Rendered<T>>, Error> {
         self.importer.check_open()?;
+        if self.state_only && !matches!(request.kind, Kind::State(_)) {
+            return Err(Error::Configuration);
+        }
         let context = self.importer.context.clone();
         let gc_enabled = gc_enabled.into();
         let limits = self.limits;

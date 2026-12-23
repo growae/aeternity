@@ -227,7 +227,13 @@ pub(super) async fn query(
     // Credit covers the bounded JSON tree and its encoded response together.
     // Keep it until the socket owner drops the response, including cancellation.
     let (permit, remaining) = super::transport::admit_read(parent, config, importer, || {
-        importer.transaction_query(limits().json_bytes * 2)
+        let bytes = limits().json_bytes * 2;
+        match operation {
+            Operation::Micro(_) | Operation::Index { .. } => {
+                importer.micro_transaction_query(bytes)
+            }
+            Operation::Hash(_) | Operation::Info(_) => importer.transaction_query(bytes),
+        }
     })
     .await?;
     let request = operation.request()?;

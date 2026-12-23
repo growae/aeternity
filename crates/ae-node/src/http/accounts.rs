@@ -279,7 +279,13 @@ pub(super) async fn query(
     }
     let importer = captured.ok_or_else(|| Response::unavailable(false))?;
     let (permit, remaining) = super::transport::admit_read(parent, config, importer, || {
-        importer.account_query(limits().work_bytes + limits().json_bytes * 2)
+        let bytes = limits().work_bytes + limits().json_bytes * 2;
+        match operation {
+            Operation::Current(_) | Operation::Height { .. } | Operation::Hash { .. } => {
+                importer.account_state_query(bytes)
+            }
+            Operation::Pending(_) | Operation::Nonce { .. } => importer.account_query(bytes),
+        }
     })
     .await?;
     let request = operation.request(v3)?;
