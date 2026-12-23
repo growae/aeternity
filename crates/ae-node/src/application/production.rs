@@ -83,19 +83,43 @@ impl Plan {
             .mode()
             .map_err(|e| Error::at("application mode", e))?;
         let autostart = flag(read("autostart", "autostart", json!(false))?)? && !mode.maintenance;
+        const STRICT: &str = "strictly_follow_top";
+        let path = &["mining", STRICT];
         let strict = if mode.development
             && resolved
-                .get(&["mining", "strictly_follow_top"])
+                .get(path)
                 .map_err(|e| Error::at("production configuration", e))?
                 .is_none()
         {
             true
+        } else if let Some(value) = resolved
+            .find(
+                path,
+                &[
+                    Strategy::User,
+                    Strategy::Application {
+                        app: "aecore",
+                        key: STRICT,
+                    },
+                ],
+            )
+            .map_err(|e| Error::at("production configuration", e))?
+        {
+            flag(value)?
         } else {
-            flag(read(
-                "strictly_follow_top",
-                "strictly_follow_top",
-                json!(false),
-            )?)?
+            // The conductor reads application:get_env directly. Only boolean
+            // atoms are valid when no user or embedding override was supplied.
+            match resolved
+                .operator_environment()
+                .and_then(|env| env.get("aecore", STRICT))
+            {
+                None => false,
+                Some(term) => match term.atom() {
+                    Some("true") => true,
+                    Some("false") => false,
+                    _ => return Err(Error::at("production configuration", "boolean required")),
+                },
+            }
         };
         let beneficiary = if family == runtime::Family::Hyperchain || stratum {
             None

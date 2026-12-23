@@ -544,3 +544,91 @@ fn operator_persistence_embedding_reads_raw_boolean_without_setup_expansion() {
     assert!(!prepared.storage().database().is_persistent());
     assert!(!lab.0.join("chain").exists());
 }
+
+#[tokio::test]
+async fn operator_strict_top_reaches_the_live_producer_without_changing_user_config() {
+    const KEY: &str = "strictly_follow_top";
+    for (operator, user, expected) in [
+        ("true", None, Some(true)),
+        ("false", None, Some(false)),
+        ("true", Some(false), Some(false)),
+        ("false", Some(true), Some(true)),
+        (r#"<<"true">>"#, Some(false), Some(false)),
+        (r#"<<"true">>"#, None, None),
+        (r#""true""#, None, None),
+        ("1", None, None),
+    ] {
+        let lab = Lab::new("on_demand", false);
+        let mut config = lab.config();
+        config["system"]["dev_mode"] = json!(false);
+        config["system"]["offline_mode"] = json!(true);
+        config["mining"]["autostart"] = json!(false);
+        if let Some(value) = user {
+            config["mining"][KEY] = json!(value);
+        }
+        lab.write("node.json", &config);
+        std::fs::write(
+            lab.0.join("first.config"),
+            format!("[{{aecore,[{{{KEY},{operator}}}]}}]."),
+        )
+        .unwrap();
+        std::fs::write(
+            lab.0.join("second.config"),
+            "[{jobs,[{sample_interval,60000}]}].",
+        )
+        .unwrap();
+        let args = arguments(&lab);
+        let env = BTreeMap::from([(OsString::from("HOME"), lab.0.as_os_str().into())]);
+        let executable = Path::new(env!("CARGO_BIN_EXE_ae-node"));
+        let snapshot = args.capture_operator(&lab.0, &env, executable).unwrap();
+        let plan = args
+            .stage_with_operator(&lab.0, &env, executable, &snapshot)
+            .unwrap();
+        assert_eq!(
+            plan.configuration()
+                .resolved()
+                .get(&["mining", KEY])
+                .unwrap()
+                .cloned(),
+            user.map(Value::Bool)
+        );
+        let prepared = plan.open();
+        let Some(expected) = expected else {
+            assert_eq!(
+                prepared.err().expect("non-boolean setting").phase,
+                "production configuration"
+            );
+            continue;
+        };
+        let mut running = prepared.unwrap().launch().unwrap();
+        running.start_http().await.unwrap();
+        let observed = tokio::time::timeout(Duration::from_secs(10), async {
+            let handle = running.handle();
+            let root = handle.pow().unwrap();
+            loop {
+                if let Some(generation) = root.production().and_then(|p| p.current()) {
+                    let status = generation.producer.status();
+                    if status.activated
+                        && status.controls_pending == 0
+                        && status.request_revision == status.applied_revision
+                    {
+                        break (
+                            status.requested_options.strictly_follow_top,
+                            status.options.strictly_follow_top,
+                        );
+                    }
+                }
+                while handle.try_output().is_some() {}
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await;
+        super::staging::stop(running).await;
+        assert_eq!(
+            observed.unwrap(),
+            (Some(expected), Some(expected)),
+            "operator {operator} with user {user:?}"
+        );
+        assert!(!snapshot.retained_only().contains(&("aecore", KEY)));
+    }
+}

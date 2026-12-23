@@ -259,6 +259,7 @@ impl Snapshot {
                             | "mempool_sync_interval"
                             | "micro_block_cycle"
                             | "micro_block_candidate_timeout"
+                            | "strictly_follow_top"
                             | "beneficiary_reward_delay"
                             | "expected_mine_rate"
                             | "name_claim_bid_timeout"
