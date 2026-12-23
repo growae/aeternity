@@ -109,13 +109,25 @@ impl Observer {
         }
     }
     pub fn text(&self, event: &'static str, text: &str) {
-        let Some((shared, source)) = self.shared.upgrade().zip(self.source) else {
-            return;
-        };
+        let _ = self.record_text(event, text, |_, _| ());
+    }
+    // Only an admitted frame needs per-request observations. The weak output
+    // stays bound to its original capture even if recording restarts mid-batch.
+    pub fn receive(&self, text: &str) -> Option<Arc<dyn Output>> {
+        self.record_text("receive", text, Capture::output)
+    }
+    fn record_text<T>(
+        &self,
+        event: &'static str,
+        text: &str,
+        admitted: impl FnOnce(&Capture, u64) -> T,
+    ) -> Option<T> {
+        let (shared, source) = self.shared.upgrade().zip(self.source)?;
         let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(capture) = &state.capture {
-            capture.observe_text(source, self.component, event, text);
-        }
+        let capture = state.capture.as_ref()?;
+        capture
+            .observe_text(source, self.component, event, text)
+            .then(|| admitted(capture, source))
     }
 }
 pub(crate) struct Control(Arc<Shared>);

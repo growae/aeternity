@@ -289,8 +289,8 @@ where
                             Some(Err(error)) => return Err(error.into()),
                             Some(Ok(Message::Text(text))) => {
                                 registration.dispatched();
-                                observer.text("receive", text.as_str());
-                                let reply = session.frame(text.as_bytes(), &config).await?;
+                                let trace = observer.receive(text.as_str());
+                                let reply = session.frame(text.as_bytes(), &config, trace.as_deref()).await?;
                                 if let Some(value) = reply { send(&mut socket, value, &config, observer).await?; }
                             }
                             Some(Ok(Message::Close(_))) => {

@@ -49,7 +49,12 @@ impl Session {
             .flatten()
             .map(|message| jsonrpc::notify(&message, self.channel.as_deref())))
     }
-    pub async fn frame(&mut self, bytes: &[u8], config: &Config) -> Result<Option<Value>, Error> {
+    pub async fn frame(
+        &mut self,
+        bytes: &[u8],
+        config: &Config,
+        trace: Option<&dyn ae_channels::diagnostics::Output>,
+    ) -> Result<Option<Value>, Error> {
         let requests = jsonrpc::unpack(
             bytes,
             ae_codec::jsx::Limits {
@@ -64,7 +69,25 @@ impl Session {
         };
         let mut results = Vec::with_capacity(requests.len());
         let mut used = 0usize;
-        for request in &requests {
+        for (index, request) in requests.iter().enumerate() {
+            // sc_ws_api_jsonrpc:process_request/2 runs once per unpacked item,
+            // including errors and no_reply. Record entry before method dispatch.
+            if let Some(trace) = trace
+                && trace.enabled()
+            {
+                let method = request.get("method").and_then(Value::as_str);
+                trace.observe(
+                    "websocket",
+                    "process_request",
+                    &json!({
+                        "index": index,
+                        "batch_size": requests.len(),
+                        "method": method.filter(|name| name.len() <= 64),
+                        "method_bytes": method.map(str::len),
+                        "has_id": request.contains_key("id"),
+                    }),
+                );
+            }
             let result = match jsonrpc::decode(request) {
                 Action::Reply(message) => Outcome::Reply(message),
                 Action::Error(error) => Outcome::Error(error),

@@ -223,3 +223,120 @@ async fn full_lifecycle_recording_leaves_websocket_requests_and_ga_updates_runni
     assert_eq!(rows[1]["event"]["name"], "started");
     world.stop().await;
 }
+
+#[tokio::test]
+async fn established_websocket_records_process_request_in_batch_order_after_unpack() {
+    let mut world = Established::new(3).await;
+    let control = world
+        .world
+        .fixture
+        .node
+        .handle
+        .information
+        .channel_services
+        .recording();
+    let socket = &mut world.world.a;
+    ping(socket).await;
+    control.start(Limits::default()).unwrap();
+
+    let first =
+        json!({"jsonrpc":"2.0","id":1,"method":"channels.system","params":{"action":"ping"}});
+    // One invalid envelope cancels the entire batch before process_request.
+    send(socket, json!([first, {"jsonrpc":"2.0"}])).await;
+    let boundary = "é".repeat(32);
+    let batch = json!([
+        first,
+        {"jsonrpc":"2.0","id":null,"method":boundary},
+        {"jsonrpc":"2.0","id":3,"method":"channels.history.fetch","params":null},
+        {"jsonrpc":"2.0","id":4,"method":format!("{boundary}x")},
+        {"jsonrpc":"2.0","id":5,"method":{}},
+        {"jsonrpc":"2.0","id":6,"method":"channels.system","params":{"action":"ping"}}
+    ]);
+    send(socket, batch.clone()).await;
+    let response = next(socket).await;
+    // The history callback has no reply. Both pings and all three
+    // unhandled methods still return their normal responses.
+    assert_eq!(response.as_array().unwrap().len(), 5);
+    for (n, id) in [(0usize, 1), (4, 6)] {
+        assert_eq!(response[n]["id"], id);
+        assert_eq!(response[n]["result"]["tag"], "pong");
+    }
+    for (n, i) in [(1usize, 1usize), (2, 3), (3, 4)] {
+        assert_eq!(response[n]["error"]["code"], -32601);
+        assert_eq!(response[n]["error"]["request"], batch[i]);
+    }
+    send(
+        socket,
+        json!({"jsonrpc":"2.0","method":"channels.system","params":{"action":"ping"}}),
+    )
+    .await;
+    assert_eq!(next(socket).await["method"], "channels.system.pong");
+
+    let rows = export(control, "process-request");
+    let events: Vec<_> = rows
+        .iter()
+        .filter(|row| row["event"]["component"] == "websocket")
+        .collect();
+    assert_eq!(events.len(), 12);
+    assert!(
+        events
+            .iter()
+            .all(|row| row["source"] == events[0]["source"])
+    );
+    let names: Vec<_> = events
+        .iter()
+        .map(|row| row["event"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names[..2], ["receive", "receive"]);
+    assert!(names[2..8].iter().all(|name| *name == "process_request"));
+    assert_eq!(
+        names[8..],
+        [
+            "send_admitted",
+            "receive",
+            "process_request",
+            "send_admitted"
+        ]
+    );
+    let expected = [
+        (Some("channels.system"), Some(15)),
+        (Some(boundary.as_str()), Some(64)),
+        (Some("channels.history.fetch"), Some(22)),
+        (None, Some(65)),
+        (None, None),
+        (Some("channels.system"), Some(15)),
+    ];
+    for (i, (method, bytes)) in expected.into_iter().enumerate() {
+        assert_eq!(
+            events[i + 2]["event"]["fields"],
+            json!({
+                "index":i,"batch_size":6,"method":method,"method_bytes":bytes,"has_id":true
+            })
+        );
+    }
+    assert_eq!(
+        events[10]["event"]["fields"],
+        json!({
+            "index":0,"batch_size":1,"method":"channels.system","method_bytes":15,"has_id":false
+        })
+    );
+
+    // Hitting the limit at the first item must not interrupt the second.
+    control.clear().unwrap();
+    control
+        .start(Limits {
+            records: 2,
+            ..Default::default()
+        })
+        .unwrap();
+    send(socket, json!([first, batch[5]])).await;
+    let reply = next(socket).await;
+    assert_eq!(reply[0]["id"], 1);
+    assert_eq!(reply[1]["id"], 6);
+    let rows = export(control, "process-request-limit");
+    assert_eq!(rows[0]["stop"], "record_limit");
+    assert_eq!(rows[1]["event"]["name"], "receive");
+    assert_eq!(rows[2]["event"]["name"], "process_request");
+    assert_eq!(rows[2]["event"]["fields"]["index"], 0);
+    world.stop().await;
+}
