@@ -1,15 +1,17 @@
 mod common;
 use ae_chain::{
     block::{Block, MicroBlock},
-    repository::ledger,
+    repository::{Error, View, ledger, serving},
 };
 use ae_codec::{
     api::{self, ApiType},
     headers::{Header, HeaderMode},
 };
-use ae_p2p::message::{Limits, Message};
+use ae_p2p::message::{Kind, Limits, Message, Value};
 use ae_protocol::NetworkProfile;
+use ae_storage::{Snapshot, pool::Stored};
 use ae_sync::peer::snapshot;
+use ae_types::Hash256;
 use common::Node;
 
 fn blocks() -> [Block; 2] {
@@ -132,12 +134,8 @@ fn one_snapshot_keeps_genesis_while_validated_public_key_and_micro_change_select
     }
 }
 
-#[test]
-fn public_bootstrap_generations_include_stored_transactions_and_preserve_snapshot_selection() {
-    use ae_p2p::message::{Details, Kind, Value};
-    let node = Node::new();
-    let pinned = node.db.pool_view().unwrap();
-    let genesis = pinned.chain().identity().genesis;
+fn commit_bootstrap(node: &Node) -> [Block; 2] {
+    let genesis = node.db.view().unwrap().identity().genesis;
     let network = NetworkProfile::mainnet();
     let config = ae_execution::transactions::Config::primitives(&network);
     let rules = ae_chain::key::Rules::new(
@@ -162,6 +160,16 @@ fn public_bootstrap_generations_include_stored_transactions_and_preserve_snapsho
         .unwrap();
         node.db.commit(plan).unwrap();
     }
+    blocks
+}
+
+#[test]
+fn public_bootstrap_generations_include_stored_transactions_and_preserve_snapshot_selection() {
+    use ae_p2p::message::Details;
+    let node = Node::new();
+    let pinned = node.db.pool_view().unwrap();
+    let genesis = pinned.chain().identity().genesis;
+    let blocks = commit_bootstrap(&node);
     let stored = node.db.pool_view().unwrap();
     let key = blocks[0].hash().unwrap();
     let request = Message::new(
@@ -236,4 +244,164 @@ fn public_bootstrap_generations_include_stored_transactions_and_preserve_snapsho
         old.fields()["reason"],
         Value::Binary(b"not_on_chain".to_vec())
     );
+}
+
+// Expose the very same committed snapshot with no budget for transaction
+// records. Its micro tip has a real transaction, so a body read must fail.
+fn restricted<'a>(stored: &Stored<Snapshot<'a>>) -> Stored<Snapshot<'a>> {
+    let chain = stored.chain();
+    let mut config = chain.config().clone();
+    config.max_transaction_record_bytes = 0;
+    let view = View::load_with_config(chain.source().clone(), config).unwrap();
+    let tip = view.status().tip.unwrap();
+    assert!(matches!(
+        view.require_block(tip),
+        Err(Error::TransactionStorage(
+            ae_tx::storage::Error::ResourceLimit
+        ))
+    ));
+    Stored::load(view).unwrap()
+}
+
+#[test]
+fn local_ping_uses_the_selected_key_difficulty_without_reading_micro_transactions() {
+    let node = Node::new();
+    let blocks = commit_bootstrap(&node);
+    let stored = node.db.pool_view().unwrap();
+    let limited = restricted(&stored);
+    for temporary in [false, true] {
+        let expected = snapshot::local(stored.chain(), temporary).unwrap();
+        assert_eq!(expected.best, blocks[0].hash().unwrap());
+        assert_eq!(
+            snapshot::local(limited.chain(), temporary).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn header_replies_match_native_packets_without_reading_micro_transactions() {
+    let node = Node::new();
+    let blocks = commit_bootstrap(&node);
+    let micro = blocks[1].hash().unwrap();
+    let stored = node.db.pool_view().unwrap();
+    let limited = restricted(&stored);
+    let native: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/erlang_peer_read.json")).unwrap();
+    let mut checked = 0;
+    let mut saw_tip = false;
+    for row in native["rows"].as_array().unwrap() {
+        let request = Message::decode_packet(
+            &hex::decode(row["request"].as_str().unwrap()).unwrap(),
+            Limits::default(),
+        )
+        .unwrap();
+        if !matches!(
+            request.kind(),
+            Kind::GetHeaderByHash | Kind::GetHeaderByHeight
+        ) {
+            continue;
+        }
+        saw_tip |= request.kind() == Kind::GetHeaderByHash
+            && request.fields()["hash"] == Value::Binary(micro.0.to_vec());
+        let response = snapshot::serve(&limited, &request, Limits::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            hex::encode(response.encode_packet(Limits::default()).unwrap()),
+            row["response"].as_str().unwrap(),
+            "{request:?}"
+        );
+        checked += 1;
+    }
+    assert!(saw_tip);
+    assert_eq!(checked, 19);
+}
+
+#[test]
+fn successor_queries_use_headers_for_both_tip_and_starting_point() {
+    let node = Node::new();
+    let blocks = commit_bootstrap(&node);
+    let stored = node.db.pool_view().unwrap();
+    let limited = restricted(&stored);
+    let genesis = stored.chain().identity().genesis;
+    let tip = blocks[1].hash().unwrap();
+    for from in [genesis, blocks[0].hash().unwrap(), tip] {
+        for version in [1, 2] {
+            let mut fields = std::collections::BTreeMap::from([
+                (
+                    (if version == 1 { "hash" } else { "from_hash" }).into(),
+                    Value::Binary(from.0.to_vec()),
+                ),
+                ("n".into(), Value::Integer(u64::MAX.into())),
+            ]);
+            if version == 2 {
+                fields.insert("target_hash".into(), Value::Binary(tip.0.to_vec()));
+            }
+            let request =
+                Message::new(Kind::GetSuccessors, version, fields, Default::default()).unwrap();
+            let expected = snapshot::serve(&stored, &request, Default::default())
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                snapshot::serve(&limited, &request, Default::default())
+                    .unwrap()
+                    .unwrap(),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn generation_reads_require_bodies_only_for_selected_micros() {
+    let node = Node::new();
+    let blocks = commit_bootstrap(&node);
+    let stored = node.db.pool_view().unwrap();
+    let limited = restricted(&stored);
+    let genesis = stored.chain().identity().genesis;
+    let key = blocks[0].hash().unwrap();
+    let request = |hash: Hash256| {
+        Message::new(
+            Kind::GetGeneration,
+            1,
+            std::collections::BTreeMap::from([
+                ("hash".into(), Value::Binary(hash.0.to_vec())),
+                ("forward".into(), Value::Boolean(true)),
+            ]),
+            Default::default(),
+        )
+        .unwrap()
+    };
+    let limits = serving::Limits {
+        items: 8,
+        bytes: 1 << 20,
+    };
+    let previous = request(genesis);
+    let expected = snapshot::serve(&stored, &previous, Default::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        snapshot::serve(&limited, &previous, Default::default())
+            .unwrap()
+            .unwrap(),
+        expected
+    );
+    let summary = serving::generation_summary(limited.chain(), genesis, true, limits)
+        .unwrap()
+        .unwrap();
+    assert_eq!(Block::Key(summary.key).hash().unwrap(), genesis);
+    assert!(summary.micros.is_empty());
+    assert!(matches!(
+        snapshot::serve(&limited, &request(key), Default::default()),
+        Err(snapshot::Error::Storage(Error::TransactionStorage(
+            ae_tx::storage::Error::ResourceLimit
+        )))
+    ));
+    assert!(matches!(
+        serving::generation_summary(limited.chain(), key, true, limits),
+        Err(Error::TransactionStorage(
+            ae_tx::storage::Error::ResourceLimit
+        ))
+    ));
 }

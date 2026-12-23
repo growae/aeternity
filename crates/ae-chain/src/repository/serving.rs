@@ -1,6 +1,6 @@
 // Snapshot queries corresponding to aec_chain generation/successor traversal.
 use super::{Block, Error, HEIGHTS, Read, View, key};
-use ae_codec::headers::HeaderMode;
+use ae_codec::headers::{Header, HeaderMode, KeyHeader};
 use ae_types::{Hash256, Unsigned};
 
 mod micro_history;
@@ -18,15 +18,14 @@ pub struct Generation {
 }
 #[derive(Debug)]
 pub struct GenerationSummary {
-    pub key: ae_codec::headers::KeyHeader,
+    pub key: KeyHeader,
     pub micros: Vec<Hash256>,
 }
-fn key_block<S: Read>(view: &View<S>, hash: Hash256) -> Result<Block, Error> {
-    let block = view.require_block(hash)?;
-    if !matches!(block, Block::Key(_)) {
-        return Err(Error::Corrupt("key index points to micro"));
+fn key_header<S: Read>(view: &View<S>, hash: Hash256) -> Result<KeyHeader, Error> {
+    match view.require_header(hash)? {
+        Header::Key(header) => Ok(header),
+        Header::Micro(_) => Err(Error::Corrupt("key index points to micro")),
     }
-    Ok(block)
 }
 
 // N is a wire integer, not a machine-sized allocation request. Clamp it to the
@@ -40,11 +39,11 @@ pub fn successors<S: Read>(
     let Some(top) = view.status().tip else {
         return Ok(None);
     };
-    let top = view.require_block(top)?.header().common().height;
-    let Some(from_block) = view.block(from)? else {
+    let top = view.require_header(top)?.common().height;
+    let Some(from_header) = view.header(from)? else {
         return Ok(None);
     };
-    let height = from_block.header().common().height;
+    let height = from_header.common().height;
     let Some(distance) = top.checked_sub(height) else {
         return Ok(None);
     };
@@ -60,15 +59,14 @@ pub fn successors<S: Read>(
         .ok_or(Error::MissingCanonicalKey(height + delta))?;
     let mut out = Vec::new();
     for remaining in (0..=delta).rev() {
-        let block = key_block(view, hash)?;
-        let header = block.header();
+        let header = key_header(view, hash)?;
         if remaining == 0 {
             if hash != from {
                 return Ok(None);
             }
         } else {
-            out.push((header.common().height, hash));
-            hash = Hash256(header.common().previous_key_hash);
+            out.push((header.common.height, hash));
+            hash = Hash256(header.common.previous_key_hash);
         }
     }
     out.reverse();
@@ -138,16 +136,17 @@ fn walk_generation<S: Read>(
         Hash256(header.common().previous_hash)
     } else {
         let top = view.status().tip.ok_or(Error::Uninitialized)?;
-        let top_block = view.require_block(top)?;
-        let top_header = top_block.header();
+        // aec_chain consults top_block_node here. Only selected micros below
+        // require bodies, even when the current tip is a later microblock.
+        let top_header = view.require_header(top)?;
         let top_height = top_header.common().height;
         if top_height < height {
             return Ok(None);
         }
         if top_height == height {
-            let top_key = match top_block {
-                Block::Key(_) => top,
-                Block::Micro(_) => Hash256(top_header.common().previous_key_hash),
+            let top_key = match top_header {
+                Header::Key(_) => top,
+                Header::Micro(micro) => Hash256(micro.common.previous_key_hash),
             };
             if hash != top_key {
                 return Ok(None);
@@ -158,11 +157,11 @@ fn walk_generation<S: Read>(
             let Some(next) = view.canonical_key(height + 1)? else {
                 return Ok(None);
             };
-            let next = key_block(view, next)?.header();
-            if next.common().previous_key_hash != hash.0 {
+            let next = key_header(view, next)?;
+            if next.common.previous_key_hash != hash.0 {
                 return Ok(None);
             }
-            Hash256(next.common().previous_hash)
+            Hash256(next.common.previous_hash)
         }
     };
     charge(&block, &mut limits)?;

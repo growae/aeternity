@@ -2,6 +2,7 @@ use ae_chain::{
     block::Block,
     repository::{self, Read, View, serving},
 };
+use ae_codec::headers::Header;
 use ae_p2p::{
     message::{self, Kind, Message, Value},
     ping,
@@ -36,11 +37,10 @@ impl std::error::Error for Error {}
 
 pub fn local<S: Read>(view: &View<S>, temporary: bool) -> Result<ping::Local, Error> {
     let top = view.status().tip.ok_or(Error::Uninitialized)?;
-    let block = view.require_block(top)?;
-    let header = block.header();
-    let best = match block {
-        Block::Key(_) => top,
-        Block::Micro(_) => Hash256(header.common().previous_key_hash),
+    let header = view.require_header(top)?;
+    let best = match &header {
+        Header::Key(_) => top,
+        Header::Micro(micro) => Hash256(micro.common.previous_key_hash),
     };
     Ok(ping::Local {
         genesis: view.identity().genesis,
@@ -165,7 +165,7 @@ pub fn serve<S: Read>(
                     None => None,
                 }
             };
-            let block = key.map(|h| chain.block(h)).transpose()?.flatten();
+            let header = key.map(|h| chain.header(h)).transpose()?.flatten();
             if request.kind() == Kind::GetHeaderByHeight && request.version() == 2 {
                 let on_chain = match hash(&fields["top_hash"]) {
                     Some(h) => chain.is_canonical(h)?,
@@ -175,10 +175,10 @@ pub fn serve<S: Read>(
                     return refusal(Kind::Header, b"not_on_chain", limits).map(Some);
                 }
             }
-            let Some(block) = block else {
+            let Some(header) = header else {
                 return refusal(Kind::Header, b"header_not_found", limits).map(Some);
             };
-            let bytes = block.header().encode().map_err(|_| Error::Header)?;
+            let bytes = header.encode().map_err(|_| Error::Header)?;
             answer(
                 Kind::Header,
                 BTreeMap::from([("hdr".into(), Value::Binary(bytes))]),

@@ -110,8 +110,16 @@ impl Session {
         let connection = self.current().await?;
         let db = self.ctx.db.clone();
         let temporary = connection.kind == policy::Kind::Temporary;
+        // Local ping reads the tip's bounded header record before looking up
+        // the selected key's difficulty. Reserve space for both the read and reply.
+        let weight = db
+            .read_config()
+            .header_read_weight()
+            .map_err(|_| Error::Busy)?
+            .checked_add(256)
+            .ok_or(Error::Busy)?;
         self.jobs
-            .submit_wait(256, move |_| {
+            .submit_wait(weight, move |_| {
                 snapshot::local(
                     &db.view().map_err(|e| Error::Storage(e.to_string()))?,
                     temporary,
