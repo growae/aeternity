@@ -168,6 +168,79 @@ fn original_generation_and_micro_effects_match_shared_production_calculations() 
     assert_eq!(counts, (24, 24));
 }
 
+fn payload(height: &str, timestamp: &str) -> Vec<u8> {
+    let key = api::encode(api::ApiType::KeyBlockHash, &[1; 32]);
+    let micro = api::encode(api::ApiType::MicroBlockHash, &[2; 32]);
+    format!("{height}:{key}:{micro}:{timestamp}").into_bytes()
+}
+
+#[test]
+fn monitor_payload_integers_match_erlang_decimal_fields() {
+    for (text, expected) in [
+        ("0", 0i128),
+        ("+001", 1),
+        ("-001", -1),
+        ("18446744073709551616", 1i128 << 64),
+    ] {
+        assert_eq!(
+            payload_height(&payload(text, text)),
+            Ok(BigInt::from(expected))
+        );
+    }
+    for text in ["0_9", "1_", "1__2", "-1_0", "123_456", "_0", " 10", "+", ""] {
+        assert_eq!(
+            payload_height(&payload(text, "900")),
+            Err(Error::Data("monitor height"))
+        );
+        assert_eq!(
+            payload_height(&payload("8", text)),
+            Err(Error::Data("monitor timestamp"))
+        );
+    }
+}
+
+#[test]
+fn monitor_decimal_error_stops_confirmations_but_statistics_count_the_generation() {
+    let group = &NATIVE["protocols"][0];
+    let all = blocks(&group["fixture"]);
+    let row = &group["cases"][0];
+    assert_eq!(row["name"], "mixed_generation");
+    let ids = &row["input"]["micros"];
+    let early = micro_block(&all[&hash(&ids[0])]);
+    let current = micro_block(&all[&hash(&ids[1])]);
+    let TransactionLeaf::Spend(template) = current.transactions[0].transaction().leaf() else {
+        panic!()
+    };
+    for (height, stamp, field) in [
+        ("0_9", "900", "monitor height"),
+        ("9", "9_00", "monitor timestamp"),
+    ] {
+        // Synthetic callback input between the fixture's two monitoring payments.
+        let mut spend = template.clone();
+        spend.set_payload(payload(height, stamp));
+        let tx = SignedTransaction::new(Transaction::new(TransactionLeaf::Spend(spend)), vec![]);
+        let id = tx.hash();
+        let mut second = current.clone();
+        second.transactions.insert(0, tx);
+        let mut actual = Vec::new();
+        generation(10, &[early.clone(), second], public(), |effect| {
+            actual.push(effect)
+        });
+        assert_eq!(
+            actual,
+            [
+                Effect::Confirm(early.transactions[0].hash()),
+                metric("confirmation.delay", 2),
+                Effect::Confirm(id),
+                Effect::Failure(Error::Data(field)),
+                metric("gen_stats.tx.total", 4),
+                metric("gen_stats.tx.monitoring", 3),
+                metric("gen_stats.microblocks.total", 2),
+            ]
+        );
+    }
+}
+
 #[test]
 fn original_pos_selection_and_duplicate_fork_effects_match_shared_calculations() {
     let group = &NATIVE["extra"];

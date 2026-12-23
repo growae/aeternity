@@ -160,20 +160,25 @@ pub(super) fn previous_time_metric(
         emit(metric(name, delta));
     }
 }
+// Erlang binary_to_integer/1 accepts a single sign and decimal digits.
+// BigInt also accepts underscores, which would turn a failed callback into a delay.
+fn payload_integer(text: &str, field: &'static str) -> Result<BigInt, Error> {
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Error::Data(field));
+    }
+    text.parse().map_err(|_| Error::Data(field))
+}
 fn payload_height(payload: &[u8]) -> Result<BigInt, Error> {
     let text = std::str::from_utf8(payload).map_err(|_| Error::Data("monitor payload"))?;
     let fields: Vec<_> = text.split(':').collect();
     if fields.len() != 4 {
         return Err(Error::Data("monitor payload"));
     }
-    let height = fields[0]
-        .parse()
-        .map_err(|_| Error::Data("monitor height"))?;
+    let height = payload_integer(fields[0], "monitor height")?;
     api::decode(fields[1]).map_err(|_| Error::Data("monitor key hash"))?;
     api::decode(fields[2]).map_err(|_| Error::Data("monitor top hash"))?;
-    fields[3]
-        .parse::<BigInt>()
-        .map_err(|_| Error::Data("monitor timestamp"))?;
+    payload_integer(fields[3], "monitor timestamp")?;
     Ok(height)
 }
 #[cfg(test)]
