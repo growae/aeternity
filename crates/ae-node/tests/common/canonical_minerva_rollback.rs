@@ -29,6 +29,15 @@ fn check_ends(db: &Database, current: Hash256, original: Hash256, inserted_key: 
     );
 }
 
+// Receipts cover only ordinary contract transactions. For histories with
+// wrappers or funding Spends use the original list of signed outer transactions.
+fn observations(row: &J) -> &[J] {
+    row.get("transaction_observations")
+        .unwrap_or(&row["receipts"])
+        .as_array()
+        .unwrap()
+}
+
 fn check_history(
     db: &Database,
     rows: &[J],
@@ -59,13 +68,13 @@ fn check_history(
             let height = row["height"].as_u64().unwrap();
             assert_eq!(view.canonical_key(height).unwrap(), present.then_some(id));
         }
-        for receipt in row["receipts"].as_array().unwrap() {
-            let tx = hash(&receipt["transaction_hash"]);
+        for observation in observations(row) {
+            let tx = hash(&observation["transaction_hash"]);
             assert_eq!(view.location(tx).unwrap(), present.then_some(id));
             assert_eq!(view.client_location(tx).unwrap(), present.then_some(id));
             assert_eq!(
                 view.transaction(tx).unwrap().map(|value| value.encode()),
-                present.then(|| bytes(&receipt["signed"]))
+                present.then(|| bytes(&observation["signed"]))
             );
         }
     }
@@ -97,8 +106,8 @@ fn rollback(db: &Database, rows: &[J], boundary: usize) -> repo::Change {
     removed.sort_unstable();
     let mut discarded: Vec<_> = suffix
         .iter()
-        .flat_map(|row| row["receipts"].as_array().unwrap())
-        .map(|receipt| hash(&receipt["transaction_hash"]))
+        .flat_map(observations)
+        .map(|observation| hash(&observation["transaction_hash"]))
         .collect();
     let tip = rows.last().unwrap();
     discarded.sort_unstable();
@@ -258,11 +267,9 @@ pub(super) async fn replay_suffix(
                     assert!(change.detached.is_empty() && change.requeue.is_empty());
                     let id = hash(&row["hash"]);
                     assert_eq!(change.attached, [id]);
-                    let confirmed: Vec<_> = row["receipts"]
-                        .as_array()
-                        .unwrap()
+                    let confirmed: Vec<_> = observations(row)
                         .iter()
-                        .map(|receipt| (hash(&receipt["transaction_hash"]), id))
+                        .map(|observation| (hash(&observation["transaction_hash"]), id))
                         .collect();
                     assert_eq!(change.confirm, confirmed);
                     changes.push(change);

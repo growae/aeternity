@@ -147,8 +147,8 @@ fn check(db: &Database, fixture: &J, last: usize) {
     }
 }
 
-async fn run(profile: usize) {
-    let mut fixture = fixture([
+fn shared_fixtures() -> [(&'static str, &'static str); 2] {
+    [
         (
             include_str!("../fixtures/lima_iris_ceres_canonical.json"),
             "2c5e573c474ce948eface0f96ef143874230dae7f69b8df8f6100a3e7eeb088a",
@@ -157,7 +157,11 @@ async fn run(profile: usize) {
             include_str!("../fixtures/ceres_shared_maps_canonical_tail.json"),
             "54202a1ef3cb25b94782847e1c6a020bc6cfeb7a2a2787b16f6cc7ae575114cf",
         ),
-    ]);
+    ]
+}
+
+async fn run(profile: usize) {
+    let mut fixture = fixture(shared_fixtures());
     for row in fixture["blocks"].as_array_mut().unwrap() {
         if row["kind"] == "micro" {
             row["contract_insertion"] = contract_events(row);
@@ -210,4 +214,157 @@ async fn shared_map_aliases_and_all_five_upgrades_survive_rollback_profile_0() {
 #[tokio::test]
 async fn shared_map_aliases_and_all_five_upgrades_survive_rollback_profile_1() {
     run(1).await;
+}
+
+// Funding, sponsored attachment, direct Spend, sponsored read, failed inner
+// Spend, then a sponsor Spend, direct Spend and repeated read at height 386.
+const GA_CUTS: [usize; 8] = [441, 442, 443, 444, 445, 448, 449, 450];
+
+fn check_ga(db: &Database, fixture: &J, last: usize) {
+    use ae_chain::transaction_info::{Error, Lookup, repository::Reader};
+    use ae_state::calls::Call;
+    use ae_tx::Wrapper;
+
+    let rows = fixture["blocks"].as_array().unwrap();
+    if last == rows.len() - 1 {
+        // Recheck both complete fee settlements, auth hashes and receipts
+        // through the final key after the suffix has been applied again.
+        generalized::verify(db, fixture);
+        return;
+    }
+    let view = db.view().unwrap();
+    let top = hash(&rows[last]["hash"]);
+    let trees = view.trees(top, Default::default()).unwrap();
+    let ga = &fixture["generalized"];
+    let steps = ga["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), GA_CUTS.len());
+    let current = &steps[GA_CUTS.iter().position(|&i| i == last).unwrap()];
+    for who in ["owner", "sponsor"] {
+        let key = AccountPublicKey(hash(&ga[who]).0);
+        let account = trees.accounts.lookup(key).unwrap().unwrap();
+        assert_eq!(
+            account.serialize().unwrap(),
+            bytes(&current[who]["encoded"])
+        );
+    }
+    let contract = hash(&ga["contract"]).0;
+    let attached = !current["authorization"].is_null();
+    if attached {
+        verify_contract(&trees, contract, &current["authorization"]["contract"]);
+    } else {
+        assert!(!trees.contracts.is_contract(contract).unwrap());
+    }
+    let shared = hash(&fixture["shared_map"]["contract"]).0;
+    verify_contract(&trees, shared, &current["shared_contract"]);
+
+    for (step, index) in steps.iter().zip(GA_CUTS) {
+        let row = &rows[index];
+        assert_eq!(step["hash"], row["hash"]);
+        let id = hash(&row["hash"]);
+        let Block::Micro(micro) = block(row) else {
+            panic!("expected GA microblock")
+        };
+        let [signed] = micro.transactions.as_slice() else {
+            panic!("expected one outer transaction")
+        };
+        let kept = index <= last;
+        let live = kept && row["height"] == rows[last]["height"];
+        assert_eq!(
+            db.pool_view().unwrap().location(signed.hash()).unwrap(),
+            if kept {
+                Location::Block(id)
+            } else {
+                Location::Unknown
+            }
+        );
+        let meta = signed
+            .transaction()
+            .layers()
+            .iter()
+            .find_map(|layer| match layer.wrapper() {
+                Wrapper::GaMeta(meta) => Some(meta),
+                _ => None,
+            });
+        let mut reader = Reader::new(&view, Default::default()).unwrap();
+        for (ordinal, receipt) in step["calls"].as_array().unwrap().iter().enumerate() {
+            let prefix = hash(&receipt["tree_prefix"]).0;
+            let call_id = hash(&receipt["id"]);
+            let call = Call::deserialize(call_id.0, &bytes(&receipt["encoded"])).unwrap();
+            assert_eq!(
+                trees.calls.lookup(&prefix, call_id.0).unwrap().as_ref(),
+                live.then_some(&call)
+            );
+            let auth = meta.filter(|_| ordinal == 0);
+            if kept {
+                // An earlier generation's receipts survive in historical
+                // state even when a key block has cleared the live calls.
+                generalized::historical_receipt(db, row, receipt, &call, auth);
+            } else if let Some(meta) = auth {
+                // get_ga_call resolves authorization at the current tip first.
+                // Rust reports InvalidObject for the pre-attachment account.
+                assert_eq!(
+                    reader.ga(meta.account, meta.auth_id(), id),
+                    Err(if attached {
+                        Error::NoStateTrees
+                    } else {
+                        Error::InvalidObject
+                    })
+                );
+            } else {
+                assert_eq!(
+                    reader.contract(call.contract, call_id, id),
+                    Err(Error::Backend(repo::Error::Missing(id)))
+                );
+            }
+            if !live
+                && attached
+                && let Some(meta) = auth
+            {
+                assert_eq!(
+                    reader.ga(meta.account, meta.auth_id(), top),
+                    Err(Error::CallNotFound)
+                );
+            }
+        }
+    }
+}
+
+async fn recover_ga(profile: usize) {
+    let [base, shared] = shared_fixtures();
+    let fixture = generalized::fixture([
+        base,
+        shared,
+        (
+            include_str!("../fixtures/ceres_ga_sponsor_canonical_tail.json"),
+            "c9daa32afacd7f2e382dca243c5a825212e407ee5f27c34854d7d0cfb3c29b00",
+        ),
+    ]);
+    let chain = Box::pin(replay_phases(
+        fixture,
+        Protocol::Ceres,
+        profile,
+        None,
+        false,
+    ))
+    .await;
+    for cut in GA_CUTS.into_iter().rev() {
+        Box::pin(minerva_rollback::replay_suffix(
+            &chain,
+            Protocol::Ceres,
+            cut,
+            0,
+            check_ga,
+        ))
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn ceres_ga_recovery_profile_0() {
+    recover_ga(0).await;
+}
+
+#[tokio::test]
+async fn ceres_ga_recovery_profile_1() {
+    recover_ga(1).await;
 }
