@@ -188,3 +188,114 @@ fn vm_reward_reads_follow_the_candidate_branch_once_per_preparation() {
         );
     }
 }
+
+#[test]
+fn selected_micro_body_is_checked_once_per_preparation() {
+    let network = NetworkProfile::custom(
+        b"ae_tip_reuse".to_vec(),
+        vec![Activation {
+            height: 0,
+            protocol: Protocol::Roma,
+        }],
+    )
+    .unwrap();
+    let (mut db, rules, selected, side) = branches(&network);
+    let plain = transactions::Config::primitives(&network);
+    let machine = vm(&network);
+    let mut config = transactions::Config::primitives(&network);
+    config.aevm = Some(&machine);
+
+    // Seed a stored two-transaction body using distinct original records.
+    // Only its empty child and a competing key enter the admission path.
+    let source = View::load(rollback_tests::chain_before_rollback()).unwrap();
+    let Block::Micro(mut parent) = source.require_block(source.status().tip.unwrap()).unwrap()
+    else {
+        panic!()
+    };
+    let k = require_key(&source, Hash256(parent.header.common.previous_key_hash)).unwrap();
+    let Block::Micro(older) = source
+        .require_block(Hash256(k.common.previous_hash))
+        .unwrap()
+    else {
+        panic!()
+    };
+    parent.transactions.extend(older.transactions);
+    let transactions: Vec<_> = parent.transactions.iter().map(|tx| tx.encode()).collect();
+    let ids: Vec<_> = parent.transactions.iter().map(|tx| tx.hash()).collect();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+    let view = View::load(db.clone()).unwrap();
+    let record = view.require_record(selected[5]).unwrap();
+    parent.header.common = CommonHeader {
+        version: 1,
+        height: 5,
+        previous_hash: selected[5].0,
+        previous_key_hash: selected[5].0,
+        state_hash: record.roots.state.hash().0,
+    };
+    parent.header.time = 5_001;
+    parent.header.transactions_hash =
+        ae_trie::transaction_root(transactions.iter().map(Vec::as_slice))
+            .unwrap()
+            .0;
+    let mut child = parent.clone();
+    let stored = Block::Micro(parent);
+    let tip = stored.hash().unwrap();
+    let mut writes = Writes::new();
+    store_block(&mut writes, &stored, &record, &ReadConfig::default()).unwrap();
+    put(&mut writes, key(CANONICAL, tip.0), vec![]);
+    let mut status = view.status();
+    status.tip = Some(tip);
+    put(&mut writes, STATUS.to_vec(), status.encode());
+    db.apply(writes);
+
+    child.header.common.previous_hash = tip.0;
+    child.header.time += 3000;
+    child.transactions.clear();
+    child.header.transactions_hash = Hash256::ZERO.0;
+    let next = Block::Micro(child);
+    let fork = Block::Key(header(side[4], 20, 5));
+    for legacy in [false, true] {
+        if legacy {
+            Arc::make_mut(&mut db.kv).insert(key(BLOCKS, tip.0), stored.encode().unwrap());
+        }
+        let trace = ReadTrace::default();
+        db.reads = Some(trace.clone());
+        let view = View::load(db.clone()).unwrap();
+        for (candidate, expected_tip) in [(&next, next.hash().unwrap()), (&fork, tip)] {
+            let attempt = |cfg| {
+                trace.lock().unwrap().clear();
+                let plan = prepare(&view, candidate, cfg, &rules, Limits::default()).unwrap();
+                assert_eq!(plan.change().new_tip, expected_tip);
+                let reads = trace.lock().unwrap();
+                for tx in &ids {
+                    let k = key(TRANSACTIONS, tx.0);
+                    assert_eq!(reads.iter().filter(|r| **r == k).count(), 1);
+                }
+                plan
+            };
+            let expected = attempt(&plain);
+            for _ in 0..2 {
+                let actual = attempt(&config);
+                assert_eq!(actual.writes(), expected.writes());
+                assert_eq!(actual.events(), expected.events());
+            }
+        }
+        // Same selected hash, source ID and revision, different snapshot.
+        // The full body must still be checked before parent state is read.
+        let mut broken = db.clone();
+        let kv = Arc::make_mut(&mut broken.kv);
+        kv.remove(&key(TRANSACTIONS, ids[1].0));
+        kv.remove(&key(RECORDS, tip.0));
+        let missing = View::load(broken).unwrap();
+        assert!(missing.require_header(tip).is_ok());
+        for candidate in [&next, &fork] {
+            assert!(matches!(
+                prepare(&missing, candidate, &config, &rules, Limits::default()),
+                Err(InsertError::Repository(Error::Corrupt(
+                    "missing transaction"
+                )))
+            ));
+        }
+    }
+}

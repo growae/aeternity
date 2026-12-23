@@ -13,6 +13,39 @@ use std::{
 
 pub(super) const VM_KEY_WINDOW: u64 = 256;
 
+// A single preparation can need the selected tip for policy, parent
+// trees and VM history. Reuse only its header after a full body read on
+// this immutable view. A separate preparation always starts unchecked.
+pub(super) struct TipView<'a, S> {
+    view: &'a View<S>,
+    checked: Option<Header>,
+}
+
+impl<'a, S> From<&'a View<S>> for TipView<'a, S> {
+    fn from(view: &'a View<S>) -> Self {
+        Self {
+            view,
+            checked: None,
+        }
+    }
+}
+
+impl<'a, S: Read> TipView<'a, S> {
+    pub(super) fn view(&self) -> &'a View<S> {
+        self.view
+    }
+
+    pub(super) fn tip_header(&mut self) -> Result<&Header, Error> {
+        match self.checked {
+            Some(ref header) => Ok(header),
+            None => {
+                let tip = self.view.status().tip.ok_or(Error::Uninitialized)?;
+                Ok(self.checked.insert(self.view.require_block(tip)?.header()))
+            }
+        }
+    }
+}
+
 // Pin the selected index and the candidate's branch from the same database
 // view. Historical FATE still observes selected-versus-branch differences.
 pub fn vm_history<S: Read>(
@@ -20,13 +53,13 @@ pub fn vm_history<S: Read>(
     branch: &KeyHeader,
     limit: usize,
 ) -> Result<Snapshot, Error> {
-    vm_history_with_keys(view, branch, limit, |_, _| {})
+    vm_history_with_keys(view.into(), branch, limit, |_, _| {})
 }
 
 // Observe only full key blocks authenticated by this view. The supplied
 // candidate and cached header links are not stored block reads.
 pub(super) fn vm_history_with_keys<S: Read>(
-    view: &View<S>,
+    mut input: TipView<'_, S>,
     branch: &KeyHeader,
     limit: usize,
     mut observe: impl FnMut(Hash256, KeyHeader),
@@ -37,11 +70,12 @@ pub(super) fn vm_history_with_keys<S: Read>(
     let branch_hash = Header::Key(branch.clone())
         .hash()
         .map_err(|_| Error::Corrupt("branch header"))?;
+    let view = input.view();
     let tip = view.status().tip.ok_or(Error::Uninitialized)?;
-    let top = view.require_block(tip)?.header();
+    let top = input.tip_header()?;
     let top_hash = match top {
         Header::Key(_) => tip,
-        Header::Micro(ref m) => Hash256(m.common.previous_key_hash),
+        Header::Micro(m) => Hash256(m.common.previous_key_hash),
     };
     fn link(k: &KeyHeader) -> HeaderLink {
         HeaderLink {

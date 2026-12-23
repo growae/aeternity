@@ -299,15 +299,33 @@ impl<S: Read> View<S> {
         key_block: bool,
         limits: OverlayLimits,
     ) -> Result<Trees<Overlay<S>, Overlay<S>>, Error> {
-        let header = self.require_block(parent)?.header();
+        history::TipView::from(self).insertion_trees(parent, key_block, limits)
+    }
+}
+
+impl<S: Read> history::TipView<'_, S> {
+    pub(super) fn insertion_trees(
+        &mut self,
+        parent: Hash256,
+        key_block: bool,
+        limits: OverlayLimits,
+    ) -> Result<Trees<Overlay<S>, Overlay<S>>, Error> {
+        let view = self.view();
+        let other;
+        let header = if view.status().tip == Some(parent) {
+            self.tip_header()?
+        } else {
+            other = view.require_block(parent)?.header();
+            &other
+        };
         let height = header.common().height;
-        let floor = self
+        let floor = view
             .retention()?
             .height
             .saturating_sub(u64::from(key_block));
         if height < floor {
             return Err(Error::Pruned { height, floor });
         }
-        self.load_record_trees(&header, self.require_record(parent)?, limits)
+        view.load_record_trees(header, view.require_record(parent)?, limits)
     }
 }

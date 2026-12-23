@@ -589,13 +589,15 @@ impl<'a, S: Read> RewardHistory<'a, S> {
     }
 
     pub(super) fn for_execution<O: MapOrder>(
-        view: &'a View<S>,
+        input: impl Into<super::history::TipView<'a, S>>,
         block: &Block,
         previous_key: &KeyHeader,
         config: &transactions::Config<'_, O>,
         delay: u64,
         limit: usize,
     ) -> Result<(std::sync::Arc<ae_execution::chain_history::Snapshot>, Self), Error> {
+        let input = input.into();
+        let view = input.view();
         let branch = match block {
             Block::Key(k) => k,
             Block::Micro(_) => previous_key,
@@ -609,14 +611,14 @@ impl<'a, S: Read> RewardHistory<'a, S> {
             // The fork walk can run deeper than the VM window. Bound
             // retained headers even when the configured delay is larger.
             let retain = (delay + 1).min(super::history::VM_KEY_WINDOW) as usize;
-            super::history::vm_history_with_keys(view, branch, limit, |hash, key| {
+            super::history::vm_history_with_keys(input, branch, limit, |hash, key| {
                 if hash == next && rewards.prefix.len() < retain {
                     next = Hash256(key.common.previous_key_hash);
                     rewards.prefix.push((hash, key));
                 }
             })?
         } else {
-            super::history::vm_history(view, branch, limit)?
+            super::history::vm_history_with_keys(input, branch, limit, |_, _| {})?
         };
         Ok((std::sync::Arc::new(vm), rewards))
     }
@@ -920,7 +922,8 @@ pub fn prepare_observed_with_height<S: Read, O: MapOrder>(
             InsertError::WrongGenesis
         });
     }
-    let top_height = view.require_block(top)?.header().common().height;
+    let mut input = super::history::TipView::from(view);
+    let top_height = input.tip_header()?.common().height;
     view.require_retained(header.common().height)?;
     let captured = source.filter(|_| !matches!(limits.policy.origin, Origin::Sync));
     if captured.is_none() {
@@ -1032,9 +1035,9 @@ pub fn prepare_observed_with_height<S: Read, O: MapOrder>(
         reported_fraud: incoming_fraud,
     };
     let mut state =
-        view.insertion_trees(parent_hash, matches!(block, Block::Key(_)), limits.overlay)?;
+        input.insertion_trees(parent_hash, matches!(block, Block::Key(_)), limits.overlay)?;
     let (vm_history, reward_inputs) = RewardHistory::for_execution(
-        view,
+        input,
         block,
         &previous_key,
         config,
