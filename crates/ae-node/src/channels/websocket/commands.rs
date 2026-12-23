@@ -13,7 +13,7 @@ use ae_execution::channels::state::ProofKey;
 use ae_tx::channels::Update;
 use ae_types::{AccountPublicKey, Hash256, Unsigned};
 use num_bigint::Sign;
-use serde_json::{Map, json};
+use serde_json::json;
 
 pub(super) struct Session {
     actor: registry::Resident,
@@ -70,12 +70,8 @@ impl Session {
                 Action::Error(error) => Outcome::Error(error),
                 Action::NoReply => Outcome::NoReply,
                 Action::Invoke(invocation) => {
-                    self.invoke(
-                        invocation,
-                        request,
-                        Instant::now() + config.operation_timeout,
-                    )
-                    .await?
+                    self.invoke(invocation, Instant::now() + config.operation_timeout)
+                        .await?
                 }
             };
             // Bound retained batch output before accumulating another query.
@@ -101,7 +97,6 @@ impl Session {
     async fn invoke(
         &mut self,
         invocation: Invocation,
-        request: &Map<String, Value>,
         deadline: Instant,
     ) -> Result<Outcome, Error> {
         let method = invocation.method;
@@ -122,11 +117,8 @@ impl Session {
                 }
                 return Ok(Outcome::NoReply);
             }
-            (M::History, _) => {
-                let params = request.get("params").ok_or(Error::Report)?;
-                let query =
-                    client::HistoryQuery::from_websocket(params).map_err(|_| Error::Capacity)?;
-                commands.history(query, deadline)
+            (M::History, [A::Options(options)]) => {
+                commands.history(history_query(options)?, deadline)
             }
             (M::PruneCalls, []) => commands.prune_local_calls(deadline),
             (M::AssumeMinimumDepth, [hash]) => {
@@ -464,6 +456,39 @@ fn pricing(
         ttl: None,
         default_ttl: Default::default(),
     })
+}
+fn history_query(
+    options: &std::collections::BTreeMap<&'static str, A>,
+) -> Result<client::HistoryQuery, Error> {
+    // The JSON-RPC decoder has already validated every atom and parsed the
+    // entire decimal. The FSM returns the first match even for nonpositive n.
+    let count = match options.get("n") {
+        None => 10,
+        Some(A::Integer(n)) if n.sign() != Sign::Plus => 1,
+        Some(A::Integer(n)) => i64::try_from(n).unwrap_or(i64::MAX),
+        _ => return Err(Error::Report),
+    };
+    let filter = |key: &str| {
+        let Some(value) = options.get(key) else {
+            return Ok(None);
+        };
+        let A::List(items) = value else {
+            return Err(Error::Report);
+        };
+        // Filters test membership. Keep only distinct names, preserving the
+        // difference between an absent filter and an explicit empty list.
+        let mut names = Vec::<String>::new();
+        for item in items {
+            let A::Atom(name) = item else {
+                return Err(Error::Report);
+            };
+            if !names.iter().any(|s| s == name) {
+                names.push((*name).to_owned());
+            }
+        }
+        Ok(Some(names))
+    };
+    client::HistoryQuery::new(count, filter("type")?, filter("tag")?).map_err(|_| Error::Capacity)
 }
 fn metadata(options: &std::collections::BTreeMap<&'static str, A>) -> Result<Vec<Update>, Error> {
     match options.get("meta") {

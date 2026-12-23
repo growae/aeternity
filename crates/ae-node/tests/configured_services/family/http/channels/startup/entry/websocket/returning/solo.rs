@@ -629,6 +629,36 @@ async fn solo_websocket_snapshot_stale_close_slash_and_delayed_settle_complete_a
     world.stop().await;
 }
 
+#[tokio::test]
+async fn history_count_uses_the_decoded_integer_and_preserves_the_connection() {
+    let mut world = World::with_options(false, "&ttl=0").await;
+    let method = "channels.history.fetch";
+    let params = |n: Value| json!({"type":["rpt"],"tag":["info"],"n":n});
+    let baseline = request(&mut world.a, method, params(json!(64))).await;
+    let reports = baseline["result"].as_array().unwrap();
+    assert!(reports.len() >= 2);
+    let zeros = "0".repeat(4096);
+    let huge = "9".repeat(4097);
+    for (count, expected) in [
+        (json!(format!("+{zeros}1")), 1),
+        (json!(format!("{zeros}2")), 2),
+        (json!(huge), reports.len()),
+        (json!(format!("-{huge}")), 1),
+        (json!(0), 1),
+        (json!("-0"), 1),
+    ] {
+        let reply = request(&mut world.a, method, params(count)).await;
+        assert_eq!(reply["result"], json!(reports[..expected]));
+    }
+    let invalid = params(json!(format!("{zeros}1_")));
+    let reply = request(&mut world.a, method, invalid.clone()).await;
+    assert_eq!(reply["error"]["code"], -32603);
+    assert_eq!(reply["error"]["request"]["params"], invalid);
+    let reply = request(&mut world.a, method, params(json!(2))).await;
+    assert_eq!(reply["result"], json!(reports[..2]));
+    world.stop().await;
+}
+
 async fn repeated_history_filters(socket: &mut Client) {
     let method = "channels.history.fetch";
     let filters = json!({"n":1,"type":["req","rpt"],"tag":["debug","info"]});

@@ -41,13 +41,6 @@ impl Query {
         })
     }
     pub fn from_params(params: &Value) -> Result<Self, QueryError> {
-        Self::parse(params, 64)
-    }
-    pub(in crate::channels) fn from_websocket(params: &Value) -> Result<Self, QueryError> {
-        // The socket already bounds the whole frame, including array entries.
-        Self::parse(params, ae_codec::jsx::Limits::default().values)
-    }
-    fn parse(params: &Value, filter_limit: usize) -> Result<Self, QueryError> {
         let params = params.as_object().ok_or(QueryError::Parameters)?;
         let n = match params.get("n") {
             None => 10,
@@ -79,7 +72,7 @@ impl Query {
                     return Ok(None);
                 };
                 let values = value.as_array().ok_or(QueryError::Invalid(key))?;
-                if values.len() > filter_limit {
+                if values.len() > 64 {
                     return Err(QueryError::Capacity);
                 }
                 // aesc_fsm:match_filter uses membership. Check every element,

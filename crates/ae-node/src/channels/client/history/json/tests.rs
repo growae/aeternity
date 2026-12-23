@@ -349,7 +349,7 @@ fn check_sent_message(channel: Option<&[u8; 32]>, channel_id: &str, message: &st
     outgoing
         .send(&mut session, channel, None, Instant::now())
         .unwrap();
-    let query = Query::from_websocket(&serde_json::json!({"type":["snd"],"n":1})).unwrap();
+    let query = Query::from_params(&serde_json::json!({"type":["snd"],"n":1})).unwrap();
     let snapshot = session.history_snapshot(&query).unwrap();
     let [logged] = snapshot.entries() else {
         panic!("expected one sent message")
