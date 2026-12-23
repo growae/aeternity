@@ -43,6 +43,8 @@ mod retained_start;
 mod retirement_overlap;
 #[path = "funding_service/signatures.rs"]
 mod signatures;
+#[path = "funding_service/signed_lock.rs"]
+mod signed_lock;
 #[path = "funding_service/signed_shutdown.rs"]
 mod signed_shutdown;
 #[path = "funding_service/signing_messages.rs"]
@@ -126,6 +128,7 @@ enum Case {
     InitialProtocol(initial_funding::Protocol),
     SigningMessages(signing_messages::Options),
     SignedFundingErrors(ae_channels::noise::Role),
+    SignedLock(signed_lock::Options),
     SignedShutdown(signed_shutdown::Options),
     FundingHistoryBackpressure,
     FundingTimer(timers::Case),
@@ -755,7 +758,10 @@ async fn run_inner(case: Case) {
             )]))
             .unwrap();
     }
-    if matches!(case, Case::Timeout | Case::KeepRunning) {
+    if let Case::SignedLock(options) = case {
+        boxed_case(|| signed_lock::run(options, &handle, &network, initiator, responder, config))
+            .await;
+    } else if matches!(case, Case::Timeout | Case::KeepRunning) {
         config.timeouts =
             ae_channels::timers::Policy::normalize(std::collections::BTreeMap::from([(
                 "accepted".into(),

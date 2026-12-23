@@ -1,5 +1,5 @@
 use super::*;
-use ae_channels::opening as core;
+use ae_channels::{funding::exchange::Failure, noise::session::Sender, opening as core};
 use std::{future::Future, pin::Pin};
 
 type Operation<T> = Pin<Box<dyn Future<Output = Result<T, core::Error>> + Send>>;
@@ -20,6 +20,21 @@ pub(super) struct Owned {
     pub funding: Option<funding::Funding>,
 }
 impl Owned {
+    // Only signed/3 closes with an error tuple for a rejected funding lock.
+    // A failed exchange setup has no peer lock or final channel to report.
+    fn rejected_lock(&self, error: &Failure) -> Option<(&'static str, [u8; 32], Sender)> {
+        let exchange = self.funding.as_ref()?.exchange();
+        if exchange.phase() != Phase::Signed {
+            return None;
+        }
+        let reason = match error {
+            Failure::TemporaryId => "temporary_channel_id_mismatch",
+            Failure::ChannelId => "channel_id_mismatch",
+            _ => return None,
+        };
+        Some((reason, exchange.channel()?, exchange.opening().sender()))
+    }
+
     async fn shutdown(mut self, parent: &runtime::Handle) {
         drop(self.connecting.take());
         drop(self.attaching.take());
@@ -52,7 +67,7 @@ impl Owned {
 }
 impl Driver {
     pub(super) async fn finish(
-        self,
+        mut self,
         mut owned: Owned,
         result: Result<(), Error>,
     ) -> Result<Established, Error> {
@@ -66,6 +81,19 @@ impl Driver {
             }),
             Err(error) => {
                 let reason = match &error {
+                    Error::Exchange(failure) => {
+                        if let Some((reason, channel, sender)) = owned.rejected_lock(failure) {
+                            // The terminal owner still holds the client and transport.
+                            // Send once before terminate snapshots the close history.
+                            let deadline = self.deadline();
+                            let _ = client::PeerClose::new(reason)
+                                .resume(&mut self.reports, &sender, &channel, deadline)
+                                .await;
+                            client::ExitReason::Error(reason.into())
+                        } else {
+                            client::ExitReason::Local("service_failure".into())
+                        }
+                    }
                     Error::Registry(super::super::registry::Error::Duplicate) => {
                         client::ExitReason::Exception("badarg".into())
                     }
