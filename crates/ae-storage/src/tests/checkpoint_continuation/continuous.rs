@@ -605,4 +605,6 @@ fn roma_genesis_through_spend_windows_commits_and_reopens_without_checkpoint_see
     spend_windows::batches::check_reopened(&db, false);
     let db = spend_windows::zero_then_spend::extend(db, &directory, &identity, false);
     spend_windows::zero_then_spend::check_reopened(&db, false);
+    let db = spend_windows::consecutive::extend(db, &directory, &identity, false);
+    spend_windows::consecutive::check_reopened(&db, false);
 }
