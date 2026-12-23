@@ -6,6 +6,7 @@ pub(super) mod existing_recipient;
 pub(super) mod generations;
 pub(super) mod issuance;
 pub(super) mod maturity;
+pub(super) mod nonce_boundary;
 pub(super) mod payouts;
 pub(super) mod pooled_credits;
 mod prefixes;

@@ -122,6 +122,33 @@ fn reopen(db: Database, directory: &Temp, identity: &Identity, revision: u64) ->
     db
 }
 
+// Both reads use the same immutable snapshot. Keep at most one pair in
+// flight and feed the account checks and rolling digest in block order.
+fn paired_scans<T: Send>(len: usize, scan: impl Fn(usize) -> T + Sync, mut check: impl FnMut(T)) {
+    use std::sync::mpsc::sync_channel;
+    std::thread::scope(|scope| {
+        let (request, jobs) = sync_channel(0);
+        let (reply, results) = sync_channel(0);
+        let scan = &scan;
+        scope.spawn(move || {
+            for index in jobs {
+                if reply.send(scan(index)).is_err() {
+                    break;
+                }
+            }
+        });
+        for pair in 0..len / 2 {
+            request.send(2 * pair).unwrap();
+            let second = scan(2 * pair + 1);
+            check(results.recv().unwrap());
+            check(second);
+        }
+        if len % 2 != 0 {
+            check(scan(len - 1));
+        }
+    });
+}
+
 pub(super) fn verify_window(
     db: &Database,
     rows: &[J],
@@ -151,57 +178,66 @@ pub(super) fn verify_window(
     let mut visits = 0;
     let mut spends = 0;
     let mut fees = Unsigned::from(0u64);
-    for (row, candidate) in rows[1..].iter().zip(&blocks[1..]) {
-        let after = check_stored(&view, row, candidate).accounts;
-        if let Block::Micro(micro) = candidate {
-            assert!(!micro.transactions.is_empty());
-            for tx in &micro.transactions {
-                let wire =
-                    ae_tx::WireTransaction::decode(&tx.transaction().view().encode()).unwrap();
-                assert_eq!((wire.kind(), wire.version()), (Spend, 1));
-                fees = fees.add(tx.transaction().view().fee());
-                assert_eq!(
-                    view.client_location(tx.hash()).unwrap(),
-                    Some(hash(&row["hash"]))
-                );
-                spends += 1;
+    assert_eq!(rows.len(), blocks.len());
+    paired_scans(
+        rows.len() - 1,
+        |index| {
+            let row = &rows[index + 1];
+            let candidate = &blocks[index + 1];
+            let after = check_stored(&view, row, candidate).accounts;
+            let entries = continuation::entries(after.tree());
+            (row, candidate, after, entries)
+        },
+        |(row, candidate, after, entries)| {
+            if let Block::Micro(micro) = candidate {
+                assert!(!micro.transactions.is_empty());
+                for tx in &micro.transactions {
+                    let wire =
+                        ae_tx::WireTransaction::decode(&tx.transaction().view().encode()).unwrap();
+                    assert_eq!((wire.kind(), wire.version()), (Spend, 1));
+                    fees = fees.add(tx.transaction().view().fee());
+                    assert_eq!(
+                        view.client_location(tx.hash()).unwrap(),
+                        Some(hash(&row["hash"]))
+                    );
+                    spends += 1;
+                }
+                micros.push(micro.header.common.height);
             }
-            micros.push(micro.header.common.height);
-        }
-        assert_eq!(fees, number(&row["fees"]));
-        if matches!(candidate, Block::Key(_)) {
-            fees = 0.into();
-        }
-        let root = hash(&row["roots"][0]);
-        assert!(seen.insert(root));
-        for i in 1..8 {
-            if matches!(i, 5 | 7) && candidate.header().common().height >= 7400 {
-                assert_eq!(row["roots"][i], "");
-            } else {
-                assert_eq!(row["roots"][i], rows[0]["roots"][i]);
+            assert_eq!(fees, number(&row["fees"]));
+            if matches!(candidate, Block::Key(_)) {
+                fees = 0.into();
             }
-        }
-        for delta in row["accounts"].as_array().unwrap() {
-            let key = &delta["key"];
-            touched.insert(bytes(key));
-            continuation::account(&before, key, &delta["before"]);
-            continuation::account(&after, key, &delta["after_state"]);
-        }
-        changes += continuation::advance_accounts(&mut balances, row);
-        let entries = continuation::entries(after.tree());
-        visits += entries.len();
-        assert!(balances.iter().eq(entries.iter().map(|(k, v)| (k, v))));
-        digest.push(0);
-        digest.extend_from_slice(&root.0);
-        for (key, value) in entries {
-            for field in [key, value] {
-                digest.extend_from_slice(&u32::try_from(field.len()).unwrap().to_be_bytes());
-                digest.extend_from_slice(&field);
+            let root = hash(&row["roots"][0]);
+            assert!(seen.insert(root));
+            for i in 1..8 {
+                if matches!(i, 5 | 7) && candidate.header().common().height >= 7400 {
+                    assert_eq!(row["roots"][i], "");
+                } else {
+                    assert_eq!(row["roots"][i], rows[0]["roots"][i]);
+                }
             }
-        }
-        digest = ae_crypto::blake2b_256(&digest).0.to_vec();
-        before = after;
-    }
+            for delta in row["accounts"].as_array().unwrap() {
+                let key = &delta["key"];
+                touched.insert(bytes(key));
+                continuation::account(&before, key, &delta["before"]);
+                continuation::account(&after, key, &delta["after_state"]);
+            }
+            changes += continuation::advance_accounts(&mut balances, row);
+            visits += entries.len();
+            assert!(balances.iter().eq(entries.iter().map(|(k, v)| (k, v))));
+            digest.push(0);
+            digest.extend_from_slice(&root.0);
+            for (key, value) in entries {
+                for field in [key, value] {
+                    digest.extend_from_slice(&u32::try_from(field.len()).unwrap().to_be_bytes());
+                    digest.extend_from_slice(&field);
+                }
+            }
+            digest = ae_crypto::blake2b_256(&digest).0.to_vec();
+            before = after;
+        },
+    );
     if let Some((_, window)) = extension {
         assert_eq!(window["spends"], spends);
         assert_eq!(window["changes"], changes);
@@ -270,7 +306,7 @@ pub(super) fn verify_window(
 #[test]
 fn roma_spend_windows_execute_from_checked_6998_anchor_and_reopen() {
     const READER: &str = "AE_STORAGE_REOPEN_ROMA_ANCHOR";
-    const VERIFIED: &str = "Reopened 6622 blocks and 53860 transactions after key 6998";
+    const VERIFIED: &str = "Reopened 6900 blocks and 53960 transactions after key 6998";
     let checked = seed::Checked::fixture_6998();
     let identity = checked.identity().clone();
     if std::env::var_os(READER).is_some() {
@@ -287,7 +323,7 @@ fn roma_spend_windows_execute_from_checked_6998_anchor_and_reopen() {
         let db = Database::open(path, identity).unwrap();
         continuation::verify_history(&db, 6742);
         continuation::verify_boundary(&db, 6998);
-        spend_windows::pooled_credits::check_reopened(&db, true);
+        spend_windows::nonce_boundary::check_reopened(&db, true);
         println!("{VERIFIED}");
         return;
     }
@@ -402,6 +438,8 @@ fn roma_spend_windows_execute_from_checked_6998_anchor_and_reopen() {
     let db = spend_windows::self_payments::extend(db, &directory, &identity, true);
     spend_windows::self_payments::check_reopened(&db, true);
     let db = spend_windows::pooled_credits::extend(db, &directory, &identity, true);
+    spend_windows::pooled_credits::check_reopened(&db, true);
+    let db = spend_windows::nonce_boundary::extend(db, &directory, &identity, true);
 
     // Drop the writer before a new process reads the persisted indexes.
     drop(db);

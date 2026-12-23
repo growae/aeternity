@@ -304,10 +304,15 @@ pub(in super::super) fn extend(
     db
 }
 
+pub(super) fn through_8630(w: &J) -> Vec<J> {
+    let mut suffix = self_payments::through_8530(&self_payments::window());
+    suffix.extend(rows(w));
+    suffix
+}
+
 pub(in super::super) fn check_reopened(db: &Database, anchor: bool) {
     let w = window();
-    let mut suffix = self_payments::through_8530(&self_payments::window());
-    suffix.extend(rows(&w));
+    let suffix = through_8630(&w);
     let view = db.view().unwrap();
     view.verify_tip().unwrap();
     assert_eq!(view.status().revision, if anchor { 25302 } else { 49046 });
