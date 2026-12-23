@@ -61,6 +61,10 @@ struct Entry {
     state: AtomicU8,
     since: u64,
 }
+struct QueueTimer {
+    due: u64,
+    enqueues: u8,
+}
 struct State {
     queue: VecDeque<Arc<Entry>>,
     active: usize,
@@ -70,8 +74,7 @@ struct State {
     interval_ms: Option<f64>,
     max_wait_us: Option<i64>,
     last_dispatch: Option<u64>,
-    // Accepted enqueues since a depleted counter armed the head's timer.
-    timed_enqueues: Option<u8>,
+    timer: Option<QueueTimer>,
 }
 fn bound(value: &Option<BigInt>) -> usize {
     match value {
@@ -109,7 +112,7 @@ impl State {
             changed = true;
         }
         if changed {
-            self.timed_enqueues = None;
+            self.timer = None;
         }
         changed
     }
@@ -118,12 +121,14 @@ impl State {
         if self.closed || self.queue.is_empty() {
             return changed;
         }
-        // jobs_server does not revisit a queue with a timer on counter
-        // release. At the timer, expire the head before granting successors.
-        // A local concurrency ceiling is not a depleted native counter.
-        if self.timed_enqueues.is_some() {
+        // A release cannot revisit an armed queue. A timer check expires
+        // old jobs before granting any remaining requests.
+        if self.timer.as_ref().is_some_and(|timer| now < timer.due) {
             return changed;
         }
+        self.timer = None;
+        // jobs_server checks depletion before it dispatches this batch.
+        let depleted = self.active >= self.counter;
         let mut count = self.counter.min(limits.active).saturating_sub(self.active);
         if let Some(interval) = self.interval_ms {
             count = count.min(rate_quota(
@@ -131,7 +136,8 @@ impl State {
                 self.last_dispatch.map(|last| now.saturating_sub(last)),
             ));
         }
-        count = count.min(self.queue.len());
+        // jobs_queue:out1 caps a single ETS fetch at 100 entries.
+        count = count.min(self.queue.len()).min(100);
         if count > 0 {
             for entry in self.queue.drain(..count) {
                 entry.state.store(ACTIVE, Ordering::Relaxed);
@@ -140,38 +146,46 @@ impl State {
             self.last_dispatch = Some(now);
             changed = true;
         }
-        if !self.queue.is_empty()
-            && self.active >= self.counter
-            && self.interval_ms.is_none()
-            && self.max_wait_us.is_some_and(|limit| limit > 0)
-        {
-            self.timed_enqueues = Some(0);
+        // A local capacity limit is independent of the native regulators.
+        // Its release may wake waiters without waiting for a queue timer.
+        if !self.queue.is_empty() && (self.active < limits.active || self.active >= self.counter) {
+            self.arm(now, depleted);
         }
         changed
     }
-    fn wake_at(&self, now: u64, limits: Limits) -> Option<u64> {
+    fn expiration(&self) -> Option<u64> {
         let first = self.queue.front()?;
-        let expiration = self.max_wait_us.map(|maximum| {
+        let maximum = self.max_wait_us?;
+        Some(
             first
                 .since
                 .saturating_add(maximum.max(0) as u64)
-                .saturating_add(1)
-        });
+                .saturating_add(1),
+        )
+    }
+    fn arm(&mut self, now: u64, depleted: bool) {
+        // With a depleted counter jobs_server:start_timer uses only the
+        // oldest job's deadline. Otherwise the rate can wake the queue first.
         let rate = self
             .interval_ms
-            .filter(|i| *i > 0.0 && self.active < self.counter.min(limits.active));
-        let dispatch = rate.map(|interval| {
-            // Native timers can repeatedly wake before a fractional interval
-            // has elapsed. Sleep to its first eligible microsecond instead.
-            let delta = (interval * 1000.0).ceil() as u64;
-            self.last_dispatch
-                .unwrap_or(now)
-                .saturating_add(delta.max(1))
+            .filter(|i| !depleted && *i > 0.0)
+            .map(|interval| {
+                let delta = (interval * 1000.0).ceil() as u64;
+                self.last_dispatch
+                    .unwrap_or(now)
+                    .saturating_add(delta.max(1))
+            });
+        let due = self.expiration().into_iter().chain(rate).min();
+        self.timer = due.map(|t| QueueTimer {
+            due: t.max(now.saturating_add(1)),
+            enqueues: 0,
         });
-        match (expiration, dispatch) {
-            (Some(a), Some(b)) => Some(a.min(b).max(now.saturating_add(1))),
-            (a, b) => a.or(b).map(|t| t.max(now.saturating_add(1))),
-        }
+    }
+    fn wake_at(&self) -> Option<u64> {
+        self.timer
+            .as_ref()
+            .map(|t| t.due)
+            .or_else(|| self.expiration())
     }
 }
 struct Shared {
@@ -217,7 +231,7 @@ impl Drop for Lease {
                     .front()
                     .is_some_and(|e| Arc::ptr_eq(e, &self.entry))
                 {
-                    state.timed_enqueues = None;
+                    state.timer = None;
                 }
                 state.queue.retain(|e| !Arc::ptr_eq(e, &self.entry));
             }
@@ -280,7 +294,7 @@ impl Owner {
                 interval_ms,
                 max_wait_us,
                 last_dispatch: None,
-                timed_enqueues: None,
+                timer: None,
             }),
             changes: watch::channel(()).0,
             epoch,
@@ -347,8 +361,11 @@ impl Handle {
             state.queue.push_back(entry.clone());
             // jobs_server:job_queued/5 forces a check after ten further
             // accepted enqueues on the normal (non-overloaded) path.
-            if let Some(n) = state.timed_enqueues {
-                state.timed_enqueues = (n < 10).then_some(n + 1);
+            if let Some(timer) = &mut state.timer {
+                timer.enqueues += 1;
+                if timer.enqueues > 10 {
+                    state.timer = None;
+                }
             }
             self.0.changed();
             Lease {
@@ -370,7 +387,7 @@ impl Handle {
                     ACTIVE => return Ok(lease),
                     EXPIRED => return Err(Error::Timeout),
                     CLOSED => return Err(Error::Closed),
-                    _ => state.wake_at(now, self.0.limits),
+                    _ => state.wake_at(),
                 }
             };
             match wake {

@@ -193,6 +193,15 @@ async fn tcp_disconnect_while_waiting_keeps_the_queue_slot_until_expiry() {
 
 #[tokio::test]
 async fn early_release_does_not_disarm_the_finite_wait_timer() {
+    early_release(None).await;
+}
+
+#[tokio::test]
+async fn replenished_rate_credit_does_not_disarm_a_counter_timeout() {
+    early_release(Some(10)).await;
+}
+
+async fn early_release(rate: Option<u32>) {
     let lab = Lab::new();
     let (running, _, _) = launch(&lab).await;
     let (manager, settings) = settings();
@@ -202,7 +211,7 @@ async fn early_release_does_not_disarm_the_finite_wait_timer() {
             counter: Some(1.into()),
             max_size: Some(1.into()),
             max_time_ms: Some(10_000.into()),
-            ..Default::default()
+            rate: rate.map(Into::into),
         },
         Default::default(),
     )

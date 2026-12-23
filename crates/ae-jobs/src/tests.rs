@@ -237,3 +237,202 @@ async fn eleventh_additional_enqueue_checks_the_counter_and_rearms_the_timer() {
     drop(queue.ask().await.unwrap());
     owner.shutdown().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn mixed_counter_expiry_preserves_the_first_timer_and_later_rate_credit() {
+    use std::task::Poll;
+
+    // The first arrival is either immediately after a grant or after credit
+    // has accumulated while the single native counter is still occupied.
+    for (interval, ready, size, next) in [
+        (100, true, 1, Err(Error::Rejected)),
+        (100, true, 2, Ok(201)),
+        (100, false, 1, Err(Error::Rejected)),
+        (100, false, 2, Ok(201)),
+        (250, true, 1, Err(Error::Rejected)),
+        (250, true, 2, Ok(201)),
+        (250, false, 1, Err(Error::Rejected)),
+        (250, false, 2, Ok(250)),
+    ] {
+        let owner = Owner::new(
+            Policy {
+                rate: Some((1000u64 / interval).into()),
+                max_time_ms: Some(200.into()),
+                ..timed(size)
+            },
+            Limits::default(),
+        )
+        .unwrap();
+        let queue = owner.handle();
+        let holder = queue.ask().await.unwrap();
+        if ready {
+            tokio::time::advance(Duration::from_millis(interval + 40)).await;
+        }
+        let mut head = Box::pin(queue.ask());
+        assert!(poll_once(head.as_mut()).await.is_pending());
+        tokio::time::advance(Duration::from_millis(25)).await;
+        drop(holder);
+        tokio::time::advance(Duration::from_millis(115)).await;
+        assert!(poll_once(head.as_mut()).await.is_pending());
+        assert_eq!(queue.status().active, 0);
+        let mut later = Box::pin(queue.ask());
+        let initial = poll_once(later.as_mut()).await;
+        if next.is_err() {
+            assert!(matches!(initial, Poll::Ready(Err(Error::Rejected))));
+        } else {
+            assert!(initial.is_pending());
+        }
+        assert_eq!(queue.status().waiting, size);
+        tokio::time::advance(Duration::from_millis(60)).await;
+        assert!(poll_once(head.as_mut()).await.is_pending());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(matches!(
+            poll_once(head.as_mut()).await,
+            Poll::Ready(Err(Error::Timeout))
+        ));
+        if let Ok(ms) = next {
+            if ms > 201 {
+                assert!(poll_once(later.as_mut()).await.is_pending());
+                tokio::time::advance(Duration::from_millis(ms - 201)).await;
+            }
+            assert!(matches!(
+                poll_once(later.as_mut()).await,
+                Poll::Ready(Ok(_))
+            ));
+        }
+        assert_eq!((queue.status().waiting, queue.status().active), (0, 0));
+        owner.shutdown().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn mixed_untimed_and_rate_only_queues_keep_their_dispatch_order() {
+    // Expected grant times in milliseconds from the first waiter. A timeout
+    // precedes release at the next rate interval in the last finite case.
+    for (counter, ready, interval, finite, first_ms, second_ms) in [
+        (true, true, 100, false, 25, 140),
+        (true, true, 250, false, 25, 275),
+        (true, false, 100, false, 100, 200),
+        (true, false, 250, false, 250, 500),
+        (false, true, 100, false, 0, 140),
+        (false, true, 250, false, 0, 250),
+        (false, false, 100, false, 100, 200),
+        (false, false, 250, false, 250, 500),
+        (false, true, 100, true, 0, 140),
+        (false, true, 250, true, 0, 250),
+        (false, false, 100, true, 100, 200),
+        (false, false, 250, true, 201, 250),
+    ] {
+        let owner = Owner::new(
+            Policy {
+                counter: counter.then(|| 1.into()),
+                rate: Some((1000u64 / interval).into()),
+                max_time_ms: finite.then(|| 200.into()),
+                max_size: Some(2.into()),
+            },
+            Limits::default(),
+        )
+        .unwrap();
+        let queue = owner.handle();
+        let mut holder = Some(queue.ask().await.unwrap());
+        if ready {
+            tokio::time::advance(Duration::from_millis(interval + 40)).await;
+        }
+        let mut first = Box::pin(queue.ask());
+        let mut second = Box::pin(queue.ask());
+        let mut previous = 0;
+        for now in [0, 25, 60, 100, 140, 165, 200, 201, 250, 275, 500] {
+            tokio::time::advance(Duration::from_millis(now - previous)).await;
+            previous = now;
+            if now == 25 {
+                drop(holder.take());
+            }
+            if now <= first_ms {
+                let result = poll_once(first.as_mut()).await;
+                if now < first_ms {
+                    assert!(result.is_pending());
+                } else if first_ms == 201 {
+                    assert!(matches!(
+                        result,
+                        std::task::Poll::Ready(Err(Error::Timeout))
+                    ));
+                } else {
+                    assert!(matches!(result, std::task::Poll::Ready(Ok(_))));
+                }
+            }
+            if (140..=second_ms).contains(&now) {
+                let result = poll_once(second.as_mut()).await;
+                if now < second_ms {
+                    assert!(result.is_pending());
+                } else {
+                    assert!(matches!(result, std::task::Poll::Ready(Ok(_))));
+                }
+            }
+        }
+        assert_eq!((queue.status().waiting, queue.status().active), (0, 0));
+        owner.shutdown().await;
+    }
+}
+
+#[test]
+fn static_rate_dispatch_consumes_at_most_one_hundred_jobs_per_fetch() {
+    let owner = Owner::new(
+        Policy {
+            counter: None,
+            rate: Some(500.into()),
+            max_time_ms: None,
+            max_size: None,
+        },
+        Limits::default(),
+    )
+    .unwrap();
+    let mut state = owner.0.state.lock().unwrap();
+    state.last_dispatch = Some(0);
+    for _ in 0..105 {
+        state.queue.push_back(Arc::new(Entry {
+            state: AtomicU8::new(WAITING),
+            since: 1,
+        }));
+    }
+    assert!(state.pump(1_000_000, owner.0.limits));
+    assert_eq!((state.active, state.queue.len()), (100, 5));
+    assert_eq!(state.wake_at(), Some(1_002_000));
+    assert!(!state.pump(1_001_999, owner.0.limits));
+    assert!(state.pump(1_002_000, owner.0.limits));
+    assert_eq!((state.active, state.queue.len()), (101, 4));
+}
+
+#[tokio::test(start_paused = true)]
+async fn grant_that_fills_the_counter_arms_the_next_rate_check() {
+    let owner = Owner::new(
+        Policy {
+            rate: Some(10.into()),
+            max_time_ms: Some(200.into()),
+            ..timed(3)
+        },
+        Limits::default(),
+    )
+    .unwrap();
+    let queue = owner.handle();
+    let held = queue.ask().await.unwrap();
+    let mut first = Box::pin(queue.ask());
+    assert!(poll_once(first.as_mut()).await.is_pending());
+    tokio::time::advance(Duration::from_millis(25)).await;
+    drop(held);
+    tokio::time::advance(Duration::from_millis(115)).await;
+    let mut second = Box::pin(queue.ask());
+    let mut third = Box::pin(queue.ask());
+    assert!(poll_once(second.as_mut()).await.is_pending());
+    assert!(poll_once(third.as_mut()).await.is_pending());
+    tokio::time::advance(Duration::from_millis(61)).await;
+    assert!(matches!(first.await, Err(Error::Timeout)));
+    drop(second.await.unwrap());
+    tokio::time::advance(Duration::from_millis(99)).await;
+    assert!(poll_once(third.as_mut()).await.is_pending());
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert!(matches!(
+        poll_once(third.as_mut()).await,
+        std::task::Poll::Ready(Ok(_))
+    ));
+    owner.shutdown().await;
+}
