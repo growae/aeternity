@@ -247,7 +247,9 @@ impl State {
         let local = registry.local_peer();
         let mut diagnostics = vec![];
         let mut blocks = BTreeMap::<PeerPublicKey, address::Address>::new();
-        for (i, raw) in config.blocked_peers.iter().enumerate() {
+        // aec_sync:init/1 applies blocks in order. aec_peers:add_blocked/3
+        // replaces the endpoint by peer ID, so the last valid entry wins.
+        for (i, raw) in config.blocked_peers.iter().enumerate().rev() {
             let origin = Origin::Blocked(i);
             let Some(info) = parse(raw, config.addresses, origin.clone(), &mut diagnostics)? else {
                 continue;
@@ -259,10 +261,13 @@ impl State {
                 });
                 continue;
             }
-            if let Some(old) = blocks.get(&info.id) {
+            if info.host.len() > registry.configuration().pool.maximum_host_bytes {
+                return Err(Error::ResourceLimit);
+            }
+            if let Some(selected) = blocks.get(&info.id) {
                 diagnostics.push(Diagnostic {
                     origin,
-                    reason: if *old == info {
+                    reason: if *selected == info {
                         Reason::Duplicate
                     } else {
                         Reason::Shadowed
@@ -270,11 +275,10 @@ impl State {
                 });
                 continue;
             }
-            if info.host.len() > registry.configuration().pool.maximum_host_bytes {
-                return Err(Error::ResourceLimit);
-            }
             blocks.insert(info.id, info);
         }
+        // Report skipped blocked entries in their original input order.
+        diagnostics.reverse();
         if blocks.len() > registry.configuration().maximum_blocked {
             return Err(Error::ResourceLimit);
         }

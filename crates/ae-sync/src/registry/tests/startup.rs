@@ -100,6 +100,111 @@ fn startup_defaults_are_bound_to_the_database_network_and_can_be_disabled_or_ove
     }
 }
 #[test]
+fn startup_blocked_peers_report_the_last_valid_endpoint_once_per_id() {
+    use crate::registry::startup::Diagnostic;
+    use ae_p2p::registry::admin::{Query, Selection, Snapshot};
+
+    let temp = Temp::new();
+    let mut cfg = config();
+    cfg.policy.maximum_blocked = 2;
+    let mut owner = service(db(&temp), cfg);
+    let other = uri(1, b"other.example", 3015);
+    let last = uri(2, b"new.example", 3017);
+    let blocked_peers = vec![
+        uri(2, b"old.example", 3016),
+        other.clone(),
+        last.clone(),
+        last.clone(),
+        b"not-an-address".to_vec(),
+    ];
+    let status = owner
+        .configure_startup(
+            0,
+            Configuration {
+                blocked_peers,
+                ..configuration()
+            },
+            Default::default(),
+        )
+        .unwrap();
+    assert!(status.ready);
+    assert_eq!(
+        (status.input_entries, status.skipped, status.queued),
+        (5, 3, 0)
+    );
+    let query = Query {
+        selection: Selection::Blocked,
+        count: false,
+        entries: 2,
+        bytes: 4096,
+    };
+    assert_eq!(
+        owner.policy().admin_peers(query).unwrap(),
+        Snapshot::Peers(vec![
+            address::parse(&other, Default::default()).unwrap(),
+            address::parse(&last, Default::default()).unwrap(),
+        ])
+    );
+    assert_eq!(
+        owner
+            .policy()
+            .admin_peers(Query {
+                count: true,
+                ..query
+            })
+            .unwrap(),
+        Snapshot::Count(2)
+    );
+    assert_eq!(
+        owner.startup_diagnostics(0, 8).unwrap(),
+        [
+            Diagnostic {
+                origin: Origin::Blocked(0),
+                reason: Reason::Shadowed
+            },
+            Diagnostic {
+                origin: Origin::Blocked(2),
+                reason: Reason::Duplicate
+            },
+            Diagnostic {
+                origin: Origin::Blocked(4),
+                reason: Reason::Address(address::Error::InvalidUri)
+            },
+        ]
+    );
+    assert_eq!(
+        drain(&mut owner.core),
+        [Effect::Blocked(key(1)), Effect::Blocked(key(2))]
+    );
+}
+#[test]
+fn startup_blocked_peers_check_host_limits_even_for_replaced_entries() {
+    let temp = Temp::new();
+    let mut cfg = config();
+    cfg.policy.pool.maximum_host_bytes = 5;
+    let mut owner = service(db(&temp), cfg);
+    let short = uri(1, b"host", 3015);
+    let long = uri(1, b"longer", 3016);
+    for blocked_peers in [vec![short.clone(), long.clone()], vec![long, short]] {
+        assert!(matches!(
+            owner.configure_startup(
+                0,
+                Configuration {
+                    blocked_peers,
+                    ..configuration()
+                },
+                Default::default(),
+            ),
+            Err(Error::Startup(
+                crate::registry::startup::Error::ResourceLimit
+            ))
+        ));
+        assert!(owner.startup_status().is_none());
+        assert_eq!(owner.policy().blocked().count(), 0);
+        assert!(owner.next_effect().unwrap().is_none());
+    }
+}
+#[test]
 fn startup_blocks_install_atomically_and_trusted_identity_protection_survives_pending_dns() {
     let temp = Temp::new();
     let database = db(&temp);

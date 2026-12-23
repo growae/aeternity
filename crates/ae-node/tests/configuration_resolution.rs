@@ -462,6 +462,78 @@ fn network_and_mode_precedence_preserve_explicit_false() {
     );
 }
 #[test]
+fn blocked_peers_environment_replaces_the_whole_list_and_preserves_endpoint_order() {
+    use ae_node::configuration::{Error as InputError, Format};
+    use std::collections::BTreeMap;
+
+    let address = |host: &str| {
+        format!("aenode://pp_ySU7cHqsymnuBP9iSe4rMnH1Rz2FStx5rnoewYMJcuPhdaqPk@{host}:3015")
+    };
+    let mut ctx = context();
+    let empty = Configuration::empty();
+    assert_eq!(
+        empty.get_or_schema_default(&["blocked_peers"]),
+        Some(&json!([]))
+    );
+    assert!(
+        empty
+            .resolve(&ctx)
+            .unwrap()
+            .peers()
+            .unwrap()
+            .blocked_peers
+            .is_empty()
+    );
+    ctx.set(
+        "aecore".into(),
+        "blocked_peers".into(),
+        json!([address("app.example")]),
+    )
+    .unwrap();
+    let file = address("file.example");
+    let config = Configuration::parse(
+        format!("blocked_peers:\n  - \"{file}\"\n").as_bytes(),
+        Format::Yaml,
+    )
+    .unwrap();
+    let resolved = |cfg: &Configuration| cfg.resolve(&ctx).unwrap().peers().unwrap().blocked_peers;
+    assert_eq!(resolved(&config), [file.as_bytes().to_vec()]);
+    let override_list = |text: &str| {
+        config.with_environment(&BTreeMap::from([("AE__BLOCKED_PEERS".into(), text.into())]))
+    };
+    let first = address("first.example");
+    let last = address("last.example");
+    let overridden = override_list(&json!([first, last, last]).to_string()).unwrap();
+    assert_eq!(
+        resolved(&overridden),
+        [
+            first.into_bytes(),
+            last.clone().into_bytes(),
+            last.into_bytes()
+        ]
+    );
+    assert!(resolved(&override_list("[]").unwrap()).is_empty());
+    assert!(matches!(
+        override_list("invalid"),
+        Err(InputError::Environment { .. })
+    ));
+    for invalid in [
+        json!(file),
+        json!([file, 1]),
+        json!([file, "not-an-address"]),
+    ] {
+        assert!(matches!(
+            override_list(&invalid.to_string()),
+            Err(InputError::Schema { .. })
+        ));
+        assert!(matches!(
+            Configuration::from_value(json!({"blocked_peers": invalid})),
+            Err(InputError::Schema { .. })
+        ));
+    }
+    assert_eq!(resolved(&config), [file.into_bytes()]);
+}
+#[test]
 fn resolved_peers_feed_the_durable_registry_without_network_io() {
     use ae_chain::repository::Identity;
     use ae_protocol::NetworkProfile;
