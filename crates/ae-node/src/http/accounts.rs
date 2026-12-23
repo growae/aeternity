@@ -278,9 +278,10 @@ pub(super) async fn query(
         return Err(Response::unavailable(false));
     }
     let importer = captured.ok_or_else(|| Response::unavailable(false))?;
-    let permit = importer
-        .account_query(limits().work_bytes + limits().json_bytes * 2)
-        .map_err(super::transport::failure)?;
+    let (permit, remaining) = super::transport::admit_read(parent, config, importer, || {
+        importer.account_query(limits().work_bytes + limits().json_bytes * 2)
+    })
+    .await?;
     let request = operation.request(v3)?;
     let bindings = parent.worker_bindings();
     let (gc, access) = if matches!(operation, Operation::Height { .. }) {
@@ -305,7 +306,7 @@ pub(super) async fn query(
             move |reply| render(&op, reply, v3, strings),
         )
         .map_err(super::transport::failure)?;
-    let reply = tokio::time::timeout(config.timeout, ticket.wait_retained())
+    let reply = tokio::time::timeout(remaining, ticket.wait_retained())
         .await
         .map_err(|_| Response::internal())?
         .map_err(super::transport::failure)?;

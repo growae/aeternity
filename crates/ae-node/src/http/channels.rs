@@ -142,15 +142,16 @@ pub(super) async fn query(
         return Err(Response::unavailable(false));
     }
     let importer = captured.ok_or_else(|| Response::unavailable(false))?;
-    let permit = importer
-        .channel_query(48 << 20)
-        .map_err(super::transport::failure)?;
+    let (permit, remaining) = super::transport::admit_read(parent, config, importer, || {
+        importer.channel_query(48 << 20)
+    })
+    .await?;
     let key = op.decode()?;
     let operation = op.clone();
     let ticket = permit
         .submit(key, move |result| render(&operation, result, v3, strings))
         .map_err(super::transport::failure)?;
-    let reply = tokio::time::timeout(config.timeout, ticket.wait_retained())
+    let reply = tokio::time::timeout(remaining, ticket.wait_retained())
         .await
         .map_err(|_| Response::internal())?
         .map_err(super::transport::failure)?;

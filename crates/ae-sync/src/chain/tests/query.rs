@@ -880,7 +880,7 @@ async fn block_queries_cancel_queued_reads_share_capacity_and_apply_generation_l
 }
 
 #[tokio::test]
-async fn header_queries_fit_beside_a_pending_generation_with_default_budgets() {
+async fn top_and_key_headers_fit_while_explicit_micro_reads_wait_for_a_generation() {
     use crate::chain::query::blocks::{Reply, Request};
     let (_temp, importer) = setup(Default::default());
     let blocks = fixtures::blocks(&NetworkProfile::mainnet());
@@ -892,7 +892,7 @@ async fn header_queries_fit_beside_a_pending_generation_with_default_budgets() {
             .await
             .unwrap();
     }
-    let pending_download = importer.reserve().unwrap();
+    let pending_download = importer.reserve_generation().unwrap();
     assert!(matches!(importer.reserve(), Err(Error::Busy)));
     let current = importer.current().unwrap().wait().await.unwrap();
     assert_eq!(
@@ -905,14 +905,17 @@ async fn header_queries_fit_beside_a_pending_generation_with_default_budgets() {
         (Request::CurrentKey, current.key),
         (Request::KeyHash(current.key), current.key),
         (Request::KeyHeight(current.height.into()), current.key),
-        (Request::MicroHeader(current.top), current.top),
     ] {
         let Reply::Header(result) = importer.blocks(request).unwrap().wait().await.unwrap() else {
             panic!("expected a header for {request:?}");
         };
         assert_eq!(result.header.hash().unwrap(), expected);
     }
-    for request in [Request::MicroCount(current.top), Request::CurrentGeneration] {
+    for request in [
+        Request::MicroHeader(current.top),
+        Request::MicroCount(current.top),
+        Request::CurrentGeneration,
+    ] {
         assert!(matches!(importer.blocks(request), Err(Error::Busy)));
     }
     assert!(matches!(
@@ -929,7 +932,31 @@ async fn header_queries_fit_beside_a_pending_generation_with_default_budgets() {
         header.submit_micro_history(0, 1),
         Err(Error::Configuration)
     ));
+    assert!(matches!(
+        importer
+            .block_header_query()
+            .unwrap()
+            .submit(Request::MicroHeader(current.top)),
+        Err(Error::Configuration)
+    ));
+    let mut waiting =
+        Box::pin(importer.admit_read(Duration::from_secs(3), || importer.block_query()));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), waiting.as_mut())
+            .await
+            .is_err()
+    );
     drop(pending_download);
+    let ticket = waiting
+        .await
+        .unwrap()
+        .submit(Request::MicroHeader(current.top))
+        .unwrap();
+    let Reply::Header(result) = ticket.wait().await.unwrap() else {
+        panic!("expected a microblock header");
+    };
+    assert_eq!(result.header.hash().unwrap(), current.top);
+    assert_eq!(result.seal_present, None);
     importer.stop();
     importer.join().await;
 }
@@ -1057,5 +1084,100 @@ async fn current_queries_share_capacity_cancel_queue_and_refuse_recovery() {
     assert!(matches!(importer.current(), Err(Error::RecoveryRequired)));
     assert!(matches!(importer.top_key(), Err(Error::RecoveryRequired)));
     importer.stop();
+    importer.join().await;
+}
+
+#[tokio::test]
+async fn http_reads_wait_without_withholding_header_capacity_during_a_download() {
+    use crate::chain::query::blocks::{Reply, Request};
+    use std::time::Duration;
+    let (_temp, importer) = setup(Default::default());
+    let available = importer.available();
+    let download = importer.reserve_generation().unwrap();
+    let during = importer.available();
+    assert!(matches!(importer.block_query(), Err(Error::Busy)));
+    let mut waiting =
+        Box::pin(importer.admit_read(Duration::from_secs(3), || importer.block_query()));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), waiting.as_mut())
+            .await
+            .is_err()
+    );
+    assert_eq!(importer.available(), during);
+    let reply = importer.blocks(Request::Top).unwrap().wait().await.unwrap();
+    assert!(matches!(reply, Reply::Header(_)));
+    let retained = download.submit(|_| 42).unwrap().retained().await.unwrap();
+    assert_eq!(retained.value, 42);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), waiting.as_mut())
+            .await
+            .is_err()
+    );
+    drop(retained);
+    let permit = waiting.await.unwrap();
+    assert!(matches!(
+        permit
+            .submit(Request::CurrentGeneration)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap(),
+        Reply::Generation { .. }
+    ));
+    assert_eq!(importer.available(), available);
+    importer.stop();
+    importer.join().await;
+}
+
+#[tokio::test]
+async fn http_download_admission_honors_deadlines_cancellation_and_retirement() {
+    use std::time::Duration;
+    let (_temp, importer) = setup(Default::default());
+    let full = importer.available();
+    let download = importer.reserve_generation().unwrap();
+    let during = importer.available();
+    assert!(matches!(
+        importer
+            .admit_read(Duration::from_millis(5), || importer
+                .channel_query(48 << 20))
+            .await,
+        Err(Error::Busy)
+    ));
+    assert_eq!(during, importer.available());
+    let wait = || {
+        importer.admit_read(Duration::from_secs(10), || {
+            importer.transaction_query(16 << 20)
+        })
+    };
+    let mut cancelled = Box::pin(wait());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(5), cancelled.as_mut())
+            .await
+            .is_err()
+    );
+    drop(cancelled);
+    assert_eq!(during, importer.available());
+    drop(download);
+    assert_eq!(full, importer.available());
+    // A normal local reservation does not turn genuine overload into a wait.
+    let other = importer.reserve().unwrap();
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(1), wait()).await,
+        Ok(Err(Error::Busy))
+    ));
+    drop(other);
+    let download = importer.reserve_generation().unwrap();
+    let mut waiting = Box::pin(wait());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(5), waiting.as_mut())
+            .await
+            .is_err()
+    );
+    importer.stop();
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(1), waiting).await,
+        Ok(Err(Error::Closed))
+    ));
+    drop(download);
     importer.join().await;
 }

@@ -74,7 +74,10 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         {
             return Err(Error::Configuration);
         }
-        self.reserve()
+        self.reserve_generation()
+    }
+    pub(super) fn reserve_generation(&self) -> Result<blocking::Reservation, Error> {
+        Ok(self.reserve()?.tracked(&self.context.downloads))
     }
     pub(super) fn download_weight(&self) -> usize {
         (self.context.config.messages.body_bytes + self.context.config.messages.work_bytes).max(1)

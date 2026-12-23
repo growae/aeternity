@@ -59,13 +59,14 @@ pub(super) async fn query(
     let height = parse_height(height, v3)?;
     let update = internal::admit(parent.status().ready, posts.updates())?;
     let importer = captured.ok_or_else(|| Response::unavailable(false))?;
-    let permit = importer
-        .token_supply_query(RENDER_BYTES)
-        .map_err(super::transport::failure)?;
+    let (permit, remaining) = super::transport::admit_read(parent, config, importer, || {
+        importer.token_supply_query(RENDER_BYTES)
+    })
+    .await?;
     let (gc, access) = super::reachability::capture(parent);
     let access = access.ok_or_else(|| Response::unavailable(false))?;
     let ticket = permit
-        .submit(height, access, config.timeout, move |r| {
+        .submit(height, access, remaining, move |r| {
             let response = r
                 .map_err(error)
                 .and_then(body)
@@ -74,7 +75,7 @@ pub(super) async fn query(
             finish(response, v3, strings)
         })
         .map_err(super::transport::failure)?;
-    let held = tokio::time::timeout(config.timeout, ticket.wait_retained())
+    let held = tokio::time::timeout(remaining, ticket.wait_retained())
         .await
         .map_err(|_| Response::internal())?
         .map_err(|e| {

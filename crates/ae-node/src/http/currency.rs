@@ -48,14 +48,14 @@ pub(super) async fn query(
     // Native GetCurrency enters http_update via the dispatcher catch-all. This
     // Rust owner bounds file work, metadata, schema checks and serialized output
     // together; no chain state is read and no transaction is admitted.
-    let permit = importer
-        .service_work(48 << 20)
-        .map_err(super::transport::failure)?;
+    let (permit, remaining) =
+        super::transport::admit_read(parent, config, importer, || importer.service_work(48 << 20))
+            .await?;
     let plan = parent.information.currency.clone();
     let ticket = permit
         .submit(move || render(plan.and_then(|p| p.read(Limits::default())), strings))
         .map_err(super::transport::failure)?;
-    let reply = tokio::time::timeout(config.timeout, ticket.wait_retained())
+    let reply = tokio::time::timeout(remaining, ticket.wait_retained())
         .await
         .map_err(|_| Response::internal())?
         .map_err(super::transport::failure)?;

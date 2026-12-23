@@ -96,12 +96,20 @@ impl Drop for Inner {
 }
 struct Response<T> {
     result: Result<T, Error>,
-    _slot: OwnedSemaphorePermit,
-    _bytes: OwnedSemaphorePermit,
+    credits: Credits,
 }
 pub struct Credits {
     _slot: OwnedSemaphorePermit,
     _bytes: OwnedSemaphorePermit,
+    // Fields drop in declaration order. Notify observers only after the job
+    // and all its bytes have actually returned to the pool.
+    tracked: Option<Tracked>,
+}
+struct Tracked(tokio::sync::watch::Sender<usize>);
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        self.0.send_modify(|active| *active -= 1);
+    }
 }
 pub struct Retained<T> {
     pub value: T,
@@ -116,10 +124,7 @@ impl<T> Pending<T> {
         let response = (&mut self.receiver).await.map_err(|_| Error::Stopped)?;
         Ok(Retained {
             value: response.result?,
-            credits: Credits {
-                _slot: response._slot,
-                _bytes: response._bytes,
-            },
+            credits: response.credits,
         })
     }
     pub fn try_result(&mut self) -> Option<Result<T, Error>> {
@@ -152,8 +157,7 @@ impl<T> Drop for Pending<T> {
 pub struct Pool(Arc<Inner>);
 pub struct Reservation {
     pool: Pool,
-    slot: OwnedSemaphorePermit,
-    bytes: OwnedSemaphorePermit,
+    credits: Credits,
 }
 // A logical job may yield between bounded blocking steps without releasing its
 // original input/output quota or occupying a worker while another owner acts.
@@ -175,11 +179,7 @@ impl<T: Send + 'static> Deferred<T> {
     fn respond(&mut self, result: Result<T, Error>) {
         if let Some(sender) = self.sender.take() {
             let credits = self.credits.take().expect("deferred credits");
-            let _ = sender.send(Response {
-                result,
-                _slot: credits._slot,
-                _bytes: credits._bytes,
-            });
+            let _ = sender.send(Response { result, credits });
         }
     }
     pub fn schedule(self, executor: &Executor, operation: impl FnOnce(Self) + Send + 'static) {
@@ -215,13 +215,19 @@ impl<T> Drop for Deferred<T> {
                 } else {
                     Error::Stopped
                 }),
-                _slot: credits._slot,
-                _bytes: credits._bytes,
+                credits,
             });
         }
     }
 }
 impl Reservation {
+    // Track the full lifetime, including a queued job, deferred submission,
+    // cancellation and retained response. No input or snapshot is cloned.
+    pub(crate) fn tracked(mut self, count: &tokio::sync::watch::Sender<usize>) -> Self {
+        count.send_modify(|active| *active += 1);
+        self.credits.tracked = Some(Tracked(count.clone()));
+        self
+    }
     pub(crate) fn deferred<T: Send + 'static>(
         self,
         operation: impl FnOnce(Deferred<T>) + Send + 'static,
@@ -234,10 +240,7 @@ impl Reservation {
         let cancel = Cancellation(Arc::new(AtomicBool::new(false)));
         let task = Deferred {
             sender: Some(sender),
-            credits: Some(Credits {
-                _slot: self.slot,
-                _bytes: self.bytes,
-            }),
+            credits: Some(self.credits),
             cancel: cancel.clone(),
             _work: work,
         };
@@ -248,7 +251,7 @@ impl Reservation {
         self,
         operation: impl FnOnce(Cancellation) -> T + Send + 'static,
     ) -> Result<Pending<T>, Error> {
-        self.pool.enqueue(self.slot, self.bytes, operation)
+        self.pool.enqueue(self.credits, operation)
     }
 }
 impl Pool {
@@ -371,8 +374,11 @@ impl Pool {
             .map_err(|_| Error::Busy)?;
         Ok(Reservation {
             pool: self.clone(),
-            slot,
-            bytes,
+            credits: Credits {
+                _slot: slot,
+                _bytes: bytes,
+                tracked: None,
+            },
         })
     }
     pub async fn submit_wait<T: Send + 'static>(
@@ -403,14 +409,16 @@ impl Pool {
             .map_err(|_| Error::Stopped)?;
         Ok(Reservation {
             pool: self.clone(),
-            slot,
-            bytes,
+            credits: Credits {
+                _slot: slot,
+                _bytes: bytes,
+                tracked: None,
+            },
         })
     }
     fn enqueue<T: Send + 'static>(
         &self,
-        slot: OwnedSemaphorePermit,
-        bytes: OwnedSemaphorePermit,
+        credits: Credits,
         operation: impl FnOnce(Cancellation) -> T + Send + 'static,
     ) -> Result<Pending<T>, Error> {
         let mut queue = self
@@ -433,11 +441,7 @@ impl Pool {
             } else {
                 catch_unwind(AssertUnwindSafe(|| operation(token))).map_err(|_| Error::Panicked)
             };
-            let _ = sender.send(Response {
-                result,
-                _slot: slot,
-                _bytes: bytes,
-            });
+            let _ = sender.send(Response { result, credits });
         });
         queue.jobs.push_back(job);
         self.0.shared.wake.notify_one();
@@ -498,6 +502,30 @@ impl Pool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn tracked_capacity_survives_deferred_completion_until_reply_release() {
+        let pool = Pool::new(1, 3, 100).unwrap();
+        let count = tokio::sync::watch::channel(0).0;
+        let one = pool.reserve(70).unwrap().tracked(&count);
+        let two = pool.reserve(25).unwrap().tracked(&count);
+        assert_eq!(*count.borrow(), 2);
+        drop(two);
+        let ready = one
+            .deferred(|job| job.complete(17))
+            .unwrap()
+            .retained()
+            .await
+            .unwrap();
+        assert_eq!(*count.borrow(), 1);
+        assert_eq!(pool.available(), (2, 30));
+        let mut release = count.subscribe();
+        drop(ready);
+        release.changed().await.unwrap();
+        assert_eq!(*release.borrow(), 0);
+        assert_eq!(pool.available(), (3, 100));
+        pool.stop();
+        pool.join().await;
+    }
     #[tokio::test]
     async fn deferred_work_yields_its_thread_but_keeps_original_capacity_and_drain_boundary() {
         let pool = Pool::new(1, 2, 8).unwrap();

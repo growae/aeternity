@@ -85,9 +85,9 @@ pub(super) async fn query(
     let importer = captured.ok_or_else(|| Response::unavailable(false))?;
     // Both native operations enter http_read. Keep source reads, contract
     // execution, JSON conversion and response storage in a retained work job.
-    let permit = importer
-        .service_work(64 << 20)
-        .map_err(super::transport::failure)?;
+    let (permit, remaining) =
+        super::transport::admit_read(parent, config, importer, || importer.service_work(64 << 20))
+            .await?;
     let source = parent.hyperchain().and_then(|h| h.parent_utilities());
     let keys = parent.information.hyperchain_contracts;
     let ticket = permit
@@ -105,7 +105,7 @@ pub(super) async fn query(
             }
         })
         .map_err(super::transport::failure)?;
-    let reply = tokio::time::timeout(config.timeout, ticket.wait_retained())
+    let reply = tokio::time::timeout(remaining, ticket.wait_retained())
         .await
         .map_err(|_| Response::internal())?
         .map_err(super::transport::failure)?;

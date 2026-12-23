@@ -19,11 +19,7 @@ impl Request {
     fn header_only(self) -> bool {
         matches!(
             self,
-            Self::Top
-                | Self::CurrentKey
-                | Self::KeyHash(_)
-                | Self::KeyHeight(_)
-                | Self::MicroHeader(_)
+            Self::Top | Self::CurrentKey | Self::KeyHash(_) | Self::KeyHeight(_)
         )
     }
 }
@@ -104,8 +100,8 @@ pub fn read<S: Read>(
     limits: serving::Limits,
 ) -> Result<Reply, repository::Error> {
     let missing = |why| Ok(Reply::Missing(why));
-    // A single header never needs the transaction bodies. Read one bounded,
-    // authenticated record at a time, including the previous header's kind.
+    // Top and key lookups need only authenticated header records. The explicit
+    // microblock route uses get_micro_block_by_hash in aehttp_dispatch_ext.
     let record = match request {
         Request::Top | Request::CurrentKey => {
             let Some(top) = view.status().tip else {
@@ -122,7 +118,20 @@ pub fn read<S: Read>(
                 Some(record)
             }
         }
-        Request::KeyHash(hash) | Request::MicroHeader(hash) => view.header_record(hash)?,
+        Request::KeyHash(hash) => view.header_record(hash)?,
+        Request::MicroHeader(hash) => {
+            let Some(Block::Micro(micro)) = view.block(hash)? else {
+                return missing(Missing::Micro);
+            };
+            return header(
+                view,
+                HeaderRecord {
+                    header: Header::Micro(micro.header),
+                    seal_present: None,
+                },
+                false,
+            );
+        }
         Request::KeyHeight(height) => {
             let Some(hash) = canonical(view, height)? else {
                 return missing(Missing::ChainTooShort);
@@ -173,16 +182,11 @@ pub fn read<S: Read>(
         }
     };
     let Some(record) = record else {
-        return missing(if matches!(request, Request::MicroHeader(_)) {
-            Missing::Micro
-        } else {
-            Missing::Block
-        });
+        return missing(Missing::Block);
     };
     match (&record.header, request) {
         (Header::Micro(_), Request::KeyHash(_)) => missing(Missing::Key),
-        (Header::Key(_), Request::MicroHeader(_)) => missing(Missing::Micro),
-        _ => header(view, record, !matches!(request, Request::MicroHeader(_))),
+        _ => header(view, record, true),
     }
 }
 

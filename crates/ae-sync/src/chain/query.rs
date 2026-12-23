@@ -177,6 +177,34 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             timeout: self.context.config.timeout,
         })
     }
+    // Only retry admission, never the submitted operation. Waiting owns no
+    // snapshot, queue slot or partial byte permit. A fair multi-permit wait
+    // would withhold the spare bytes needed by status and header reads.
+    pub async fn admit_read<T>(
+        &self,
+        timeout: Duration,
+        reserve: impl Fn() -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut downloads = self.context.downloads.subscribe();
+        let mut stopped = self.context.shutdown.subscribe();
+        let wait = async {
+            loop {
+                let active = *downloads.borrow_and_update();
+                self.check_open()?;
+                match reserve() {
+                    Err(Error::Busy) if active > 0 && self.available().0 > 0 => (),
+                    result => return result,
+                }
+                tokio::select! {
+                    _ = stopped.changed() => return Err(Error::Closed),
+                    _ = downloads.changed() => (),
+                }
+            }
+        };
+        tokio::time::timeout(timeout.min(self.context.config.timeout), wait)
+            .await
+            .map_err(|_| Error::Busy)?
+    }
     fn reserve_header(&self) -> Result<blocking::Reservation, Error> {
         self.check_open()?;
         let weight = self.context.db.read_config().header_read_weight()?;

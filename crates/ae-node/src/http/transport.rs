@@ -257,6 +257,29 @@ async fn selected(
         Err(_) => Err(failure(chain::Error::Timeout)),
     }
 }
+// Keep queueing and execution within one HTTP deadline. The callback only
+// reserves capacity. Decode parameters and submit the operation exactly once.
+pub(super) async fn admit_read<T>(
+    parent: &runtime::Handle,
+    config: &Config,
+    importer: &Arc<chain::Importer>,
+    reserve: impl Fn() -> Result<T, chain::Error>,
+) -> Result<(T, std::time::Duration), Response> {
+    let start = tokio::time::Instant::now();
+    let permit = importer
+        .admit_read(config.timeout, reserve)
+        .await
+        .map_err(failure)?;
+    if !parent.status().ready
+        || parent
+            .importer()
+            .is_none_or(|live| !Arc::ptr_eq(&live, importer))
+    {
+        return Err(Response::unavailable(false));
+    }
+    Ok((permit, config.timeout.saturating_sub(start.elapsed())))
+}
+
 pub(super) fn failure(error: chain::Error) -> Response {
     match error {
         chain::Error::Busy => Response::unavailable(true),

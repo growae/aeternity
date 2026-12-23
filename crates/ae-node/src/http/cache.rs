@@ -604,13 +604,15 @@ pub(super) async fn evaluate(
                     return Err(Response::unavailable(false));
                 }
                 let importer = importer.ok_or_else(|| Response::unavailable(false))?;
-                let permit = importer
-                    .http_cache_query(flow.endpoint.weight())
-                    .map_err(super::transport::failure)?;
+                let (permit, remaining) =
+                    super::transport::admit_read(parent, config, importer, || {
+                        importer.http_cache_query(flow.endpoint.weight())
+                    })
+                    .await?;
                 let ticket = permit
                     .submit(move |reader| flow.finish(reader))
                     .map_err(super::transport::failure)?;
-                let reply = tokio::time::timeout(config.timeout, ticket.wait_retained())
+                let reply = tokio::time::timeout(remaining, ticket.wait_retained())
                     .await
                     .map_err(|_| Response::unavailable(false))?
                     .map_err(super::transport::failure)?;

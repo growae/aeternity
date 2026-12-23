@@ -125,9 +125,9 @@ pub(super) async fn query(
         return Err(Response::unavailable(false));
     }
     let importer = captured.ok_or_else(|| Response::unavailable(false))?;
-    let permit = importer
-        .service_work(48 << 20)
-        .map_err(super::transport::failure)?;
+    let (permit, remaining) =
+        super::transport::admit_read(parent, config, importer, || importer.service_work(48 << 20))
+            .await?;
     let information = parent.information.clone();
     // Native reads this configuration before the pool getter values.
     let dry = match &information.configuration {
@@ -166,7 +166,7 @@ pub(super) async fn query(
             .await
             .map_err(super::transport::failure)
     };
-    let reply = tokio::time::timeout(config.timeout, read)
+    let reply = tokio::time::timeout(remaining, read)
         .await
         .map_err(|_| Response::internal())??;
     if !parent.status().ready

@@ -1089,14 +1089,24 @@ async fn http_limits_bind_failure_and_idle_clients_are_owned_until_shutdown() {
         running.listen_http(config()).await,
         Err(Error::AlreadyListening)
     ));
-    for (raw,code) in [
-        ("GET /v3/key-blocks/current/height HTTP/1.1\r\n\r\n".to_owned(),400),
-        ("GET /v3/key-blocks/current/height HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 17\r\n\r\n".to_owned(),413),
-        ("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n".to_owned(),400),
-        (format!("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nX-Large: {}", "a".repeat(1500)),431),
-        ("POST /v3/key-blocks/current/height HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".to_owned(),405),
-        ("GET /v3/key-blocks/current/height HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept: text/html\r\n\r\n".to_owned(),406),
-    ] { let (actual,headers,_)=request(address,&raw).await;assert_eq!(actual,code);assert_eq!(headers["x-ae-height"],"0"); }
+    // Rejections before dispatch never enter the state-version middleware.
+    // Method and media negotiation run after the height has been captured.
+    for (raw, code, height) in [
+        ("GET /v3/key-blocks/current/height HTTP/1.1\r\n\r\n".to_owned(), 400, None),
+        ("GET /v3/key-blocks/current/height HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 17\r\n\r\n".to_owned(), 413, None),
+        ("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n".to_owned(), 400, None),
+        (format!("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nX-Large: {}", "a".repeat(1500)), 431, None),
+        ("POST /v3/key-blocks/current/height HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".to_owned(), 405, Some("0")),
+        ("GET /v3/key-blocks/current/height HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept: text/html\r\n\r\n".to_owned(), 406, Some("0")),
+    ] {
+        let (actual, headers, body) = request(address, &raw).await;
+        assert_eq!(actual, code, "{raw}");
+        assert_eq!(headers.get("x-ae-height").map(String::as_str), height, "{raw}");
+        if height.is_none() {
+            assert!(body.is_empty());
+            assert!(!headers.contains_key("content-type"));
+        }
+    }
     let mut slow = TcpStream::connect(address).await.unwrap();
     slow.write_all(b"GET /").await.unwrap();
     let mut slow2 = TcpStream::connect(address).await.unwrap();

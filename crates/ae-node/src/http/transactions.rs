@@ -226,9 +226,10 @@ pub(super) async fn query(
     let importer = captured.ok_or_else(|| Response::unavailable(false))?;
     // Credit covers the bounded JSON tree and its encoded response together.
     // Keep it until the socket owner drops the response, including cancellation.
-    let permit = importer
-        .transaction_query(limits().json_bytes * 2)
-        .map_err(super::transport::failure)?;
+    let (permit, remaining) = super::transport::admit_read(parent, config, importer, || {
+        importer.transaction_query(limits().json_bytes * 2)
+    })
+    .await?;
     let request = operation.request()?;
     let (gc, permit) = if matches!(request, Request::Info(_)) {
         let (gc, access) = super::reachability::capture(parent);
@@ -243,7 +244,7 @@ pub(super) async fn query(
     let ticket = permit
         .submit(request, move |reply| render(&operation, reply, v3, strings))
         .map_err(super::transport::failure)?;
-    let result = tokio::time::timeout(config.timeout, ticket.wait_retained())
+    let result = tokio::time::timeout(remaining, ticket.wait_retained())
         .await
         .map_err(|_| Response::unavailable(false))?
         .map_err(super::transport::failure)?;
