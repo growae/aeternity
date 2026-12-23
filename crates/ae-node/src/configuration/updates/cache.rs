@@ -51,6 +51,8 @@ mod height;
 mod http;
 mod interval;
 mod monitor;
+#[cfg(test)]
+mod parents;
 mod peers;
 mod pool;
 mod quota;
