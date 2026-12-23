@@ -1,15 +1,23 @@
-use super::onchain::{notice, request};
+use super::onchain::request;
+use super::solo::wait_for_pool;
 use super::*;
 use crate::family::http::channels::watcher::mine;
 use ae_execution::channels::state::Signed;
 use ae_protocol::NetworkProfile;
 use ae_tx::{TransactionLeaf, channels::Operation};
 
+#[path = "relay/policy.rs"]
+mod policy;
+#[path = "relay/wire.rs"]
+mod wire;
+use policy::Policy;
+
 struct Owner {
     socket: Client,
-    report: bool,
+    policy: Policy,
     account: String,
     channel: String,
+    received: Vec<Value>,
 }
 struct Pair {
     owners: [Owner; 2],
@@ -19,130 +27,30 @@ struct Pair {
 fn account(key: &Ed25519SecretKey) -> String {
     api::encode(ApiType::AccountPubkey, key.public_key().as_ref())
 }
-async fn approve(
+
+async fn approve_funding(
     socket: &mut Client,
     method: &str,
     keys: &[&Ed25519SecretKey],
     network: &NetworkProfile,
-    proposal: Option<&Signed>,
 ) -> Signed {
-    let expected = format!("channels.sign.{method}");
-    let report = if let Some(proposal) = proposal {
-        let frame = next(socket).await;
-        assert_eq!(frame["method"], expected, "{frame}");
-        assert_eq!(
-            frame["params"]["data"]["signed_tx"],
-            api::encode(ApiType::Transaction, &proposal.encode())
-        );
-        frame
-    } else {
-        event(socket, &expected).await
-    };
-    let signed = Signed::decode(
-        &api::decode_as(
-            ApiType::Transaction,
-            report["params"]["data"]["signed_tx"].as_str().unwrap(),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let tx = signed.transaction().clone();
-    let mut bytes = network.signing_prefix(false);
-    bytes.extend(tx.encode());
-    let signed = Signed::new(tx, keys.iter().map(|k| k.sign(&bytes)).collect());
+    let report = next(socket).await;
+    assert_eq!(
+        report["method"],
+        format!("channels.sign.{method}"),
+        "{report}"
+    );
+    let signed = wire::signed(&wire::decode(&report), keys, network);
     let reply = request(
         socket,
         &format!("channels.{method}"),
-        json!({"signed_tx":api::encode(ApiType::Transaction,&signed.encode())}),
+        json!({"signed_tx":wire::encoded(&signed)}),
     )
     .await;
     assert_eq!(reply["result"], "ok", "{reply}");
     signed
 }
-impl Owner {
-    async fn on_chain(&mut self, info: &str, tx: &Signed) {
-        let report = event(&mut self.socket, "channels.on_chain_tx").await;
-        assert_eq!(report["params"]["channel_id"], self.channel);
-        let data = &report["params"]["data"];
-        assert_eq!(data["info"], info, "{data}");
-        assert_eq!(data["tx"], api::encode(ApiType::Transaction, &tx.encode()));
-    }
-    async fn lock(&mut self, create: &Signed) {
-        let hash = api::encode(ApiType::TxHash, &create.hash().0);
-        let reply = request(
-            &mut self.socket,
-            "channels.assume_minimum_depth",
-            json!({"tx_hash":hash}),
-        )
-        .await;
-        assert_eq!(reply["result"], "ok", "{reply}");
-        notice(&mut self.socket, "own_funding_locked").await;
-    }
-    async fn message(&mut self, body: Value) {
-        let reply = request(&mut self.socket, "channels.message", body).await;
-        assert_eq!(reply["channel_id"], self.channel, "{reply}");
-        assert_eq!(reply["result"], "ok", "{reply}");
-    }
-    async fn receive(&mut self, mut message: Value) -> Value {
-        let frame = next(&mut self.socket).await;
-        message["channel_id"] = json!(self.channel);
-        assert_eq!(
-            frame,
-            json!({
-                "jsonrpc":"2.0","version":1,"method":"channels.message",
-                "params":{"channel_id":self.channel,"data":{"message":message}}
-            })
-        );
-        let mut received = frame["params"]["data"]["message"].clone();
-        received.as_object_mut().unwrap().remove("channel_id");
-        received
-    }
-    async fn check_history(&mut self, expected: &Value) {
-        // Even a client suppressing messages can query the received frame.
-        // The next reply must arrive without extra message notifications.
-        let entry = json!({
-            "channel_id":api::encode(ApiType::Channel,self.channel.as_bytes()),
-            "from":api::encode(ApiType::AccountPubkey,expected["from"].as_str().unwrap().as_bytes()),
-            "to":api::encode(ApiType::AccountPubkey,expected["to"].as_str().unwrap().as_bytes()),
-            "info":expected["info"]
-        });
-        timeout_at(deadline(), async {
-            loop {
-                let reply = request(
-                    &mut self.socket,
-                    "channels.history.fetch",
-                    json!({"n":64,"type":["rcv"]}),
-                )
-                .await;
-                let latest = reply["result"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|m| m["tag"] == "inband_msg");
-                if latest.is_some_and(|v| v["info"] == entry) {
-                    return;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("missing message in receive history");
-    }
-    async fn terminal(&mut self) {
-        for name in ["closed_confirmed", "died"] {
-            let report = next(&mut self.socket).await;
-            assert_eq!(report["method"], "channels.info", "{report}");
-            assert_eq!(report["params"]["channel_id"], self.channel);
-            assert_eq!(report["params"]["data"]["event"], name, "{report}");
-        }
-        let frame = timeout_at(deadline(), self.socket.next()).await.unwrap();
-        let Some(Ok(Message::Close(Some(close)))) = frame else {
-            panic!("expected a closing status, got {frame:?}");
-        };
-        assert_eq!(u16::from(close.code), 1000);
-        assert!(close.reason.is_empty());
-    }
-}
+
 async fn relay(
     origin: &mut Owner,
     via: &mut Owner,
@@ -153,73 +61,120 @@ async fn relay(
     assert_eq!(via.account, other.account);
     assert_ne!(via.channel, other.channel);
     let body = json!({"from":origin.account,"to":target.account,"info":label});
-    origin.message(body.clone()).await;
+    let id = Some(json!("channels.message"));
+    origin
+        .call("message", body.clone(), id.clone(), false)
+        .await;
     // The middle client explicitly bridges the two channels.
     let delivered = via.receive(body.clone()).await;
-    other.message(delivered).await;
-    if target.report {
+    other.call("message", delivered, id, false).await;
+    if target.policy.message {
         target.receive(body.clone()).await;
     }
     target.check_history(&body).await;
 }
+
 async fn fund(
     address: std::net::SocketAddr,
     keys: [&Ed25519SecretKey; 2],
-    report: [bool; 2],
+    policies: [Policy; 2],
     network: &NetworkProfile,
 ) -> Pair {
     let guard = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = guard.local_addr().unwrap().port();
     drop(guard);
     let [left, right] = keys.map(account);
-    let query = |role: &str, report: bool| {
+    let query = |role: &str, policy: Policy| {
         format!(
-            "protocol=json-rpc&role={role}&host=127.0.0.1&port={port}&initiator_id={left}&responder_id={right}&lock_period=5&channel_reserve=2&initiator_amount=1000000000000000&responder_amount=2000000000000000&push_amount=10&minimum_depth_strategy=plain&minimum_depth=1&fee=100000000000000&ttl=0&log_keep=64&keep_running=false&msg_forwarding=true&report_message={report}&report_update={report}"
+            "protocol=json-rpc&role={role}&host=127.0.0.1&port={port}&initiator_id={left}&responder_id={right}&lock_period=5&channel_reserve=2&initiator_amount=1000000000000000&responder_amount=2000000000000000&push_amount=10&minimum_depth_strategy=plain&minimum_depth=1&fee=100000000000000&ttl=0&log_keep=64&keep_running=false&{}",
+            policy.query()
         )
     };
-    let mut b = connect(address, &query("responder", report[1])).await;
-    token(&next(&mut b).await);
-    let mut a = connect(address, &query("initiator", report[0])).await;
-    token(&next(&mut a).await);
-    let proposal = approve(&mut a, "initiator_sign", &keys[..1], network, None).await;
-    let create = approve(&mut b, "responder_sign", &keys, network, None).await;
-    assert_eq!(
-        proposal.transaction().encode(),
-        create.transaction().encode()
-    );
-    let id = ae_execution::channels::channel_key(&create).unwrap();
+    let mut b = connect(address, &query("responder", policies[1])).await;
+    let b_token = if policies[1].info {
+        Some(token(&next(&mut b).await))
+    } else {
+        ping(&mut b).await;
+        None
+    };
+    let mut a = connect(address, &query("initiator", policies[0])).await;
+    let a_token = if policies[0].info {
+        let id = token(&next(&mut a).await);
+        assert_eq!(
+            next(&mut a).await["params"]["data"],
+            json!({"event":"channel_accept"})
+        );
+        Some(id)
+    } else {
+        None
+    };
+    let proposal = approve_funding(&mut a, "initiator_sign", &keys[..1], network).await;
+    let id = ae_execution::channels::channel_key(&proposal).unwrap();
     let channel = api::encode(ApiType::Channel, &id);
     let owner = |socket, i: usize| Owner {
         socket,
         account: account(keys[i]),
-        report: report[i],
+        policy: policies[i],
         channel: channel.clone(),
+        received: Vec::new(),
     };
     let mut owners = [owner(a, 0), owner(b, 1)];
+    if let Some(token) = b_token {
+        assert_eq!(
+            next(&mut owners[1].socket).await["params"]["data"],
+            json!({"event":"channel_open"})
+        );
+        owners[1]
+            .expect("info", json!({"event":"funding_created","fsm_id":token}))
+            .await;
+    }
+    let create = approve_funding(&mut owners[1].socket, "responder_sign", &keys, network).await;
+    assert_eq!(
+        proposal.transaction().encode(),
+        create.transaction().encode()
+    );
+    assert_eq!(ae_execution::channels::channel_key(&create).unwrap(), id);
+    if let Some(token) = a_token {
+        owners[0]
+            .expect("info", json!({"event":"funding_signed","fsm_id":token}))
+            .await;
+    }
     owners[0].on_chain("funding_signed", &create).await;
     owners[1].on_chain("funding_created", &create).await;
-    Pair { owners, id, create }
+    let mut pair = Pair { owners, id, create };
+    policy::ready_channel(&mut pair).await;
+    pair
 }
+
 impl Pair {
     async fn first_lock(&mut self, first: usize) {
         for owner in &mut self.owners {
             owner.on_chain("channel_changed", &self.create).await;
+            if !owner.policy.on_chain {
+                owner.wait_received("channel_changed").await;
+            }
         }
         let side = &mut self.owners[first];
         side.lock(&self.create).await;
-        let reply = request(&mut side.socket, "channels.shutdown", json!({})).await;
-        assert_eq!(reply["error"]["code"], -32603, "{reply}");
-        assert_eq!(reply["channel_id"], side.channel);
+        side.call(
+            "shutdown",
+            json!({}),
+            Some(json!("channels.shutdown")),
+            true,
+        )
+        .await;
     }
     async fn open(&mut self, first: usize) {
         self.owners[1 - first].lock(&self.create).await;
-        for side in &mut self.owners {
-            notice(&mut side.socket, "funding_locked").await;
-            notice(&mut side.socket, "open").await;
-            if side.report {
-                let update = next(&mut side.socket).await;
-                assert_eq!(update["method"], "channels.update", "{update}");
-                assert_eq!(update["params"]["channel_id"], side.channel);
+        for i in [1 - first, first] {
+            let side = &mut self.owners[i];
+            side.info("funding_locked").await;
+            side.info("open").await;
+            if side.policy.update {
+                side.expect("update", json!({"state":wire::encoded(&self.create)}))
+                    .await;
+            } else if !side.policy.info {
+                side.wait_received("funding_locked").await;
             }
             ping(&mut side.socket).await;
         }
@@ -229,24 +184,33 @@ impl Pair {
         keys: [&Ed25519SecretKey; 2],
         proposer: usize,
         network: &NetworkProfile,
+        options: Option<(u64, Option<Value>)>,
     ) -> Signed {
-        let from = &mut self.owners[proposer].socket;
-        let reply = request(from, "channels.shutdown", json!({})).await;
-        assert_eq!(reply["result"], "ok", "{reply}");
-        let proposed = approve(from, "shutdown_sign", &[keys[proposer]], network, None).await;
+        const FEE: u64 = 100_000_000_000_000;
+        let (params, id, sign_id, ack_id) = match &options {
+            Some((nonce, id)) => (
+                json!({"nonce":nonce,"fee":FEE}),
+                id.clone(),
+                Some(json!(0)),
+                id.clone(),
+            ),
+            None => (
+                json!({}),
+                Some(json!("channels.shutdown")),
+                Some(json!("channels.shutdown_sign")),
+                Some(json!("channels.shutdown_sign_ack")),
+            ),
+        };
+        let from = &mut self.owners[proposer];
+        from.call("shutdown", params, id, false).await;
+        let proposed = from
+            .approve_close(&[keys[proposer]], network, None, sign_id)
+            .await;
         let peer = &mut self.owners[1 - proposer];
-        let shutdown = next(&mut peer.socket).await;
-        assert_eq!(shutdown["method"], "channels.info", "{shutdown}");
-        assert_eq!(shutdown["params"]["channel_id"], peer.channel);
-        assert_eq!(shutdown["params"]["data"]["event"], "shutdown");
-        let ack = approve(
-            &mut peer.socket,
-            "shutdown_sign_ack",
-            &keys,
-            network,
-            Some(&proposed),
-        )
-        .await;
+        peer.info("shutdown").await;
+        let ack = peer
+            .approve_close(&keys, network, Some(&proposed), ack_id)
+            .await;
         assert_eq!(proposed.transaction().encode(), ack.transaction().encode());
         let TransactionLeaf::Channel(tx) = ack.transaction().leaf() else {
             panic!()
@@ -262,18 +226,33 @@ impl Pair {
         };
         assert_eq!(channel, &self.id);
         assert_eq!(from.value, keys[proposer].public_key().0);
+        if let Some((nonce, _)) = options {
+            assert_eq!(tx.nonce(), &nonce.into());
+            assert_eq!(tx.fee(), &FEE.into());
+        }
         assert_eq!(
             initiator_amount.add(responder_amount).add(tx.fee()),
             3_000_000_000_000_000u64.into()
         );
-        for owner in &mut self.owners {
+        for i in [1 - proposer, proposer] {
+            let owner = &mut self.owners[i];
             owner.on_chain("close_mutual", &ack).await;
-            notice(&mut owner.socket, "closing").await;
+            owner.info("closing").await;
         }
         ack
     }
+    async fn observed(&mut self, tx: &Signed) {
+        for owner in &mut self.owners {
+            owner.on_chain("channel_closed", tx).await;
+        }
+    }
+    async fn terminal(&mut self) {
+        for owner in &mut self.owners {
+            owner.terminal().await;
+        }
+    }
 }
-async fn scenario(hub_first: bool) {
+async fn scenario(hub_first: bool, profile: Option<[Policy; 4]>) {
     let lab = Lab::new();
     let keys = [payer(), responder(), Ed25519SecretKey::from_seed(&[45; 32])];
     let mut alloc = json!({});
@@ -297,14 +276,23 @@ async fn scenario(hub_first: bool) {
         .unwrap();
     let address = listeners[4].status().address;
     let [a, b, c] = keys.each_ref();
-    let mut ab = Box::pin(fund(address, [a, b], [hub_first, true], &network)).await;
-    let mut bc = Box::pin(fund(address, [b, c], [true, !hub_first], &network)).await;
+    let mixed = profile.is_some();
+    let [left, via, other, right] =
+        profile.unwrap_or_else(|| [hub_first, true, true, !hub_first].map(Policy::coupled));
+    let mut ab = Box::pin(fund(address, [a, b], [left, via], &network)).await;
+    let mut bc = Box::pin(fund(address, [b, c], [other, right], &network)).await;
     assert_eq!(h.channels().unwrap().admitted, 4);
     let first = usize::from(hub_first);
+    for link in [&ab, &bc] {
+        wait_for_pool(&h, link.create.hash()).await;
+    }
     mine(&h, Kind::Micro).await;
     ab.first_lock(first).await;
     bc.first_lock(1 - first).await;
     let exchange = async |ab: &mut Pair, bc: &mut Pair, phase: &str| {
+        if mixed {
+            return policy::traffic(ab, bc).await;
+        }
         let [left, via] = &mut ab.owners;
         let [other, right] = &mut bc.owners;
         relay(left, via, other, right, &format!("{phase} A to C")).await;
@@ -315,17 +303,19 @@ async fn scenario(hub_first: bool) {
     bc.open(1 - first).await;
     Box::pin(exchange(&mut ab, &mut bc, "open")).await;
     mine(&h, Kind::Key).await;
-    for side in ab.owners.iter_mut().chain(&mut bc.owners) {
-        notice(&mut side.socket, "minimum_depth_achieved").await;
+    for pair in [&mut ab, &mut bc] {
+        for owner in &mut pair.owners {
+            owner.confirmed(&pair.create).await;
+        }
     }
     let ids = [ab.id, bc.id];
-    let balances = |active| {
+    let balances = |active: [bool; 2]| {
         let view = db.view().unwrap();
         let trees = view
             .trees(view.status().tip.unwrap(), Default::default())
             .unwrap();
-        for id in ids {
-            assert_eq!(trees.channels.lookup(id).unwrap().is_some(), active);
+        for (id, present) in ids.into_iter().zip(active) {
+            assert_eq!(trees.channels.lookup(id).unwrap().is_some(), present);
         }
         keys.each_ref().map(|k| {
             trees
@@ -337,13 +327,8 @@ async fn scenario(hub_first: bool) {
                 .clone()
         })
     };
-    let mut expected = balances(true);
-    // The two endpoints initiate from opposite roles. The shared account
-    // receives a credit from each close in the same microblock.
-    let left = ab.close([a, b], 0, &network).await;
-    let right = bc.close([b, c], 1, &network).await;
-    mine(&h, Kind::Micro).await;
-    for (i, tx) in [&left, &right].into_iter().enumerate() {
+    let mut expected = balances([true, true]);
+    let credit = |i: usize, tx: &Signed, expected: &mut [ae_types::Unsigned; 3]| {
         let TransactionLeaf::Channel(close) = tx.transaction().leaf() else {
             panic!()
         };
@@ -359,17 +344,51 @@ async fn scenario(hub_first: bool) {
         expected[i + 1] = expected[i + 1].add(responder_amount);
         let view = db.view().unwrap();
         assert_eq!(view.location(tx.hash()).unwrap(), view.status().tip);
+    };
+    // In each matrix row the first locker proposes shutdown. AB settles
+    // completely before BC and the hub may be the proposer on both links.
+    // The coupled cases keep the two endpoint closes in one microblock.
+    let proposer = if mixed { first } else { 0 };
+    let left = Box::pin(ab.close(
+        [a, b],
+        proposer,
+        &network,
+        mixed.then_some((2, Some(json!("closing")))),
+    ))
+    .await;
+    wait_for_pool(&h, left.hash()).await;
+    if mixed {
+        mine(&h, Kind::Micro).await;
+        credit(0, &left, &mut expected);
+        assert_eq!(balances([false, true]), expected);
+        ab.observed(&left).await;
+        mine(&h, Kind::Key).await;
+        ab.terminal().await;
+        until(|| h.channels().unwrap().admitted == 2).await;
     }
-    assert_eq!(balances(false), expected);
-    for (link, tx) in [(&mut ab, &left), (&mut bc, &right)] {
-        for side in &mut link.owners {
-            side.on_chain("channel_closed", tx).await;
-        }
+    // B has already signed create BC and, when proposing, close AB.
+    let nonce = if hub_first { 3 } else { 1 };
+    let right = Box::pin(bc.close(
+        [b, c],
+        1 - proposer,
+        &network,
+        mixed.then_some((nonce, None)),
+    ))
+    .await;
+    wait_for_pool(&h, right.hash()).await;
+    mine(&h, Kind::Micro).await;
+    if !mixed {
+        credit(0, &left, &mut expected);
+        ab.observed(&left).await;
     }
+    credit(1, &right, &mut expected);
+    assert_eq!(balances([false, false]), expected);
+    bc.observed(&right).await;
     mine(&h, Kind::Key).await;
-    for side in ab.owners.iter_mut().chain(&mut bc.owners) {
-        side.terminal().await;
+    if !mixed {
+        ab.terminal().await;
     }
+    bc.terminal().await;
     until(|| h.channels().unwrap().admitted == 0).await;
     assert!(running.shutdown().await.unwrap().status().joined);
     assert!(listeners.iter().all(|x| x.status().joined));
@@ -377,9 +396,9 @@ async fn scenario(hub_first: bool) {
 }
 #[tokio::test]
 async fn websocket_relay_hub_locks_first_then_both_channels_close() {
-    Box::pin(scenario(true)).await;
+    Box::pin(scenario(true, None)).await;
 }
 #[tokio::test]
 async fn websocket_relay_endpoints_lock_first_then_both_channels_close() {
-    Box::pin(scenario(false)).await;
+    Box::pin(scenario(false, None)).await;
 }
