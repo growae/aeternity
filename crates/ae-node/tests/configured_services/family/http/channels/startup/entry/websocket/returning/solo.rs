@@ -383,6 +383,11 @@ async fn solo_websocket_calls_before_channel_open_report_not_ready_and_keep_the_
 #[tokio::test]
 async fn solo_websocket_snapshot_stale_close_slash_and_delayed_settle_complete_after_takeover() {
     let mut world = World::with_options(true, "&ttl=777").await;
+    // The snapshot adds one more key before the stale close. Ensure
+    // shutdown reaches fee splitting at the resulting height of five.
+    for _ in 0..2 {
+        mine(&world.running.handle(), Kind::Key).await;
+    }
     takeover(&mut world).await;
     let not_offchain = request(&mut world.a, "channels.snapshot_solo", json!({})).await;
     assert_eq!(
@@ -523,6 +528,9 @@ async fn solo_websocket_snapshot_stale_close_slash_and_delayed_settle_complete_a
             &close,
         )
         .await;
+    }
+    for socket in [&mut world.a, &mut world.b] {
+        oversize_fee(socket, &world.channel, true).await;
     }
     for method in ["channels.close_solo", "channels.snapshot_solo"] {
         assert_eq!(
@@ -853,5 +861,83 @@ async fn cached_responder_shutdown_joins_unsigned_solo_and_pending_listener() {
         "ok"
     );
     candidate(&mut world.b, "channels.sign.close_solo_sign", 0, 1).await;
+    world.stop().await;
+}
+
+async fn oversize_fee(socket: &mut Client, channel: &str, closing: bool) {
+    let before = state(socket).await;
+    assert!(!before.is_null());
+    for id in [Some(0), None] {
+        let mut command = json!({"jsonrpc":"2.0","method":"channels.shutdown",
+            "params":{"fee":u64::MAX.to_string()}});
+        if let Some(id) = id {
+            command["id"] = json!(id);
+        }
+        send(socket, command.clone()).await;
+        let error = if closing {
+            json!({"code":-32603,"message":"Internal error","request":command})
+        } else {
+            json!({"code":3,"message":"Rejected","request":command,
+               "data":[{"code":1001,"message":"Insufficient balance"}]})
+        };
+        assert_eq!(
+            next(socket).await,
+            json!({"jsonrpc":"2.0","version":1,
+           "channel_id":channel,"id":id,"error":error})
+        );
+        assert_eq!(state(socket).await, before);
+    }
+}
+
+#[tokio::test]
+async fn mutual_close_fee_errors_follow_the_channel_phase_and_allow_retry() {
+    let mut world = World::with_options(false, "&ttl=0").await;
+    for socket in [&mut world.a, &mut world.b] {
+        oversize_fee(socket, &world.channel, false).await;
+    }
+    let r = request(&mut world.a, "channels.close_solo", json!({})).await;
+    assert_eq!(r["result"], "ok", "{r}");
+    let tx = candidate(&mut world.a, "channels.sign.close_solo_sign", 0, 2).await;
+    let signed = submit(
+        &mut world.a,
+        "channels.close_solo_sign",
+        tx,
+        &world.profile,
+        false,
+    )
+    .await;
+    let h = world.running.handle();
+    wait_for_pool(&h, signed.hash()).await;
+    mine(&h, Kind::Micro).await;
+    for socket in [&mut world.a, &mut world.b] {
+        let r = event(socket, "channels.on_chain_tx").await;
+        assert_eq!(r["params"]["data"]["info"], "solo_closing", "{r}");
+        notice(socket, "closing").await;
+        oversize_fee(socket, &world.channel, true).await;
+    }
+    // The tip is already Ceres, but closing shutdown still sees the
+    // Roma genesis until key 5. An otherwise valid fee must fail too.
+    for _height in 2..5 {
+        for socket in [&mut world.a, &mut world.b] {
+            let before = state(socket).await;
+            let reply = request(socket, "channels.shutdown", json!({})).await;
+            assert_eq!(reply["error"]["code"], -32603, "{reply}");
+            assert_eq!(state(socket).await, before);
+        }
+        mine(&h, Kind::Key).await;
+    }
+    // After activation, distinguish failure to split the fee from a
+    // blanket refusal by retrying with an affordable fee.
+    for socket in [&mut world.a, &mut world.b] {
+        oversize_fee(socket, &world.channel, true).await;
+    }
+    let retry = request(&mut world.b, "channels.shutdown", json!({})).await;
+    assert_eq!(retry["result"], "ok", "{retry}");
+    let signing = next(&mut world.b).await;
+    assert_eq!(
+        signing["method"], "channels.sign.shutdown_sign",
+        "{signing}"
+    );
+    assert_eq!(signing["params"]["channel_id"], world.channel);
     world.stop().await;
 }

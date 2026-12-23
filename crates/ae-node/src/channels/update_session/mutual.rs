@@ -176,7 +176,8 @@ impl Session {
         if !matches!(self.phase(), Phase::Open | Phase::Closing) {
             return Err(Error::Phase);
         }
-        if self.phase() == Phase::Closing
+        let closing = self.phase() == Phase::Closing;
+        if closing
             && self
                 .parent
                 .mutual_protocol(self.genesis, deadline)
@@ -203,7 +204,15 @@ impl Session {
                 deadline,
             )
             .await
-            .map_err(error)?;
+            // In channel_closing the original handler matches {ok, ...}
+            // before replying. A failed fee split is caught as a badmatch,
+            // distinct from the ordinary insufficient_balance reply in open.
+            .map_err(|e| match e {
+                node::Error::Prepare(core::Error::InsufficientBalance) if closing => {
+                    Error::ClosingInsufficientBalance
+                }
+                other => error(other),
+            })?;
         self.check(deadline)?;
         let action = self
             .established

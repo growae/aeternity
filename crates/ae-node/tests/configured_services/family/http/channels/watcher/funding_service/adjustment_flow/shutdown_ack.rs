@@ -64,6 +64,7 @@ async fn shutdown(
     client: &mut Receiver,
     sender: &Sender,
     channel: &[u8; 32],
+    before_activation: Option<&ae_node::runtime::Handle>,
 ) -> HistorySnapshot {
     // The peer proposes a close using the stable ledger, before any peer lock.
     let close = other
@@ -76,6 +77,13 @@ async fn shutdown(
         block_hash: close.request.block_hash(),
         tx: &tx,
     });
+    if let Some(handle) = before_activation {
+        send(sender, &message).await;
+        // Fence the ignored proposal with an in-band message before mining.
+        barrier(sender, client, channel).await;
+        assert_eq!(owner.handle.status().phase, Phase::Closing);
+        mine(handle, Kind::Key).await;
+    }
     send(sender, &message).await;
     let notice = client.recv(deadline()).await.unwrap().message;
     assert_eq!(notice.channel, Some(*channel));
@@ -176,7 +184,7 @@ pub(super) async fn recover(
     action: Follow,
 ) {
     phase(&owner.handle, Phase::AdjustmentLocked).await;
-    let before = shutdown(network, owner, other, client, sender, channel).await;
+    let before = shutdown(network, owner, other, client, sender, channel, None).await;
     compete(owner, sender, channel, action).await;
     let timeout = matches!(action, Follow::Timeout);
     let code = if timeout { 3 } else { 2 };
@@ -282,7 +290,16 @@ pub(super) async fn control(
         }
         phase(&owner.handle, Phase::Closing).await;
     }
-    let initial = shutdown(network, owner, other, client, sender, channel).await;
+    let initial = shutdown(
+        network,
+        owner,
+        other,
+        client,
+        sender,
+        channel,
+        closing.then_some(handle),
+    )
+    .await;
     let update = incoming(channel, Follow::PeerUpdate);
     send(sender, &update).await;
     barrier(sender, client, channel).await;

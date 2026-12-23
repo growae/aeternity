@@ -23,6 +23,8 @@ mod lock_conflict;
 mod messages;
 #[path = "returning/onchain.rs"]
 mod onchain;
+#[path = "returning/relay.rs"]
+mod relay;
 #[cfg(feature = "test-support")]
 #[path = "returning/runtime_faults.rs"]
 mod runtime_faults;

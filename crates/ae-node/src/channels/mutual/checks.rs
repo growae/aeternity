@@ -84,7 +84,28 @@ impl runtime::Handle {
                 let reader = preparation::Reader::new(&view, limits).map_err(Error::Read)?;
                 let current = reader.current().map_err(Error::Read)?;
                 match query {
-                    Query::Protocol => Ok(Answer::Protocol(current.protocol)),
+                    Query::Protocol => {
+                        // aesc_fsm:was_fork_activated/1 delays a closing shutdown
+                        // by four generations. Use the canonical key in this same
+                        // snapshot, even if the tip is a microblock. Genesis is 0.
+                        const FORK_MINIMUM_DEPTH: u64 = 4;
+                        let height = current.height.saturating_sub(FORK_MINIMUM_DEPTH);
+                        let hash = view
+                            .canonical_key(height)
+                            .map_err(Error::Storage)?
+                            .ok_or(Error::Read(preparation::Error::MissingHeight(height)))?;
+                        let header = view.require_header(hash).map_err(Error::Storage)?;
+                        if !matches!(header, ae_codec::headers::Header::Key(_))
+                            || header.common().height != height
+                        {
+                            return Err(Error::Storage(ae_chain::repository::Error::Corrupt(
+                                "canonical key",
+                            )));
+                        }
+                        let protocol = Protocol::try_from(header.common().version)
+                            .map_err(|_| Error::Read(preparation::Error::Protocol))?;
+                        Ok(Answer::Protocol(protocol))
+                    }
                     Query::Check(check) => {
                         pin::check(&view, current.height, &check.block.0, &check.bounds)
                             .map_err(Error::Pin)?;

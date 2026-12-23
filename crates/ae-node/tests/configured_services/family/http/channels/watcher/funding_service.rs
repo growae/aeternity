@@ -490,6 +490,18 @@ async fn run_inner(case: Case) {
     let mut handle = running.handle();
     ready(&mut handle).await;
     mine(&handle, Kind::Key).await;
+    // Ceres starts at 1 and funding adds one key. Start closing cases
+    // at 5 to retain the two-key solo lock. The peer boundary case starts
+    // at 4 and resends the same proposal once activation reaches depth.
+    let extra_keys = match case {
+        Case::MutualLate(mutual::Late::Outer { closing: false, .. }) => 0,
+        Case::MutualClosing | Case::MutualLate(_) => 3,
+        Case::AdjustmentFailure(adjustment_flow::Failure::ShutdownControl { closing: true }) => 2,
+        _ => 0,
+    };
+    for _ in 0..extra_keys {
+        mine(&handle, Kind::Key).await;
+    }
     let setup = Setup {
         chain_hash: genesis.0,
         minimum_depth: Preference {

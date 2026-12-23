@@ -57,6 +57,7 @@ pub enum Error {
     Unilateral(Box<super::unilateral::Error>),
     ForceProgress(Box<super::force_progress::Error>),
     Mutual(Box<super::mutual::Error>),
+    ClosingInsufficientBalance,
     Adjustment(Box<super::adjustment::Error>),
     AdjustmentOuter,
     AdjustmentFatal,

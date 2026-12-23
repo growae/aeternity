@@ -12,7 +12,10 @@ use tokio::{
 };
 use tokio_tungstenite::{
     WebSocketStream,
-    tungstenite::{self, Message},
+    tungstenite::{
+        self, Message,
+        protocol::{CloseFrame, frame::coding::CloseCode},
+    },
 };
 
 pub(crate) mod clients;
@@ -262,7 +265,14 @@ where
                                 }
                             }
                             Err(client::Error::Timeout) => (),
-                            Err(_) => { let _ = timeout_at(Instant::now()+config.operation_timeout, socket.close(None)).await; return Ok(()); }
+                            Err(error) => {
+                                let frame = matches!(error, client::Error::Closed).then(|| CloseFrame {
+                                    code: CloseCode::Normal,
+                                    reason: Default::default(),
+                                });
+                                let _ = timeout_at(Instant::now() + config.operation_timeout, socket.close(frame)).await;
+                                return Ok(());
+                            }
                         }
                     }
                     _ = tokio::time::sleep_until(idle) => {
