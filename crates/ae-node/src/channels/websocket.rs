@@ -110,7 +110,14 @@ pub async fn serve_queued(
         parent,
         settings,
         config,
-        || async move { jobs.ask().await.map(Some) },
+        || async move {
+            match jobs.ask().await {
+                Ok(lease) => Ok(Some(lease)),
+                // A native queue refusal still evaluates the channel options.
+                Err(jobs::Error::Rejected | jobs::Error::Timeout) => Ok(None),
+                Err(error) => Err(error),
+            }
+        },
         true,
     )
     .await
@@ -143,7 +150,7 @@ async fn serve<A, F, L, E>(
     settings: Arc<startup::fresh::Settings>,
     config: Config,
     ask: A,
-    returning: bool,
+    queued: bool,
 ) -> Result<(), Error>
 where
     A: FnOnce() -> F + Send,
@@ -181,6 +188,13 @@ where
         let mut prepared = match parent.prepare_channel_startup(&params, ask, deadline).await {
             Ok(prepared) => prepared,
             Err(core::PrepareError::Native(core::Failure::Rejected(error))) => {
+                if matches!(&error, jsonrpc::Error::Atom(a) if a == "too_many_ws_sockets") {
+                    // sc_ws_handler stops without a JSON reply. Cowboy sends 1000.
+                    close(&mut socket, &config, true).await;
+                    if queued {
+                        return Err(Error::Startup);
+                    }
+                }
                 // Only these parser errors are rendered by native init. Other
                 // failures terminate the upgraded connection without a response.
                 if matches!(&error, jsonrpc::Error::Atom(a) if a == "invalid_fsm_id")
@@ -194,7 +208,7 @@ where
             Err(core::PrepareError::Native(error)) => return Err(Error::NativeStartup(error)),
             Err(_) => return Err(Error::Startup),
         };
-        if !returning && !matches!(prepared.target(), startup::Target::Fresh) {
+        if !queued && !matches!(prepared.target(), startup::Target::Fresh) {
             return Err(Error::ReturningChannel);
         }
         prepared

@@ -142,6 +142,57 @@ async fn waiting(jobs: &ws::jobs::Handle, count: usize) {
     .unwrap();
 }
 
+async fn expect_normal_close(socket: &mut Client) {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+    let frame = timeout_at(deadline(), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let Message::Close(Some(close)) = frame else {
+        panic!("expected normal close")
+    };
+    assert_eq!(close.code, CloseCode::Normal);
+    assert!(close.reason.is_empty());
+}
+
+#[tokio::test]
+async fn expired_websocket_job_closes_without_starting_a_channel() {
+    let lab = Lab::new();
+    let (running, _, _) = launch(&lab).await;
+    let (manager, settings) = settings();
+    let settings = Arc::new(settings);
+    let owner = ws::jobs::Owner::new(
+        ws::jobs::Policy {
+            counter: Some(1.into()),
+            max_time_ms: Some(100.into()),
+            ..Default::default()
+        },
+        Default::default(),
+    )
+    .unwrap();
+    let jobs = owner.handle();
+    let occupied = jobs.ask().await.unwrap();
+    let (address, task) = queued_listener(running.handle(), settings.clone(), jobs.clone()).await;
+    let mut socket = connect(address, &query_string("responder", 0, "")).await;
+    assert!(matches!(
+        timeout_at(deadline(), task).await.unwrap().unwrap(),
+        Err(ws::Error::Startup)
+    ));
+    expect_normal_close(&mut socket).await;
+    assert_eq!(jobs.status().active, 1);
+    assert_eq!(jobs.status().waiting, 0);
+    assert_eq!(settings.admission.admitted().unwrap(), 0);
+    drop(occupied);
+    let next_job = timeout_at(deadline(), jobs.ask()).await.unwrap().unwrap();
+    drop(next_job);
+    assert_eq!(jobs.status().active, 0);
+    assert!(running.shutdown().await.unwrap().status().joined);
+    manager.shutdown().await;
+    owner.shutdown().await;
+}
+
 #[tokio::test]
 async fn websocket_jobs_queue_gates_startup_and_releases_on_ack_rejection_and_cancel() {
     let lab = Lab::new();
@@ -170,11 +221,14 @@ async fn websocket_jobs_queue_gates_startup_and_releases_on_ack_rejection_and_ca
     assert_eq!(settings.admission.admitted().unwrap(), 0);
 
     let (address, rejected) = queued_listener(node.clone(), settings.clone(), jobs.clone()).await;
-    let rejected_socket = connect(address, &query_string("responder", 0, "")).await;
+    let mut rejected_socket = connect(address, &query_string("responder", 0, "")).await;
     assert!(matches!(
         timeout_at(deadline(), rejected).await.unwrap().unwrap(),
         Err(ws::Error::Startup)
     ));
+    expect_normal_close(&mut rejected_socket).await;
+    assert_eq!(jobs.status().active, 1);
+    assert_eq!(settings.admission.admitted().unwrap(), 0);
     drop(rejected_socket);
     assert_eq!(jobs.status().waiting, 1);
     drop(occupied);
@@ -223,7 +277,6 @@ async fn channel_limit_sends_error_then_normal_close_before_releasing_job() {
     use ae_channels::admission::Error::ChannelCountLimitExceeded;
     use ae_node::channels::startup::fresh::AdmissionError;
     use futures_util::FutureExt;
-    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
     let lab = Lab::new();
     let (running, _, _) = launch(&lab).await;
@@ -287,16 +340,7 @@ async fn channel_limit_sends_error_then_normal_close_before_releasing_job() {
     );
     let granted = timeout_at(deadline(), next_job).await.unwrap().unwrap();
     assert_eq!(jobs.status().waiting, 0);
-    let frame = timeout_at(deadline(), denied.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    let Message::Close(Some(close)) = frame else {
-        panic!("expected normal close")
-    };
-    assert_eq!(close.code, CloseCode::Normal);
-    assert!(close.reason.is_empty());
+    expect_normal_close(&mut denied).await;
     drop(granted);
     assert_eq!(jobs.status().active, 0);
     assert_eq!(settings.admission.admitted().unwrap(), 1);
