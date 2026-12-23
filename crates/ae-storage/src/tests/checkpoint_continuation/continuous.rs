@@ -143,6 +143,22 @@ const SEGMENTS: [(&str, &str); 30] = [
 // The recovery suffix starts at key 7014, regardless of later extensions.
 const AFTER_7013: usize = 13;
 
+pub(super) fn channel_window() -> J {
+    checked_json(
+        "tests/fixtures/mainnet_checkpoint_9220.json",
+        "bb632e59a77a82c0c198e1db6266b7a078a19c7b812bdc54fba0dd7c6411c94d",
+    )
+}
+
+pub(super) fn after_6998_through_9050() -> impl Iterator<Item = J> {
+    SEGMENTS[AFTER_7013 - 1..]
+        .iter()
+        .flat_map(|&(path, digest)| {
+            std::mem::take(checked_json(path, digest)["rows"].as_array_mut().unwrap())
+        })
+        .chain(spend_windows::through_9050())
+}
+
 fn limits() -> ledger::Limits {
     ledger::Limits {
         history: 512,

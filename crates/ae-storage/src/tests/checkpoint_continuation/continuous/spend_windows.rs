@@ -1,6 +1,7 @@
 use super::*;
 pub(super) mod after_mixed;
 pub(super) mod batches;
+mod channel_create;
 pub(super) mod consecutive;
 pub(super) mod existing_recipient;
 pub(super) mod generations;
@@ -282,6 +283,14 @@ pub(super) fn check_reopened_anchor(db: &Database) {
         check_chain(db, &windows, suffix, 6999, Vec::new()),
         (536, 1876, 49_276, 2431)
     );
+}
+
+pub(super) fn through_9050() -> impl Iterator<Item = J> {
+    windows()
+        .into_iter()
+        .flat_map(|window| rows(&window))
+        .chain(pending_issuance::through_8867(&pending_issuance::window()))
+        .chain(rows(&settlement::window()))
 }
 
 pub(super) fn last_key() -> J {
