@@ -146,19 +146,19 @@ pub(super) async fn run(
     input: Input,
 ) {
     if let Case::Retry(case) = case {
-        retry::run(case, handle, input).await;
+        boxed_case(|| retry::run(case, handle, input)).await;
         return;
     }
     if let Case::Owner(case) = case {
-        owner::run(case, handle, network, input).await;
+        boxed_case(|| owner::run(case, handle, network, input)).await;
         return;
     }
     if let Case::Attachment(case) = case {
-        attachment::run(case, handle, input).await;
+        boxed_case(|| attachment::run(case, handle, input)).await;
         return;
     }
     if let Case::Events(case) = case {
-        events::run(case, handle, network, input).await;
+        boxed_case(|| events::run(case, handle, network, input)).await;
         return;
     }
     let Input {

@@ -310,15 +310,17 @@ pub(super) async fn run(
         }
     }
     if let Case::Registry(which) = case {
-        registry::established(
-            which,
-            node,
-            network,
-            (a, b),
-            (&mut ac, &mut bc),
-            &a_token,
-            registered_channel.unwrap(),
-        )
+        boxed_case(|| {
+            registry::established(
+                which,
+                node,
+                network,
+                (a, b),
+                (&mut ac, &mut bc),
+                &a_token,
+                registered_channel.unwrap(),
+            )
+        })
         .await;
         return;
     }
@@ -431,7 +433,8 @@ pub(super) async fn run(
             .await
             .unwrap();
     }
-    let (ao, bo) = tokio::join!(a.finish(deadline()), b.finish(deadline()));
+    let (ao, bo) =
+        boxed_case(|| async { tokio::join!(a.finish(deadline()), b.finish(deadline())) }).await;
     let ao = ao.ok().unwrap().into_handoff().unwrap();
     let bo = bo.ok().unwrap().into_handoff().unwrap();
     assert_eq!(a.handle.phase(), service::Phase::Handoff);

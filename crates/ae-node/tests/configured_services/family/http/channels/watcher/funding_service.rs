@@ -475,6 +475,18 @@ fn boxed_case<F: std::future::Future>(build: impl FnOnce() -> F) -> std::pin::Pi
     Box::pin(build())
 }
 
+// Move the sessions into the selected case once. Capturing both full
+// sessions in every possible closure makes the unoptimized dispatcher
+// reserve stack space for all the alternatives, even on a single run.
+#[inline(never)]
+fn with_established<A, B, F: std::future::Future>(
+    pair: Box<(A, B)>,
+    build: impl FnOnce(A, B) -> F,
+) -> std::pin::Pin<Box<F>> {
+    let (a, b) = *pair;
+    boxed_case(|| build(a, b))
+}
+
 #[inline(never)]
 fn run(case: Case) -> impl std::future::Future<Output = ()> {
     boxed_case(|| run_inner(case))
@@ -555,17 +567,19 @@ async fn run_inner(case: Case) {
     )
     .unwrap();
     if let Case::Opening(which) = case {
-        opening_service::run(
-            which,
-            &handle,
-            &network,
-            opening_service::Input {
-                listener,
-                setup,
-                admission: admission.clone(),
-                budget,
-            },
-        )
+        boxed_case(|| {
+            opening_service::run(
+                which,
+                &handle,
+                &network,
+                opening_service::Input {
+                    listener,
+                    setup,
+                    admission: admission.clone(),
+                    budget,
+                },
+            )
+        })
         .await;
         manager.shutdown().await;
         within(async {
@@ -831,20 +845,24 @@ async fn run_inner(case: Case) {
         let request = signing(&mut a_client, Tag::Create).await;
         match case {
             Case::SignatureZero => {
-                signatures::zero(
-                    &handle,
-                    &network,
-                    (initiator, a_client, responder, b_client),
-                    request,
-                )
+                boxed_case(|| {
+                    signatures::zero(
+                        &handle,
+                        &network,
+                        (initiator, a_client, responder, b_client),
+                        request,
+                    )
+                })
                 .await
             }
             Case::SignatureProtocol => {
-                signatures::protocol(
-                    &network,
-                    (initiator, a_client, responder, b_client),
-                    request,
-                )
+                boxed_case(|| {
+                    signatures::protocol(
+                        &network,
+                        (initiator, a_client, responder, b_client),
+                        request,
+                    )
+                })
                 .await
             }
             Case::SigningMessages(options) => {
@@ -887,23 +905,27 @@ async fn run_inner(case: Case) {
                 .await;
             }
             Case::FundingTermination(which) => {
-                funding_termination::run(
-                    which,
-                    &handle,
-                    &network,
-                    (initiator, a_client, responder, b_client),
-                    request,
-                    initiator_sender,
-                )
+                boxed_case(|| {
+                    funding_termination::run(
+                        which,
+                        &handle,
+                        &network,
+                        (initiator, a_client, responder, b_client),
+                        request,
+                        initiator_sender,
+                    )
+                })
                 .await;
             }
             Case::FundingTimer(which) => {
-                timers::run(
-                    which,
-                    &network,
-                    (initiator, a_client, responder, b_client),
-                    request,
-                )
+                boxed_case(|| {
+                    timers::run(
+                        which,
+                        &network,
+                        (initiator, a_client, responder, b_client),
+                        request,
+                    )
+                })
                 .await;
             }
             Case::ClientDrop => {
@@ -1094,8 +1116,12 @@ async fn run_inner(case: Case) {
                     initial_funding::signed_wait(&handle, role, sender, &signed).await;
                 }
                 mine(&handle, Kind::Key).await;
-                let (a, b) =
-                    tokio::join!(initiator.finish(deadline()), responder.finish(deadline()));
+                // Keep the join's two large session results in one separately
+                // allocated future, outside the shared dispatcher's poll frame.
+                let (a, b) = boxed_case(|| async {
+                    tokio::join!(initiator.finish(deadline()), responder.finish(deadline()))
+                })
+                .await;
                 let mut a = a.unwrap();
                 let mut b = b.unwrap();
                 if let Case::SignedFundingErrors(role) = case {
@@ -1161,8 +1187,9 @@ async fn run_inner(case: Case) {
                     }
                 }
                 let channel = a.channel.id();
+                let pair = Box::new((a, b));
                 if let Case::Abort(which) = case {
-                    boxed_case(|| {
+                    with_established(pair, |a, b| {
                         abort::run(
                             which,
                             &handle,
@@ -1173,12 +1200,12 @@ async fn run_inner(case: Case) {
                     })
                     .await;
                 } else if matches!(case, Case::RetainedStart) {
-                    boxed_case(|| {
+                    with_established(pair, |a, b| {
                         retained_start::run(&handle, a, b, initiator.handle.clone(), signed)
                     })
                     .await;
                 } else if let Case::Inbox(which) = case {
-                    boxed_case(|| {
+                    with_established(pair, |a, b| {
                         inbox::run(
                             which,
                             &handle,
@@ -1190,7 +1217,7 @@ async fn run_inner(case: Case) {
                     })
                     .await;
                 } else if matches!(case, Case::SignatureMailbox) {
-                    boxed_case(|| {
+                    with_established(pair, |a, b| {
                         signatures::mailbox(
                             &handle,
                             &network,
@@ -1201,12 +1228,12 @@ async fn run_inner(case: Case) {
                     })
                     .await;
                 } else if let Case::Termination(which) = case {
-                    boxed_case(|| {
+                    with_established(pair, |a, b| {
                         termination::run(which, &handle, &network, a, b, a_client, b_client)
                     })
                     .await;
                 } else if matches!(case, Case::Complete) {
-                    let (a, b) = boxed_case(|| {
+                    let (a, b) = with_established(pair, |a, b| {
                         updates::run(&handle, &network, a, b, &mut a_client, &mut b_client)
                     })
                     .await;
@@ -1218,40 +1245,55 @@ async fn run_inner(case: Case) {
                         | Case::InitialFundingErrors
                         | Case::SignedFundingErrors(_)
                 ) {
+                    let (a, b) = *pair;
                     if matches!(case, Case::InitialFundingErrors) {
                         initial_funding::after_open(&a, &b);
                     }
                     a.shutdown().await;
                     b.shutdown().await;
                 } else if matches!(case, Case::OnchainInputs) {
-                    let (a, b) = boxed_case(|| {
+                    let (a, b) = with_established(pair, |a, b| {
                         updates::run(&handle, &network, a, b, &mut a_client, &mut b_client)
                     })
                     .await;
                     boxed_case(|| onchain_inputs::run(&handle, a, b)).await;
                 } else if matches!(case, Case::AdjustmentPreparation) {
-                    boxed_case(|| adjustment::run(&handle, &database, &network, a, b)).await;
+                    with_established(pair, |a, b| {
+                        adjustment::run(&handle, &database, &network, a, b)
+                    })
+                    .await;
                 } else if matches!(case, Case::ReestablishChecks) {
-                    boxed_case(|| reestablish::checks(&handle, &network, a, b, a_client, b_client))
-                        .await;
+                    with_established(pair, |a, b| {
+                        reestablish::checks(&handle, &network, a, b, a_client, b_client)
+                    })
+                    .await;
                 } else if let Case::RecoveryHalf(owned) = case {
-                    boxed_case(|| {
+                    with_established(pair, |a, b| {
                         recovery_half::run(owned, &handle, &network, a, b, a_client, b_client)
                     })
                     .await;
                 } else if matches!(case, Case::RecoveryReplay) {
-                    boxed_case(|| recovery::run(&handle, &database, &network, a, b)).await;
+                    with_established(pair, |a, b| {
+                        recovery::run(&handle, &database, &network, a, b)
+                    })
+                    .await;
                 } else if let Case::Reconnect(which) = case {
-                    boxed_case(|| reconnect::run(which, &handle, &database, &network, a, b)).await;
+                    with_established(pair, |a, b| {
+                        reconnect::run(which, &handle, &database, &network, a, b)
+                    })
+                    .await;
                 } else if let Case::Retained(which) = case {
-                    boxed_case(|| retained::run(which, &handle, &network, a, b, b_client)).await;
+                    with_established(pair, |a, b| {
+                        retained::run(which, &handle, &network, a, b, b_client)
+                    })
+                    .await;
                 } else if let Case::LiveReestablish(scenario) = case {
-                    boxed_case(|| {
+                    with_established(pair, |a, b| {
                         live_reestablish::run(scenario, &handle, &network, a, b, b_client)
                     })
                     .await;
                 } else if let Case::RetirementOverlap(closing) = case {
-                    boxed_case(|| {
+                    with_established(pair, |a, b| {
                         retirement_overlap::run(
                             &handle,
                             &network,
@@ -1264,15 +1306,17 @@ async fn run_inner(case: Case) {
                     })
                     .await;
                 } else if let Case::Leave(which) = case {
-                    boxed_case(|| leave::run(which, &handle, &network, a, b, a_client, b_client))
-                        .await;
+                    with_established(pair, |a, b| {
+                        leave::run(which, &handle, &network, a, b, a_client, b_client)
+                    })
+                    .await;
                 } else if matches!(case, Case::AdjustmentFlow) {
-                    boxed_case(|| {
+                    with_established(pair, |a, b| {
                         adjustment_flow::run(&handle, &network, a, b, a_client, b_client)
                     })
                     .await;
                 } else if let Case::AdjustmentFailure(failure) = case {
-                    boxed_case(|| {
+                    with_established(pair, |a, b| {
                         adjustment_flow::failure(
                             failure,
                             &handle,
@@ -1285,20 +1329,22 @@ async fn run_inner(case: Case) {
                     })
                     .await;
                 } else if matches!(case, Case::ClosingTimeout) {
-                    boxed_case(|| {
+                    with_established(pair, |a, b| {
                         closing_timeout::run(&handle, &network, a, b, a_client, b_client)
                     })
                     .await;
                 } else if matches!(case, Case::MutualQueued) {
-                    boxed_case(|| mutual::queued(&handle, &network, a, b, a_client, b_client))
-                        .await;
+                    with_established(pair, |a, b| {
+                        mutual::queued(&handle, &network, a, b, a_client, b_client)
+                    })
+                    .await;
                 } else if matches!(case, Case::MutualDeadline) {
-                    boxed_case(|| {
+                    with_established(pair, |a, b| {
                         mutual::queued_deadline(&handle, &network, a, b, a_client, b_client)
                     })
                     .await;
                 } else if matches!(case, Case::MutualWrongChannel) {
-                    boxed_case(|| mutual::wrong_channel(&handle, a, b)).await;
+                    with_established(pair, |a, b| mutual::wrong_channel(&handle, a, b)).await;
                 } else if matches!(
                     case,
                     Case::MutualClose
@@ -1307,15 +1353,17 @@ async fn run_inner(case: Case) {
                         | Case::MutualTimeout
                         | Case::MutualDepthTimeout
                 ) {
-                    boxed_case(|| mutual::run(&handle, &network, a, b, a_client, b_client, case))
-                        .await;
+                    with_established(pair, |a, b| {
+                        mutual::run(&handle, &network, a, b, a_client, b_client, case)
+                    })
+                    .await;
                 } else if matches!(case, Case::UpdateTimeout) {
-                    boxed_case(|| {
+                    with_established(pair, |a, b| {
                         update_service::timeout(&handle, &network, a, b, a_client, b_client)
                     })
                     .await;
                 } else {
-                    boxed_case(|| {
+                    with_established(pair, |a, b| {
                         chain_events::run(
                             case, &database, &handle, &network, a, b, a_client, b_client,
                         )
