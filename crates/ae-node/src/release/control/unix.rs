@@ -180,6 +180,13 @@ async fn request(arguments: &Arguments) -> io::Result<()> {
                         .ok_or_else(|| invalid("invalid supervisor PID"))?,
                     None => pid,
                 };
+                // Linux terminates every process in a PID namespace when its
+                // init exits. A client inside that container cannot outlive
+                // PID 1 to observe its exit. Return on the owner's confirmed
+                // stop acknowledgement and let the runtime reap the container.
+                if cfg!(target_os = "linux") && pid == 1 {
+                    return Ok(());
+                }
                 let pid = rustix::process::Pid::from_raw(pid as i32).unwrap();
                 loop {
                     match rustix::process::test_kill_process(pid) {
