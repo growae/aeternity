@@ -100,6 +100,13 @@ fn minerva_contracts(db: &Database, fixture: &J, last: usize) {
 fn rollback(db: &Database, rows: &[J], boundary: usize) -> repo::Change {
     let old = db.view().unwrap();
     let target = hash(&rows[boundary]["hash"]);
+    // A hash target deletes later micros at the same height. A height
+    // target would retain those blocks and their client locations.
+    let request = match rows[boundary]["kind"].as_str().unwrap() {
+        "micro" => Target::Micro(target),
+        "key" => Target::Key(target),
+        other => panic!("unexpected rollback block {other}"),
+    };
     let suffix = &rows[boundary + 1..];
     let mut removed: Vec<_> = suffix.iter().map(|row| hash(&row["hash"])).collect();
     let detached = removed.iter().copied().rev().collect();
@@ -131,7 +138,7 @@ fn rollback(db: &Database, rows: &[J], boundary: usize) -> repo::Change {
         ..Default::default()
     };
     assert!(matches!(
-        db.rollback(Target::Micro(target), short),
+        db.rollback(request, short),
         Err(repo::rollback::Failure::Repository(
             repo::Error::ResourceLimit
         ))
@@ -141,9 +148,7 @@ fn rollback(db: &Database, rows: &[J], boundary: usize) -> repo::Change {
     assert!(unchanged.event(change.revision).unwrap().is_none());
     assert_eq!(db.events().cursor(), cursor);
     drop(unchanged);
-    let committed = db
-        .rollback(Target::Micro(target), Default::default())
-        .unwrap();
+    let committed = db.rollback(request, Default::default()).unwrap();
     assert_eq!(committed.change(), &change);
     assert!(old.event(change.revision).unwrap().is_none());
     // The old reader still observes the complete pre-rollback state.
@@ -204,14 +209,31 @@ async fn roma_micro_rollback_reapplies_minerva_once_and_restores_aevm_receipts()
     .await;
 }
 
-pub(super) async fn replay_suffix(
-    (lab, specification, fixture): &(Lab, Specification, J),
+pub(super) fn replay_suffix(
+    chain: &(Lab, Specification, J),
     protocol: Protocol,
     boundary: usize,
     expected_refusals: usize,
     check_contracts: fn(&Database, &J, usize),
+) -> impl Future<Output = ()> {
+    replay_rows(
+        chain,
+        protocol,
+        chain.2["blocks"].as_array().unwrap(),
+        boundary,
+        expected_refusals,
+        check_contracts,
+    )
+}
+
+pub(super) async fn replay_rows(
+    (lab, specification, fixture): &(Lab, Specification, J),
+    protocol: Protocol,
+    rows: &[J],
+    boundary: usize,
+    expected_refusals: usize,
+    check_contracts: fn(&Database, &J, usize),
 ) {
-    let rows = fixture["blocks"].as_array().unwrap();
     let tip = rows.len() - 1;
     let terminal = last_key(rows);
     let retained = last_key(&rows[..=boundary]);

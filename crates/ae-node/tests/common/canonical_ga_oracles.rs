@@ -1,5 +1,7 @@
 // Original GA oracle registration, named queries, responses and expiry refunds.
 use super::*;
+#[path = "canonical_ga_oracle_recovery.rs"]
+mod recovery;
 #[path = "canonical_ga_oracle_http.rs"]
 mod wire;
 use ae_state::{
