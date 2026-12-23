@@ -1,5 +1,6 @@
 use super::*;
 pub(super) mod after_mixed;
+pub(super) mod batches;
 pub(super) mod generations;
 pub(super) mod issuance;
 pub(super) mod maturity;

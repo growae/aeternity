@@ -1,7 +1,7 @@
 use super::*;
 use repo::retention::Tree;
 
-fn window() -> J {
+pub(super) fn window() -> J {
     let data = checked_json(
         "tests/fixtures/mainnet_spend_window_8344.json",
         "69b0ab7dedb907cd1d69c28439fda287606d7c7b084eae1886073ee843c02b68",
@@ -17,9 +17,10 @@ fn window() -> J {
 
 // A microblock changes the account root. Operator scans must still start
 // at the generation key, including after a rollback inside the generation.
-fn check_scan(view: &repo::View<Snapshot<'_>>, row: &J, w: &J) {
+pub(super) fn check_scan(view: &repo::View<Snapshot<'_>>, row: &J, w: &J) {
     let h = row["height"].as_u64().unwrap();
-    let expected = &w["scans"][(h - 8174) as usize];
+    let start = w["scans"][0]["height"].as_u64().unwrap();
+    let expected = &w["scans"][(h - start) as usize];
     assert_eq!(expected["height"], h);
     let key = hash(&expected["hash"]);
     let tip = hash(&row["hash"]);
@@ -168,10 +169,14 @@ pub(in super::super) fn extend(
     db
 }
 
+pub(super) fn through_8344(w: &J) -> Vec<J> {
+    let mut suffix = maturity::through_8174(&maturity::window());
+    suffix.extend(rows(w));
+    suffix
+}
 pub(in super::super) fn check_reopened(db: &Database, anchor: bool) {
     let w = window();
-    let mut suffix = maturity::through_8174(&maturity::window());
-    suffix.extend(rows(&w));
+    let suffix = through_8344(&w);
     let view = db.view().unwrap();
     view.verify_tip().unwrap();
     assert_eq!(view.status().revision, if anchor { 16380 } else { 40124 });
