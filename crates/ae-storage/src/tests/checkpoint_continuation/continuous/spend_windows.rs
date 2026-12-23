@@ -7,6 +7,7 @@ pub(super) mod generations;
 pub(super) mod issuance;
 pub(super) mod maturity;
 pub(super) mod payouts;
+pub(super) mod pooled_credits;
 mod prefixes;
 pub(super) mod rounding;
 pub(super) mod selected;

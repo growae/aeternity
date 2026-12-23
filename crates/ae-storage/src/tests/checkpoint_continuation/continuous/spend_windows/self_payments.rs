@@ -277,10 +277,15 @@ pub(in super::super) fn extend(
     db
 }
 
+pub(super) fn through_8530(w: &J) -> Vec<J> {
+    let mut suffix = existing_recipient::through_8430(&existing_recipient::window());
+    suffix.extend(rows(w));
+    suffix
+}
+
 pub(in super::super) fn check_reopened(db: &Database, anchor: bool) {
     let w = window();
-    let mut suffix = existing_recipient::through_8430(&existing_recipient::window());
-    suffix.extend(rows(&w));
+    let suffix = through_8530(&w);
     let view = db.view().unwrap();
     view.verify_tip().unwrap();
     assert_eq!(view.status().revision, if anchor { 24495 } else { 48239 });
