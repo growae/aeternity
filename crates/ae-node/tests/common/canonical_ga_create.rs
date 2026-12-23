@@ -45,6 +45,8 @@ mod limits;
 mod named;
 #[path = "canonical_ga_named_http.rs"]
 mod named_http;
+#[path = "canonical_ga_create_recovery.rs"]
+mod recovery;
 #[path = "canonical_ga_rosetta.rs"]
 mod rosetta;
 
