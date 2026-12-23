@@ -76,6 +76,30 @@ pub(super) fn check(launch: &Launch, settings: &Settings) -> std::result::Result
     }
     Ok(())
 }
+pub(super) fn database_access(launch: &Launch, plan: &application::Plan) {
+    let Some(log) = launch.logging.get() else {
+        return;
+    };
+    let access = plan.database_access();
+    use ae_node::bootstrap::configured::RequestedAccess;
+    let (level, path) = match access.requested_path() {
+        RequestedAccess::Memory => (Level::Info, "memory"),
+        RequestedAccess::Direct => (Level::Info, "direct RocksDB"),
+        RequestedAccess::Mnesia => (Level::Warning, "Mnesia disk copies"),
+        RequestedAccess::CommitBypass => (Level::Warning, "Mnesia with RocksDB commit bypass"),
+        RequestedAccess::Transactional => (Level::Warning, "Mnesia transactions over RocksDB"),
+    };
+    let store = match access.backend {
+        ae_node::bootstrap::configured::LogicalBackend::Memory => "in-memory RocksDB",
+        _ => "the Rust RocksDB disk layout",
+    };
+    let message = format!(
+        "Database configuration requests {path} (db_direct_access={}, db_commit_bypass={}, db_safe_access={}). This node uses {store} directly, commits each chain update in one synchronous batch and checks stored tree nodes on every lookup.",
+        access.direct_access, access.commit_bypass, access.safe_access
+    );
+    let _ = log.record(Sink::General, level, &message);
+}
+
 pub(super) fn bind(launch: &Launch, prepared: &mut application::Prepared) -> Result<()> {
     if let Some(log) = launch.logging.get() {
         if let Some(warning) = prepared.take_candidate_warning() {

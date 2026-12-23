@@ -388,6 +388,7 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
                 active.accepted(self.launch);
                 if !mode_change && let Some(log) = self.launch.logging.get() {
                     log.configure(log_settings)?;
+                    logging::database_access(self.launch, previous);
                 }
                 logging::activated(
                     self.launch,

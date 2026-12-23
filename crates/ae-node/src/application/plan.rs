@@ -229,6 +229,9 @@ impl Plan {
             &self.assembly.options.cwd,
         )
     }
+    pub fn database_access(&self) -> bootstrap::configured::DatabaseAccess {
+        self.bootstrap.database_access()
+    }
     pub fn logical_backend(&self) -> bootstrap::configured::LogicalBackend {
         self.bootstrap.logical_backend()
     }

@@ -15,6 +15,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod access;
+pub use access::{DatabaseAccess, RequestedAccess};
 mod backend;
 pub use backend::LogicalBackend;
 pub mod hyperchain;
@@ -32,7 +34,7 @@ pub enum Error {
 }
 #[derive(Clone)]
 pub struct Prepared {
-    backend: LogicalBackend,
+    access: DatabaseAccess,
     dry_run: std::sync::Arc<crate::dry_run_worker::pipeline::configuration::Settings>,
     cwd: PathBuf,
     mode: Mode,
@@ -50,6 +52,7 @@ pub struct Prepared {
         Result<std::sync::Arc<serde_json::Value>, crate::configuration::resolution::Error>,
 }
 pub struct Open {
+    access: DatabaseAccess,
     dry_run: std::sync::Arc<crate::dry_run_worker::pipeline::configuration::Settings>,
     cwd: PathBuf,
     mode: Mode,
@@ -75,11 +78,14 @@ pub(super) struct Recipe<'a> {
     forks: &'a forks::Loaded,
 }
 impl Prepared {
+    pub fn database_access(&self) -> DatabaseAccess {
+        self.access
+    }
     pub fn logical_backend(&self) -> LogicalBackend {
-        self.backend
+        self.access.backend
     }
     pub(crate) fn persistent(&self) -> bool {
-        self.backend.persistence() == Persistence::Disk
+        self.access.backend.persistence() == Persistence::Disk
     }
     pub fn identity(&self) -> Result<ae_chain::repository::Identity, Error> {
         self.genesis
@@ -165,7 +171,7 @@ impl Prepared {
         )
         .map_err(Error::Genesis)?;
         Ok(Self {
-            backend: logical_backend(resolved).map_err(Error::Resolution)?,
+            access: DatabaseAccess::resolve(resolved).map_err(Error::Resolution)?,
             dry_run: std::sync::Arc::new(
                 crate::dry_run_worker::pipeline::configuration::Settings::from_snapshot(
                     resolved.snapshot(),
@@ -221,7 +227,7 @@ impl Prepared {
             self.genesis.trees(),
             self.execution.fingerprint(),
             config,
-            self.backend.disk_profile(),
+            self.access.backend.disk_profile(),
         )
         .map_err(|e| Error::Genesis(genesis::Error::Database(e)))?;
         Ok(self.with_chain(chain))
@@ -240,7 +246,7 @@ impl Prepared {
             .map_err(Error::Chain)?;
         if &identity != chain.identity()
             || self.genesis.settings() != chain.settings()
-            || self.backend.disk_profile() != chain.database().disk_backend()
+            || self.access.backend.disk_profile() != chain.database().disk_backend()
         {
             return Err(Error::Binding);
         }
@@ -252,6 +258,7 @@ impl Prepared {
     }
     fn with_chain(self, chain: Opened) -> Open {
         Open {
+            access: self.access,
             dry_run: self.dry_run,
             cwd: self.cwd,
             mode: self.mode,
@@ -307,6 +314,9 @@ fn logical_backend(
     }
 }
 impl Open {
+    pub fn database_access(&self) -> DatabaseAccess {
+        self.access
+    }
     pub fn logical_backend(&self) -> LogicalBackend {
         LogicalBackend::from_database(self.chain.database())
     }

@@ -252,6 +252,7 @@ async fn generation<F: Future<Output = ()>>(
                     failure = Some(Box::new(error));
                 }
             } else {
+                logging::database_access(launch, &plan);
                 logging::activated(launch, &handle, "node generation ready");
                 loop {
                     // Terminal receipts free bounded production output capacity.
