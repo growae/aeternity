@@ -1,0 +1,12 @@
+**
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!LICENSE*
+!crates/
+crates/*/tests/
+crates/*/target/
+!container/execution-profile.json
+!container/aecore/.block_whitelist.json
+!container/aecore/.pre_iris_map_ordering.json
+!container/aecore/.pre_iris_map_ordering_uat.json

@@ -1,0 +1,27 @@
+name: aeternity-${AE__FORK_MANAGEMENT__NETWORK_ID:-ae_mainnet}
+
+services:
+  aeternity:
+    build: .
+    image: aeternity-rust:local
+    restart: unless-stopped
+    stop_grace_period: 2m
+    environment:
+      - AE__FORK_MANAGEMENT__NETWORK_ID
+      - AE__HTTP__EXTERNAL__PORT
+      - AE__MINING__AUTOSTART
+    ports:
+      - "127.0.0.1:3013:${AE__HTTP__EXTERNAL__PORT:-3013}"
+      - "3015:3015"
+    volumes:
+      - chain:/home/aeternity/node/data/mnesia
+      - keys:/home/aeternity/node/keys
+    logging:
+      driver: local
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+volumes:
+  chain:
+  keys:

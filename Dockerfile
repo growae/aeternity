@@ -1,0 +1,120 @@
+FROM rust:1.97.1-slim-trixie AS builder
+ENV RUSTUP_TOOLCHAIN=1.97.1
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential ca-certificates git libclang-dev pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY Cargo.lock Cargo.toml rust-toolchain.toml ./
+COPY crates/ crates/
+ARG CARGO_BUILD_JOBS=4
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    cargo build --locked --release --jobs "$CARGO_BUILD_JOBS" -p ae-node --bins \
+    && mkdir /out \
+    && cp target/release/ae-node target/release/ae-check-config \
+          target/release/ae-dry-run-worker target/release/ae-schema-fetch /out/
+
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libstdc++6 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 1000 --shell /bin/bash aeternity
+
+ENV HOME=/home/aeternity \
+    PATH=/home/aeternity/node/bin:$PATH
+WORKDIR /home/aeternity/node
+COPY --from=builder /out/ bin/
+COPY LICENSE* licenses/
+COPY container/ resources/
+COPY crates/ae-state/data/mainnet_accounts.json resources/aecore/.genesis/accounts.json
+COPY crates/ae-state/data/uat_accounts.json resources/aecore/.genesis/accounts_uat.json
+COPY crates/ae-chain/data/mainnet_minerva_accounts.json resources/aecore/.minerva/accounts.json
+COPY crates/ae-chain/data/uat_minerva_accounts.json resources/aecore/.minerva/accounts_uat.json
+COPY crates/ae-chain/data/mainnet_fortuna_accounts.json resources/aecore/.fortuna/accounts.json
+COPY crates/ae-chain/data/uat_fortuna_accounts.json resources/aecore/.fortuna/accounts_uat.json
+COPY crates/ae-chain/data/mainnet_lima_accounts.json resources/aecore/.lima/accounts.json
+COPY crates/ae-chain/data/uat_lima_accounts.json resources/aecore/.lima/accounts_uat.json
+COPY crates/ae-chain/data/mainnet_lima_contracts.json resources/aecore/.lima/contracts.json
+COPY crates/ae-chain/data/uat_lima_contracts.json resources/aecore/.lima/contracts_uat.json
+COPY crates/ae-chain/data/mainnet_lima_extra_accounts.json resources/aecore/.lima/extra_accounts.json
+COPY crates/ae-chain/data/uat_lima_extra_accounts.json resources/aecore/.lima/extra_accounts_uat.json
+
+COPY <<'CONFIG' aeternity.yaml
+chain:
+  db_path: data/mnesia
+CONFIG
+
+# Keep the original mount points separate from the immutable fork resources.
+RUN install -d -o aeternity -g aeternity -m 0700 \
+        data data/mnesia keys log "$HOME/.aeternity/aeternity" \
+    && ln -s mnesia data/chain \
+    && ln -s ../../keys resources/aecore/keys \
+    && ae-node --version
+COPY --chmod=0755 <<'LAUNCH' bin/aeternity
+#!/bin/sh
+set -eu
+root=/home/aeternity/node
+node=$root/bin/ae-node
+# The socket must not survive an unclean container restart.
+socket=/dev/shm/aeternity/node.sock
+case ${1-} in bin/aeternity|aeternity) shift ;; esac
+mode=foreground
+case ${1-} in
+    console|foreground)
+        shift
+        if [ "${1-}" = -noinput ]; then shift; fi
+        ;;
+    import|repair-state) mode=$1; shift ;;
+    ping|pid|stop|restart|reboot|reload)
+        action=$1
+        shift
+        if [ "${1-}" = --socket ]; then exec "$node" "$action" "$@"; fi
+        exec "$node" "$action" --socket "$socket" "$@"
+        ;;
+    --help|-h|--version|-V) exec "$node" "$@" ;;
+    ""|-*) ;;
+    *) exec "$node" "$@" ;;
+esac
+if [ "$#" -eq 1 ]; then
+    case $1 in -h|--help) exec "$node" "$mode" "$1" ;; esac
+fi
+profile=$root/resources/execution-profile.json
+resources=$root/resources
+home=$root
+for option do
+    case $option in
+        --execution-profile) profile= ;;
+        --resource-dir) resources= ;;
+        --release-home) home= ;;
+        --control-socket) socket= ;;
+    esac
+done
+if [ -n "$profile" ]; then set -- --execution-profile "$profile" "$@"; fi
+if [ -n "$resources" ]; then set -- --resource-dir "$resources" "$@"; fi
+if [ -n "$home" ]; then set -- --release-home "$home" "$@"; fi
+if [ "$mode" = foreground ] && [ -n "$socket" ]; then
+    mkdir -p -m 0700 "${socket%/*}"
+    set -- --control-socket "$socket" "$@"
+fi
+exec "$node" "$mode" "$@"
+LAUNCH
+
+COPY --chmod=0755 <<'HEALTH' /healthcheck.sh
+#!/bin/sh
+set -eu
+curl -fsS --max-time 4 "http://${EXTERNAL_ADDRESS:-127.0.0.1:${AE__HTTP__EXTERNAL__PORT:-3013}}/v3/headers/top" -o /dev/null
+if [ -n "${INTERNAL_ADDRESS:-}" ]; then
+    peers=$(curl -fsS --max-time 4 "${INTERNAL_ADDRESS%/}/v3/debug/peers")
+    count=$(printf '%s' "$peers" | grep -o aenode | wc -l)
+    test "$count" -ge "${MIN_PEERS:-2}"
+fi
+HEALTH
+
+USER aeternity
+VOLUME ["/home/aeternity/node/data/mnesia", "/home/aeternity/node/keys"]
+EXPOSE 3013 3014 3015 3113 3213 3413
+STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=30s --start-period=60s --timeout=10s --retries=4 \
+    CMD ["/healthcheck.sh"]
+ENTRYPOINT ["bin/aeternity"]
+CMD ["console", "-noinput"]
