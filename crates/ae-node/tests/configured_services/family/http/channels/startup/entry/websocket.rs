@@ -142,19 +142,74 @@ async fn waiting(jobs: &ws::jobs::Handle, count: usize) {
     .unwrap();
 }
 
-async fn expect_normal_close(socket: &mut Client) {
-    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-
+async fn expect_close(socket: &mut Client, expected: u16) {
     let frame = timeout_at(deadline(), socket.next())
         .await
         .unwrap()
         .unwrap()
         .unwrap();
     let Message::Close(Some(close)) = frame else {
-        panic!("expected normal close")
+        panic!("expected WebSocket close {expected}")
     };
-    assert_eq!(close.code, CloseCode::Normal);
+    assert_eq!(u16::from(close.code), expected);
     assert!(close.reason.is_empty());
+}
+
+#[tokio::test]
+async fn existing_channel_role_exception_precedes_job_refusal() {
+    use futures_util::FutureExt;
+
+    let lab = Lab::new();
+    let (running, _, _) = launch(&lab).await;
+    let (manager, settings) = settings();
+    let settings = Arc::new(settings);
+    let owner = ws::jobs::Owner::new(
+        ws::jobs::Policy {
+            counter: Some(1.into()),
+            max_size: Some(1.into()),
+            ..Default::default()
+        },
+        Default::default(),
+    )
+    .unwrap();
+    let jobs = owner.handle();
+    // erlang_channel_startup.json records the same case_clause with
+    // successful admission and with admission denied.
+    let query = format!(
+        "protocol=json-rpc&role=bad&port=3014&existing_channel_id={}&existing_fsm_id={}",
+        api::encode(ApiType::Channel, &[3; 32]),
+        ae_channels::cache::Token::from_bytes([4; 32]).for_client()
+    );
+    let check = || async {
+        let (address, task) =
+            queued_listener(running.handle(), settings.clone(), jobs.clone()).await;
+        let mut socket = connect(address, &query).await;
+        assert!(matches!(
+            timeout_at(deadline(), task).await.unwrap().unwrap(),
+            Err(ws::Error::NativeStartup(
+                ae_channels::startup::Failure::LookupRole(_)
+            ))
+        ));
+        expect_close(&mut socket, 1011).await;
+        assert_eq!(settings.admission.admitted().unwrap(), 0);
+    };
+    check().await;
+    assert_eq!(jobs.status().active, 0);
+    let active = jobs.ask().await.unwrap();
+    let next_job = jobs.ask();
+    tokio::pin!(next_job);
+    assert!(next_job.as_mut().now_or_never().is_none());
+    assert_eq!(jobs.status().waiting, 1);
+    check().await;
+    assert_eq!(jobs.status().active, 1);
+    assert_eq!(jobs.status().waiting, 1);
+    drop(active);
+    drop(timeout_at(deadline(), next_job).await.unwrap().unwrap());
+    assert_eq!(jobs.status().active, 0);
+    assert_eq!(jobs.status().waiting, 0);
+    assert!(running.shutdown().await.unwrap().status().joined);
+    manager.shutdown().await;
+    owner.shutdown().await;
 }
 
 #[tokio::test]
@@ -180,7 +235,7 @@ async fn expired_websocket_job_closes_without_starting_a_channel() {
         timeout_at(deadline(), task).await.unwrap().unwrap(),
         Err(ws::Error::Startup)
     ));
-    expect_normal_close(&mut socket).await;
+    expect_close(&mut socket, 1000).await;
     assert_eq!(jobs.status().active, 1);
     assert_eq!(jobs.status().waiting, 0);
     assert_eq!(settings.admission.admitted().unwrap(), 0);
@@ -226,7 +281,7 @@ async fn websocket_jobs_queue_gates_startup_and_releases_on_ack_rejection_and_ca
         timeout_at(deadline(), rejected).await.unwrap().unwrap(),
         Err(ws::Error::Startup)
     ));
-    expect_normal_close(&mut rejected_socket).await;
+    expect_close(&mut rejected_socket, 1000).await;
     assert_eq!(jobs.status().active, 1);
     assert_eq!(settings.admission.admitted().unwrap(), 0);
     drop(rejected_socket);
@@ -340,7 +395,7 @@ async fn channel_limit_sends_error_then_normal_close_before_releasing_job() {
     );
     let granted = timeout_at(deadline(), next_job).await.unwrap().unwrap();
     assert_eq!(jobs.status().waiting, 0);
-    expect_normal_close(&mut denied).await;
+    expect_close(&mut denied, 1000).await;
     drop(granted);
     assert_eq!(jobs.status().active, 0);
     assert_eq!(settings.admission.admitted().unwrap(), 1);

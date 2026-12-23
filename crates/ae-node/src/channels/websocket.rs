@@ -190,7 +190,7 @@ where
             Err(core::PrepareError::Native(core::Failure::Rejected(error))) => {
                 if matches!(&error, jsonrpc::Error::Atom(a) if a == "too_many_ws_sockets") {
                     // sc_ws_handler stops without a JSON reply. Cowboy sends 1000.
-                    close(&mut socket, &config, true).await;
+                    close(&mut socket, &config, Some(CloseCode::Normal)).await;
                     if queued {
                         return Err(Error::Startup);
                     }
@@ -204,6 +204,12 @@ where
                     startup_error(&mut socket, error.clone(), &config, observer).await?;
                 }
                 return Err(Error::NativeStartup(core::Failure::Rejected(error)));
+            }
+            Err(core::PrepareError::Native(error @ core::Failure::LookupRole(_))) => {
+                // A role lookup exception escapes websocket_init. Cowboy sends
+                // 1011 without a reason, even when the queue also refused the job.
+                close(&mut socket, &config, Some(CloseCode::Error)).await;
+                return Err(Error::NativeStartup(error));
             }
             Err(core::PrepareError::Native(error)) => return Err(Error::NativeStartup(error)),
             Err(_) => return Err(Error::Startup),
@@ -295,7 +301,8 @@ where
                             }
                             Err(client::Error::Timeout) => (),
                             Err(error) => {
-                                close(&mut socket, &config, matches!(error, client::Error::Closed)).await;
+                                let code = matches!(error, client::Error::Closed).then_some(CloseCode::Normal);
+                                close(&mut socket, &config, code).await;
                                 return Ok(());
                             }
                         }
@@ -326,13 +333,13 @@ async fn startup_error(
         let stop = Instant::now() + Duration::from_millis(1);
         send(socket, value, config, observer).await?;
         tokio::time::sleep_until(stop).await;
-        close(socket, config, true).await;
+        close(socket, config, Some(CloseCode::Normal)).await;
     }
     Ok(())
 }
-async fn close(socket: &mut Socket, config: &Config, normal: bool) {
-    let frame = normal.then(|| CloseFrame {
-        code: CloseCode::Normal,
+async fn close(socket: &mut Socket, config: &Config, code: Option<CloseCode>) {
+    let frame = code.map(|code| CloseFrame {
+        code,
         reason: Default::default(),
     });
     let _ = timeout_at(
