@@ -1,7 +1,7 @@
 use super::*;
 use ae_types::AccountPublicKey;
 
-fn window() -> J {
+pub(super) fn window() -> J {
     let data = checked_json(
         "tests/fixtures/mainnet_spend_window_8401.json",
         "401e13e1748407ce8c479538cf54dbc9b4226cfbc972eac580f41a1823e39505",
@@ -15,7 +15,7 @@ fn window() -> J {
     data
 }
 
-fn spend(block: &Block, index: usize) -> &ae_tx::Spend {
+pub(super) fn spend(block: &Block, index: usize) -> &ae_tx::Spend {
     let Block::Micro(m) = block else { panic!() };
     let ae_tx::TransactionLeaf::Spend(p) = m.transactions[index].transaction().view().leaf() else {
         panic!()
@@ -353,10 +353,15 @@ pub(in super::super) fn extend(
     db
 }
 
+pub(super) fn through_8401(w: &J) -> Vec<J> {
+    let mut suffix = zero_then_spend::through_8365(&zero_then_spend::window());
+    suffix.extend(rows(w));
+    suffix
+}
+
 pub(in super::super) fn check_reopened(db: &Database, anchor: bool) {
     let w = window();
-    let mut suffix = zero_then_spend::through_8365(&zero_then_spend::window());
-    suffix.extend(rows(&w));
+    let suffix = through_8401(&w);
     let view = db.view().unwrap();
     view.verify_tip().unwrap();
     assert_eq!(view.status().revision, if anchor { 21427 } else { 45171 });
