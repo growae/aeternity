@@ -163,6 +163,9 @@ where
     let result = async {
         config.validate()?;
         let (mut socket, query) = handshake::accept(stream, &config).await?;
+        // Cowboy starts the idle timer at takeover. Its timeout message
+        // waits for websocket_init to return, even when jobs:ask blocks.
+        let mut idle = Instant::now() + config.idle_timeout;
         observer.event("upgraded", || serde_json::json!({"query_bytes":query.len()}));
         let params = core::Params::parse(
             &query,
@@ -192,26 +195,31 @@ where
         let (mut prepared, deadline) = match parent.prepare_channel_startup_timed(&params, ask, timing).await {
             Ok(prepared) => prepared,
             Err(core::PrepareError::Native(core::Failure::Rejected(error))) => {
-                if matches!(&error, jsonrpc::Error::Atom(a) if a == "too_many_ws_sockets") {
-                    // sc_ws_handler stops without a JSON reply. Cowboy sends 1000.
+                // handler_parsing_error/3 renders only these two errors.
+                // Keep the internal wrapper name for the caller.
+                let reply = match &error {
+                    jsonrpc::Error::Atom(a) if a == "invalid_fsm_id" => Some(error.clone()),
+                    jsonrpc::Error::Field { name, reason }
+                        if name == "existing_fsm_id_wrapper" && reason == "missing" =>
+                    {
+                        Some(jsonrpc::Error::field("existing_fsm_id", "missing"))
+                    }
+                    _ => None,
+                };
+                if let Some(reply) = reply {
+                    startup_error(&mut socket, reply, &config, observer, idle).await?;
+                } else {
                     close(&mut socket, &config, Some(CloseCode::Normal)).await;
-                    if queued {
+                    if queued && matches!(&error, jsonrpc::Error::Atom(a) if a == "too_many_ws_sockets") {
                         return Err(Error::Startup);
                     }
                 }
-                // Only these parser errors are rendered by native init. Other
-                // failures terminate the upgraded connection without a response.
-                if matches!(&error, jsonrpc::Error::Atom(a) if a == "invalid_fsm_id")
-                    || matches!(&error, jsonrpc::Error::Field { name, reason }
-                        if name == "existing_fsm_id" && reason == "missing")
-                {
-                    startup_error(&mut socket, error.clone(), &config, observer).await?;
-                }
                 return Err(Error::NativeStartup(core::Failure::Rejected(error)));
             }
-            Err(core::PrepareError::Native(error @ core::Failure::LookupRole(_))) => {
-                // A role lookup exception escapes websocket_init. Cowboy sends
-                // 1011 without a reason, even when the queue also refused the job.
+            Err(core::PrepareError::Native(
+                error @ (core::Failure::InvalidProtocol | core::Failure::LookupRole(_)),
+            )) => {
+                // These exceptions escape websocket_init before Cowboy can process idle.
                 close(&mut socket, &config, Some(CloseCode::Error)).await;
                 return Err(Error::NativeStartup(error));
             }
@@ -230,7 +238,7 @@ where
                 Ok(started) => started,
                 Err(error) => {
                     if let Some(response) = returning::response(&error) {
-                        startup_error(&mut socket, response, &config, observer).await?;
+                        startup_error(&mut socket, response, &config, observer, idle).await?;
                     }
                     return Err(error);
                 }
@@ -240,7 +248,7 @@ where
                 Ok(started) => started,
                 Err(error) => {
                     if let Some(error) = commands::startup_error(&error) {
-                        startup_error(&mut socket, error, &config, observer).await?;
+                        startup_error(&mut socket, error, &config, observer, idle).await?;
                     }
                     return Err(Error::Fresh(Box::new(error)));
                 }
@@ -266,8 +274,11 @@ where
         };
         let session = &mut active.session;
         let registration = &active.registration;
-        let mut idle = Instant::now() + config.idle_timeout;
         let run = async {
+            if idle <= Instant::now() {
+                close(&mut socket, &config, Some(CloseCode::Normal)).await;
+                return Err(Error::Timeout);
+            }
             loop {
                 tokio::select! {
                     incoming = socket.next() => {
@@ -315,7 +326,10 @@ where
                         // Cowboy resets on incoming TCP bytes, including partial
                         // frames; outbound reports do not extend the idle deadline.
                         idle = socket.get_ref().last_read() + config.idle_timeout;
-                        if idle <= Instant::now() { return Err(Error::Timeout); }
+                        if idle <= Instant::now() {
+                            close(&mut socket, &config, Some(CloseCode::Normal)).await;
+                            return Err(Error::Timeout);
+                        }
                     },
                 }
             }
@@ -330,7 +344,14 @@ async fn startup_error(
     error: jsonrpc::Error,
     config: &Config,
     observer: &super::recording::Observer,
+    idle: Instant,
 ) -> Result<(), Error> {
+    // An idle message already queued during init precedes the handler's
+    // newly scheduled JSON reply. Escaping callback exceptions bypass this path.
+    if idle <= Instant::now() {
+        close(socket, config, Some(CloseCode::Normal)).await;
+        return Ok(());
+    }
     if let Some(value) = jsonrpc::error_response(&error, Some(&Default::default()), None) {
         // Native init schedules the text immediately and stop one millisecond
         // later. Cowboy sends a normal close on stop, without awaiting a reply.

@@ -8,8 +8,12 @@ use tokio::{
 };
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 type Client = WebSocketStream<TcpStream>;
+#[path = "websocket/idle.rs"]
+mod idle;
 #[path = "websocket/listener_start.rs"]
 mod listener_start;
+#[path = "websocket/rejection.rs"]
+mod rejection;
 #[path = "websocket/returning.rs"]
 mod returning;
 #[path = "websocket/wait.rs"]

@@ -14,6 +14,8 @@ mod database;
 mod diagnostics;
 #[path = "returning/force_progress.rs"]
 mod force_progress;
+#[path = "returning/identifiers.rs"]
+mod identifiers;
 #[cfg(unix)]
 #[path = "returning/linger.rs"]
 mod linger;
