@@ -88,25 +88,20 @@ pub(super) fn supply(view: &repo::View<Snapshot<'_>>, w: &J, start: u64, end: u6
     assert_eq!(points.len(), (end - start + 1) as usize);
     let mut previous = after_mixed::supply_at(view, &points[0]);
     assert_eq!(previous.height, start);
-    let issued = Unsigned::from(469u64).mul_u64(1_000_000_000_000_000_000);
     for row in &points[1..] {
         let current = after_mixed::supply_at(view, row);
         assert_eq!(current.height, previous.height + 1);
-        assert_eq!(current.total, previous.total.add(&issued));
         let h = current.height;
+        let issued = recovery::scheduled_subsidy(h);
+        let matured = recovery::matured_subsidy(h);
+        assert_eq!(current.total, previous.total.add(&issued));
         let due = view.canonical_key(h - 180).unwrap().unwrap();
         let settled = view.require_record(due).unwrap().fees;
         let charged = view.require_record(current.key).unwrap().fees;
-        // Issuance changed at 7844, but the pending window sheds its
-        // last 470 AE reward at 8023. At 8024 only fees change its sum.
-        let reduction = if h < 8024 {
-            1_000_000_000_000_000_000u64
-        } else {
-            0
-        };
+        // A new subsidy enters the pending total 180 keys before payout.
         assert_eq!(
-            previous.pending_rewards.add(&charged),
-            current.pending_rewards.add(&settled).add(&reduction.into()),
+            previous.pending_rewards.add(&charged).add(&issued),
+            current.pending_rewards.add(&settled).add(&matured),
             "pending at {h}"
         );
         previous = current;

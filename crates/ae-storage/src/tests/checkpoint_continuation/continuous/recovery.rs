@@ -210,15 +210,19 @@ pub(super) fn check_accounts<'db>(
     receipts::check(view);
 }
 
-// The original subsidy drops at 7844. Payment follows 180 keys later.
+// The reference schedule reduces issuance at 7844 and 8867.
 // Keep this expectation independent of the production reward schedule.
-pub(super) fn matured_subsidy(height: u64) -> Unsigned {
-    let coins = match height - 180 {
+pub(super) fn scheduled_subsidy(height: u64) -> Unsigned {
+    let coins = match height {
         6736..=7843 => 470u64,
         7844..=8866 => 469u64,
+        8867..=9828 => 468u64,
         h => panic!("uncovered Roma subsidy at {h}"),
     };
     Unsigned::from(coins).mul_u64(1_000_000_000_000_000_000)
+}
+pub(super) fn matured_subsidy(height: u64) -> Unsigned {
+    scheduled_subsidy(height - 180)
 }
 pub(super) fn check_rewards(
     view: &repo::View<Snapshot<'_>>,

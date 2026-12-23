@@ -8,6 +8,7 @@ pub(super) mod issuance;
 pub(super) mod maturity;
 pub(super) mod nonce_boundary;
 pub(super) mod payouts;
+pub(super) mod pending_issuance;
 pub(super) mod pooled_credits;
 mod prefixes;
 pub(super) mod rounding;

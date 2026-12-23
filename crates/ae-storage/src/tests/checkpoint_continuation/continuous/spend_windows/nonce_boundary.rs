@@ -308,10 +308,15 @@ pub(in super::super) fn extend(
     db
 }
 
+pub(super) fn through_8819(w: &J) -> Vec<J> {
+    let mut suffix = pooled_credits::through_8630(&pooled_credits::window());
+    suffix.extend(rows(w));
+    suffix
+}
+
 pub(in super::super) fn check_reopened(db: &Database, anchor: bool) {
     let w = window();
-    let mut suffix = pooled_credits::through_8630(&pooled_credits::window());
-    suffix.extend(rows(&w));
+    let suffix = through_8819(&w);
     let view = db.view().unwrap();
     view.verify_tip().unwrap();
     assert_eq!(view.status().revision, if anchor { 27156 } else { 50900 });
