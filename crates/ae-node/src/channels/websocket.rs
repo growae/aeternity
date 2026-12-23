@@ -166,6 +166,18 @@ where
         )
         .map_err(Error::NativeStartup)?;
         let deadline = Instant::now() + config.operation_timeout;
+        // sc_ws_handler keeps the job through terminate/3 if startup fails.
+        // The actor must also retain it across cancellation before acknowledgement.
+        // Share ownership without requiring the caller's lease to be Sync.
+        let mut pending = None;
+        let held = &mut pending;
+        let ask = || async move {
+            Ok::<_, E>(ask().await?.map(|lease| {
+                let job = Arc::new(std::sync::Mutex::new(lease));
+                *held = Some(job.clone());
+                job
+            }))
+        };
         let mut prepared = match parent.prepare_channel_startup(&params, ask, deadline).await {
             Ok(prepared) => prepared,
             Err(core::PrepareError::Native(core::Failure::Rejected(error))) => {
@@ -211,6 +223,9 @@ where
             };
             (started, None)
         };
+        // Fresh and cached starts have acknowledged. A live reattachment
+        // keeps its own reference in the active frontend until termination.
+        drop(pending);
         let registration = clients.register(started.client.id())?;
         observer.event("attached", || serde_json::json!({"owner":started.actor.id().trace_id()}));
         // Fields retire in declaration order: close the client receiver and release
@@ -266,11 +281,7 @@ where
                             }
                             Err(client::Error::Timeout) => (),
                             Err(error) => {
-                                let frame = matches!(error, client::Error::Closed).then(|| CloseFrame {
-                                    code: CloseCode::Normal,
-                                    reason: Default::default(),
-                                });
-                                let _ = timeout_at(Instant::now() + config.operation_timeout, socket.close(frame)).await;
+                                close(&mut socket, &config, matches!(error, client::Error::Closed)).await;
                                 return Ok(());
                             }
                         }
@@ -296,9 +307,25 @@ async fn startup_error(
     observer: &super::recording::Observer,
 ) -> Result<(), Error> {
     if let Some(value) = jsonrpc::error_response(&error, Some(&Default::default()), None) {
+        // Native init schedules the text immediately and stop one millisecond
+        // later. Cowboy sends a normal close on stop, without awaiting a reply.
+        let stop = Instant::now() + Duration::from_millis(1);
         send(socket, value, config, observer).await?;
+        tokio::time::sleep_until(stop).await;
+        close(socket, config, true).await;
     }
     Ok(())
+}
+async fn close(socket: &mut Socket, config: &Config, normal: bool) {
+    let frame = normal.then(|| CloseFrame {
+        code: CloseCode::Normal,
+        reason: Default::default(),
+    });
+    let _ = timeout_at(
+        Instant::now() + config.operation_timeout,
+        socket.close(frame),
+    )
+    .await;
 }
 async fn send(
     socket: &mut Socket,

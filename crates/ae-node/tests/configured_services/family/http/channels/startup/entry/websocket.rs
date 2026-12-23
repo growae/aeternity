@@ -219,6 +219,95 @@ async fn websocket_jobs_queue_gates_startup_and_releases_on_ack_rejection_and_ca
 }
 
 #[tokio::test]
+async fn channel_limit_sends_error_then_normal_close_before_releasing_job() {
+    use ae_channels::admission::Error::ChannelCountLimitExceeded;
+    use ae_node::channels::startup::fresh::AdmissionError;
+    use futures_util::FutureExt;
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+    let lab = Lab::new();
+    let (running, _, _) = launch(&lab).await;
+    let (manager, mut settings) = settings();
+    settings.admission = Admission::new(1, 2);
+    let existing = settings.admission.admit_new().unwrap();
+    let settings = Arc::new(settings);
+    let owner = ws::jobs::Owner::new(
+        ws::jobs::Policy {
+            counter: Some(1.into()),
+            max_size: Some(1.into()),
+            ..Default::default()
+        },
+        Default::default(),
+    )
+    .unwrap();
+    let jobs = owner.handle();
+    let occupied = jobs.ask().await.unwrap();
+    let (address, task) = queued_listener(running.handle(), settings.clone(), jobs.clone()).await;
+    let mut denied = connect(address, &query_string("initiator", 1, "")).await;
+    waiting(&jobs, 1).await;
+
+    // Keep the native stop timer pending while the client reads the error.
+    tokio::time::pause();
+    drop(occupied);
+    let response = tokio::spawn(async move {
+        let value = next(&mut denied).await;
+        (denied, value)
+    });
+    let start = std::time::Instant::now();
+    while !response.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        tokio::task::yield_now().await;
+    }
+    let (mut denied, value) = response.await.unwrap();
+    assert_eq!(
+        value,
+        json!({
+            "jsonrpc":"2.0", "version":1, "id":null, "channel_id":null,
+            "error":{"code":-32603, "message":"Internal error", "request":{}}
+        })
+    );
+    assert_eq!(settings.admission.admitted().unwrap(), 1);
+    assert_eq!(jobs.status().active, 1);
+    assert!(!task.is_finished());
+    let next_job = jobs.ask();
+    tokio::pin!(next_job);
+    assert!(next_job.as_mut().now_or_never().is_none());
+    assert_eq!(jobs.status().waiting, 1);
+
+    // The server sends the close and releases capacity even if the client
+    // has not polled the close frame or acknowledged it.
+    tokio::time::advance(Duration::from_millis(2)).await;
+    tokio::time::resume();
+    let result = timeout_at(deadline(), task).await.unwrap().unwrap();
+    assert!(
+        matches!(result, Err(ws::Error::Fresh(ref error)) if matches!(
+            error.as_ref(), StartError::Admission(AdmissionError::Admission(ChannelCountLimitExceeded))
+        )),
+        "{result:?}"
+    );
+    let granted = timeout_at(deadline(), next_job).await.unwrap().unwrap();
+    assert_eq!(jobs.status().waiting, 0);
+    let frame = timeout_at(deadline(), denied.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let Message::Close(Some(close)) = frame else {
+        panic!("expected normal close")
+    };
+    assert_eq!(close.code, CloseCode::Normal);
+    assert!(close.reason.is_empty());
+    drop(granted);
+    assert_eq!(jobs.status().active, 0);
+    assert_eq!(settings.admission.admitted().unwrap(), 1);
+    drop(existing);
+    assert_eq!(settings.admission.admitted().unwrap(), 0);
+    assert!(running.shutdown().await.unwrap().status().joined);
+    manager.shutdown().await;
+    owner.shutdown().await;
+}
+
+#[tokio::test]
 async fn websocket_clients_fund_and_update_using_only_jsonrpc_frames() {
     funding_and_update(false).await;
 }
