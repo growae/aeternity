@@ -1,5 +1,5 @@
 //! Optional process supervision. These controls do not alter consensus rules.
-use crate::application::command::{Arguments as Runtime, Command, runtime_options};
+use crate::application::command::{Arguments as Runtime, Command, otp_group, runtime_options};
 use std::{collections::VecDeque, ffi::OsString, io, time::Duration};
 use tokio::time::Instant;
 
@@ -50,7 +50,7 @@ impl Arguments {
         let args: Vec<_> = args.into_iter().collect();
         for group in runtime_options(&args) {
             let option = &group[0];
-            if option == "-aecore" {
+            if otp_group(option) {
                 raw.extend_from_slice(group);
                 continue;
             }

@@ -503,3 +503,147 @@ fn special_files_are_rejected_without_waiting_for_a_writer() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
+
+#[test]
+fn legacy_network_selector_matches_otp_console_resolution() {
+    use ae_node::{
+        application::command,
+        configuration::resolution::{Context, Directories},
+    };
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/erlang_network_selector.json")).unwrap();
+    let cases = fixture["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 13);
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        // Docker's bin/aeternity console -noinput launcher supplies this prefix.
+        let args = [
+            "foreground",
+            "--control-socket",
+            "private/node.sock",
+            "--release-home",
+            "release",
+            "--resource-dir",
+            "resources",
+            "--execution-profile",
+            "resources/execution-profile.json",
+        ]
+        .into_iter()
+        .chain(
+            case["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_str().unwrap()),
+        );
+        let command = command::Command::parse(args.map(OsString::from));
+        if case["error"] == "badarg" {
+            assert!(command.is_err(), "{name}");
+            continue;
+        }
+        let command::Command::Run(start) = command.unwrap() else {
+            panic!("{name}: expected foreground");
+        };
+        let mut context = Context::new(Directories {
+            home: "release".into(),
+            data: "data".into(),
+            log: "log".into(),
+        })
+        .unwrap();
+        if !case["application"].is_null() {
+            context
+                .set(
+                    "aecore".into(),
+                    "network_id".into(),
+                    case["application"].clone(),
+                )
+                .unwrap();
+        }
+        let configuration = Configuration::from_value(case["user"].clone())
+            .unwrap()
+            .with_environment(&serde_json::from_value(case["env"].clone()).unwrap())
+            .unwrap();
+        let network = configuration
+            .resolve(&context)
+            .unwrap()
+            .network_id(start.network.as_deref())
+            .unwrap();
+        assert_eq!(json!(network), case["network"], "{name}");
+    }
+}
+
+#[test]
+fn legacy_network_selector_keeps_modern_arguments_strict() {
+    use ae_node::application::command;
+    let parse = |tail: &[&str]| {
+        command::Command::parse(
+            ["--execution-profile", "profile.json"]
+                .into_iter()
+                .chain(tail.iter().copied())
+                .map(OsString::from),
+        )
+    };
+    // --network-id is a Rust option. UTF-8 and duplicate rejection stay intact.
+    let command::Command::Run(start) = parse(&["--network-id", "ae_日"]).unwrap() else {
+        panic!("expected foreground");
+    };
+    assert_eq!(start.network.as_deref(), Some("ae_日".as_bytes()));
+    for args in [
+        &["--network-id", "ae_one", "--network-id", "ae_two"][..],
+        &["--network-id", "ae_one", "-network_id", "ae_two"],
+        &["-network_id", "ae_two", "--network-id", "ae_one"],
+        &["-network_id", "--network-id", "ae_one"],
+        &["-network-id", "ae_other"],
+        &["--network_id", "ae_other"],
+        &["--network-id", ""],
+        &["--network-id"],
+    ] {
+        assert!(parse(args).is_err(), "{args:?}");
+    }
+}
+
+#[test]
+fn legacy_network_selector_preserves_release_group_boundaries() {
+    use ae_node::application::command;
+    for mode in ["foreground", "start", "daemon", "supervise"] {
+        if !cfg!(unix) && mode == "supervise" {
+            continue;
+        }
+        for (words, expected) in [
+            (&["ae_uat"][..], Some("ae_uat")),
+            (&[""], Some("")),
+            (&[], None),
+            (&["ae_one", "ae_two"], None),
+            (&["ae_one", "-network_id", "ae_two"], None),
+        ] {
+            let mut args = vec![mode, "-aecore", "other", "1", "-network_id"];
+            args.extend_from_slice(words);
+            args.extend([
+                "--control-socket",
+                "private/node.sock",
+                "--execution-profile",
+                "profile.json",
+            ]);
+            if matches!(mode, "start" | "daemon") {
+                args.extend(["--daemon-log", "node.log"]);
+            }
+            let parsed = command::Command::parse(args.into_iter().map(OsString::from)).unwrap();
+            let runtime = match parsed {
+                command::Command::Run(args) => args,
+                command::Command::Daemon(args) => args.runtime,
+                #[cfg(unix)]
+                command::Command::Supervise(args) => args.runtime,
+                _ => panic!("unexpected {mode} dispatch"),
+            };
+            assert_eq!(
+                runtime.network.as_deref(),
+                expected.map(str::as_bytes),
+                "{mode} {words:?}"
+            );
+            assert_eq!(
+                runtime.control_socket.as_deref(),
+                Some(std::path::Path::new("private/node.sock"))
+            );
+        }
+    }
+}

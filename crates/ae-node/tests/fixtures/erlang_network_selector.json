@@ -1,0 +1,15 @@
+{"cases":[
+{"application":null,"args":[],"env":{},"name":"default","network":[97,101,95,109,97,105,110,110,101,116],"user":{}},
+{"application":"ae_app","args":[],"env":{"AE__FORK_MANAGEMENT__NETWORK_ID":"ae_env"},"name":"environment","network":[97,101,95,101,110,118],"user":{"fork_management":{"network_id":"ae_file"}}},
+{"application":null,"args":["-network_id","ae_uat"],"env":{},"name":"docker","network":[97,101,95,117,97,116],"user":{"fork_management":{"network_id":"ae_mainnet"}}},
+{"application":"ae_app","args":["-network_id","ae_uat"],"env":{"AE__FORK_MANAGEMENT__NETWORK_ID":"ae_env"},"name":"console","network":[97,101,95,117,97,116],"user":{"fork_management":{"network_id":"ae_file"}}},
+{"application":"ae_app","args":["-network_id","ae_uat","-network_id","ae_mainnet"],"env":{"AE__FORK_MANAGEMENT__NETWORK_ID":"ae_env"},"name":"repeated","network":[97,101,95,101,110,118],"user":{"fork_management":{"network_id":"ae_file"}}},
+{"application":"ae_app","args":["-network_id","ae_uat","-network_id","ae_uat"],"env":{},"name":"same_twice","network":[97,101,95,102,105,108,101],"user":{"fork_management":{"network_id":"ae_file"}}},
+{"application":"ae_app","args":["-network_id","-network_id","ae_uat"],"env":{},"name":"first_empty","network":[97,101,95,97,112,112],"user":{}},
+{"application":null,"args":["-network_id","ae_uat","-network_id"],"env":{},"name":"last_empty","network":[97,101,95,109,97,105,110,110,101,116],"user":{}},
+{"application":null,"args":["-network_id","ae_uat","ignored"],"env":{},"name":"multiple_words","network":[97,101,95,100,101,118],"user":{"system":{"dev_mode":true}}},
+{"application":"ae_app","args":["-network_id"],"env":{"AE__FORK_MANAGEMENT__NETWORK_ID":"ae_env"},"name":"missing","network":[97,101,95,101,110,118],"user":{"fork_management":{"network_id":"ae_file"}}},
+{"application":"ae_app","args":["-network_id",""],"env":{"AE__FORK_MANAGEMENT__NETWORK_ID":"ae_env"},"name":"empty","network":[],"user":{"fork_management":{"network_id":"ae_file"}}},
+{"application":"ae_app","args":["-network_id","ae_é"],"env":{"AE__FORK_MANAGEMENT__NETWORK_ID":"ae_env"},"name":"latin","network":[97,101,95,233],"user":{"fork_management":{"network_id":"ae_file"}}},
+{"application":"ae_app","args":["-network_id","ae_日"],"env":{"AE__FORK_MANAGEMENT__NETWORK_ID":"ae_env"},"error":"badarg","name":"wide","user":{"fork_management":{"network_id":"ae_file"}}}
+]}

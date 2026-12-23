@@ -1,5 +1,5 @@
 //! Detached startup with an owned child and a private readiness handoff.
-use crate::application::command::{Arguments as Runtime, Command, runtime_options};
+use crate::application::command::{Arguments as Runtime, Command, otp_group, runtime_options};
 use std::{ffi::OsString, io, path::PathBuf, time::Duration};
 
 #[cfg(unix)]
@@ -40,7 +40,7 @@ impl Arguments {
         let mut supervised = None;
         for group in runtime_options(&args) {
             let option = &group[0];
-            if option == "-aecore" {
+            if otp_group(option) {
                 raw.extend_from_slice(group);
                 continue;
             }

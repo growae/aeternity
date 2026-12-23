@@ -2,7 +2,7 @@ use super::*;
 use configuration::{Discovery, resolution::Directories};
 use std::{collections::BTreeMap, ffi::OsString, path::Path};
 
-pub const USAGE: &str = "Usage: ae-node --execution-profile PROFILE.json [--config FILE] [-config APPLICATION.config ...] [-aecore KEY VALUE ...] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--dry-run-worker FILE] [--stratum-contract ADDRESS] [--admin-socket PATH] [--control-socket PATH]\n       ae-node import --archive DIR --execution-profile PROFILE.json [--config FILE] [-config APPLICATION.config ...] [-aecore KEY VALUE ...] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID]\n       ae-node repair-state --block-hash kh_HASH|mh_HASH --execution-profile PROFILE.json [--database DIR] [--config FILE] [-config APPLICATION.config ...] [-aecore KEY VALUE ...] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--parent-facts FILE]\n       ae-node foreground <runtime options above>\n       ae-node check_config FILE.json|FILE.yaml [SCHEMA.json]\n       ae-node version\n       ae-node messages_hash [ignored arguments]\n       ae-node keys_gen PASSWORD\nRun the Rust node in the foreground, or replay a verified archive into a separate persistent database without starting network services. Repeating import resumes durable progress. SIGINT or SIGTERM requests joined shutdown or interrupts import between committed blocks.\nrepair-state requires an exclusively available persistent database after joined node shutdown. It executes the stored canonical non-genesis block, verifies all eight tree roots, and never starts services, retries a commit, or restarts the node. HC requires bounded local parent facts: JSON array [1,child_identity_hex,typed_block_hash,[chain,network_hex,start,epoch_length,finality,cache_size,retry_ms],entropy_rows,pin_rows]. Integers are canonical decimal strings; binary fields are hex. Entropy rows are [height,null|[hash,height,previous_hash_or_null,time]]; pin rows are [transaction_hash,null|[epoch,child_height,child_hash,parent_height]]. Missing rows are errors; null is an explicitly supplied negative lookup, not an unavailable source. Inputs are operator-supplied historical facts, not independently verified parent history. Failures identify preflight, uncertain commit, or post-commit verification; never automatically retry an uncertain outcome.\n--stratum-contract selects an already-deployed ABI-1 payout contract when Stratum is enabled; reward and confirmation delays remain 180 key blocks. Otherwise the network's default payout contract is used.\nOrdered -config files supply static Erlang application settings. Repeated -aecore groups supply Erlang key and value terms after file merging. A dash-prefixed argument starts the next option. Empty groups and unmatched trailing words are ignored. --config remains JSON/YAML and takes precedence for explicit user values. Without -config, RELX_CONFIG_PATH or an existing release-home/sys.config supplies the raw file. Unix .src/.orig preprocessing supports bounded literal environment substitutions and output-directory/multinode names; automatic native release-version discovery, general awk templates and application flags other than -aecore are not supported. Jobs sampler selection/timing, aecore.config and aehttp listener settings are applied from the typed startup snapshot. Listener settings preserve typed setup expansion and JSON/embedding precedence; dynamic Erlang setup callbacks and large non-binary map ordering require an explicit runtime extension. Other application settings remain available in the snapshot.\nThe execution profile and release resources are explicit inputs; mainnet compatibility validation remains incomplete.";
+pub const USAGE: &str = "Usage: ae-node --execution-profile PROFILE.json [--config FILE] [-config APPLICATION.config ...] [-aecore KEY VALUE ...] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--dry-run-worker FILE] [--stratum-contract ADDRESS] [--admin-socket PATH] [--control-socket PATH]\n       ae-node import --archive DIR --execution-profile PROFILE.json [--config FILE] [-config APPLICATION.config ...] [-aecore KEY VALUE ...] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID]\n       ae-node repair-state --block-hash kh_HASH|mh_HASH --execution-profile PROFILE.json [--database DIR] [--config FILE] [-config APPLICATION.config ...] [-aecore KEY VALUE ...] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--parent-facts FILE]\n       ae-node foreground <runtime options above>\n       ae-node check_config FILE.json|FILE.yaml [SCHEMA.json]\n       ae-node version\n       ae-node messages_hash [ignored arguments]\n       ae-node keys_gen PASSWORD\nRun the Rust node in the foreground, or replay a verified archive into a separate persistent database without starting network services. Repeating import resumes durable progress. SIGINT or SIGTERM requests joined shutdown or interrupts import between committed blocks.\nrepair-state requires an exclusively available persistent database after joined node shutdown. It executes the stored canonical non-genesis block, verifies all eight tree roots, and never starts services, retries a commit, or restarts the node. HC requires bounded local parent facts: JSON array [1,child_identity_hex,typed_block_hash,[chain,network_hex,start,epoch_length,finality,cache_size,retry_ms],entropy_rows,pin_rows]. Integers are canonical decimal strings; binary fields are hex. Entropy rows are [height,null|[hash,height,previous_hash_or_null,time]]; pin rows are [transaction_hash,null|[epoch,child_height,child_hash,parent_height]]. Missing rows are errors; null is an explicitly supplied negative lookup, not an unavailable source. Inputs are operator-supplied historical facts, not independently verified parent history. Failures identify preflight, uncertain commit, or post-commit verification; never automatically retry an uncertain outcome.\n--stratum-contract selects an already-deployed ABI-1 payout contract when Stratum is enabled; reward and confirmation delays remain 180 key blocks. Otherwise the network's default payout contract is used.\nForeground startup also accepts -network_id ID. Like OTP, only a single group with exactly one word overrides configuration. Each character must fit in a byte. Do not combine this flag with --network-id.\nOrdered -config files supply static Erlang application settings. Repeated -aecore groups supply Erlang key and value terms after file merging. A dash-prefixed argument starts the next option. Empty groups and unmatched trailing words are ignored. --config remains JSON/YAML and takes precedence for explicit user values. Without -config, RELX_CONFIG_PATH or an existing release-home/sys.config supplies the raw file. Unix .src/.orig preprocessing supports bounded literal environment substitutions and output-directory/multinode names; automatic native release-version discovery, general awk templates and application flags other than -aecore are not supported. Jobs sampler selection/timing, aecore.config and aehttp listener settings are applied from the typed startup snapshot. Listener settings preserve typed setup expansion and JSON/embedding precedence; dynamic Erlang setup callbacks and large non-binary map ordering require an explicit runtime extension. Other application settings remain available in the snapshot.\nThe execution profile and release resources are explicit inputs; mainnet compatibility validation remains incomplete.";
 
 // Parsing is pure; --help and invalid arguments cannot open a database.
 #[derive(Debug)]
@@ -61,12 +61,14 @@ struct Loaded {
     options: Options,
 }
 // Release wrappers must preserve the same boundaries as foreground parsing.
-// OTP init:get_args/2 ends an application group at the next dash-prefixed
-// argument. All ordinary node options continue to take exactly one value.
+// OTP init:get_args/2 ends a group at the next dash-prefixed argument.
+pub(crate) fn otp_group(key: &std::ffi::OsStr) -> bool {
+    key == "-aecore" || key == "-network_id"
+}
 pub(crate) fn runtime_options(mut args: &[OsString]) -> impl Iterator<Item = &[OsString]> {
     std::iter::from_fn(move || {
         let key = args.first()?;
-        let count = if key == "-aecore" {
+        let count = if otp_group(key) {
             1 + args[1..]
                 .iter()
                 .take_while(|word| !word.as_encoded_bytes().starts_with(b"-"))
@@ -203,7 +205,13 @@ impl Command {
         let mut values = BTreeMap::new();
         let mut application_configs = Vec::new();
         let mut aecore_arguments = configuration::application_input::AecoreArguments::default();
+        let mut legacy_network = None;
+        let mut repeated_network = false;
         for group in runtime_options(&args) {
+            if !import && !repair && group[0] == "-network_id" {
+                repeated_network |= legacy_network.replace(&group[1..]).is_some();
+                continue;
+            }
             if group[0] == "-aecore" {
                 aecore_arguments
                     .push(&group[1..])
@@ -258,14 +266,26 @@ impl Command {
             .remove("--execution-profile")
             .ok_or_else(|| Error::at("arguments", "execution profile required"))?
             .into();
-        let network = values
-            .remove("--network-id")
-            .map(|v| {
-                v.into_string()
-                    .map(String::into_bytes)
-                    .map_err(|_| Error::at("network id", "UTF-8 required"))
-            })
-            .transpose()?;
+        let network = match (values.remove("--network-id"), legacy_network) {
+            (Some(_), Some(_)) => return Err(Error::at("arguments", "mixed network selectors")),
+            (Some(id), None) => Some(
+                id.into_string()
+                    .map_err(|_| Error::at("network id", "UTF-8 required"))?
+                    .into_bytes(),
+            ),
+            // aec_governance:resolve_network_id/0 matches {ok, [[Id]]}.
+            // list_to_binary/1 takes one byte per character, even on UTF-8 hosts.
+            (None, Some([id])) if !repeated_network => Some(
+                id.to_str()
+                    .ok_or_else(|| Error::at("network id", "UTF-8 required"))?
+                    .chars()
+                    .map(|ch| {
+                        u8::try_from(ch).map_err(|_| Error::at("network id", "non-byte character"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            _ => None,
+        };
         let arguments = Arguments {
             profile,
             application_configs,
