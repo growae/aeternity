@@ -1,6 +1,6 @@
 use super::*;
 
-fn window() -> J {
+pub(super) fn window() -> J {
     let data = checked_json(
         "tests/fixtures/mainnet_spend_window_8350.json",
         "38edc046a60cffc1f2bec4003ff07a9766c0a14847dfde72d9050e181b1e14f8",
@@ -197,10 +197,15 @@ pub(in super::super) fn extend(
     db
 }
 
+pub(super) fn through_8350(w: &J) -> Vec<J> {
+    let mut suffix = selected::through_8344(&selected::window());
+    suffix.extend(rows(w));
+    suffix
+}
+
 pub(in super::super) fn check_reopened(db: &Database, anchor: bool) {
     let w = window();
-    let mut suffix = selected::through_8344(&selected::window());
-    suffix.extend(rows(&w));
+    let suffix = through_8350(&w);
     let view = db.view().unwrap();
     view.verify_tip().unwrap();
     assert_eq!(view.status().revision, if anchor { 18329 } else { 42073 });

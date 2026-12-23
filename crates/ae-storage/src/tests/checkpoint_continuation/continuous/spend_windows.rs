@@ -8,6 +8,7 @@ pub(super) mod payouts;
 mod prefixes;
 pub(super) mod rounding;
 pub(super) mod selected;
+pub(super) mod zero_then_spend;
 use repo::rollback::Target;
 
 const START: u64 = 7353;

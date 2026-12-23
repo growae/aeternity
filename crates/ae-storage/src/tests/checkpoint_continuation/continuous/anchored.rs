@@ -270,7 +270,7 @@ pub(super) fn verify_window(
 #[test]
 fn roma_spend_windows_execute_from_checked_6998_anchor_and_reopen() {
     const READER: &str = "AE_STORAGE_REOPEN_ROMA_ANCHOR";
-    const VERIFIED: &str = "Reopened 5313 blocks and 52436 transactions after key 6998";
+    const VERIFIED: &str = "Reopened 5591 blocks and 52872 transactions after key 6998";
     let checked = seed::Checked::fixture_6998();
     let identity = checked.identity().clone();
     if std::env::var_os(READER).is_some() {
@@ -287,7 +287,7 @@ fn roma_spend_windows_execute_from_checked_6998_anchor_and_reopen() {
         let db = Database::open(path, identity).unwrap();
         continuation::verify_history(&db, 6742);
         continuation::verify_boundary(&db, 6998);
-        spend_windows::batches::check_reopened(&db, true);
+        spend_windows::zero_then_spend::check_reopened(&db, true);
         println!("{VERIFIED}");
         return;
     }
@@ -392,6 +392,8 @@ fn roma_spend_windows_execute_from_checked_6998_anchor_and_reopen() {
     let db = spend_windows::selected::extend(db, &directory, &identity, true);
     spend_windows::selected::check_reopened(&db, true);
     let db = spend_windows::batches::extend(db, &directory, &identity, true);
+    spend_windows::batches::check_reopened(&db, true);
+    let db = spend_windows::zero_then_spend::extend(db, &directory, &identity, true);
 
     // Drop the writer before a new process reads the persisted indexes.
     drop(db);
