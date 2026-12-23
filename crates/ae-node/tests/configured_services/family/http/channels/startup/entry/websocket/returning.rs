@@ -36,6 +36,8 @@ mod runtime_faults;
 mod silent;
 #[path = "returning/solo.rs"]
 mod solo;
+#[path = "returning/transfer.rs"]
+mod transfer;
 
 struct World {
     _lab: Lab,

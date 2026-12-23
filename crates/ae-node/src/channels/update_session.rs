@@ -38,6 +38,7 @@ pub enum Error {
     Timeout,
     Configuration,
     ChannelId,
+    InvalidPubkeys,
     BlockHash,
     ConflictRound,
     AlreadyAccepted,
@@ -619,6 +620,16 @@ impl Session {
         self.check(deadline)?;
         if self.phase() != Phase::Open {
             return Err(Error::Phase);
+        }
+        // aesc_fsm checks the transfer pair in open, before choosing a
+        // pinned block. Either participant can propose either direction.
+        let participants = self.participants();
+        for update in updates.iter() {
+            if let Update::Transfer { from, to, .. } = update
+                && (from == to || !participants.contains(from) || !participants.contains(to))
+            {
+                return Err(Error::InvalidPubkeys);
+            }
         }
         let input = self.input(updates, block);
         let result = self

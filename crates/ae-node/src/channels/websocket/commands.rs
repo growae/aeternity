@@ -526,6 +526,9 @@ fn command_error(error: CommandError) -> Outcome {
     }
     let execution = if let CommandError::Round(error) = &error {
         match error.as_ref() {
+            crate::channels::update_session::Error::InvalidPubkeys => {
+                return rejected("invalid_pubkeys");
+            }
             crate::channels::update_session::Error::Execution(error) => Some(error.as_ref()),
             crate::channels::update_session::Error::ForceProgress(error) => match error.as_ref() {
                 crate::channels::force_progress::Error::Execution(error) => Some(error.as_ref()),
