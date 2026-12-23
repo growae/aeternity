@@ -501,3 +501,153 @@ async fn overdue_rate_check_observes_the_counter_before_release() {
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn due_grant_frees_a_waiting_slot_before_a_later_arrival() {
+    use std::task::Poll;
+    for finite in [false, true] {
+        for native_size in [false, true] {
+            let owner = Owner::new(
+                Policy {
+                    counter: None,
+                    rate: Some(10.into()),
+                    max_time_ms: finite.then(|| 200.into()),
+                    max_size: native_size.then(|| 1.into()),
+                },
+                Limits {
+                    waiting: 1,
+                    active: 2,
+                },
+            )
+            .unwrap();
+            let queue = owner.handle();
+            let held = queue.ask().await.unwrap();
+            let mut first = Box::pin(queue.ask());
+            assert!(poll_once(first.as_mut()).await.is_pending());
+            tokio::time::advance(Duration::from_millis(25)).await;
+            drop(held);
+            // The first job was eligible at 100 ms. Its future has not run.
+            tokio::time::advance(Duration::from_millis(115)).await;
+            let mut second = Box::pin(queue.ask());
+            assert!(poll_once(second.as_mut()).await.is_pending());
+            assert_eq!((queue.status().waiting, queue.status().active), (1, 1));
+            tokio::time::advance(Duration::from_millis(61)).await;
+            let Poll::Ready(Ok(lease)) = poll_once(second.as_mut()).await else {
+                panic!("expected the second grant at 200 ms");
+            };
+            assert_eq!(queue.status().active, 2);
+            // The first grant survived its queue deadline. Cancellation
+            // returns only that grant, even though it was never observed.
+            drop(first);
+            assert_eq!(queue.status().active, 1);
+            drop(lease);
+            owner.shutdown().await;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_release_respects_capacity_at_the_rate_check() {
+    use std::task::Poll;
+    for finite in [false, true] {
+        for active in [1, 2] {
+            let owner = Owner::new(
+                Policy {
+                    counter: Some(2.into()),
+                    rate: Some(10.into()),
+                    max_time_ms: finite.then(|| 200.into()),
+                    max_size: Some(1.into()),
+                },
+                Limits { waiting: 1, active },
+            )
+            .unwrap();
+            let queue = owner.handle();
+            let held = queue.ask().await.unwrap();
+            let mut first = Box::pin(queue.ask());
+            assert!(poll_once(first.as_mut()).await.is_pending());
+            tokio::time::advance(Duration::from_millis(230)).await;
+            drop(held);
+            // The local cap of one prevented a grant at 100 ms. With two
+            // slots the earlier grant survives the later expiry check.
+            let timeout = finite && active == 1;
+            assert_eq!(queue.status().active, usize::from(!timeout));
+            match poll_once(first.as_mut()).await {
+                Poll::Ready(Err(Error::Timeout)) => assert!(timeout),
+                Poll::Ready(Ok(_)) => assert!(!timeout),
+                _ => panic!("unexpected wait after release"),
+            }
+            assert_eq!((queue.status().waiting, queue.status().active), (0, 0));
+            owner.shutdown().await;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_late_grant_returns_capacity_but_keeps_the_rate_charge() {
+    for (cancel, next) in [(60, 100), (140, 200)] {
+        let owner = Owner::new(
+            Policy {
+                counter: None,
+                rate: Some(10.into()),
+                max_time_ms: None,
+                max_size: Some(2.into()),
+            },
+            Limits::default(),
+        )
+        .unwrap();
+        let queue = owner.handle();
+        drop(queue.ask().await.unwrap());
+        let mut first = Box::pin(queue.ask());
+        let mut second = Box::pin(queue.ask());
+        assert!(poll_once(first.as_mut()).await.is_pending());
+        assert!(poll_once(second.as_mut()).await.is_pending());
+        tokio::time::advance(Duration::from_millis(cancel)).await;
+        drop(first);
+        assert_eq!((queue.status().waiting, queue.status().active), (1, 0));
+        tokio::time::advance(Duration::from_millis(next - cancel - 1)).await;
+        assert!(poll_once(second.as_mut()).await.is_pending());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(matches!(
+            poll_once(second.as_mut()).await,
+            std::task::Poll::Ready(Ok(_))
+        ));
+        owner.shutdown().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_poll_preserves_the_first_grant_and_skips_idle_intervals() {
+    use std::task::Poll;
+    for finite in [false, true] {
+        let owner = Owner::new(
+            Policy {
+                rate: Some(10.into()),
+                max_time_ms: finite.then(|| 200.into()),
+                ..timed(2)
+            },
+            Limits::default(),
+        )
+        .unwrap();
+        let queue = owner.handle();
+        drop(queue.ask().await.unwrap());
+        let mut first = Box::pin(queue.ask());
+        let mut second = Box::pin(queue.ask());
+        assert!(poll_once(first.as_mut()).await.is_pending());
+        assert!(poll_once(second.as_mut()).await.is_pending());
+        tokio::time::advance(Duration::from_secs(86_400)).await;
+        let Poll::Ready(Ok(grant)) = poll_once(first.as_mut()).await else {
+            panic!("the grant at 100 ms must survive a late poll");
+        };
+        assert_eq!(
+            (queue.status().active, queue.status().waiting),
+            (1, usize::from(!finite))
+        );
+        drop(grant);
+        match poll_once(second.as_mut()).await {
+            Poll::Ready(Err(Error::Timeout)) => assert!(finite),
+            Poll::Ready(Ok(_)) => assert!(!finite),
+            _ => panic!("unexpected wait after a full interval"),
+        }
+        owner.shutdown().await;
+    }
+}

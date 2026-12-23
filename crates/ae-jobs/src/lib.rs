@@ -116,6 +116,28 @@ impl State {
         }
         changed
     }
+    // A pending ask drives its own timer. Resolve earlier checks before a
+    // later arrival, cancellation, release or poll can change their outcome.
+    // A granted request owns its slot until its lease is returned or dropped.
+    fn run_due(&mut self, now: u64, limits: Limits) -> bool {
+        let waiting = self.queue.len();
+        while let Some(due) = self.timer.as_ref().map(|t| t.due) {
+            if due > now || self.queue.is_empty() {
+                break;
+            }
+            if self.active >= self.counter.min(limits.active) {
+                // No intervening grants are possible. Expire all due jobs
+                // while the counter still reflects the occupied slots.
+                self.pump(now, limits);
+                break;
+            }
+            // Only repeat after a grant or expiry, never per idle interval.
+            if !self.pump(due, limits) {
+                break;
+            }
+        }
+        self.queue.len() != waiting
+    }
     fn pump(&mut self, now: u64, limits: Limits) -> bool {
         let mut changed = self.expire(now);
         if self.closed || self.queue.is_empty() {
@@ -223,6 +245,10 @@ pub struct Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let now = self.shared.now();
+        if self.shared.feedback.is_none() {
+            state.run_due(now, self.shared.limits);
+        }
         let was_active = self.entry.state.load(Ordering::Relaxed) == ACTIVE;
         match self.entry.state.load(Ordering::Relaxed) {
             WAITING => {
@@ -235,18 +261,7 @@ impl Drop for Lease {
                 }
                 state.queue.retain(|e| !Arc::ptr_eq(e, &self.entry));
             }
-            ACTIVE => {
-                // A waiter may not have polled its timer yet. If a check
-                // fell due while the counter was full, it must still see
-                // the occupied slot before this lease returns it.
-                if self.shared.feedback.is_none() && state.active >= state.counter {
-                    let now = self.shared.now();
-                    if state.timer.as_ref().is_some_and(|timer| timer.due <= now) {
-                        state.pump(now, self.shared.limits);
-                    }
-                }
-                state.active -= 1;
-            }
+            ACTIVE => state.active -= 1,
             _ => (),
         }
         if let Some(mode) = &self.shared.feedback {
@@ -254,7 +269,7 @@ impl Drop for Lease {
                 mode.lock().unwrap_or_else(|e| e.into_inner()).released();
             }
         } else {
-            state.pump(self.shared.now(), self.shared.limits);
+            state.pump(now, self.shared.limits);
         }
         self.shared.changed();
     }
@@ -354,8 +369,9 @@ impl Handle {
                 return Err(Error::Closed);
             }
             let now = self.0.now();
-            // Check fullness before dispatch, as jobs_server:queue_job does.
-            if state.expire(now) {
+            let moved = state.run_due(now, self.0.limits);
+            // Check fullness before dispatching the new arrival.
+            if state.expire(now) || moved {
                 self.0.changed();
             }
             if state.queue.len() >= state.max_size {
@@ -388,7 +404,8 @@ impl Handle {
             let wake = {
                 let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
                 let now = self.0.now();
-                if state.pump(now, self.0.limits) {
+                let moved = state.run_due(now, self.0.limits);
+                if state.pump(now, self.0.limits) || moved {
                     self.0.changed();
                 }
                 if state.closed {
