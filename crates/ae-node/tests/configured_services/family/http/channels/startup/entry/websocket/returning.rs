@@ -10,6 +10,8 @@ mod channel_count;
 mod contracts;
 #[path = "returning/database.rs"]
 mod database;
+#[path = "returning/delayed.rs"]
+mod delayed;
 #[path = "returning/diagnostics.rs"]
 mod diagnostics;
 #[path = "returning/force_progress.rs"]
