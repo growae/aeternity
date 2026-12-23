@@ -1,6 +1,5 @@
 use super::{Error, Options, bootstrap, configuration};
 use ae_chain::{
-    admission,
     block::Block,
     interchange,
     key::Rules,
@@ -127,23 +126,9 @@ impl Prepared {
                 "archive network or genesis mismatch",
             ));
         }
-        let mut rules = Rules::new(
-            admission::PowRules {
-                edge_bits: settings.cuckoo_edge_bits(),
-                now_ms: 0,
-                micro_cycle_ms: settings.micro_cycle_ms(),
-                configured_gas_limit: num_bigint::BigInt::from_bytes_be(
-                    num_bigint::Sign::Plus,
-                    configured.execution().effective_gas_limit().as_bytes(),
-                ),
-                body_limits: Default::default(),
-            },
-            identity.genesis,
-        );
-        rules.checkpoints = configured.auxiliary().whitelist().checkpoints();
-        rules.custom_forks = configured.custom_forks().clone();
-        rules.preset_forks = configured.preset_forks().clone();
-        rules.expected_mine_rate = settings.retarget_rate();
+        let rules = configured
+            .pow_rules(settings.micro_cycle_ms(), Default::default())
+            .map_err(|e| Error::at("import rules", e))?;
         let mut storage = options.storage;
         storage.persistence = bootstrap::Persistence::Disk;
         storage.read.mode = identity.header_mode();

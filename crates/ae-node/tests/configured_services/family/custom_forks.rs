@@ -389,38 +389,21 @@ fn replay(lab: &Lab, manifest: &ae_chain::interchange::Manifest) {
     replay_with(lab, manifest, configuration());
 }
 pub(super) fn replay_with(lab: &Lab, manifest: &ae_chain::interchange::Manifest, value: Value) {
-    use ae_node::application::{self, import};
     let configuration = Configuration::from_value(value).unwrap();
-    let context = Arc::new(
-        Context::new(Directories {
-            home: "release".into(),
-            data: "data".into(),
-            log: "log".into(),
-        })
-        .unwrap(),
-    );
-    let make = || {
-        import::Prepared::load(
-            &configuration,
-            context.clone(),
-            &Specification::from_value(&profile::default_value()).unwrap(),
-            application::Options::new(
-                lab.0.clone(),
-                "imported".into(),
-                ae_node::http::DryRunConfig::new("unused".into(), lab.0.join("dry-run")),
-            ),
-            "archive",
-            Default::default(),
-        )
-        .unwrap()
-        .start()
-        .unwrap()
-    };
-    let mut import = make();
+    let mut import = start_replay(lab, &configuration);
     import.step(2, u64::MAX / 2).unwrap();
     assert_eq!(import.progress().blocks, 2);
     drop(import);
-    let mut import = make();
+    let import = start_replay(lab, &configuration);
+    finish_replay(lab, manifest, &configuration, import);
+}
+
+fn finish_replay(
+    lab: &Lab,
+    manifest: &ae_chain::interchange::Manifest,
+    configuration: &Configuration,
+    mut import: ae_node::application::import::Import,
+) {
     let mut steps = 0;
     while import.progress().phase != ae_storage::replay::Phase::Complete {
         assert!(steps < 100);
@@ -441,4 +424,122 @@ pub(super) fn replay_with(lab: &Lab, manifest: &ae_chain::interchange::Manifest,
         .open("imported", Default::default())
         .unwrap();
     assert_eq!(balances(opened.chain().database()).0, 4);
+}
+
+fn start_replay(lab: &Lab, configuration: &Configuration) -> ae_node::application::import::Import {
+    use ae_node::application::{self, import};
+    let context = Arc::new(
+        Context::new(Directories {
+            home: "release".into(),
+            data: "data".into(),
+            log: "log".into(),
+        })
+        .unwrap(),
+    );
+    import::Prepared::load(
+        configuration,
+        context,
+        &Specification::from_value(&profile::default_value()).unwrap(),
+        application::Options::new(
+            lab.0.clone(),
+            "imported".into(),
+            ae_node::http::DryRunConfig::new("unused".into(), lab.0.join("dry-run")),
+        ),
+        "archive",
+        Default::default(),
+    )
+    .unwrap()
+    .start()
+    .unwrap()
+}
+
+#[tokio::test]
+async fn archive_resume_uses_configured_reward_delay_and_protocol_beneficiaries() {
+    let lab = Lab::new();
+    inputs(&lab);
+    let recipient = api::encode(ApiType::AccountPubkey, &[67; 32]);
+    let mut value = configuration();
+    value["mining"] = json!({"beneficiary_reward_delay":2});
+    value["chain"]["protocol_beneficiaries"] = json!([format!("{recipient}:250:6:6")]);
+    let open = prepared(&lab, value.clone())
+        .unwrap()
+        .open("chain", Default::default())
+        .unwrap();
+    let db = open.chain().database().clone();
+    let running = node::Prepared::new(open, Default::default())
+        .unwrap()
+        .launch(commands(&lab), || Ok(Default::default()))
+        .unwrap();
+    let mut handle = running.handle();
+    ready(&mut handle).await;
+    let payouts = |db: &ae_storage::Database| {
+        let view = db.view().unwrap();
+        let trees = view
+            .trees(view.status().tip.unwrap(), Default::default())
+            .unwrap();
+        [42, 67].map(|byte| {
+            trees
+                .accounts
+                .lookup(AccountPublicKey([byte; 32]))
+                .unwrap()
+                .map(|a| a.balance().to_u64().unwrap())
+        })
+    };
+    key(&handle).await;
+    key(&handle).await;
+    let pending = payouts(&db);
+    key(&handle).await;
+    let first = payouts(&db);
+    key(&handle).await;
+    let second = payouts(&db);
+    let manifest = archive(&lab, &db);
+    let exit = within(running.shutdown()).await.unwrap();
+    assert!(exit.status().joined && exit.status().failure.is_none());
+    drop((handle, exit, db));
+
+    // The split uses the older beneficiary's protocol. The first pair
+    // starts at genesis, the next at the Ceres key at height one.
+    assert_eq!(pending, [None, None]);
+    assert_eq!(first, [Some(1_000_000_000_000_000_000), None]);
+    assert_eq!(
+        second,
+        [
+            Some(1_750_000_000_000_000_000),
+            Some(250_000_000_000_000_000)
+        ]
+    );
+
+    // A wrong delay fails at the first payout. A wrong allocation fails
+    // one key later. Each failure must leave the last valid prefix resumable.
+    let mut late = value.clone();
+    late["mining"]["beneficiary_reward_delay"] = json!(3);
+    let mut import = start_replay(&lab, &Configuration::from_value(late).unwrap());
+    import.step(2, u64::MAX / 2).unwrap();
+    import.step(1, u64::MAX / 2).unwrap();
+    assert_eq!(import.progress().blocks, 3);
+    let err = import.step(1, u64::MAX / 2).unwrap_err();
+    assert_eq!(err.phase, "import execution");
+    assert_eq!(import.progress().blocks, 3);
+    drop(import);
+
+    let mut disabled = value.clone();
+    disabled["chain"]["protocol_beneficiaries_enabled"] = json!(false);
+    let mut import = start_replay(&lab, &Configuration::from_value(disabled).unwrap());
+    assert_eq!(import.progress().blocks, 3);
+    import.step(1, u64::MAX / 2).expect("reward at key three");
+    assert_eq!(import.progress().blocks, 4);
+    let err = import.step(1, u64::MAX / 2).unwrap_err();
+    assert_eq!(err.phase, "import execution");
+    assert_eq!(import.progress().blocks, 4);
+    drop(import);
+
+    let config = Configuration::from_value(value).unwrap();
+    let import = start_replay(&lab, &config);
+    assert_eq!(import.progress().blocks, 4);
+    finish_replay(&lab, &manifest, &config, import);
+    let reopened = prepared(&lab, config.user_map().clone())
+        .unwrap()
+        .open("imported", Default::default())
+        .unwrap();
+    assert_eq!(payouts(reopened.chain().database()), second);
 }
