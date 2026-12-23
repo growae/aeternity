@@ -3,15 +3,19 @@ use super::*;
 const FINAL_MICROS: usize = 246;
 const FINAL_TRANSFERS: usize = 258;
 
+pub(super) fn window() -> J {
+    checked_json(
+        "tests/fixtures/mainnet_checkpoint_9290.json",
+        "1c9bdc9ebc095abd9dfcd9e876f26c5298a976abce5a4f4cb0d6944f402699f6",
+    )
+}
+
 // Key 9220 had no following micros. Import through key 9290 only. The 240
 // microblocks advertised for generation 9290 belong to the next interval.
 pub(super) fn append(rows: &mut Vec<J>, blocks: &mut Vec<Block>, fixture: &mut J) {
     assert_eq!(rows.len(), PREFIX);
     assert_eq!(blocks.len(), PREFIX);
-    let mut window = checked_json(
-        "tests/fixtures/mainnet_checkpoint_9290.json",
-        "1c9bdc9ebc095abd9dfcd9e876f26c5298a976abce5a4f4cb0d6944f402699f6",
-    );
+    let mut window = window();
     rows.append(window["rows"].as_array_mut().unwrap());
     assert_eq!(rows.len(), 815);
     blocks.extend(rows[PREFIX..].iter().map(block));
