@@ -41,7 +41,7 @@ fn present(status: &mut Value, version: &[u8], revision: &[u8], elapsed_ms: u128
     status["uptime"] = model::uptime(elapsed_ms).into();
 }
 
-async fn body(parent: &runtime::Handle) -> Result<Value, Response> {
+async fn body(parent: &runtime::Handle, config: &Config) -> Result<Value, Response> {
     let importer = parent.importer().ok_or_else(Response::internal)?;
     let key = importer
         .top_key()
@@ -63,9 +63,7 @@ async fn body(parent: &runtime::Handle) -> Result<Value, Response> {
     let progress = match &generation {
         Some(g) => g
             .sync
-            .progress()
-            .map_err(|e| failure(e == chain::sync::Error::Busy))?
-            .wait()
+            .progress_wait(super::sync::read_wait(config))
             .await
             .map_err(|e| failure(e == chain::sync::Error::Busy))?,
         None if parent.mode() != ApplicationMode::Normal => chain::sync::lifecycle::Progress {
@@ -192,7 +190,7 @@ pub(super) async fn query(parent: &runtime::Handle, config: &Config) -> Result<V
     if !parent.status().ready {
         return Err(Response::unavailable(false));
     }
-    tokio::time::timeout(config.timeout, body(parent))
+    tokio::time::timeout(config.timeout, body(parent, config))
         .await
         .map_err(|_| Response::internal())?
 }

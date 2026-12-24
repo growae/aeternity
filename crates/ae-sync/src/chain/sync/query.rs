@@ -19,9 +19,50 @@ impl<T> Ticket<T> {
 }
 pub(super) trait Source: Send + Sync {
     fn check(&self) -> Result<(), Error>;
-    fn progress(self: Arc<Self>) -> Result<Ticket<lifecycle::Progress>, Error>;
-    fn height(self: Arc<Self>) -> Result<Ticket<u64>, Error>;
+    fn capacity(&self) -> (&blocking::Pool, usize);
+    fn read_progress(
+        self: Arc<Self>,
+        slot: blocking::Reservation,
+    ) -> Result<Ticket<lifecycle::Progress>, Error>;
+    fn read_height(self: Arc<Self>, slot: blocking::Reservation) -> Result<Ticket<u64>, Error>;
+    fn try_reserve(&self) -> Result<blocking::Reservation, Error> {
+        self.check()?;
+        let (pool, bytes) = self.capacity();
+        Ok(pool.reserve(bytes)?)
+    }
+    fn progress(self: Arc<Self>) -> Result<Ticket<lifecycle::Progress>, Error> {
+        let slot = self.try_reserve()?;
+        self.read_progress(slot)
+    }
+    fn height(self: Arc<Self>) -> Result<Ticket<u64>, Error> {
+        let slot = self.try_reserve()?;
+        self.read_height(slot)
+    }
     fn estimate(&self, task: u64) -> Result<Option<f64>, Error>;
+}
+// Peer requests keep their read credits while waiting for replies. A live
+// query can queue for the same credits without keeping its owner alive.
+// Use the original weak reference again after admission, never a successor.
+async fn reserve_live(
+    owner: &Weak<dyn Source>,
+    mut stop: watch::Receiver<bool>,
+    wait: Duration,
+) -> Result<(Arc<dyn Source>, blocking::Reservation), Error> {
+    let (pool, bytes) = {
+        let source = owner.upgrade().ok_or(Error::Closed)?;
+        source.check()?;
+        let (pool, bytes) = source.capacity();
+        (pool.clone(), bytes)
+    };
+    let slot = tokio::select! {
+        biased;
+        _ = stop.wait_for(|requested| *requested) => return Err(Error::Closed),
+        result = tokio::time::timeout(wait, pool.reserve_wait(bytes)) =>
+            result.map_err(|_| Error::Busy)??,
+    };
+    let source = owner.upgrade().ok_or(Error::Closed)?;
+    source.check()?;
+    Ok((source, slot))
 }
 impl Handle {
     pub fn same_owner(&self, other: &Self) -> bool {
@@ -33,6 +74,14 @@ impl Handle {
     pub fn selected_height(&self) -> Result<Ticket<u64>, Error> {
         self.queries.upgrade().ok_or(Error::Closed)?.height()
     }
+    pub async fn progress_wait(&self, wait: Duration) -> Result<lifecycle::Progress, Error> {
+        let (source, slot) = reserve_live(&self.queries, self.stop.subscribe(), wait).await?;
+        source.read_progress(slot)?.wait().await
+    }
+    pub async fn selected_height_wait(&self, wait: Duration) -> Result<u64, Error> {
+        let (source, slot) = reserve_live(&self.queries, self.stop.subscribe(), wait).await?;
+        source.read_height(slot)?.wait().await
+    }
     pub fn estimate(&self, task: u64) -> Result<Option<f64>, Error> {
         self.queries.upgrade().ok_or(Error::Closed)?.estimate(task)
     }
@@ -40,17 +89,15 @@ impl Handle {
 fn selected(db: &Database) -> Result<u64, Error> {
     let view = db.view()?;
     let top = view.status().tip.ok_or(repository::Error::Uninitialized)?;
-    Ok(view.require_block(top)?.header().common().height)
+    Ok(view.require_header(top)?.common().height)
 }
 impl<O: MapOrder + Send + Sync + 'static> Context<O> {
     fn query<T: Send + 'static>(
         self: Arc<Self>,
+        reserved: blocking::Reservation,
         read: impl FnOnce(&Self) -> Result<T, Error> + Send + 'static,
     ) -> Result<Ticket<T>, Error> {
         self.check()?;
-        let reserved = self
-            .reads
-            .reserve(self.config.messages.body_bytes + self.config.messages.work_bytes)?;
         let source: Arc<dyn Source> = self.clone();
         let timeout = self.config.timeout;
         let pending = reserved.submit(move |cancel| {
@@ -80,8 +127,17 @@ impl<O: MapOrder + Send + Sync + 'static> Source for Context<O> {
         }
         self.importer.check_open().map_err(Error::Policy)
     }
-    fn progress(self: Arc<Self>) -> Result<Ticket<lifecycle::Progress>, Error> {
-        self.query(|context| {
+    fn capacity(&self) -> (&blocking::Pool, usize) {
+        (
+            &self.reads,
+            self.config.messages.body_bytes + self.config.messages.work_bytes,
+        )
+    }
+    fn read_progress(
+        self: Arc<Self>,
+        slot: blocking::Reservation,
+    ) -> Result<Ticket<lifecycle::Progress>, Error> {
+        self.query(slot, |context| {
             let (tasks, target, _) = context
                 .shared
                 .lock()
@@ -96,8 +152,8 @@ impl<O: MapOrder + Send + Sync + 'static> Source for Context<O> {
             lifecycle::progress(&tasks, target, height).map_err(Error::Progress)
         })
     }
-    fn height(self: Arc<Self>) -> Result<Ticket<u64>, Error> {
-        self.query(|context| selected(&context.importer.context.db))
+    fn read_height(self: Arc<Self>, slot: blocking::Reservation) -> Result<Ticket<u64>, Error> {
+        self.query(slot, |context| selected(&context.importer.context.db))
     }
     fn estimate(&self, task: u64) -> Result<Option<f64>, Error> {
         self.check()?;

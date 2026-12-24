@@ -785,7 +785,25 @@ async fn http_sync_status_uses_live_peer_progress_statistics_and_replacement_own
         (503, json!({"reason":"Temporary overload"}))
     );
     assert_eq!(headers["retry-after"], "3");
+    // Under temporary contention both endpoints wait for a live read,
+    // then report the now-idle owner instead of reusing its earlier sample.
+    let progress = get(address, "/v2/sync-status");
+    let status = get(address, "/v3/status");
+    tokio::pin!(progress, status);
+    tokio::select! {
+        _ = &mut progress => panic!("sync status returned while credits were held"),
+        _ = &mut status => panic!("status returned while credits were held"),
+        _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+    }
     drop(unread);
+    let ((code, _, progress), (status_code, _, status)) = tokio::join!(progress, status);
+    assert_eq!(
+        (code, progress),
+        (404, json!({"reason":"Node is not syncing"}))
+    );
+    assert_eq!(status_code, 200);
+    assert_eq!(status["syncing"], false);
+    assert_eq!(status["top_block_height"], 3);
     generation.cache.as_ref().unwrap().shutdown();
     let mut replacement = connection_ready(&mut connections, generation.number + 1).await;
     assert!(!generation.sync.same_owner(&replacement.sync));

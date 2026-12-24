@@ -168,3 +168,74 @@ async fn live_query_capacity_cancellation_and_recovery_belong_to_the_sync_owner(
     ));
     finish(context, service).await;
 }
+
+async fn assert_pending<F: std::future::Future>(mut future: std::pin::Pin<&mut F>) {
+    std::future::poll_fn(|cx| {
+        assert!(future.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn waiting_read_uses_the_committed_height_after_capacity_returns() {
+    let (_node, context, stop, service) = setup().await;
+    let owner = Arc::downgrade(&(context.clone() as Arc<dyn Source>));
+    let all_bytes = context.reads.reserve(context.config.read_bytes).unwrap();
+    assert!(matches!(context.clone().progress(), Err(Error::Busy)));
+    let mut queued = Box::pin(reserve_live(
+        &owner,
+        stop.subscribe(),
+        context.config.timeout,
+    ));
+    // One slot is held by the producer. The queued read is waiting for bytes.
+    assert_pending(queued.as_mut()).await;
+    assert_eq!(context.reads.available(), (0, 0));
+    let block = fixtures::blocks(&NetworkProfile::mainnet()).remove(0);
+    context
+        .importer
+        .import_block(block.encode().unwrap(), u64::MAX - 600_000)
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    drop(all_bytes);
+    let (source, slot) = queued.await.unwrap();
+    let height = source.read_height(slot).unwrap().wait().await.unwrap();
+    assert_eq!(height, 1);
+    context.reads.drain().await;
+    assert_eq!(context.reads.available(), (2, context.config.read_bytes));
+    finish(context, service).await;
+}
+
+#[tokio::test]
+async fn live_wait_timeout_cancellation_and_shutdown_return_all_credits() {
+    let (_node, context, stop, service) = setup().await;
+    let owner = Arc::downgrade(&(context.clone() as Arc<dyn Source>));
+    let all_bytes = context.reads.reserve(context.config.read_bytes).unwrap();
+    assert!(matches!(
+        reserve_live(&owner, stop.subscribe(), Duration::ZERO).await,
+        Err(Error::Busy)
+    ));
+    assert_eq!(context.reads.available(), (1, 0));
+    let mut queued = Box::pin(reserve_live(
+        &owner,
+        stop.subscribe(),
+        context.config.timeout,
+    ));
+    assert_pending(queued.as_mut()).await;
+    assert_eq!(context.reads.available(), (0, 0));
+    drop(queued);
+    assert_eq!(context.reads.available(), (1, 0));
+    let mut waiting = Box::pin(reserve_live(
+        &owner,
+        stop.subscribe(),
+        context.config.timeout,
+    ));
+    assert_pending(waiting.as_mut()).await;
+    stop.send_replace(true);
+    assert!(matches!(waiting.await, Err(Error::Closed)));
+    drop(all_bytes);
+    assert_eq!(context.reads.available(), (2, context.config.read_bytes));
+    finish(context, service).await;
+}

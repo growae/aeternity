@@ -11,11 +11,20 @@ trait Source {
     fn estimate(&self, task: u64) -> Result<Option<Value>, sync::Error>;
     async fn height(&self) -> Result<u64, sync::Error>;
 }
-struct Live(Option<sync::Handle>);
+// Peer downloads and sync queries use the same bounded read pool. Let brief
+// contention clear after HTTP admission. At most two reservations are needed,
+// so leave at least half the request budget for the actual reads.
+pub(super) fn read_wait(config: &Config) -> std::time::Duration {
+    (config.timeout / 4).min(std::time::Duration::from_secs(1))
+}
+struct Live {
+    owner: Option<sync::Handle>,
+    wait: std::time::Duration,
+}
 impl Source for Live {
     async fn progress(&self) -> Result<Progress, sync::Error> {
-        match &self.0 {
-            Some(owner) => owner.progress()?.wait().await,
+        match &self.owner {
+            Some(owner) => owner.progress_wait(self.wait).await,
             None => Ok(Progress {
                 syncing: false,
                 percent: 100.0,
@@ -25,18 +34,17 @@ impl Source for Live {
         }
     }
     fn estimate(&self, task: u64) -> Result<Option<Value>, sync::Error> {
-        self.0
+        self.owner
             .as_ref()
             .ok_or(sync::Error::Closed)?
             .estimate(task)
             .map(|estimate| estimate.map(|n| json!(n)))
     }
     async fn height(&self) -> Result<u64, sync::Error> {
-        self.0
+        self.owner
             .as_ref()
             .ok_or(sync::Error::Closed)?
-            .selected_height()?
-            .wait()
+            .selected_height_wait(self.wait)
             .await
     }
 }
@@ -108,14 +116,17 @@ pub(super) async fn query(parent: &runtime::Handle, config: &Config) -> Result<V
     if owner.is_none() && parent.mode() == ApplicationMode::Normal {
         return Err(Response::internal());
     }
-    let source = Live(owner);
+    let source = Live {
+        owner,
+        wait: read_wait(config),
+    };
     let result = tokio::time::timeout(config.timeout, body(&source))
         .await
         .map_err(|_| Response::internal())?;
     if !parent.status().ready {
         return Err(Response::unavailable(false));
     }
-    if let Some(owner) = &source.0
+    if let Some(owner) = &source.owner
         && !parent
             .connections()
             .and_then(|c| c.current())
