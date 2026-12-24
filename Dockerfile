@@ -71,14 +71,21 @@ case ${1-} in
         if [ "${1-}" = -noinput ]; then shift; fi
         ;;
     import|repair-state) mode=$1; shift ;;
-    status)
+    status|offline|maintenance)
+        action=$1
         shift
         if [ "${1-}" = --socket ]; then
-            if [ "$#" -lt 2 ]; then echo "status requires a path after --socket" >&2; exit 2; fi
+            if [ "$#" -lt 2 ]; then echo "$action requires a path after --socket" >&2; exit 2; fi
             admin_socket=$2
             shift 2
         fi
-        exec "$node" admin --socket "$admin_socket" status "$@"
+        exec "$node" admin --socket "$admin_socket" "$action" "$@"
+        ;;
+    admin|cli|db_safe_access_scan|create_whitelist)
+        action=$1
+        shift
+        case ${1-} in --socket|-h|--help) exec "$node" "$action" "$@" ;; esac
+        exec "$node" "$action" --socket "$admin_socket" "$@"
         ;;
     ping|pid|stop|restart|reboot|reload)
         action=$1
