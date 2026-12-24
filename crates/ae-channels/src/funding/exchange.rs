@@ -34,6 +34,9 @@ pub enum Failure {
     BlockHashTooOld,
     BlockHashInFork,
     Capacity,
+    // The responder decodes updates before the signed transaction catch.
+    Update(ae_tx::Error),
+    UpdateFields(Arc<ae_tx::channels::UpdateFieldMismatch>),
     Transaction(ae_tx::Error),
     State(channels::state::Error),
     Channel(channels::Error),
@@ -189,8 +192,16 @@ fn decode_created(
             return Err(Failure::Capacity);
         }
         updates.push(
-            Update::decode_with_limits(update, decode.transaction.rlp)
-                .map_err(Failure::Transaction)?,
+            Update::decode_with_limits(update, decode.transaction.rlp).map_err(|error| {
+                match ae_tx::channels::UpdateFieldMismatch::from_error(
+                    &error,
+                    update,
+                    decode.transaction.rlp,
+                ) {
+                    Some(fields) => Failure::UpdateFields(Arc::new(fields)),
+                    None => Failure::Update(error),
+                }
+            })?,
         );
     }
     let signed = decode.signed(message.tx)?;

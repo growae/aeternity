@@ -247,6 +247,83 @@ pub(super) enum Early {
     WrongType,
     StaleCreated,
     StaleSigned,
+    Envelope(Role, Envelope),
+    WrongUpdate,
+    UpdateRecord(adjustment_flow::Record),
+}
+#[derive(Clone, Copy)]
+pub(super) enum Envelope {
+    Bare,
+    UnknownVersion,
+    MissingTransaction,
+}
+impl Envelope {
+    fn body(self, transaction: &Signed) -> Vec<u8> {
+        use ae_codec::rlp::{self, Rlp};
+        let bytes = transaction.encode();
+        let Rlp::List(mut fields) = rlp::decode(&bytes).unwrap() else {
+            panic!("transaction envelope")
+        };
+        match self {
+            Self::Bare => return transaction.transaction().encode(),
+            Self::UnknownVersion => fields[1] = Rlp::Bytes(&[2]),
+            Self::MissingTransaction => {
+                fields.pop().unwrap();
+            }
+        }
+        rlp::encode(&Rlp::List(fields))
+    }
+    fn expected(self) -> ae_codec::object::ObjectError {
+        use ae_codec::object::ObjectError;
+        match self {
+            Self::Bare => ObjectError::WrongTag,
+            Self::UnknownVersion => ObjectError::WrongVersion,
+            Self::MissingTransaction => ObjectError::FieldCount,
+        }
+    }
+}
+
+#[tokio::test]
+async fn funding_rejections_distinguish_transaction_decode_errors_in_both_callbacks() {
+    for role in [Role::Initiator, Role::Responder] {
+        for envelope in [
+            Envelope::Bare,
+            Envelope::UnknownVersion,
+            Envelope::MissingTransaction,
+        ] {
+            for info in [true, false] {
+                super::run(Case::SignedLock(Options::Early(
+                    Early::Envelope(role, envelope),
+                    info,
+                )))
+                .await;
+            }
+        }
+    }
+}
+#[tokio::test]
+async fn funding_rejections_preserve_update_record_exceptions_before_transaction_decoding() {
+    use adjustment_flow::Record;
+    for record in [
+        Record::LegacyMeta,
+        Record::MissingMeta,
+        Record::MissingAmount,
+        Record::ExtraMeta,
+    ] {
+        for info in [true, false] {
+            super::run(Case::SignedLock(Options::Early(
+                Early::UpdateRecord(record),
+                info,
+            )))
+            .await;
+        }
+    }
+}
+#[tokio::test]
+async fn funding_rejections_decode_updates_outside_the_transaction_catch() {
+    for info in [true, false] {
+        super::run(Case::SignedLock(Options::Early(Early::WrongUpdate, info))).await;
+    }
 }
 
 #[tokio::test]
@@ -382,6 +459,7 @@ pub(super) async fn run(
         Options::Early(case, info) => {
             let role = match case {
                 Early::StaleSigned => Role::Initiator,
+                Early::Envelope(role, _) => role,
                 Early::Old => {
                     config.pin.not_older_than = 0.into();
                     Role::Responder
@@ -441,20 +519,22 @@ pub(super) async fn run(
             assert_eq!(msg.channel_id, TEMPORARY);
             assert_eq!(msg.tx, half.encode());
             let stale = matches!(options, Options::Early(Early::StaleSigned, _));
+            let bytes = match options {
+                Options::Early(Early::Envelope(_, envelope), _) => envelope.body(&both),
+                _ => both.encode(),
+            };
             initial_funding::send(
                 &sender,
                 &Message::FundingSigned(codec::Signed {
                     channel_id: if stale { &OTHER } else { msg.channel_id },
                     block_hash: msg.block_hash,
-                    tx: &both.encode(),
+                    tx: &bytes,
                 }),
             )
             .await;
-            if stale {
+            if let Options::Early(case, _) = options {
                 let channel = ae_execution::channels::channel_key(&both).unwrap();
-                Early::StaleSigned
-                    .check(info, Some(channel), owner, client)
-                    .await;
+                case.check(info, Some(channel), owner, client).await;
                 assert!(within(peer.receive()).await.is_none());
                 peer.shutdown().await;
                 assert!(node.channel_by_role(TEMPORARY, role).unwrap().is_none());
@@ -500,19 +580,35 @@ pub(super) async fn run(
                     Early::New => assert_ne!(block_hash, *peer.negotiation().chain_hash()),
                     Early::StaleCreated => id = OTHER,
                     Early::WrongState | Early::WrongType => tx = case.proposal(tx),
+                    Early::WrongUpdate | Early::UpdateRecord(_) | Early::Envelope(_, _) => (),
                     Early::StaleSigned => unreachable!(),
                 }
             }
             let mut bytes = network.signing_prefix(false);
             bytes.extend(tx.encode());
             let half = SignedTransaction::new(tx, vec![payer().sign(&bytes)]);
+            let body = match options {
+                Options::Early(Early::Envelope(_, envelope), _) => envelope.body(&half),
+                _ => half.encode(),
+            };
+            let updates = match options {
+                Options::Early(Early::WrongUpdate, _) => vec![half.transaction().encode()],
+                Options::Early(Early::UpdateRecord(record), _) => vec![
+                    ae_tx::channels::Update::Meta {
+                        data: b"prior".to_vec(),
+                    }
+                    .encode(),
+                    record.sample().0,
+                ],
+                _ => vec![],
+            };
             initial_funding::send(
                 &sender,
                 &Message::FundingCreated(codec::Created {
                     channel_id: &id,
                     block_hash: &block_hash,
-                    tx: &half.encode(),
-                    updates: vec![],
+                    tx: &body,
+                    updates: updates.iter().map(Vec::as_slice).collect(),
                 }),
             )
             .await;
@@ -1011,9 +1107,17 @@ impl Early {
             Self::New => ("block_hash_too_new", false),
             Self::WrongState => ("bad_state_hash", true),
             Self::WrongType => ("not_create_tx", true),
-            Self::StaleCreated | Self::StaleSigned => ("function_clause", false),
+            Self::UpdateRecord(_) => ("update_record", false),
+            Self::StaleCreated | Self::StaleSigned | Self::WrongUpdate => {
+                ("function_clause", false)
+            }
+            Self::Envelope(Role::Responder, _) => ("invalid_funding", false),
+            Self::Envelope(Role::Initiator, _) => ("invalid_funding_ack", false),
         };
-        let stale = matches!(self, Self::StaleCreated | Self::StaleSigned);
+        let exception = matches!(
+            self,
+            Self::StaleCreated | Self::StaleSigned | Self::WrongUpdate | Self::UpdateRecord(_)
+        );
         let up = if info && channel.is_none() {
             let up = client.recv(deadline()).await.unwrap().message;
             assert!(matches!(&up.info, Payload::FsmUp(_)));
@@ -1033,7 +1137,9 @@ impl Early {
         if info {
             let died = client.recv(deadline()).await.unwrap().message;
             assert_eq!(died.channel, channel);
-            let exit = if stale {
+            let exit = if let Self::UpdateRecord(record) = self {
+                record.sample().1
+            } else if exception {
                 ExitReason::Exception(reason.into())
             } else {
                 ExitReason::Atom(if notice { "normal" } else { reason }.into())
@@ -1049,7 +1155,7 @@ impl Early {
         if let Some(report) = &report {
             assert_eq!(rows.next().unwrap().entry.value.as_report(), Some(report));
         }
-        if !stale {
+        if !exception {
             let close = &rows.next().unwrap().entry;
             assert_eq!(
                 (close.operation.as_str(), close.tag.as_str()),
@@ -1096,7 +1202,21 @@ impl Early {
             | (
                 Self::StaleCreated | Self::StaleSigned,
                 AsyncError::Protocol(Failure::TemporaryId),
+            )
+            | (
+                Self::WrongUpdate | Self::UpdateRecord(adjustment_flow::Record::LegacyMeta),
+                AsyncError::Protocol(Failure::Update(ae_tx::Error::UnsupportedVersion)),
             ) => (),
+            (Self::UpdateRecord(record), AsyncError::Protocol(Failure::UpdateFields(fields))) => {
+                assert_eq!(
+                    ExitReason::IllegalTemplateOrValues(fields.clone()),
+                    record.sample().1
+                );
+            }
+            (
+                Self::Envelope(_, envelope),
+                AsyncError::Protocol(Failure::Transaction(ae_tx::Error::Object(actual))),
+            ) => assert_eq!(actual, &envelope.expected()),
             _ => panic!("unexpected peer funding outcome {error:?}"),
         }
     }

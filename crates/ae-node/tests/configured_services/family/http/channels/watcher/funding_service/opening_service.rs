@@ -15,6 +15,14 @@ use ae_node::channels::{
     },
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Rejection {
+    WrongTemporary,
+    WrongTemporaryAndChain,
+    WrongAcceptChain,
+    WrongOpenChain,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Case {
     Owner(owner::Case),
@@ -25,7 +33,7 @@ pub(super) enum Case {
     KeepRunning,
     Stop,
     Shutdown,
-    BadAccept,
+    Rejected(Rejection, bool, bool, bool),
     Events(events::Case),
     Attachment(attachment::Case),
     Retry(retry::Case),
@@ -71,7 +79,31 @@ async fn owned_opening_retires_with_node_generation() {
 }
 #[tokio::test]
 async fn owned_opening_rejected_accept_delivers_error_before_retiring_transport() {
-    super::run(super::Case::Opening(Case::BadAccept)).await;
+    rejected(Rejection::WrongAcceptChain).await;
+}
+#[tokio::test]
+async fn owned_opening_rejected_open_has_no_channel_for_a_generic_error() {
+    rejected(Rejection::WrongOpenChain).await;
+}
+#[tokio::test]
+async fn owned_opening_rejected_temporary_id_dies_without_a_close_event() {
+    rejected(Rejection::WrongTemporary).await;
+}
+#[tokio::test]
+async fn owned_opening_rejected_temporary_id_precedes_the_chain_hash_check() {
+    rejected(Rejection::WrongTemporaryAndChain).await;
+}
+async fn rejected(kind: Rejection) {
+    for info in [true, false] {
+        for debug in [true, false] {
+            for error in [true, false] {
+                super::run(super::Case::Opening(Case::Rejected(
+                    kind, info, debug, error,
+                )))
+                .await;
+            }
+        }
+    }
 }
 
 async fn up(client: &mut Receiver) -> ae_channels::cache::Token {
@@ -139,12 +171,207 @@ fn history(established: &Established, role: &str, setup: &Setup) {
     assert_eq!(json!(actual), expected["history"], "{role}");
 }
 
+async fn reject(
+    handle: &ae_node::runtime::Handle,
+    input: Input,
+    kind: Rejection,
+    info: bool,
+    debug: bool,
+    error: bool,
+) {
+    use ae_channels::codec::Message;
+    use ae_node::channels::client::{self, ExitReason};
+    let Input {
+        listener,
+        mut setup,
+        admission,
+        budget,
+    } = input;
+    let mut config = Config::default();
+    config.reports.log_keep = 64;
+    for (tag, enabled) in [("info", info), ("debug", debug), ("error", error)] {
+        config.reports.flags.set(tag, enabled).unwrap();
+    }
+    let address = listener.local_addr();
+    let mut wrong_hash = setup.chain_hash;
+    wrong_hash[0] ^= 1;
+    let wrong_id = matches!(
+        kind,
+        Rejection::WrongTemporary | Rejection::WrongTemporaryAndChain
+    );
+    let (mut service, mut client, mut peer, sent) = if kind == Rejection::WrongOpenChain {
+        let (service, client) = handle
+            .start_channel_opening(Request::Accept(Box::new(listener)), config)
+            .unwrap();
+        setup.chain_hash = wrong_hash;
+        let peer = opening::connect_pending(
+            address,
+            setup,
+            &admission,
+            budget,
+            Default::default(),
+            deadline(),
+        )
+        .await
+        .unwrap();
+        (service, client, peer, None)
+    } else {
+        let (service, client) = handle
+            .start_channel_opening(
+                Request::Connect(Box::new(Connect {
+                    address,
+                    temporary: [9; 32],
+                    setup,
+                    admission,
+                    budget,
+                    transport: Default::default(),
+                })),
+                config,
+            )
+            .unwrap();
+        let mut peer = tokio::time::timeout_at(
+            deadline(),
+            listener.attach(|_| async { panic!("exact initiator") }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let frame = tokio::time::timeout_at(deadline(), peer.receive())
+            .await
+            .unwrap()
+            .unwrap();
+        let Message::ChannelOpen(open) = frame.message().unwrap() else {
+            panic!("channel_open")
+        };
+        assert_eq!(open.temporary_channel_id, [9; 32]);
+        peer.check_open(&open).unwrap();
+        (service, client, peer, Some(frame.bytes().to_vec()))
+    };
+    let startup = if info {
+        let first = client.recv(deadline()).await.unwrap().message;
+        assert!(matches!(first.info, Payload::FsmUp(_)));
+        Some(first)
+    } else {
+        None
+    };
+    let sender = peer.sender();
+    let message = if kind == Rejection::WrongOpenChain {
+        peer.open([9; 32]).unwrap()
+    } else {
+        let Message::ChannelAccept(mut accept) = peer.accept().unwrap() else {
+            panic!("channel_accept")
+        };
+        if wrong_id {
+            accept.temporary_channel_id = &[8; 32];
+        }
+        if kind != Rejection::WrongTemporary {
+            accept.chain_hash = &wrong_hash;
+        }
+        Message::ChannelAccept(accept)
+    };
+    sender
+        .try_send(&message, deadline())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let reference: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/erlang_channel_opening_history.json"
+    )))
+    .unwrap();
+    let reason = reference["rejected"]["reason"].as_str().unwrap();
+    let peer_error = kind == Rejection::WrongAcceptChain;
+    let error_report = if peer_error && error {
+        let report = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(report.tag, "error");
+        assert_eq!(report.info, Payload::Info(reason.into()));
+        Some(report)
+    } else {
+        None
+    };
+    let result = service.finish(deadline()).await;
+    let exit = if wrong_id {
+        assert!(matches!(
+            result,
+            Err(Error::Opening(opening::Error::WrongTemporaryId))
+        ));
+        ExitReason::Exception("function_clause".into())
+    } else {
+        assert!(matches!(
+            result,
+            Err(Error::Opening(opening::Error::ChainHashMismatch))
+        ));
+        ExitReason::Error(reason.into())
+    };
+    if info {
+        let died = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(died.tag, "info");
+        assert_eq!(died.info, Payload::Died(exit));
+    }
+    if debug {
+        let log = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(log.tag, "debug");
+        let Payload::Log(entries) = &log.info else {
+            panic!("terminal log")
+        };
+        let mut entries = entries.iter().map(|item| item.entry.value.as_ref());
+        if let Some(report) = &error_report {
+            assert_eq!(entries.next().unwrap().as_report(), Some(report));
+        }
+        if !wrong_id {
+            assert_eq!(
+                entries.next(),
+                Some(&HistoryValue::Event(client::Event::CloseError(
+                    reason.into()
+                )))
+            );
+        }
+        if let Some(bytes) = sent {
+            let Some(HistoryValue::Peer(frame)) = entries.next() else {
+                panic!("sent opening")
+            };
+            assert_eq!(frame.encoded().unwrap(), bytes);
+        }
+        if let Some(first) = &startup {
+            assert_eq!(entries.next().unwrap().as_report(), Some(first));
+        }
+        assert!(entries.next().is_none());
+    }
+    assert!(matches!(
+        client.recv(deadline()).await,
+        Err(client::Error::Closed)
+    ));
+    if peer_error {
+        let frame = tokio::time::timeout_at(deadline(), peer.receive())
+            .await
+            .unwrap()
+            .unwrap();
+        let Message::Error(error) = frame.message().unwrap() else {
+            panic!("peer error")
+        };
+        assert_eq!(error.channel_id, [9; 32]);
+        assert_eq!(error.data, reason.as_bytes());
+    }
+    assert!(
+        tokio::time::timeout_at(deadline(), peer.receive())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    peer.shutdown().await;
+}
+
 pub(super) async fn run(
     case: Case,
     handle: &ae_node::runtime::Handle,
     network: &ae_protocol::NetworkProfile,
     input: Input,
 ) {
+    if let Case::Rejected(kind, info, debug, error) = case {
+        boxed_case(|| reject(handle, input, kind, info, debug, error)).await;
+        return;
+    }
     if let Case::Retry(case) = case {
         boxed_case(|| retry::run(case, handle, input)).await;
         return;
@@ -171,71 +398,6 @@ pub(super) async fn run(
     let mut config = Config::default();
     config.create.fee = Some(100_000_000_000_000u64.into());
     config.reports.log_keep = 64;
-    if matches!(case, Case::BadAccept) {
-        let (mut service, mut client) = handle
-            .start_channel_opening(
-                Request::Connect(Box::new(Connect {
-                    address,
-                    temporary: [9; 32],
-                    setup,
-                    admission,
-                    budget,
-                    transport: Default::default(),
-                })),
-                config,
-            )
-            .unwrap();
-        up(&mut client).await;
-        let mut peer = listener
-            .attach(|_| async { panic!("exact initiator") })
-            .await
-            .unwrap();
-        let frame = peer.receive().await.unwrap();
-        let ae_channels::codec::Message::ChannelOpen(open) = frame.message().unwrap() else {
-            panic!("channel_open")
-        };
-        let reply = ae_channels::codec::Message::ChannelAccept(ae_channels::codec::Accept {
-            chain_hash: &[1; 32],
-            temporary_channel_id: open.temporary_channel_id,
-            minimum_depth: 1.into(),
-            initiator_amount: open.initiator_amount,
-            responder_amount: open.responder_amount,
-            channel_reserve: open.channel_reserve,
-            initiator: open.initiator,
-            responder: open.responder,
-            minimum_depth_strategy: Some(ae_channels::codec::MinimumDepthStrategy::Undefined),
-        });
-        peer.sender()
-            .try_send(&reply, deadline())
-            .unwrap()
-            .wait()
-            .await
-            .unwrap();
-        drop(frame);
-        let reference: serde_json::Value = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/erlang_channel_opening_history.json"
-        )))
-        .unwrap();
-        let reason = reference["rejected"]["reason"].as_str().unwrap();
-        let error = client.recv(deadline()).await.unwrap();
-        assert_eq!(error.message.tag, "error");
-        assert_eq!(error.message.info, Payload::Info(reason.into()));
-        assert!(matches!(
-            service.finish(deadline()).await,
-            Err(Error::Opening(opening::Error::ChainHashMismatch))
-        ));
-        let frame = tokio::time::timeout_at(deadline(), peer.receive())
-            .await
-            .unwrap()
-            .unwrap();
-        let ae_channels::codec::Message::Error(error) = frame.message().unwrap() else {
-            panic!("peer error")
-        };
-        assert_eq!(error.channel_id, [9; 32]);
-        assert_eq!(error.data, reason.as_bytes());
-        return;
-    }
     if matches!(case, Case::Timeout | Case::KeepRunning) {
         config.timeouts =
             ae_channels::timers::Policy::normalize(std::collections::BTreeMap::from([(
@@ -279,7 +441,7 @@ pub(super) async fn run(
             handle.request_shutdown();
             assert!(matches!(b.finish(deadline()).await, Err(Error::Runtime(_))));
         }
-        Case::BadAccept
+        Case::Rejected(..)
         | Case::Events(_)
         | Case::Attachment(_)
         | Case::Owner(_)

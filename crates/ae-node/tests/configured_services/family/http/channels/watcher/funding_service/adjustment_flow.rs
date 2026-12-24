@@ -395,6 +395,7 @@ pub(super) enum Failure {
     Rejections,
     Outer(Change),
     Updates,
+    Record(Role, Change, Record),
     Fatal {
         kind: Change,
         mismatch: Mismatch,
@@ -409,6 +410,100 @@ pub(super) enum Failure {
     AssumeDepth(Change),
     LateErrors(Change),
     DelayedFunding(Change),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Record {
+    LegacyMeta,
+    WrongType,
+    MissingMeta,
+    MissingAmount,
+    ExtraMeta,
+}
+impl Record {
+    pub(super) fn sample(self) -> (Vec<u8>, ae_node::channels::client::ExitReason) {
+        use ae_codec::{
+            object::{Field, FieldType},
+            rlp::{self, Rlp},
+        };
+        use ae_node::channels::client::ExitReason;
+        use ae_tx::channels::{Update, UpdateFieldMismatch};
+        let bytes = match self {
+            Self::MissingAmount => Update::Deposit {
+                from: payer().public_key(),
+                amount: 5.into(),
+            },
+            _ => Update::Meta {
+                data: b"prior".to_vec(),
+            },
+        }
+        .encode();
+        let Rlp::List(mut fields) = rlp::decode(&bytes).unwrap() else {
+            panic!("update record")
+        };
+        let reason = match self {
+            Self::LegacyMeta => {
+                fields[1] = Rlp::Bytes(&[1]);
+                ExitReason::Exception("function_clause".into())
+            }
+            Self::WrongType => {
+                let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../ae-channels/tests/fixtures/erlang_channel_funding.json"
+                )))
+                .unwrap();
+                let tx = ae_execution::channels::state::Signed::decode(
+                    &hex::decode(fixture["cases"][0]["signed"].as_str().unwrap()).unwrap(),
+                )
+                .unwrap();
+                return (
+                    tx.transaction().encode(),
+                    ExitReason::Exception("function_clause".into()),
+                );
+            }
+            Self::MissingMeta | Self::MissingAmount => {
+                fields.pop().unwrap();
+                let (name, kind) = if matches!(self, Self::MissingMeta) {
+                    ("data", FieldType::Binary)
+                } else {
+                    ("amount", FieldType::Integer)
+                };
+                ExitReason::IllegalTemplateOrValues(Arc::new(UpdateFieldMismatch::Missing(vec![
+                    Field {
+                        name: name.into(),
+                        kind,
+                    },
+                ])))
+            }
+            Self::ExtraMeta => {
+                fields.push(Rlp::Bytes(&[5]));
+                ExitReason::IllegalTemplateOrValues(Arc::new(UpdateFieldMismatch::ExtraBinary(
+                    vec![5],
+                )))
+            }
+        };
+        (rlp::encode(&Rlp::List(fields)), reason)
+    }
+}
+
+#[tokio::test]
+async fn open_adjustment_update_records_preserve_the_previous_history_and_exact_reason() {
+    for role in [Role::Initiator, Role::Responder] {
+        for kind in [Change::Deposit, Change::Withdraw] {
+            for record in [
+                Record::LegacyMeta,
+                Record::WrongType,
+                Record::MissingMeta,
+                Record::MissingAmount,
+                Record::ExtraMeta,
+            ] {
+                super::run(super::Case::AdjustmentFailure(Failure::Record(
+                    role, kind, record,
+                )))
+                .await;
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -805,16 +900,18 @@ pub(super) async fn failure(
     let channel = a.channel.id();
     let reversed = matches!(
         case,
-        Failure::Transfer {
-            role: Role::Responder,
-            ..
-        } | Failure::ShutdownAck {
-            action: Follow::PeerLock {
+        Failure::Record(Role::Responder, ..)
+            | Failure::Transfer {
                 role: Role::Responder,
                 ..
-            },
-            ..
-        }
+            }
+            | Failure::ShutdownAck {
+                action: Follow::PeerLock {
+                    role: Role::Responder,
+                    ..
+                },
+                ..
+            }
     );
     let (a, b) = if reversed {
         std::mem::swap(&mut ac, &mut bc);
@@ -1010,6 +1107,48 @@ pub(super) async fn failure(
                     Err(service::Error::NativeException("function_clause"))
                 ));
             }
+        }
+        Failure::Record(_, kind, record) => {
+            use ae_node::channels::{
+                client::{self, HistoryQuery},
+                update_session,
+            };
+            let before = read_history(&a.handle, HistoryQuery::new(64, None, None).unwrap()).await;
+            let (record, expected) = record.sample();
+            let valid = ae_tx::channels::Update::Meta {
+                data: b"prior".to_vec(),
+            }
+            .encode();
+            let previous = b.state().latest_signed().unwrap().1.encode();
+            let proposal = codec::Created {
+                channel_id: &channel,
+                block_hash: &[0; 32],
+                tx: &previous,
+                updates: vec![&valid, &record],
+            };
+            let message = match kind {
+                Change::Deposit => codec::Message::DepositCreated(proposal),
+                Change::Withdraw => codec::Message::WithdrawCreated(proposal),
+            };
+            initial_funding::send(&from_b, &message).await;
+            let Err(service::Error::Round(error)) = a.finish(deadline()).await else {
+                panic!("expected adjustment record exception")
+            };
+            assert!(
+                matches!(error.as_ref(), update_session::Error::AdjustmentException(actual) if actual == &expected)
+            );
+            let died = ac.recv(deadline()).await.unwrap().message;
+            assert_eq!(died.channel, Some(channel));
+            assert_eq!(died.info, Payload::Died(expected));
+            let debug = ac.recv(deadline()).await.unwrap().message;
+            let Payload::Log(entries) = &debug.info else {
+                panic!("terminal log")
+            };
+            assert_eq!(entries.as_ref(), before.entries());
+            assert!(matches!(
+                ac.recv(deadline()).await,
+                Err(client::Error::Closed)
+            ));
         }
         Failure::Updates => {
             from_b

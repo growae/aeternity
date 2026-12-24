@@ -61,6 +61,7 @@ pub enum Error {
     ClosingInsufficientBalance,
     Adjustment(Box<super::adjustment::Error>),
     AdjustmentOuter,
+    AdjustmentException(client::ExitReason),
     AdjustmentFatal,
     LeaveChannel,
     Reestablish(Box<super::reestablish::Error>),

@@ -335,8 +335,25 @@ impl Session {
                 .ok_or(Error::Capacity)?;
             // Native update deserialization is outside the signed-transaction catch.
             changes.push(
-                Update::decode_with_limits(update, self.config.execution.transaction.rlp)
-                    .map_err(|_| Error::AdjustmentOuter)?,
+                Update::decode_with_limits(update, self.config.execution.transaction.rlp).map_err(
+                    |error| {
+                        if matches!(error, ae_tx::Error::UnsupportedVersion) {
+                            return Error::AdjustmentException(client::ExitReason::Exception(
+                                "function_clause".into(),
+                            ));
+                        }
+                        if let Some(fields) = ae_tx::channels::UpdateFieldMismatch::from_error(
+                            &error,
+                            update,
+                            self.config.execution.transaction.rlp,
+                        ) {
+                            return Error::AdjustmentException(
+                                client::ExitReason::IllegalTemplateOrValues(Arc::new(fields)),
+                            );
+                        }
+                        Error::AdjustmentOuter
+                    },
+                )?,
             );
         }
         let signed = Arc::new(self.decode(message.tx)?);

@@ -273,7 +273,7 @@ fn malformed_or_oversized_peer_input_cannot_reach_authentication_or_pin_lookup()
             |_| panic!("lookup"),
             Decode::default()
         ),
-        Err(Error::Protocol(Failure::Transaction(_)))
+        Err(Error::Protocol(Failure::Update(_)))
     ));
     let row = NATIVE["cases"]
         .as_array()
@@ -524,7 +524,7 @@ async fn real_funding_exchange_orders_signatures_and_backend_acknowledgements() 
                 Decode::default()
             )
             .await,
-        Err(AsyncError::Protocol(Failure::Transaction(_)))
+        Err(AsyncError::Protocol(Failure::Update(_)))
     ));
     assert!(matches!(
         responder
@@ -733,4 +733,32 @@ async fn real_funding_exchange_orders_signatures_and_backend_acknowledgements() 
     responder.shutdown().await;
     manager.shutdown().await;
     assert_eq!(admission.admitted().unwrap(), 0);
+}
+
+#[test]
+fn funding_decode_preserves_operational_limits_at_each_step() {
+    let bytes = hex::decode(NATIVE["cases"][0]["signed"].as_str().unwrap()).unwrap();
+    let temporary = key(9);
+    let message = codec::Created {
+        channel_id: &temporary,
+        block_hash: &temporary,
+        tx: &bytes,
+        updates: vec![],
+    };
+    let mut decode = Decode::default();
+    decode.transaction.max_total_bytes = 0;
+    assert!(matches!(
+        decode_created(&temporary, &message, decode),
+        Err(Failure::Transaction(ae_tx::Error::ResourceLimit))
+    ));
+    let mut decode = Decode::default();
+    decode.transaction.rlp.max_items = 0;
+    assert!(matches!(decode_created(&temporary,&message,decode),
+        Err(Failure::Transaction(e)) if e.is_operational()));
+    let updated = codec::Created {
+        updates: vec![&bytes],
+        ..message
+    };
+    assert!(matches!(decode_created(&temporary,&updated,decode),
+        Err(Failure::Update(e)) if e.is_operational()));
 }

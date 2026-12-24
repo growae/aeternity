@@ -1,4 +1,5 @@
 use super::*;
+use ae_tx::channels::UpdateFieldMismatch;
 use num_bigint::BigInt;
 
 // aeserialization repeats the offending integer in both halves of the reason.
@@ -19,6 +20,7 @@ pub enum ExitReason {
     // channel notifications project all Died reasons to the same event.
     Exception(String),
     IllegalField { field: &'static str, value: BigInt },
+    IllegalTemplateOrValues(Arc<UpdateFieldMismatch>),
     // Operational Rust failures have no equivalent Erlang exit term.
     Local(String),
 }
@@ -32,13 +34,27 @@ impl ExitReason {
         }
     }
     pub(in crate::channels) fn is_exception(&self) -> bool {
-        matches!(self, Self::Exception(_) | Self::IllegalField { .. })
+        matches!(
+            self,
+            Self::Exception(_) | Self::IllegalField { .. } | Self::IllegalTemplateOrValues(_)
+        )
     }
     pub(super) fn bytes(&self) -> usize {
         match self {
             Self::Atom(s) | Self::Error(s) | Self::Exception(s) | Self::Local(s) => {
                 s.len().saturating_add(64)
             }
+            Self::IllegalTemplateOrValues(fields) => match fields.as_ref() {
+                UpdateFieldMismatch::ExtraBinary(bytes) => 64usize.saturating_add(bytes.len()),
+                UpdateFieldMismatch::Missing(template) => {
+                    template.iter().fold(64usize, |n, field| {
+                        // The only nested update field is a single list of integers.
+                        n.saturating_add(std::mem::size_of_val(field))
+                            .saturating_add(field.name.len())
+                            .saturating_add(std::mem::size_of_val(&field.kind))
+                    })
+                }
+            },
             Self::IllegalField { field, value } => field
                 .len()
                 .saturating_add(64)

@@ -855,6 +855,10 @@ impl Driver {
                             client::ExitReason::Atom("protocol_error".into())
                         }
                     },
+                    Error::Round(error) => match error.as_ref() {
+                        round::Error::AdjustmentException(reason) => reason.clone(),
+                        _ => client::ExitReason::Local("service_failure".into()),
+                    },
                     Error::Stopped => client::ExitReason::Local("stopped".into()),
                     Error::NativeException(reason) => {
                         client::ExitReason::Exception((*reason).into())
@@ -1895,6 +1899,9 @@ impl Driver {
                                         tokio::time::sleep(Duration::from_millis(1)).await;
                                     }
                                     continue;
+                                }
+                                if matches!(error, round::Error::AdjustmentException(_)) {
+                                    return Err(Error::Round(Box::new(error)));
                                 }
                                 if matches!(error, round::Error::AdjustmentOuter) {
                                     // Both deposit checks match the channel in the

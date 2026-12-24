@@ -67,8 +67,8 @@ impl Owned {
     }
 }
 impl Driver {
-    async fn peer_funding_exit(
-        &mut self,
+    fn peer_funding_reason(
+        role: Role,
         error: &AsyncError<authentication::Error>,
     ) -> client::ExitReason {
         use ae_chain::channel::{authentication::Error as Check, pin::Error as Pin};
@@ -80,6 +80,20 @@ impl Driver {
             AsyncError::Protocol(Failure::TemporaryId) => {
                 // The temporary ID is matched in the callback head, before logging.
                 return client::ExitReason::Exception("function_clause".into());
+            }
+            // In accepted/3 the update list is decoded outside the transaction
+            // catch. Unrecognized update types and versions fail by clause.
+            AsyncError::Protocol(Failure::UpdateFields(fields)) => {
+                return client::ExitReason::IllegalTemplateOrValues(fields.clone());
+            }
+            AsyncError::Protocol(Failure::Update(ae_tx::Error::UnsupportedVersion)) => {
+                return client::ExitReason::Exception("function_clause".into());
+            }
+            AsyncError::Protocol(Failure::Transaction(error)) if !error.is_operational() => {
+                match role {
+                    Role::Responder => "invalid_funding",
+                    Role::Initiator => "invalid_funding_ack",
+                }
             }
             AsyncError::Validation(Verification(Check::Pin(error))) => match error {
                 Pin::UnknownHash => "unknown_block_hash",
@@ -99,13 +113,21 @@ impl Driver {
             }
             _ => return client::ExitReason::Local("service_failure".into()),
         };
-        let _ = self.reports.log_close_atom(reason);
-        if matches!(reason, "bad_state_hash" | "not_create_tx") {
-            let _ = self.info(reason).await;
-            client::ExitReason::Atom("normal".into())
-        } else {
-            client::ExitReason::Atom(reason.into())
+        client::ExitReason::Atom(reason.into())
+    }
+    async fn peer_funding_exit(
+        &mut self,
+        error: &AsyncError<authentication::Error>,
+    ) -> client::ExitReason {
+        let exit = Self::peer_funding_reason(self.role, error);
+        if let client::ExitReason::Atom(reason) = &exit {
+            let _ = self.reports.log_close_atom(reason);
+            if matches!(reason.as_str(), "bad_state_hash" | "not_create_tx") {
+                let _ = self.info(reason).await;
+                return client::ExitReason::Atom("normal".into());
+            }
         }
+        exit
     }
 
     pub(super) async fn finish(
@@ -171,6 +193,11 @@ impl Driver {
                     Error::Opening(core::Error::Protocol) => {
                         client::ExitReason::Atom("protocol_error".into())
                     }
+                    // check_accept_msg/2 matches the temporary ID in its head,
+                    // before checking the chain hash or entering close/2.
+                    Error::Opening(core::Error::WrongTemporaryId) => {
+                        client::ExitReason::Exception("function_clause".into())
+                    }
                     Error::Opening(core::Error::ChainHashMismatch) => {
                         client::ExitReason::Error("chain_hash_mismatch".into())
                     }
@@ -197,6 +224,33 @@ impl Driver {
                 }
                 owned.shutdown(&self.parent).await;
                 Err(error)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn funding_decode_limits_and_missing_profiles_stay_local_for_both_roles() {
+        for role in [Role::Initiator, Role::Responder] {
+            for error in [
+                ae_tx::Error::ResourceLimit,
+                ae_tx::Error::Object(ae_codec::object::ObjectError::Rlp(
+                    ae_codec::rlp::DecodeError::ResourceLimit,
+                )),
+                ae_tx::Error::StateTransport(ae_state::transport::Error::MissingAtomProfile(
+                    b"missing".to_vec(),
+                )),
+            ] {
+                for failure in [Failure::Update(error.clone()), Failure::Transaction(error)] {
+                    assert_eq!(
+                        Driver::peer_funding_reason(role, &AsyncError::Protocol(failure)),
+                        client::ExitReason::Local("service_failure".into())
+                    );
+                }
             }
         }
     }

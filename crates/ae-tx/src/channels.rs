@@ -12,7 +12,7 @@ use ae_types::{AccountPublicKey, Id, IdTag, Unsigned};
 
 mod encoding;
 mod update;
-pub use update::Update;
+pub use update::{Update, UpdateFieldMismatch};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CreateDelegates {

@@ -44,6 +44,35 @@ pub enum Update {
         data: Vec<u8>,
     },
 }
+// aeserialization:decode_fields/2 reports the unconsumed suffix. The
+// canonical decoder keeps its original FieldCount error for all callers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateFieldMismatch {
+    Missing(Vec<Field>),
+    ExtraBinary(Vec<u8>),
+}
+impl UpdateFieldMismatch {
+    pub fn from_error(error: &Error, bytes: &[u8], limits: DecodeLimits) -> Option<Self> {
+        if !matches!(error, Error::Object(object::ObjectError::FieldCount)) {
+            return None;
+        }
+        let envelope = object::decode_envelope_with_limits(bytes, limits).ok()?;
+        let mut schema = template(envelope.tag, envelope.version.to_u64().ok()?).ok()?;
+        // A bad prefix takes precedence over the number of fields. Only
+        // classify mismatches after the supplied prefix decodes successfully.
+        for (field, value) in schema.iter().zip(&envelope.fields) {
+            object::decode_field(&field.kind, value).ok()?;
+        }
+        if envelope.fields.len() < schema.len() {
+            return Some(Self::Missing(schema.split_off(envelope.fields.len())));
+        }
+        match &envelope.fields[schema.len()..] {
+            [ae_codec::rlp::Rlp::Bytes(value)] => Some(Self::ExtraBinary(value.to_vec())),
+            _ => None,
+        }
+    }
+}
+
 impl Update {
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
         Self::decode_with_limits(bytes, DecodeLimits::default())

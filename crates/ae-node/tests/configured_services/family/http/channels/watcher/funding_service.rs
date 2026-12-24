@@ -661,6 +661,7 @@ async fn run_inner(case: Case) {
     if matches!(
         case,
         Case::Termination(_)
+            | Case::AdjustmentFailure(adjustment_flow::Failure::Record(..))
             | Case::AdjustmentFailure(adjustment_flow::Failure::Fatal { .. })
             | Case::FundingTermination(_)
             | Case::Timeout

@@ -298,3 +298,73 @@ fn wrapped_force_progress_preserves_explicit_name_atom_profile() {
         wrapped
     );
 }
+
+#[test]
+fn update_record_diagnostics_retain_only_the_unconsumed_fields_and_obey_decode_limits() {
+    use ae_codec::{
+        object::ObjectError,
+        rlp::{self, DecodeLimits, Rlp},
+    };
+    use ae_tx::{Error, channels::UpdateFieldMismatch};
+    let mut checked = 0;
+    for row in DATA["updates"].as_array().unwrap() {
+        if !row["result"]["ok"].is_object() {
+            continue;
+        }
+        let input = bytes(&row["input"]);
+        let Rlp::List(mut fields) = rlp::decode(&input).unwrap() else {
+            panic!("expected a channel update record")
+        };
+        let count_error = Error::Object(ObjectError::FieldCount);
+        let diagnostic = |body: &[u8]| {
+            UpdateFieldMismatch::from_error(&count_error, body, DecodeLimits::default())
+        };
+        assert_eq!(diagnostic(&input), None);
+        let original = fields.len();
+        while fields.len() > 2 {
+            fields.pop().unwrap();
+            let partial = rlp::encode(&Rlp::List(fields.clone()));
+            assert_eq!(Update::decode(&partial).unwrap_err(), count_error);
+            let Some(UpdateFieldMismatch::Missing(missing)) = diagnostic(&partial) else {
+                panic!("missing update template suffix")
+            };
+            assert_eq!(missing.len(), original - fields.len());
+            let limited = DecodeLimits {
+                max_input_bytes: partial.len() - 1,
+                ..DecodeLimits::default()
+            };
+            assert_eq!(
+                UpdateFieldMismatch::from_error(&count_error, &partial, limited),
+                None
+            );
+            assert_eq!(
+                UpdateFieldMismatch::from_error(
+                    &Error::ResourceLimit,
+                    &partial,
+                    Default::default()
+                ),
+                None
+            );
+        }
+        checked += 1;
+    }
+    assert!(checked >= 6);
+
+    let deposit = Update::Deposit {
+        from: ae_types::AccountPublicKey([3; 32]),
+        amount: 5.into(),
+    }
+    .encode();
+    let Rlp::List(mut fields) = rlp::decode(&deposit).unwrap() else {
+        unreachable!()
+    };
+    fields.pop().unwrap();
+    fields[2] = Rlp::Bytes(b"no id");
+    let bad_prefix = rlp::encode(&Rlp::List(fields));
+    let error = Update::decode(&bad_prefix).unwrap_err();
+    assert_eq!(error, Error::Object(ObjectError::FieldCount));
+    assert_eq!(
+        UpdateFieldMismatch::from_error(&error, &bad_prefix, Default::default()),
+        None
+    );
+}
