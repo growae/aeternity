@@ -429,6 +429,7 @@ impl Driver {
                     if let Err(error) = pending.check_accept(&message) {
                         return Err(self.rejected_opening(pending, error).await);
                     }
+                    owned.opening_history = self.opening_history();
                     self.received_opening(&codec::Message::ChannelAccept(message))?;
                     drop(frame);
                     self.register_opening(pending.negotiation())?;
@@ -447,6 +448,7 @@ impl Driver {
                     if let Err(error) = pending.check_open(&message) {
                         return Err(self.rejected_opening(pending, error).await);
                     }
+                    owned.opening_history = self.opening_history();
                     self.received_opening(&codec::Message::ChannelOpen(message))?;
                     drop(frame);
                     self.info("channel_open").await?;

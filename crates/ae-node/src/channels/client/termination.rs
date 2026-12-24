@@ -1,4 +1,15 @@
 use super::*;
+use num_bigint::BigInt;
+
+// aeserialization repeats the offending integer in both halves of the reason.
+pub type IllegalFieldTerm<'a> = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'a BigInt,
+    &'static str,
+    &'a BigInt,
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExitReason {
@@ -7,15 +18,31 @@ pub enum ExitReason {
     // Native exception reason; the Erlang stack is not fabricated. Public
     // channel notifications project all Died reasons to the same event.
     Exception(String),
+    IllegalField { field: &'static str, value: BigInt },
     // Operational Rust failures have no equivalent Erlang exit term.
     Local(String),
 }
 impl ExitReason {
+    pub fn illegal_field_term(&self) -> Option<IllegalFieldTerm<'_>> {
+        match self {
+            Self::IllegalField { field, value } => {
+                Some(("illegal_field", field, "int", value, "int", value))
+            }
+            _ => None,
+        }
+    }
+    pub(in crate::channels) fn is_exception(&self) -> bool {
+        matches!(self, Self::Exception(_) | Self::IllegalField { .. })
+    }
     pub(super) fn bytes(&self) -> usize {
         match self {
             Self::Atom(s) | Self::Error(s) | Self::Exception(s) | Self::Local(s) => {
                 s.len().saturating_add(64)
             }
+            Self::IllegalField { field, value } => field
+                .len()
+                .saturating_add(64)
+                .saturating_add(value.bits().div_ceil(8).max(1) as usize),
         }
     }
 }

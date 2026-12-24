@@ -17,7 +17,7 @@ pub enum Case {
     QueryConnecting,
     Pair,
     Admitted,
-    NegativeDeposit,
+    CreateFailure(early::CreateFailure, bool, bool),
     StopOpening,
     StopFunding,
     DropUpdates,
@@ -28,7 +28,30 @@ async fn service_transfers_admitted_opening_through_funding_and_updates_once() {
 }
 #[tokio::test]
 async fn service_keeps_negative_nominal_deposit_until_funding_serialization() {
-    super::super::run(super::super::Case::Opening(Case::NegativeDeposit.into())).await;
+    create_failure(early::CreateFailure::NegativeDeposit).await;
+}
+#[tokio::test]
+async fn service_reports_zero_fee_before_signing_with_prior_opening_history() {
+    create_failure(early::CreateFailure::ZeroFee).await;
+}
+#[tokio::test]
+async fn service_reports_negative_fee_before_signing_with_prior_opening_history() {
+    create_failure(early::CreateFailure::NegativeFee).await;
+}
+#[tokio::test]
+async fn service_reports_wide_negative_nonce_and_checks_fee_before_nonce() {
+    create_failure(early::CreateFailure::WideNonce).await;
+    create_failure(early::CreateFailure::NegativeFeeAndNonce).await;
+}
+async fn create_failure(kind: early::CreateFailure) {
+    for info in [true, false] {
+        for debug in [true, false] {
+            super::super::run(super::super::Case::Opening(
+                Case::CreateFailure(kind, info, debug).into(),
+            ))
+            .await;
+        }
+    }
 }
 #[tokio::test]
 async fn service_owns_opening_funding_updates_and_live_handoff() {
@@ -96,6 +119,23 @@ pub(super) async fn run(
     }
     config.funding.reports.log_keep = 64;
     let mut info = true;
+    if let Case::CreateFailure(kind, report_info, debug) = case {
+        info = report_info;
+        match kind {
+            early::CreateFailure::ZeroFee => config.funding.create.fee = Some(0.into()),
+            early::CreateFailure::NegativeFee => config.funding.create.fee = Some((-1).into()),
+            early::CreateFailure::WideNonce | early::CreateFailure::NegativeFeeAndNonce => {
+                config.funding.create.nonce =
+                    Some(-((num_bigint::BigInt::from(1u8) << 130usize) + 17u8));
+                if matches!(kind, early::CreateFailure::NegativeFeeAndNonce) {
+                    config.funding.create.fee = Some((-1).into());
+                }
+            }
+            early::CreateFailure::NegativeDeposit => (),
+        }
+        config.funding.reports.flags.set("info", info).unwrap();
+        config.funding.reports.flags.set("debug", debug).unwrap();
+    }
     if let Case::Early(which) = case {
         let mut debug = true;
         if let early::Case::RejectInitiator(r) | early::Case::RejectResponder(r) = which {
@@ -150,15 +190,23 @@ pub(super) async fn run(
         ));
         return;
     }
+    let duplicate = if let Case::Registry(registry::Case::Duplicate(role)) = case {
+        Some((role, setup.clone()))
+    } else {
+        None
+    };
     let counted = admission.clone();
-    let request = if matches!(case, Case::Admitted | Case::NegativeDeposit) {
+    let request = if matches!(case, Case::Admitted | Case::CreateFailure(..)) {
         admission
             .set_new_channel_limit(admission.admitted().unwrap() + 1)
             .unwrap();
         let owner = admission.admit_new().unwrap();
         assert_eq!(admission.admitted().unwrap(), 2);
         let mut setup = setup;
-        if matches!(case, Case::NegativeDeposit) {
+        if matches!(
+            case,
+            Case::CreateFailure(early::CreateFailure::NegativeDeposit, ..)
+        ) {
             setup.terms.initiator_amount = 20.into();
             setup.terms.responder_amount = (-5).into();
             setup.terms.push_amount = 10.into();
@@ -185,27 +233,8 @@ pub(super) async fn run(
     };
     let (mut a, mut ac) = node.start_channel_service(request, config).unwrap();
     let a_token = if info { Some(up(&mut ac).await) } else { None };
-    if matches!(case, Case::NegativeDeposit) {
-        assert!(matches!(a.finish(deadline()).await,
-            Err(service::Error::Funding(Error::Input(ae_node::channels::inputs::Error::Create(
-                ae_channels::funding::Error::IllegalInteger {field:"responder_amount",value}
-            )))) if value == (-5).into()));
-        let mut accepted = false;
-        loop {
-            match &ac.recv(deadline()).await.unwrap().message.info {
-                Payload::Info(s) if s == "channel_accept" => accepted = true,
-                Payload::Died(reason) => {
-                    assert!(accepted);
-                    assert_eq!(
-                        reason,
-                        &ae_node::channels::client::ExitReason::Exception("illegal_field".into())
-                    );
-                    break;
-                }
-                Payload::Sign(_) => panic!("invalid canonical integer must fail before signing"),
-                _ => (),
-            }
-        }
+    if let Case::CreateFailure(kind, info, debug) = case {
+        early::create_failure(kind, info, debug, &mut a, &mut ac).await;
         b.stop();
         let _ = b.finish(deadline()).await;
         assert_eq!(counted.admitted().unwrap(), 0);
@@ -215,6 +244,14 @@ pub(super) async fn run(
     if matches!(case, Case::Registry(_)) {
         registry::initial(node, &a.handle, &b.handle);
         registry::unfunded(node, &request);
+    }
+    if let Some((role, setup)) = duplicate {
+        boxed_case(|| registry::duplicate(node, role, setup)).await;
+        registry::initial(node, &a.handle, &b.handle);
+        a.stop();
+        b.stop();
+        let _ = tokio::join!(a.finish(deadline()), b.finish(deadline()));
+        return;
     }
     if matches!(case, Case::StopFunding) {
         a.stop();

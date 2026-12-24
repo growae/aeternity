@@ -227,6 +227,102 @@ pub(super) async fn reject(
         Err(updates::CommandError::Closed)
     ));
 }
+#[derive(Clone, Copy)]
+pub enum CreateFailure {
+    ZeroFee,
+    NegativeFee,
+    NegativeDeposit,
+    WideNonce,
+    NegativeFeeAndNonce,
+}
+pub(super) async fn create_failure(
+    kind: CreateFailure,
+    info: bool,
+    debug: bool,
+    service: &mut service::Running,
+    receiver: &mut Receiver,
+) {
+    use ae_channels::funding::Error as Create;
+    use ae_node::channels::inputs::Error as InputError;
+    let Err(service::Error::Funding(funding_service::Error::Input(InputError::Create(error)))) =
+        service.finish(deadline()).await
+    else {
+        panic!("expected channel creation to fail before signing")
+    };
+    let expected: Option<(&'static str, num_bigint::BigInt)> = match kind {
+        CreateFailure::ZeroFee => None,
+        CreateFailure::NegativeFee | CreateFailure::NegativeFeeAndNonce => {
+            Some(("fee", (-1).into()))
+        }
+        CreateFailure::NegativeDeposit => Some(("responder_amount", (-5).into())),
+        CreateFailure::WideNonce => Some((
+            "nonce",
+            "-1361129467683753853853498429727072845841".parse().unwrap(),
+        )),
+    };
+    match (&expected, error) {
+        (None, Create::TooLowFee) => (),
+        (Some((expected_field, expected_value)), Create::IllegalInteger { field, value }) => {
+            assert_eq!(field, *expected_field);
+            assert_eq!(&value, expected_value);
+        }
+        (_, error) => panic!("unexpected channel creation error {error:?}"),
+    }
+    if info {
+        let accepted = receiver.recv(deadline()).await.unwrap();
+        assert_eq!(accepted.message.tag, "info");
+        assert_eq!(
+            accepted.message.info,
+            Payload::Info("channel_accept".into())
+        );
+        let died = receiver.recv(deadline()).await.unwrap();
+        assert_eq!(died.message.tag, "info");
+        let Payload::Died(reason) = &died.message.info else {
+            panic!("expected died report")
+        };
+        if let Some((field, value)) = &expected {
+            assert_eq!(
+                reason.illegal_field_term(),
+                Some(("illegal_field", *field, "int", value, "int", value))
+            );
+        } else {
+            assert_eq!(reason, &ExitReason::Exception("too_low_fee".into()));
+            assert!(reason.illegal_field_term().is_none());
+        }
+    }
+    if debug {
+        let logged = receiver.recv(deadline()).await.unwrap();
+        assert_eq!(logged.message.tag, "debug");
+        let Payload::Log(entries) = &logged.message.info else {
+            panic!("expected prior opening history")
+        };
+        assert_eq!(entries.len(), 1 + usize::from(info));
+        let sent = &entries[0].entry;
+        assert_eq!(
+            (sent.operation.as_str(), sent.tag.as_str()),
+            ("snd", "channel_open")
+        );
+        let HistoryValue::Peer(peer) = sent.value.as_ref() else {
+            panic!("expected channel_open frame")
+        };
+        let ae_channels::codec::Message::ChannelOpen(open) = peer.message().unwrap() else {
+            panic!("expected channel_open payload")
+        };
+        assert_eq!(open.temporary_channel_id, [9; 32]);
+        if info {
+            let up = &entries[1].entry;
+            assert_eq!((up.operation.as_str(), up.tag.as_str()), ("rpt", "info"));
+            assert!(
+                matches!(up.value.as_ref(), HistoryValue::Report(report) if matches!(report.info, Payload::FsmUp(_)))
+            );
+        }
+    }
+    assert!(matches!(
+        receiver.recv(deadline()).await,
+        Err(ae_node::channels::client::Error::Closed)
+    ));
+}
+
 pub(super) async fn protocol(service: &mut service::Running, receiver: &mut Receiver) {
     assert!(matches!(
         service.finish(deadline()).await,

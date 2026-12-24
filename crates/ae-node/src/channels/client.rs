@@ -24,7 +24,7 @@ const MESSAGE: usize = 1 << 20;
 mod reattach;
 pub use reattach::{Attachment, ClientId, Reattachment};
 mod termination;
-pub use termination::ExitReason;
+pub use termination::{ExitReason, IllegalFieldTerm};
 #[derive(Debug, Clone)]
 pub enum Payload {
     Info(String),

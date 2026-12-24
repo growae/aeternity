@@ -894,6 +894,34 @@ fn retained_history_replies_exhaust_and_return_credits_without_changing_the_log(
     assert_eq!(session.history_bytes.available_permits(), BYTES);
 }
 
+#[tokio::test]
+async fn illegal_field_charges_the_integer_once_and_projects_only_the_died_event() {
+    let reason = ExitReason::IllegalField {
+        field: "nonce",
+        value: -(num_bigint::BigInt::from(1u8) << 130usize),
+    };
+    let (_, _, _, first, _, second) = reason.illegal_field_term().unwrap();
+    assert!(std::ptr::eq(first, second));
+    let (session, mut receiver) = Session::new(Policy::default(), None).unwrap();
+    let credits = session.bytes.clone();
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    session.terminate(reason.clone(), deadline).await.unwrap();
+    let received = receiver.recv(deadline).await.unwrap();
+    assert_eq!(received.message.info, Payload::Died(reason));
+    assert_eq!(
+        BYTES - credits.available_permits(),
+        64 + "nonce".len() + 17 + "info".len() + 256
+    );
+    let mut work = WORK;
+    let public = super::report(&received.message, &mut work)
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(public, serde_json::json!({"event":"died"}));
+    drop(received);
+    assert_eq!(credits.available_permits(), BYTES);
+}
+
 #[test]
 fn history_encoding_work_is_bounded_across_entries_before_conversion() {
     let report = |bytes: usize| Report {

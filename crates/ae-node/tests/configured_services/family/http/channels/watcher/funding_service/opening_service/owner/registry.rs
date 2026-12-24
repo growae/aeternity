@@ -8,6 +8,7 @@ mod startup;
 #[derive(Clone, Copy)]
 pub enum Case {
     Startup,
+    Duplicate(Role),
     Opening,
     RetainClosed,
     Lookup,
@@ -49,6 +50,157 @@ async fn stopping_a_parked_runtime_channel_retires_cache_transport_and_both_alia
 #[tokio::test]
 async fn node_shutdown_fences_registry_and_joins_retained_channel_services() {
     run(Case::Shutdown).await;
+}
+#[tokio::test]
+async fn duplicate_initiator_terminates_before_accept_notice_with_original_history() {
+    run(Case::Duplicate(Role::Initiator)).await;
+}
+#[tokio::test]
+async fn duplicate_responder_reports_open_before_terminating_with_original_history() {
+    run(Case::Duplicate(Role::Responder)).await;
+}
+
+pub(super) async fn duplicate(node: &ae_node::runtime::Handle, role: Role, setup: Setup) {
+    use ae_node::channels::{
+        client::{ExitReason, HistoryQuery},
+        funding_service,
+    };
+    let admission = Admission::new(2, 2);
+    let router = Router::new(Default::default()).unwrap();
+    let budget = Budget::new(8 << 20, 8 << 20).unwrap();
+    let manager = Manager::new(
+        router.clone(),
+        budget.clone(),
+        Intake::new(2).unwrap(),
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+    let listener = opening::Responder::listen(
+        "127.0.0.1:0".parse().unwrap(),
+        Initiator::Exact(setup.terms.initiator),
+        setup.clone(),
+        &admission,
+        &manager.handle(),
+        &router,
+        Default::default(),
+    )
+    .unwrap();
+    let address = listener.local_addr();
+    let mut config = service::Config::default();
+    config.funding.reports.log_keep = 64;
+    config.funding.reports.flags.set("debug", true).unwrap();
+    let (mut service, mut receiver, mut peer) = match role {
+        Role::Initiator => {
+            let (service, receiver) = node
+                .start_channel_service(
+                    Request::Connect(Box::new(Connect {
+                        address,
+                        temporary: [9; 32],
+                        setup,
+                        admission: admission.clone(),
+                        budget,
+                        transport: Default::default(),
+                    })),
+                    config,
+                )
+                .unwrap();
+            let mut peer = tokio::time::timeout_at(
+                deadline(),
+                listener.attach(|_| async { panic!("exact initiator") }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let frame = tokio::time::timeout_at(deadline(), peer.receive())
+                .await
+                .unwrap()
+                .unwrap();
+            let ae_channels::codec::Message::ChannelOpen(open) = frame.message().unwrap() else {
+                panic!("expected open")
+            };
+            peer.check_open(&open).unwrap();
+            (service, receiver, peer)
+        }
+        Role::Responder => {
+            let (service, receiver) = node
+                .start_channel_service(Request::Accept(Box::new(listener)), config)
+                .unwrap();
+            let peer = opening::connect_pending(
+                address,
+                setup,
+                &admission,
+                budget,
+                Default::default(),
+                deadline(),
+            )
+            .await
+            .unwrap();
+            (service, receiver, peer)
+        }
+    };
+    let up = receiver.recv(deadline()).await.unwrap();
+    assert!(matches!(up.message.info, Payload::FsmUp(_)));
+    let history = service
+        .handle
+        .commands()
+        .history(HistoryQuery::new(64, None, None).unwrap(), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await;
+    let sender = peer.sender();
+    let (before, message) = match role {
+        Role::Initiator => {
+            let Ok(updates::Reply::History(before)) = history else {
+                panic!("expected initial history")
+            };
+            assert_eq!(before.entries().len(), 2);
+            (Some(before), peer.accept().unwrap())
+        }
+        Role::Responder => {
+            assert!(matches!(history, Err(updates::CommandError::NotReady)));
+            (None, peer.open([9; 32]).unwrap())
+        }
+    };
+    sender
+        .try_send(&message, deadline())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    assert!(matches!(
+        service.finish(deadline()).await,
+        Err(service::Error::Funding(funding_service::Error::Registry(
+            Error::Duplicate
+        )))
+    ));
+    if role == Role::Responder {
+        let open = receiver.recv(deadline()).await.unwrap();
+        assert_eq!(open.message.info, Payload::Info("channel_open".into()));
+    }
+    let died = receiver.recv(deadline()).await.unwrap();
+    assert_eq!(
+        died.message.info,
+        Payload::Died(ExitReason::Exception("badarg".into()))
+    );
+    let log = receiver.recv(deadline()).await.unwrap();
+    let Payload::Log(entries) = &log.message.info else {
+        panic!("expected termination history")
+    };
+    if let Some(before) = before {
+        assert_eq!(entries.as_ref(), before.entries());
+    } else {
+        // Awaiting_open does not admit history queries. Compare the actual delivered report.
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].entry.value.as_report(), Some(&up.message));
+    }
+    assert!(matches!(
+        receiver.recv(deadline()).await,
+        Err(ae_node::channels::client::Error::Closed)
+    ));
+    peer.shutdown().await;
+    manager.shutdown().await;
+    assert_eq!(admission.admitted().unwrap(), 0);
 }
 async fn status(resident: &mut Resident, parked: bool) {
     loop {

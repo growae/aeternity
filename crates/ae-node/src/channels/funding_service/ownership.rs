@@ -10,6 +10,7 @@ type Operation<T> = Pin<Box<dyn Future<Output = Result<T, core::Error>> + Send>>
 #[derive(Default)]
 pub(super) struct Owned {
     pub start: Option<opening::Start>,
+    pub opening_history: Option<client::Prepared>,
     pub connecting: Option<Operation<core::Pending>>,
     pub responder: Option<Box<core::Responder>>,
     pub attaching: Option<Operation<core::AttachmentOutcome>>,
@@ -146,8 +147,14 @@ impl Driver {
                         client::ExitReason::Exception("bad_action_from_state_function".into())
                     }
                     Error::Input(inputs::Error::Create(
-                        ae_channels::funding::Error::IllegalInteger { .. },
-                    )) => client::ExitReason::Exception("illegal_field".into()),
+                        ae_channels::funding::Error::IllegalInteger { field, value },
+                    )) => client::ExitReason::IllegalField {
+                        field,
+                        value: value.clone(),
+                    },
+                    Error::Input(inputs::Error::Create(ae_channels::funding::Error::TooLowFee)) => {
+                        client::ExitReason::Exception("too_low_fee".into())
+                    }
                     Error::EventTimeout(_) => client::ExitReason::Atom("normal".into()),
                     Error::Funding(e)
                         if matches!(e.as_ref(), funding::Error::EventTimeout { .. }) =>
@@ -176,6 +183,11 @@ impl Driver {
                     Error::Runtime(_) => client::ExitReason::Local("runtime_unavailable".into()),
                     _ => client::ExitReason::Local("service_failure".into()),
                 };
+                if reason.is_exception()
+                    && let Some(history) = owned.opening_history.take()
+                {
+                    self.reports.commit_history(history);
+                }
                 let deadline = self.deadline();
                 // OTP does not call terminate for a failed init callback.
                 // Invalid initial timer terms fail before fsm_up/ack; negative

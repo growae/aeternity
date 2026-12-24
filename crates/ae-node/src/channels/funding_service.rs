@@ -407,6 +407,15 @@ impl Driver {
             .register_channel(channel, account)
             .map_err(Error::Registry)
     }
+    // OTP reports can reach the client before the opening callback returns.
+    // An exception still terminates with the previous state's debug history.
+    fn opening_history(&self) -> Option<client::Prepared> {
+        self.reports
+            .policy()
+            .flags
+            .enabled("debug")
+            .then(|| self.reports.history_checkpoint())
+    }
     fn register_opening(
         &self,
         negotiation: &ae_channels::opening::Negotiation,
@@ -636,6 +645,7 @@ impl Driver {
                 self.register_opening(opening.negotiation())?;
                 owned.accepted = Some(*opening);
                 if self.role == Role::Initiator {
+                    owned.opening_history = self.opening_history();
                     self.info("channel_accept").await?;
                 }
             }
@@ -663,6 +673,7 @@ impl Driver {
                 Exchange::responder_retained(&mut owned.accepted).map_err(Error::Exchange)?
             }
         });
+        owned.opening_history = None;
         self.opening_ledger = None;
         let exchange = owned.exchange.as_mut().expect("funding exchange");
         loop {
