@@ -70,7 +70,7 @@ case ${1-} in
         shift
         if [ "${1-}" = -noinput ]; then shift; fi
         ;;
-    import|repair-state) mode=$1; shift ;;
+    supervise|import|repair-state) mode=$1; shift ;;
     status|offline|maintenance)
         action=$1
         shift
@@ -115,7 +115,7 @@ done
 if [ -n "$profile" ]; then set -- --execution-profile "$profile" "$@"; fi
 if [ -n "$resources" ]; then set -- --resource-dir "$resources" "$@"; fi
 if [ -n "$home" ]; then set -- --release-home "$home" "$@"; fi
-if [ "$mode" = foreground ]; then
+if [ "$mode" = foreground ] || [ "$mode" = supervise ]; then
     if [ -n "$socket" ] || [ -n "$admin_socket" ]; then
         mkdir -p -m 0700 "$socket_dir"
     fi
