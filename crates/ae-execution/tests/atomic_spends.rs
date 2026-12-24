@@ -264,4 +264,86 @@ mod batches {
             expected.accounts.tree().store().pending()
         );
     }
+
+    #[test]
+    fn roma_17332_spend_accepts_exact_ttl_and_rejects_next_height() {
+        // Last transaction in micro 17,332/0. Neither account was changed
+        // by the 35 preceding preclaims. Replay the signed bytes from the
+        // same two account images, changing only the execution height.
+        let raw = hex::decode(concat!(
+            "f8a20b01f842b84079453dab4e8259f8ffcd2dd435a15d918235b7a920e8116c",
+            "ffaa5114f337313d97b376e5e4c3fc1ae732bd95a8f341959289f60d69561735",
+            "b48de3d915aa2f06b85af8580c01a101e53e5ead262bcf6cb8dde23683e56bf8",
+            "d028e794ce9e3f8fac807e9eceed69c4a1010d584a4cbbfd9a4878d816512894",
+            "e65918e54fae13df39a6f520fc90caea2fb08975544e88d0640c0000824f2482",
+            "43bc0480",
+        ))
+        .unwrap();
+        let signed = SignedTransaction::<Transaction>::decode(&raw).unwrap();
+        assert_eq!(signed.encode(), raw);
+        let TransactionLeaf::Spend(spend) = signed.transaction().leaf() else {
+            panic!("expected a spend");
+        };
+        assert_eq!(spend.ttl(), &17_340.into());
+        assert_eq!(spend.nonce(), &4.into());
+        assert_eq!(spend.fee(), &20_260.into());
+        let sender = spend.sender();
+        let recipient = AccountPublicKey(spend.recipient().value);
+        let image =
+            |key, encoded: &str| Account::deserialize(key, &hex::decode(encoded).unwrap()).unwrap();
+        let from = image(sender, "cd0a01038975544e89b938b02294");
+        let to = image(recipient, "cf0a014e8b03d133bcc6bf7ab974a408");
+        let mut initial =
+            Trees::from_roots_lazy(&Default::default(), None, None, MemoryStore::default());
+        initial.accounts.enter(&from).unwrap();
+        initial.accounts.enter(&to).unwrap();
+        let network = NetworkProfile::mainnet();
+        let config = Config::primitives(&network);
+        let apply = |height, trees: &mut Trees| {
+            batch::apply_micro(
+                std::slice::from_ref(&signed),
+                trees,
+                &Context::transaction(height, Protocol::Roma),
+                &config,
+                6_000_000.into(),
+                0.into(),
+            )
+        };
+
+        for height in [17_332, 17_340] {
+            let mut trees = initial.clone();
+            let receipt = apply(height, &mut trees).unwrap();
+            assert_eq!(receipt.fees, BigInt::from(20_260));
+            assert!(receipt.transactions.rejected.is_empty());
+            let [(0, tx)] = receipt.transactions.accepted.as_slice() else {
+                panic!("expected one accepted spend");
+            };
+            assert_eq!(tx.transaction_hash, Some(signed.hash()));
+            let paid = trees.accounts.lookup(sender).unwrap().unwrap();
+            let credited = trees.accounts.lookup(recipient).unwrap().unwrap();
+            assert_eq!(paid.nonce(), &4.into());
+            assert_eq!(credited.nonce(), to.nonce());
+            let debit = spend.amount().add(spend.fee());
+            assert_eq!(&paid.balance().add(&debit), from.balance());
+            assert_eq!(&to.balance().add(spend.amount()), credited.balance());
+            assert_eq!(
+                hex::encode(paid.serialize().unwrap()),
+                "c90a010485e8d4a3d370"
+            );
+            assert_eq!(
+                hex::encode(credited.serialize().unwrap()),
+                "cf0a014e8b03d1a91115484b1d80a408"
+            );
+        }
+
+        let mut trees = initial.clone();
+        let error = apply(17_341, &mut trees).unwrap_err();
+        assert_eq!(error.index, 0);
+        assert!(matches!(error.failure,
+            batch::Failure::Transaction(cause) if matches!(*cause,transactions::Error::Primitive(Error::TtlExpired))
+        ));
+        assert_eq!(trees.roots(), initial.roots());
+        assert_eq!(trees.accounts.lookup(sender).unwrap(), Some(from));
+        assert_eq!(trees.accounts.lookup(recipient).unwrap(), Some(to));
+    }
 }
