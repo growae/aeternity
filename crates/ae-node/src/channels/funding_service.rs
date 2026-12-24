@@ -961,20 +961,48 @@ impl Driver {
                     self.reports.commit_history(logged);
                 }
                 Input::Event(funding::Event::Chain(watcher::Notification::Change(change))) => {
-                    let signed = funding
-                        .exchange()
-                        .pending()
-                        .ok_or(Error::Configuration)?
-                        .signed();
-                    if change.transaction_hash() != signed.hash() {
+                    use ae_chain::channel::report::ChangeKind;
+                    use ae_channels::{lifecycle, unilateral::flow::inner};
+                    use ae_tx::TransactionKind;
+
+                    let signed = &change.latest.transaction;
+                    // Closing and force progress use separate native handlers. A
+                    // solo snapshot can require a new transaction depth watch.
+                    if change.kind != ChangeKind::Changed
+                        || inner(signed).kind() == TransactionKind::ChannelForceProgress
+                    {
+                        return Err(Error::UnexpectedChainChange);
+                    }
+                    // The local lock clears chain_op before the peer's lock.
+                    // The pending create still exists then, but it no longer
+                    // constrains subsequent ordinary channel changes.
+                    let expected = funding.depth_state.watch().map(|w| w.transaction);
+                    if let Some(stop) =
+                        lifecycle::ordinary_change(expected, change.transaction_hash())
+                    {
+                        let exchange = funding.exchange();
+                        let channel = exchange.channel().ok_or(Error::Configuration)?;
+                        let sender = exchange.opening().sender();
+                        let deadline = self.deadline();
+                        self.reports
+                            .reserve_close_error(stop.report())
+                            .map_err(|e| Error::Client(Box::new(e)))?;
+                        let _ = client::PeerClose::new(stop.report())
+                            .resume(&mut self.reports, &sender, &channel, deadline)
+                            .await;
+                        return Err(Error::UnexpectedChainChange);
+                    }
+                    if inner(signed).kind() == TransactionKind::ChannelSnapshotSolo {
                         return Err(Error::UnexpectedChainChange);
                     }
                     self.reports
                         .log_channel_change(&change)
                         .map_err(|e| Error::Client(Box::new(e)))?;
                     self.reports.last_change(Some(change.transaction_hash().0));
+                    let payload = client::onchain_payload(signed, "channel_changed")
+                        .map_err(|e| Error::Client(Box::new(e)))?;
                     self.reports
-                        .report_funding_transaction(signed, "channel_changed", self.deadline())
+                        .report("on_chain_tx", payload, None, self.deadline())
                         .await
                         .map_err(|e| Error::Client(Box::new(e)))?;
                 }

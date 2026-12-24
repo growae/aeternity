@@ -521,7 +521,15 @@ async fn run_inner(case: Case) {
         chain_hash: genesis.0,
         minimum_depth: Preference {
             strategy: Some(Strategy::Plain),
-            value: Some(1.into()),
+            // Leave one generation between funding inclusion and local lock
+            // for the competing transaction cases.
+            value: Some(
+                if matches!(case, Case::SignedLock(signed_lock::Options::Change { .. })) {
+                    2.into()
+                } else {
+                    1.into()
+                },
+            ),
         },
         terms: Terms {
             initiator: payer().public_key().0,

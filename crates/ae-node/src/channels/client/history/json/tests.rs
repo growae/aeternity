@@ -765,6 +765,7 @@ async fn closed_watch_reports_survive_full_history_and_oversized_changes() {
     let deadline = Instant::now() + std::time::Duration::from_secs(5);
     for (stop, oversized, keep, info) in [
         (Stop::ClosedConfirmed, false, 8, true),
+        (Stop::UnexpectedTransaction, false, 8, true),
         (Stop::ZombieChannel, false, 8, true),
         (Stop::ZombieChannel, true, 8, true),
         (Stop::ZombieChannel, false, 0, true),
@@ -774,6 +775,12 @@ async fn closed_watch_reports_survive_full_history_and_oversized_changes() {
             log_keep: keep,
             ..Default::default()
         };
+        let tag = if stop == Stop::UnexpectedTransaction {
+            "error"
+        } else {
+            "info"
+        };
+        policy.flags.set("error", true).unwrap();
         policy.flags.set("debug", true).unwrap();
         policy.flags.set("info", info).unwrap();
         let (mut session, mut receiver) = Session::new(policy, None).unwrap();
@@ -801,7 +808,7 @@ async fn closed_watch_reports_survive_full_history_and_oversized_changes() {
         let reason = stop.report();
         assert_eq!(
             session
-                .report("info", Payload::Info(reason.into()), None, deadline)
+                .report(tag, Payload::Info(reason.into()), None, deadline)
                 .await
                 .unwrap(),
             info
@@ -820,6 +827,8 @@ async fn closed_watch_reports_survive_full_history_and_oversized_changes() {
             }
             session.log_zombie_channel(&change).unwrap();
             ExitReason::Atom(reason.into())
+        } else if stop == Stop::UnexpectedTransaction {
+            ExitReason::Error(reason.into())
         } else {
             ExitReason::Atom("normal".into())
         };
@@ -839,7 +848,9 @@ async fn closed_watch_reports_survive_full_history_and_oversized_changes() {
             panic!("expected debug snapshot");
         };
         let expected = match (stop, oversized, keep, info) {
-            (Stop::ClosedConfirmed, ..) => vec!["info", "close", "prior"],
+            (Stop::ClosedConfirmed | Stop::UnexpectedTransaction, ..) => {
+                vec![tag, "close", "prior"]
+            }
             (_, true, ..) => vec!["close", "info", "prior"],
             (_, _, 0, _) => vec!["close", "channel_changed"],
             (_, _, _, false) => vec!["close", "channel_changed", "prior", "prior"],

@@ -410,7 +410,18 @@ impl Session {
         died + snapshot
     }
 
-    // Step zero, before awaiting the info report. Reserve space for the
+    pub(in crate::channels) fn reserve_close_error(&mut self, reason: &str) -> Result<(), Error> {
+        self.check_owner()?;
+        let error = if self.policy.flags.enabled("error") {
+            256 + "error".len() + reason.len()
+        } else {
+            0
+        };
+        let event = 256 + reason.len();
+        self.reserve_log_space(event + error + self.close_delivery_bytes(error, reason))
+    }
+
+    // Step zero, before awaiting the client report. Reserve space for the
     // first write even if the previous history already fills its byte cap.
     pub(in crate::channels) fn begin_closed_stop(
         &mut self,
@@ -433,7 +444,11 @@ impl Session {
                 self.reserve_log_space(event + info + delivery)?;
                 self.log_close_atom(reason)
             }
-            _ => unreachable!("only closed watch outcomes"),
+            Stop::UnexpectedTransaction => {
+                self.reserve_close_error(reason)?;
+                self.log_close_error(reason)
+            }
+            _ => unreachable!("only terminal watch outcomes"),
         }
     }
 

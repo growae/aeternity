@@ -17,6 +17,27 @@ pub(super) enum Options {
     Reject(Reject),
     Recovery(Recovery),
     Early(Early, bool),
+    Change { after_depth: bool, report: bool },
+}
+
+#[tokio::test]
+async fn funding_change_before_depth_reports_and_sends_error_once() {
+    for report in [true, false] {
+        super::run(Case::SignedLock(Options::Change {
+            after_depth: false,
+            report,
+        }))
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn funding_change_after_depth_preserves_the_pending_peer_lock() {
+    super::run(Case::SignedLock(Options::Change {
+        after_depth: true,
+        report: true,
+    }))
+    .await;
 }
 
 #[derive(Clone, Copy)]
@@ -128,6 +149,7 @@ pub(super) async fn run(
     mut config: Config,
 ) {
     let (role, report, info, debug) = match options {
+        Options::Change { report, .. } => (Role::Initiator, report, true, true),
         Options::Reject(o) => (o.role, !o.queued, !(o.temporary && o.final_id), true),
         Options::Early(case, info) => {
             let role = match case {
@@ -291,6 +313,24 @@ pub(super) async fn run(
     let options = match options {
         Options::Reject(options) => options,
         Options::Early(..) => unreachable!(),
+        Options::Change {
+            after_depth,
+            report,
+        } => {
+            boxed_case(|| {
+                funding_change(
+                    node,
+                    network,
+                    (peer, owner, client),
+                    channel,
+                    signed,
+                    after_depth,
+                    report,
+                )
+            })
+            .await;
+            return;
+        }
         Options::Recovery(options) => {
             options
                 .check(node, peer, owner, client, channel, signed.hash())
@@ -442,6 +482,152 @@ pub(super) async fn run(
     for id in [TEMPORARY, channel] {
         assert!(node.channel_by_role(id, role).unwrap().is_none());
     }
+}
+
+async fn funding_change(
+    node: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    (mut peer, mut owner, mut client): (
+        opening::Accepted,
+        ae_node::channels::funding_service::Running,
+        Receiver,
+    ),
+    channel: [u8; 32],
+    signed: ae_execution::channels::state::Signed,
+    after_depth: bool,
+    report: bool,
+) {
+    mine(node, Kind::Micro).await;
+    assert_eq!(
+        transaction_report(&mut client, "channel_changed").await,
+        signed.encode()
+    );
+    mine(node, Kind::Key).await;
+    let lock = Message::FundingLocked {
+        temporary_channel_id: &TEMPORARY,
+        channel_id: &channel,
+    };
+    if after_depth {
+        mine(node, Kind::Key).await;
+        let own = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(own.channel, Some(channel));
+        assert_eq!(own.info, Payload::Info("own_funding_locked".into()));
+        assert_eq!(
+            within(peer.receive()).await.unwrap().message().unwrap(),
+            lock
+        );
+    }
+    let commands = node
+        .channel_by_role(TEMPORARY, Role::Initiator)
+        .unwrap()
+        .unwrap()
+        .commands;
+    let Reply::History(before) = commands
+        .history(HistoryQuery::new(64, None, None).unwrap(), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("missing funding history")
+    };
+    let deposit = chain_events::onchain(
+        network,
+        2,
+        Operation::Deposit {
+            channel,
+            from: payer().public_key(),
+            amount: 1.into(),
+            state_hash: [2; 32],
+            round: 2.into(),
+        },
+        true,
+    );
+    admit(node, deposit.clone()).await;
+    mine(node, Kind::Micro).await;
+    if after_depth {
+        let changed = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(changed.channel, Some(channel));
+        assert_eq!(changed.tag, "on_chain_tx");
+        assert_eq!(
+            changed.info,
+            Payload::OnChain {
+                transaction: deposit.encode().into(),
+                transaction_type: "channel_deposit_tx".into(),
+                info: "channel_changed".into(),
+            }
+        );
+        initial_funding::send(&peer.sender(), &lock).await;
+        let established = owner.finish(deadline()).await.unwrap();
+        assert_eq!(established.channel.id(), channel);
+        let changes = established.reports.history(
+            64,
+            Some(&["rcv".into()]),
+            Some(&["channel_changed".into()]),
+        );
+        assert_eq!(changes.len(), 2);
+        for (row, hash) in changes.iter().zip([deposit.hash(), signed.hash()]) {
+            assert!(
+                matches!(row.entry.value.as_ref(), HistoryValue::ChannelChanged {transaction_hash, ..} if *transaction_hash == hash)
+            );
+        }
+        established.shutdown().await;
+    } else {
+        let reason = "unexpected_tx_on_chain";
+        let frame = within(peer.receive()).await.expect("generic peer error");
+        assert_eq!(
+            frame.message().unwrap(),
+            Message::Error(codec::Data {
+                channel_id: &channel,
+                data: reason.as_bytes(),
+            })
+        );
+        let error = if report {
+            let message = client.recv(deadline()).await.unwrap().message;
+            assert_eq!(message.channel, Some(channel));
+            assert_eq!(message.tag, "error");
+            assert_eq!(message.info, Payload::Info(reason.into()));
+            Some(message)
+        } else {
+            None
+        };
+        let died = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(died.channel, Some(channel));
+        assert_eq!(died.info, Payload::Died(ExitReason::Error(reason.into())));
+        let debug = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(debug.channel, Some(channel));
+        let Payload::Log(entries) = &debug.info else {
+            panic!("missing terminal log")
+        };
+        let mut log = entries.iter();
+        if let Some(error) = &error {
+            assert_eq!(log.next().unwrap().entry.value.as_report(), Some(error));
+        }
+        let close = &log.next().unwrap().entry;
+        assert_eq!(
+            (close.operation.as_str(), close.tag.as_str()),
+            ("evt", "close")
+        );
+        assert_eq!(
+            close.value.as_ref(),
+            &HistoryValue::Event(Event::CloseError(reason.into()))
+        );
+        // The rejected transaction must not appear as an accepted change.
+        assert_eq!(log.as_slice(), before.entries());
+        assert!(matches!(
+            client.recv(deadline()).await,
+            Err(client::Error::Closed)
+        ));
+        assert!(within(peer.receive()).await.is_none());
+        assert!(matches!(
+            owner.finish(deadline()).await,
+            Err(Error::UnexpectedChainChange)
+        ));
+        for id in [TEMPORARY, channel] {
+            assert!(node.channel_by_role(id, Role::Initiator).unwrap().is_none());
+        }
+    }
+    peer.shutdown().await;
 }
 
 impl Early {

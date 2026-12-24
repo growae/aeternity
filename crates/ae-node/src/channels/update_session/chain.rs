@@ -553,10 +553,14 @@ impl Session {
             {
                 self.established.reports.last_change(Some(hash));
             }
-            // close(closed_confirmed, D) logs the atom before the info
-            // report. Advance the stage before awaiting mailbox capacity so
-            // resuming a pending confirmation cannot append it twice.
-            if let Plan::Stop(reason @ (Stop::ClosedConfirmed | Stop::ZombieChannel)) = plan {
+            // Both close(closed_confirmed, D) and close({error, Reason}, D)
+            // log before reporting. Advance the stage before awaiting mailbox
+            // capacity so a pending retry cannot append the close twice.
+            if let Plan::Stop(
+                reason
+                @ (Stop::ClosedConfirmed | Stop::ZombieChannel | Stop::UnexpectedTransaction),
+            ) = plan
+            {
                 self.established
                     .reports
                     .begin_closed_stop(reason)
