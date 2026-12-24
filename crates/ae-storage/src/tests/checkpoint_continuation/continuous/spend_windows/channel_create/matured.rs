@@ -7,7 +7,7 @@ const AFTER_9290: usize = 241;
 const OPENING_TRANSFERS: usize = 245;
 const FINAL_REVISION: u64 = 3048;
 
-fn ledger() -> (Vec<J>, Vec<Block>, J) {
+pub(super) fn ledger() -> (Vec<J>, Vec<Block>, J) {
     let mut fixture = checked_json(
         "tests/fixtures/mainnet_checkpoint_9500.json",
         "27e6f696aece115a50adf68a7f771857179d6c5d740c46b3d51e1effe67fd522",
@@ -39,12 +39,14 @@ fn ledger() -> (Vec<J>, Vec<Block>, J) {
 
 pub(super) fn channels(state: &Trees<TreeStore<'_>, TreeStore<'_>>, fixture: &J, index: usize) {
     let mut expected = pairs(&fixture["anchor_trees"]["channels"]);
-    for (leaf, at) in fixture["channels"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .zip([254, 540, 616])
-    {
+    let positions: &[usize] = match expected.len() {
+        2 => &[254, 540, 616],
+        5 => &[58, 145],
+        n => panic!("unexpected number of previous channels {n}"),
+    };
+    let creations = fixture["channels"].as_array().unwrap();
+    assert_eq!(creations.len(), positions.len());
+    for (leaf, &at) in creations.iter().zip(positions) {
         assert_eq!(leaf["index"], at);
         if index >= at {
             expected.push((bytes(&leaf["key"]), bytes(&leaf["value"])));
@@ -62,52 +64,58 @@ fn beneficiary(view: &repo::View<Snapshot<'_>>, height: u64) -> AccountPublicKey
     AccountPublicKey(header.beneficiary)
 }
 
-// A creation in generation 9155 cost 20,000. The next key closed the fee
-// and the two beneficiaries are distinct. It matures 180 keys later.
-fn channel_fee(view: &repo::View<Snapshot<'_>>, blocks: &[Block]) {
-    let closing = view.canonical_key(9156).unwrap().unwrap();
+// A creation costing 20,000 was the generation's only transaction.
+// The next key closes its fee, split between distinct beneficiaries
+// 180 keys later. Check the actual stored balances before and after.
+fn channel_fee(view: &repo::View<Snapshot<'_>>, blocks: &[Block], generation: u64, before: usize) {
+    let closing = view.canonical_key(generation + 1).unwrap().unwrap();
     let fees = view.require_record(closing).unwrap().fees;
     assert_eq!(fees, 20_000u64.into());
-    let first = beneficiary(view, 9155);
-    let second = beneficiary(view, 9156);
+    let first = beneficiary(view, generation);
+    let second = beneficiary(view, generation + 1);
     assert_ne!(first, second);
-    assert_eq!(blocks[332].header().common().height, 9335);
-    assert_eq!(blocks[333].header().common().height, 9336);
-    let reward = recovery::matured_subsidy(9336);
+    let due = generation + 181;
+    assert_eq!(blocks[before].header().common().height, due - 1);
+    assert_eq!(blocks[before + 1].header().common().height, due);
+    let reward = recovery::matured_subsidy(due);
     for (payee, credit) in [
         (first, 8_000u64.into()),
         (second, reward.add(&12_000u64.into())),
     ] {
-        let (balance, nonce) = existing_recipient::account(view, &blocks[332], payee).unwrap();
+        let (balance, nonce) = existing_recipient::account(view, &blocks[before], payee).unwrap();
         assert_eq!(
-            existing_recipient::account(view, &blocks[333], payee),
+            existing_recipient::account(view, &blocks[before + 1], payee),
             Some((balance.add(&credit), nonce))
         );
     }
 }
 
 pub(super) fn verify(view: &repo::View<Snapshot<'_>>, rows: &[J], blocks: &[Block], fixture: &J) {
-    assert_eq!(fixture["channels"].as_array().unwrap().len(), 3);
+    let (keys, payouts, coins, generation, before) = match rows[0]["height"].as_u64().unwrap() {
+        9290 => (210, (30, 13), 98_280u64, 9155, 332),
+        9500 => (250, (65, 31), 117_000u64, 9537, 275),
+        h => panic!("unexpected opening height {h}"),
+    };
     let summary = &fixture["payments"];
     recovery::check_rewards(
         view,
         &rows[1..],
-        210,
+        keys,
         number(&summary["fees"]),
         number(&summary["delayed"]),
     );
     let (same, split, fees, paid) = maturity::payouts(view, rows);
-    assert_eq!((same, split), (30, 13));
+    assert_eq!((same, split), payouts);
     assert_eq!(fees, number(&summary["delayed"]));
     assert_eq!(
         paid,
-        Unsigned::from(98_280u64).mul_u64(1_000_000_000_000_000_000)
+        Unsigned::from(coins).mul_u64(1_000_000_000_000_000_000)
     );
-    channel_fee(view, blocks);
+    channel_fee(view, blocks, generation, before);
     transfers::verify(view, blocks, fixture);
 }
 
-fn append(db: &Database, rows: &[J], blocks: &[Block]) {
+pub(super) fn append(db: &Database, rows: &[J], blocks: &[Block]) {
     assert_eq!(rows.len(), blocks.len());
     execution::configured(|config| {
         for (row, candidate) in rows.iter().zip(blocks) {

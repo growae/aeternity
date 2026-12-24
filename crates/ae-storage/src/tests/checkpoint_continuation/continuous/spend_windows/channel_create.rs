@@ -3,6 +3,7 @@ use ae_state::channels::{Nonce, channel_id};
 use ae_tx::{TransactionLeaf, channels::Operation};
 use continuation::{account, advance_accounts, entries, pairs};
 
+mod larger;
 mod matured;
 mod payments;
 
@@ -100,14 +101,20 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], fixture: &J, revision: u6
     assert_eq!(view.status().revision, revision);
     let mut prior = check_stored(&view, &rows[0], &blocks[0]);
     let mut balances = BTreeMap::from_iter(entries(prior.accounts.tree()));
-    let later = rows[0]["height"] == 9290;
-    assert_eq!(balances.len(), if later { 3422 } else { 3362 });
+    let opening = rows[0]["height"].as_u64().unwrap();
+    let expected = match opening {
+        9050 => 3362,
+        9290 => 3422,
+        9500 => 3509,
+        _ => panic!("unexpected opening height {opening}"),
+    };
+    assert_eq!(balances.len(), expected);
     let mut touched = BTreeSet::new();
     let mut txs = BTreeSet::new();
     let mut counts = HashMap::new();
     let mut changes = 0;
     let mut micros = 0;
-    let mut height = if later { 9290 } else { 9050 };
+    let mut height = opening;
     for (i, (row, candidate)) in rows.iter().zip(blocks).enumerate().skip(1) {
         let id = hash(&row["hash"]);
         assert_eq!(
@@ -140,7 +147,7 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], fixture: &J, revision: u6
                 .iter()
                 .eq(entries(state.accounts.tree()).iter().map(|(k, v)| (k, v)))
         );
-        if later {
+        if opening != 9050 {
             matured::channels(&state, fixture, i);
         } else {
             check_channel(&view, id, fixture, i >= CREATE);
@@ -160,14 +167,22 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], fixture: &J, revision: u6
             );
         }
         prior = state;
-        if !later && i + 1 == PREFIX {
+        if opening == 9050 && i + 1 == PREFIX {
             assert_eq!((height, micros, txs.len()), (9220, 30, 32));
             assert_eq!(counts, HashMap::from([(Spend, 31), (ChannelCreate, 1)]));
             assert_eq!((changes, touched.len(), balances.len()), (249, 56, 3370));
         }
     }
     assert_eq!(rows.len(), blocks.len());
-    if later {
+    if opening == 9500 {
+        assert_eq!(rows.len(), 309);
+        assert_eq!((height, micros, txs.len()), (9750, 58, 60));
+        assert_eq!(counts, HashMap::from([(Spend, 58), (ChannelCreate, 2)]));
+        assert_eq!((changes, touched.len(), balances.len()), (401, 93, 3518));
+        matured::verify(&view, rows, blocks, fixture);
+        return;
+    }
+    if opening == 9290 {
         assert_eq!(rows.len(), 865);
         assert_eq!((height, micros, txs.len()), (9500, 654, 968));
         assert_eq!(counts, HashMap::from([(Spend, 965), (ChannelCreate, 3)]));
@@ -191,7 +206,7 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], fixture: &J, revision: u6
 }
 
 #[test]
-fn roma_9050_channel_creation_and_payments_through_9500_survive_rollback_and_reopen() {
+fn roma_9050_channel_creation_and_payments_through_9750_survive_rollback_and_reopen() {
     let checked = seed::Checked::fixture_9050();
     let mut fixture = channel_window();
     let mut ledger = vec![rows(&settlement::window()).pop().unwrap()];
@@ -225,6 +240,10 @@ fn roma_9050_channel_creation_and_payments_through_9500_survive_rollback_and_reo
             "9500" => {
                 check_create(&db.view().unwrap(), &ledger, &blocks, &fixture);
                 matured::reopened(&db);
+            }
+            "9750" => {
+                check_create(&db.view().unwrap(), &ledger, &blocks, &fixture);
+                larger::reopened(&db);
             }
             _ => panic!("unexpected reader height"),
         }
@@ -278,10 +297,12 @@ fn roma_9050_channel_creation_and_payments_through_9500_survive_rollback_and_reo
     reopen(&directory, 9290);
     matured::extend(&directory, &identity);
     reopen(&directory, 9500);
+    larger::extend(&directory, &identity);
+    reopen(&directory, 9750);
 }
 
 fn reopen(directory: &Temp, height: u64) {
-    let test = "tests::checkpoint_continuation::continuous::spend_windows::channel_create::roma_9050_channel_creation_and_payments_through_9500_survive_rollback_and_reopen";
+    let test = "tests::checkpoint_continuation::continuous::spend_windows::channel_create::roma_9050_channel_creation_and_payments_through_9750_survive_rollback_and_reopen";
     let reader = std::process::Command::new(std::env::current_exe().unwrap())
         .current_dir(&directory.0)
         .env(READER, height.to_string())

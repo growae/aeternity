@@ -60,7 +60,8 @@ fn creation(
     tx: &ae_tx::ChannelTransaction,
     leaf: &J,
     original: &ae_state::channels::Channel,
-) {
+    larger: bool,
+) -> ae_state::channels::Channel {
     let Operation::Create {
         initiator,
         responder,
@@ -86,17 +87,33 @@ fn creation(
     assert_eq!(&channel.channel_reserve, reserve);
     assert_eq!(&channel.lock_period, lock_period);
     assert_eq!(channel.state_hash, state_hash.as_slice());
-    assert_eq!(channel.channel_amount, 20u64.into());
     assert!(channel.is_active());
-    // All four channels share their participants, initial state and terms.
-    // Their consecutive initiating nonces must still yield distinct keys.
+    // The same participants increased the stake and reserve one hundredfold
+    // from nonce six. All older channels keep their original terms.
     let mut expected = original.clone();
     expected.public_key = key.0;
+    if larger {
+        assert_ne!(channel.state_hash, original.state_hash);
+        expected.state_hash = state_hash.to_vec();
+        expected.channel_amount = 2_000u64.into();
+        expected.initiator_amount = 1_000u64.into();
+        expected.responder_amount = 1_000u64.into();
+        expected.channel_reserve = 200u64.into();
+    } else {
+        assert_eq!(channel.channel_amount, 20u64.into());
+    }
     assert_eq!(channel, expected);
+    channel
 }
 
 pub(super) fn verify(view: &repo::View<Snapshot<'_>>, blocks: &[Block], fixture: &J) {
-    opening(view, &blocks[..=AFTER_9290]);
+    let larger = blocks[0].header().common().height == 9500;
+    let (positions, first_nonce): (&[(usize, usize)], u64) = if larger {
+        (&[(58, 0), (145, 0)], 6)
+    } else {
+        opening(view, &blocks[..=AFTER_9290]);
+        (&[(254, 0), (540, 0), (616, 1)], 3)
+    };
     let previous = view
         .trees(blocks[0].hash().unwrap(), Default::default())
         .unwrap();
@@ -175,7 +192,7 @@ pub(super) fn verify(view: &repo::View<Snapshot<'_>>, blocks: &[Block], fixture:
                 }
                 TransactionLeaf::Channel(t) => {
                     assert_eq!(signed.signatures().len(), 2);
-                    assert_eq!((i, j), [(254, 0), (540, 0), (616, 1)][created]);
+                    assert_eq!((i, j), positions[created]);
                     let leaf = &fixture["channels"][created];
                     assert!(
                         prior
@@ -184,14 +201,14 @@ pub(super) fn verify(view: &repo::View<Snapshot<'_>>, blocks: &[Block], fixture:
                             .unwrap()
                             .is_none()
                     );
-                    creation(view, id, t, leaf, &original);
+                    let channel = creation(view, id, t, leaf, &original, larger);
                     assert_eq!(t.fee(), &20_000u64.into());
-                    assert_eq!(t.nonce(), &((3 + created as u64).into()));
-                    *funds = funds.checked_sub(&original.initiator_amount).unwrap();
+                    assert_eq!(t.nonce(), &((first_nonce + created as u64).into()));
+                    *funds = funds.checked_sub(&channel.initiator_amount).unwrap();
                     let (other, _) = expected
-                        .entry(original.responder)
-                        .or_insert_with(|| initial(original.responder));
-                    *other = other.checked_sub(&original.responder_amount).unwrap();
+                        .entry(channel.responder)
+                        .or_insert_with(|| initial(channel.responder));
+                    *other = other.checked_sub(&channel.responder_amount).unwrap();
                     created += 1;
                 }
                 _ => panic!("unexpected transaction at {i}:{j}"),
@@ -204,9 +221,15 @@ pub(super) fn verify(view: &repo::View<Snapshot<'_>>, blocks: &[Block], fixture:
         }
         assert_eq!(fees, stored.fees);
     }
-    assert_eq!((count, created, absent.len()), (965, 3, 87));
-    assert_eq!(zeros, [(256, 0)]);
-    assert_eq!(self_payments, [(656, 0)]);
+    if larger {
+        assert_eq!((count, created, absent.len()), (58, 2, 9));
+        assert!(zeros.is_empty());
+        assert!(self_payments.is_empty());
+    } else {
+        assert_eq!((count, created, absent.len()), (965, 3, 87));
+        assert_eq!(zeros, [(256, 0)]);
+        assert_eq!(self_payments, [(656, 0)]);
+    }
     assert_eq!(count, fixture["payments"]["spends"].as_u64().unwrap());
     assert_eq!(amount, number(&fixture["payments"]["amount"]));
     assert_eq!(fees, 0u64.into());
