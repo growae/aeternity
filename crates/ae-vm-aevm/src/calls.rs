@@ -61,11 +61,10 @@ pub(crate) fn conversion_error(error: Error) -> Fault {
     }
 }
 pub(crate) fn return_inner(
-    state: &State,
+    mut s: State,
     result: Return<'_>,
     b: &mut Budget,
 ) -> Result<(BigUint, State), Fault> {
-    let mut s = execution::snapshot(state, b, true)?;
     if s.version == Version::Solidity1 {
         let address = result.output_offset.unsigned();
         b.memory(&s.memory, &address, result.data.len())?;
@@ -122,7 +121,9 @@ pub fn return_result(
     result: Return<'_>,
     limits: Limits,
 ) -> Result<(BigUint, State), Fault> {
-    return_inner(state, result, &mut Budget::new(limits))
+    let mut b = Budget::new(limits);
+    let s = execution::snapshot(state, &mut b, true)?;
+    return_inner(s, result, &mut b)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -354,12 +355,12 @@ fn primitive_types<H: InputHost>(
     Ok(types)
 }
 pub(crate) fn input_inner<H: InputHost>(
-    s: &State,
+    mut next: State,
     input: Input,
     host: &H,
     b: &mut Budget,
 ) -> Result<Prepared, Fault<H::Error>> {
-    let mut next = execution::snapshot(s, b, true)?;
+    let s = &next;
     if s.version == Version::Solidity1 {
         let n = input
             .size
@@ -459,5 +460,7 @@ pub fn prepare_input<H: InputHost>(
     host: &H,
     limits: Limits,
 ) -> Result<Prepared, Fault<H::Error>> {
-    input_inner(s, input, host, &mut Budget::new(limits))
+    let mut b = Budget::new(limits);
+    let next = execution::snapshot(s, &mut b, true)?;
+    input_inner(next, input, host, &mut b)
 }

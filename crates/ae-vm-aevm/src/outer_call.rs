@@ -206,7 +206,7 @@ enum Prepared<C> {
 }
 fn run<H: Host>(
     op: u8,
-    state: &State,
+    state: State,
     chain: &H::Chain,
     host: &H,
     b: &mut Budget,
@@ -221,12 +221,12 @@ fn run<H: Host>(
 }
 fn prepare<H: Host>(
     op: u8,
-    state: &State,
+    state: State,
     chain: &H::Chain,
     host: &H,
     b: &mut Budget,
 ) -> Preparation<H::Error, H::Chain> {
-    let mut s = execution::snapshot(state, b, true)?;
+    let mut s = state;
     if matches!(op, 0x31 | 0x40) {
         let argument = pop(&mut s)?;
         b.work(1)?;
@@ -261,7 +261,7 @@ fn prepare<H: Host>(
     let size = peek(&s, if op == 0xf4 { 3 } else { 4 }, b)?;
     let gas_before = s.gas.clone();
     let input = calls::input_inner(
-        &s,
+        s,
         calls::Input {
             target: to,
             offset,
@@ -321,6 +321,8 @@ fn prepare<H: Host>(
         s.gas += &call_gas;
         b.bytes(input.data.len())?;
         b.bytes(128)?;
+        // Prepending the simulated call shifts all earlier entries.
+        b.work(s.call_creates.len())?;
         s.call_creates.insert(
             0,
             CallCreate {
@@ -459,7 +461,7 @@ fn finish_response<E, C>(
         Response::Complete { data, gas_spent } => {
             s.gas = after_spend + refund(&call_gas, &gas_spent, &stipend);
             let (pointer, s) = calls::return_inner(
-                &s,
+                s,
                 calls::Return {
                     target: Word::wrapping(&destination),
                     input: &input,
@@ -609,7 +611,7 @@ fn poll<H: Host>(
     b: &mut Budget,
 ) -> ProgressResult<H::Error, H::Chain> {
     let mut pending = None;
-    let call = |op, s: &State, b: &mut Budget| match prepare(op, s, &current, host, b) {
+    let call = |op, s: State, b: &mut Budget| match prepare(op, s, &current, host, b) {
         Ok(Prepared::Step(step, next)) => {
             current = next;
             Ok(step)

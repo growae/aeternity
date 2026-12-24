@@ -644,7 +644,7 @@ fn run<E>(
     mut pc: usize,
     budget: &mut Budget,
     hosted: bool,
-    call: &mut impl FnMut(u8, &State, &mut Budget) -> Result<CallStep, E>,
+    call: &mut impl FnMut(u8, State, &mut Budget) -> Result<CallStep, E>,
     mut trace: impl FnMut(usize, u8, &State),
 ) -> Result<Segment, RunFault<E>> {
     loop {
@@ -684,7 +684,9 @@ fn run<E>(
                 push(&mut s, budget, value)?;
             }
             0x31 | 0x40 | 0xf1 | 0xf2 | 0xf4 => {
-                match call(op, &s, budget).map_err(RunFault::Call)? {
+                // The frame is private to this evaluation. A host call either
+                // returns it, suspends it in Pending, or terminates this segment.
+                match call(op, s, budget).map_err(RunFault::Call)? {
                     CallStep::Continue { value, state } => {
                         s = *state;
                         push(&mut s, budget, value)?;
@@ -1030,7 +1032,7 @@ pub(crate) fn evaluate_segment<E>(
     state: &State,
     budget: &mut Budget,
     hosted: bool,
-    call: impl FnMut(u8, &State, &mut Budget) -> Result<CallStep, E>,
+    call: impl FnMut(u8, State, &mut Budget) -> Result<CallStep, E>,
 ) -> Result<Segment, RunError<E>> {
     evaluate_segment_with_trace(state, budget, hosted, call, no_trace)
 }
@@ -1038,7 +1040,7 @@ fn evaluate_segment_with_trace<E>(
     state: &State,
     budget: &mut Budget,
     hosted: bool,
-    mut call: impl FnMut(u8, &State, &mut Budget) -> Result<CallStep, E>,
+    mut call: impl FnMut(u8, State, &mut Budget) -> Result<CallStep, E>,
     trace: impl FnMut(usize, u8, &State),
 ) -> Result<Segment, RunError<E>> {
     if state.context.address.is_zero() {
@@ -1065,7 +1067,7 @@ pub(crate) fn resume_segment<E>(
     continuation: Continuation,
     step: CallStep,
     budget: &mut Budget,
-    mut call: impl FnMut(u8, &State, &mut Budget) -> Result<CallStep, E>,
+    mut call: impl FnMut(u8, State, &mut Budget) -> Result<CallStep, E>,
 ) -> Result<Segment, RunError<E>> {
     let result = (|| match step {
         CallStep::Continue { value, state } => {
@@ -1083,7 +1085,7 @@ pub(crate) fn evaluate_calls<E>(
     state: &State,
     budget: &mut Budget,
     hosted: bool,
-    call: impl FnMut(u8, &State, &mut Budget) -> Result<CallStep, E>,
+    call: impl FnMut(u8, State, &mut Budget) -> Result<CallStep, E>,
 ) -> Result<Outcome, RunError<E>> {
     evaluate_segment(state, budget, hosted, call).map(non_suspending)
 }

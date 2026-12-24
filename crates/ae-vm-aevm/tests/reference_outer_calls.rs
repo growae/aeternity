@@ -838,6 +838,115 @@ fn original_outer_call_control_gas_state_and_host_order_match() {
     assert_eq!(events, 1950);
 }
 #[test]
+fn repeated_balance_reads_charge_the_input_frame_once() {
+    let mut s = State::new(
+        Version::Solidity1,
+        vec![0x31; 12],
+        10_000u32.into(),
+        FloatProfile::Otp26Word64,
+    );
+    s.code.push(0);
+    s.stack.push(Word::from(1));
+    s.data = vec![0xab; 128 * 1024];
+    let before = s.clone();
+    let chain = map(vec![(atom("balance"), int(7))]);
+    let host = Source {
+        mode: "normal",
+        events: RefCell::new(vec![]),
+        fail: Cell::new(None),
+    };
+    let run = |max_bytes| {
+        outer_call::evaluate(
+            &s,
+            &chain,
+            &host,
+            Limits {
+                max_bytes,
+                ..Limits::default()
+            },
+        )
+    };
+    assert_eq!(
+        run(127 * 1024),
+        Err(Fault::Runtime(runtime::Fault::Stop(Stop::ResourceLimit)))
+    );
+    assert!(host.events.borrow().is_empty());
+    assert_eq!(s, before);
+
+    // The input fits once. Each BALANCE replaces the previous stack word.
+    let Outcome::Complete {
+        state,
+        chain: after,
+    } = run(160 * 1024).unwrap()
+    else {
+        panic!("expected a completed BALANCE sequence");
+    };
+    assert_eq!(host.events.borrow().len(), 12);
+    assert_eq!(state.gas, 5_200u32.into());
+    assert_eq!(state.stack, [Word::from(7)]);
+    assert_eq!(state.data, s.data);
+    assert_eq!(after, chain);
+    assert_eq!(s, before);
+}
+
+#[test]
+fn no_recursion_charges_work_for_shifting_previous_calls() {
+    let mut s = State::new(
+        Version::Solidity1,
+        vec![],
+        100_000u32.into(),
+        FloatProfile::Otp26Word64,
+    );
+    s.no_recursion = true;
+    for target in 1u64..=64 {
+        // CALL with no value or memory ranges, then POP its success flag.
+        s.code.extend([0xf1, 0x50]);
+        s.stack.extend([50, target, 0, 0, 0, 0, 0].map(Word::from));
+    }
+    let before = s.clone();
+    let chain = map(vec![(atom("balance"), int(7))]);
+    let host = Source {
+        mode: "normal",
+        events: RefCell::new(vec![]),
+        fail: Cell::new(None),
+    };
+    let run = |max_work| {
+        outer_call::evaluate(
+            &s,
+            &chain,
+            &host,
+            Limits {
+                max_work,
+                ..Limits::default()
+            },
+        )
+    };
+    // The input and opcodes fit, but prepending 64 records shifts 2,016 entries.
+    assert_eq!(
+        run(1024),
+        Err(Fault::Runtime(runtime::Fault::Stop(Stop::ResourceLimit)))
+    );
+    assert!((2..64).contains(&host.events.borrow().len()));
+    assert_eq!(s, before);
+    host.events.borrow_mut().clear();
+    let Outcome::Complete {
+        state,
+        chain: after,
+    } = run(4096).unwrap()
+    else {
+        panic!("expected all calls to be recorded");
+    };
+    assert_eq!(host.events.borrow().len(), 64);
+    assert!(state.stack.is_empty());
+    assert_eq!(state.call_creates.len(), 64);
+    for (call, target) in state.call_creates.iter().zip((1..=64).rev()) {
+        assert_eq!(call.destination, BigInt::from(target));
+    }
+    assert_eq!(after, chain);
+    assert_eq!(s, before);
+}
+
+#[test]
 fn outer_call_resource_and_host_failures_preserve_input_and_retry() {
     for row in DATA["runs"].as_array().unwrap().iter().filter(|r| {
         r["vm"] == 6
