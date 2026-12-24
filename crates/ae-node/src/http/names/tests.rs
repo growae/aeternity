@@ -180,3 +180,63 @@ fn name_routes_respect_versions_groups_and_preserve_variable_hash_widths() {
     assert_eq!(failure(Error::ResourceLimit).status, 503);
     assert_eq!(failure(Error::InvalidObject).status, 500);
 }
+
+#[test]
+fn roma_name_preclaims_and_pointer_changes_match_client_views() {
+    let rows: Vec<Value> = serde_json::from_slice(include_bytes!(
+        "../../../tests/fixtures/roma_name_views_16998.json"
+    ))
+    .unwrap();
+    assert_eq!(rows.len(), 11);
+    let mut missing = 0;
+    let mut updates = 0;
+    for row in rows {
+        let plain = row["name"].as_str().unwrap().as_bytes();
+        let id = row["id"].as_str().unwrap().as_bytes();
+        let ttl = row["client_ttl"].as_u64();
+        if ttl.is_none() {
+            missing += 1;
+        } else if ttl == Some(36_000) && row["height"] != 16_998 {
+            updates += 1;
+        }
+        // Preclaims carry only the commitment. The name becomes visible
+        // after claiming, and a later update can replace the entire pointer.
+        for (v3, by_hash, strings) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, false, true),
+            (true, true, true),
+        ] {
+            let op = if by_hash {
+                route(v3, &[b"names", b"hash", id])
+            } else {
+                route(v3, &[b"names", plain])
+            }
+            .unwrap();
+            let input = op.decode().unwrap();
+            let reply = state(&row, &input, op.kind);
+            match (&reply, ttl) {
+                (Ok(Reply::Name(name)), Some(ttl)) => {
+                    assert_eq!(name.client_ttl, ttl.into());
+                    assert_eq!(name.hash, hashing::name_hash(plain).0);
+                }
+                (Err(Error::NotPresent), None) => (),
+                _ => panic!("unexpected lookup at {}", row["height"]),
+            }
+            let response = render(&op, reply, v3, strings);
+            let mut expected = row["response"].clone();
+            if strings && ttl.is_some() {
+                expected["ttl"] = Value::String(expected["ttl"].as_u64().unwrap().to_string());
+            }
+            assert_eq!(response.status, if ttl.is_some() { 200 } else { 404 });
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response.body).unwrap(),
+                expected,
+                "row {} v3 {v3} by hash {by_hash} strings {strings}",
+                row["index"]
+            );
+        }
+    }
+    assert_eq!((missing, updates), (2, 3));
+}
