@@ -1205,18 +1205,14 @@ impl Driver {
                         .map_err(|e| Error::Round(Box::new(e)))?,
                     flow::Timeout::Keep => tokio::task::yield_now().await,
                     flow::Timeout::Close => {
-                        let logged = match state {
-                            State::SigningShutdownAck | State::Closing | State::Closed => {
-                                self.session.reports().log_closed_timeout(Some(&name))
-                            }
-                            State::AwaitingLeaveAck => {
-                                self.session.reports().log_close_timeout(&name)
-                            }
-                            _ => Ok(()),
-                        };
-                        logged.map_err(|e| {
-                            Error::Round(Box::new(round::Error::Client(Box::new(e))))
-                        })?;
+                        // close({timeout, State}, D) records the event before
+                        // the optional info report, including in open.
+                        self.session
+                            .reports()
+                            .log_closed_timeout(Some(&name))
+                            .map_err(|e| {
+                                Error::Round(Box::new(round::Error::Client(Box::new(e))))
+                            })?;
                         self.report("info", client::Payload::Info("timeout".into()))
                             .await?;
                         return Err(Error::EventTimeout(name));

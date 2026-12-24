@@ -49,6 +49,54 @@ async fn full_handoff_inbox_rejects_resume_without_losing_event_or_postponed_sig
 #[path = "inbox/resume.rs"]
 mod resume;
 
+pub(super) async fn open_timeout(
+    receiver: &mut Receiver,
+    channel: [u8; 32],
+    prior: &[ae_node::channels::client::Logged],
+    replayed: Option<&[u8]>,
+) {
+    use ae_node::channels::client::{self, Event, ExitReason};
+    let timeout = receiver.recv(deadline()).await.unwrap().message;
+    let died = receiver.recv(deadline()).await.unwrap().message;
+    let debug = receiver.recv(deadline()).await.unwrap().message;
+    for m in [&timeout, &died, &debug] {
+        assert_eq!(m.channel, Some(channel));
+    }
+    assert_eq!(timeout.tag, "info");
+    assert_eq!(timeout.info, Payload::Info("timeout".into()));
+    assert_eq!(died.tag, "info");
+    assert_eq!(died.info, Payload::Died(ExitReason::Atom("normal".into())));
+    assert_eq!(debug.tag, "debug");
+    let Payload::Log(entries) = &debug.info else {
+        panic!("expected terminal history")
+    };
+    let (tail, earlier) = entries.split_at(2);
+    assert_eq!(tail[0].entry.operation, "rpt");
+    assert_eq!(tail[0].entry.tag, "info");
+    assert_eq!(tail[0].entry.value.as_report(), Some(&timeout));
+    assert_eq!(tail[1].entry.operation, "evt");
+    assert_eq!(tail[1].entry.tag, "close");
+    assert_eq!(
+        tail[1].entry.value.as_ref(),
+        &HistoryValue::Event(Event::CloseTimeout("open".into()))
+    );
+    let earlier = if let Some(expected) = replayed {
+        let (dropped, earlier) = earlier.split_first().unwrap();
+        assert_eq!(dropped.entry.operation, "drop");
+        assert_eq!(dropped.entry.tag, "signed");
+        assert!(matches!(dropped.entry.value.as_ref(),
+            HistoryValue::Signature { tag: Tag::Create, transaction } if transaction.as_ref() == expected));
+        earlier
+    } else {
+        earlier
+    };
+    assert_eq!(earlier, prior);
+    assert!(matches!(
+        receiver.recv(deadline()).await,
+        Err(client::Error::Closed)
+    ));
+}
+
 fn query() -> ae_node::channels::client::HistoryQuery {
     ae_node::channels::client::HistoryQuery::new(
         64,
@@ -120,12 +168,15 @@ pub(super) async fn run(
     let mut a = node.start_channel_updates(a, Default::default()).unwrap();
     let original = a.handle.clone();
     if matches!(case, Case::Timer) {
-        original
-            .history(query(), deadline())
+        let service::Reply::History(prior) = original
+            .history(HistoryQuery::new(128, None, None).unwrap(), deadline())
             .unwrap()
             .wait(deadline())
             .await
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("expected pre-handoff history")
+        };
         tokio::time::sleep(Duration::from_millis(500)).await;
         original
             .handoff(deadline())
@@ -141,6 +192,7 @@ pub(super) async fn run(
         assert!(
             matches!(a.finish(Instant::now()+Duration::from_millis(250)).await,Err(service::Error::EventTimeout(state)) if state=="open")
         );
+        open_timeout(&mut ac, b.channel.id(), prior.entries(), None).await;
         b.shutdown().await;
         return;
     }

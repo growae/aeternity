@@ -695,6 +695,7 @@ async fn run_inner(case: Case) {
     }
     config.create.fee = Some(100_000_000_000_000u64.into());
     if matches!(case, Case::Inbox(inbox::Case::Timer)) {
+        config.reports.flags.set("debug", true).unwrap();
         config.timeouts =
             ae_channels::timers::Policy::normalize(std::collections::BTreeMap::from([(
                 "open".into(),

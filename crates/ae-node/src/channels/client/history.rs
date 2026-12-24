@@ -577,15 +577,13 @@ impl Session {
     ) -> Result<(), Error> {
         self.check_owner()?;
         let event = 256 + state.unwrap_or("timeout").len();
-        let notice = if state.is_some() {
+        let notice = if state.is_some() && self.policy.flags.enabled("info") {
             256 + "info".len() + "timeout".len()
         } else {
             0
         };
-        let died = 256 + "info".len() + 64 + "timeout".len();
-        let debug = 256 + "debug".len() + 64;
-        // The timeout report can be in both the mailbox and the snapshot.
-        self.reserve_log_space(event + 2 * notice + died + debug)?;
+        let reason = if state.is_some() { "normal" } else { "timeout" };
+        self.reserve_log_space(event + notice + self.close_delivery_bytes(notice, reason))?;
         match state {
             Some(name) => self.log_close_timeout(name),
             None => self.log_close_atom("timeout"),

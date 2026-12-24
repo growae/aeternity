@@ -58,7 +58,13 @@ async fn protocol_error_logs_before_optional_terminal_reports() {
 #[tokio::test]
 async fn closed_timers_keep_the_newest_history_and_deliver_terminal_reports_at_capacity() {
     let deadline = Instant::now() + std::time::Duration::from_secs(3);
-    for state in [None, Some("channel_closing"), Some("channel_closed")] {
+    for state in [
+        None,
+        Some("open"),
+        Some("awaiting_leave_ack"),
+        Some("channel_closing"),
+        Some("channel_closed"),
+    ] {
         let mut policy = Policy {
             log_keep: 4,
             ..Default::default()
@@ -119,6 +125,51 @@ async fn closed_timers_keep_the_newest_history_and_deliver_terminal_reports_at_c
         assert!(rows.next().is_none());
         assert!(matches!(receiver.recv(deadline).await, Err(Error::Closed)));
     }
+}
+
+#[tokio::test]
+async fn open_timeout_preserves_history_at_capacity_when_info_is_disabled() {
+    let deadline = Instant::now() + std::time::Duration::from_secs(3);
+    let mut policy = Policy {
+        log_keep: 4,
+        ..Default::default()
+    };
+    policy.flags.set("info", false).unwrap();
+    policy.flags.set("debug", true).unwrap();
+    let (mut session, mut receiver) = Session::new(policy, None).unwrap();
+    // Only the close event and the debug envelope need space.
+    let prior = Logged {
+        entry: Entry {
+            operation: "evt".into(),
+            tag: "close".into(),
+            timestamp: (1, 0, 0),
+            value: Arc::new(HistoryValue::Event(Event::CloseAtom("prior".into()))),
+        },
+        bytes: BYTES - 640,
+    };
+    session.log.add(prior.clone());
+    session.log_closed_timeout(Some("open")).unwrap();
+    assert!(
+        !session
+            .report("info", Payload::Info("timeout".into()), None, deadline)
+            .await
+            .unwrap()
+    );
+    session
+        .terminate(ExitReason::Atom("normal".into()), deadline)
+        .await
+        .unwrap();
+    let snapshot = receiver.recv(deadline).await.unwrap();
+    let Payload::Log(entries) = &snapshot.message.info else {
+        panic!("terminal history")
+    };
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        entries[0].entry.value.as_ref(),
+        &HistoryValue::Event(Event::CloseTimeout("open".into()))
+    );
+    assert_eq!(entries[1], prior);
+    assert!(matches!(receiver.recv(deadline).await, Err(Error::Closed)));
 }
 
 #[test]

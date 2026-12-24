@@ -219,6 +219,7 @@ pub(super) async fn zero(
         ac.recv(deadline()).await.unwrap().message.info,
         Payload::Info("own_funding_locked".into())
     );
+    let replayed = signed.encode();
     let mut late = a
         .handle
         .submit_signature(SignTag::Create, signed, deadline())
@@ -236,32 +237,26 @@ pub(super) async fn zero(
     transaction_report(&mut bc, "funding_created").await;
     let (a, b) = tokio::join!(a.finish(deadline()), b.finish(deadline()));
     let (a, b) = (a.unwrap(), b.unwrap());
+    let channel = a.channel.id();
+    let prior = a
+        .reports
+        .history_snapshot(&ae_node::channels::client::HistoryQuery::new(128, None, None).unwrap())
+        .unwrap();
+    for event in ["funding_locked", "open"] {
+        assert_eq!(
+            ac.recv(deadline()).await.unwrap().message.info,
+            Payload::Info(event.into())
+        );
+    }
+    assert_eq!(
+        ac.recv(deadline()).await.unwrap().message.info,
+        Payload::Signed(replayed.clone().into())
+    );
     let mut a = handle.start_channel_updates(a, Default::default()).unwrap();
     late.wait(deadline()).await.unwrap();
     assert!(
         matches!(a.finish(deadline()).await,Err(service::Error::EventTimeout(state)) if state=="open")
     );
-    let mut saw = false;
-    loop {
-        let report = match ac.recv(deadline()).await {
-            Ok(r) => r,
-            Err(ae_node::channels::client::Error::Closed) => break,
-            Err(e) => panic!("{e:?}"),
-        };
-        if let Payload::Log(entries) = &report.message.info {
-            assert_eq!(
-                entries
-                    .iter()
-                    .filter(|entry| entry.entry.operation == "drop" && entry.entry.tag == "signed")
-                    .count(),
-                1
-            );
-            saw = true;
-        }
-    }
-    assert!(
-        saw,
-        "terminal history includes the replay before zero timeout"
-    );
+    inbox::open_timeout(&mut ac, channel, prior.entries(), Some(&replayed)).await;
     b.shutdown().await;
 }
