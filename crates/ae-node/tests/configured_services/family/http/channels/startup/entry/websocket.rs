@@ -47,6 +47,9 @@ async fn listener(
 }
 async fn connect(address: std::net::SocketAddr, query: &str) -> Client {
     let stream = TcpStream::connect(address).await.unwrap();
+    upgrade_client(stream, address, query).await
+}
+async fn upgrade_client(stream: TcpStream, address: std::net::SocketAddr, query: &str) -> Client {
     let (socket, response) =
         tokio_tungstenite::client_async(format!("ws://{address}/channel?{query}"), stream)
             .await

@@ -135,17 +135,19 @@ impl World {
         let (mut running, profile, _) = launch_mode_with_logging(&lab, true, debug, logging).await;
         let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = reserved.local_addr().unwrap().port();
-        // Keep the responder port reserved while the HTTP listeners bind
-        // their own ephemeral ports.
+        // Keep the responder port reserved through HTTP listener setup and
+        // allocation of the first WebSocket client's ephemeral source port.
         let address = running
             .listen_configured_http(Default::default(), None)
             .await
             .unwrap()[4]
             .status()
             .address;
+        let stream = TcpStream::connect(address).await.unwrap();
+        assert_ne!(stream.local_addr().unwrap().port(), port);
         drop(reserved);
         let extra = format!("&keep_running={keep}{options}");
-        let mut b = connect(address, &query_string("responder", port, &extra)).await;
+        let mut b = upgrade_client(stream, address, &query_string("responder", port, &extra)).await;
         let b_token = token(&next(&mut b).await);
         let mut a = connect(address, &query_string("initiator", port, &extra)).await;
         let a_token = token(&next(&mut a).await);
@@ -422,6 +424,47 @@ async fn cached_responder_retries_an_occupied_port_before_ack_and_resumes_real_p
     world.update().await;
     world.stop().await;
     drop(TcpListener::bind(address).await.unwrap());
+}
+
+#[tokio::test]
+async fn leave_releases_both_cache_owners_before_the_next_responder_start() {
+    let mut world = World::new(false).await;
+    let h = world.running.handle();
+    let channel = api::decode_as(ApiType::Channel, &world.channel)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let initiator = payer().public_key();
+    let responder = responder().public_key();
+    world.leave().await;
+    // The first cache operation after both admissions retire must observe
+    // both saves. Leave the immediate restart test below free of this read.
+    for role in [Role::Initiator, Role::Responder] {
+        assert!(h.channel_by_role(channel, role).unwrap().is_none());
+    }
+    let saved = h.channel_cache_status(channel, deadline()).await.unwrap();
+    assert!(saved.state.in_ram.is_empty());
+    assert_eq!(saved.state.on_disk.len(), 2);
+    assert!(saved.state.on_disk.contains(&initiator));
+    assert!(saved.state.on_disk.contains(&responder));
+    assert!(saved.close_watch_pending);
+
+    world.b = connect(
+        world.address,
+        &returning(&world.channel, "responder", &world.b_token),
+    )
+    .await;
+    assert_ne!(token(&next(&mut world.b).await), world.b_token);
+    let status = h.channels().unwrap();
+    assert_eq!(
+        (status.admitted, status.websockets, status.jobs.active),
+        (1, 1, 0)
+    );
+    let resumed = h.channel_cache_status(channel, deadline()).await.unwrap();
+    assert_eq!(resumed.state.in_ram, vec![responder]);
+    assert_eq!(resumed.state.on_disk, vec![initiator]);
+    assert!(!resumed.close_watch_pending);
+    world.stop().await;
 }
 
 #[tokio::test]
