@@ -3,6 +3,7 @@ use super::super::super::continuation::{
 };
 use super::*;
 use ae_types::AccountPublicKey;
+mod accounts;
 mod carry;
 mod channels;
 mod compact;
@@ -46,6 +47,7 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
     assert_eq!(view.status().tip, Some(hash(&rows.last().unwrap()["hash"])));
     let mut previous = check_stored(&view, &rows[0], &blocks[0]);
     let mut balances = BTreeMap::from_iter(entries(previous.accounts.tree()));
+    let scan = accounts::Scan::new(view.source());
     let expected = match start {
         FLOOR => 3518,
         9760 => 3533,
@@ -92,7 +94,13 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
                     } else {
                         channel.filter(|_| position == 0)
                     };
-                    assert_eq!(tx.signatures().len(), if channel.is_some() { 2 } else { 1 });
+                    // Solo transactions have one outer signature even
+                    // when the embedded off-chain state has two.
+                    let joint = matches!(
+                        channel,
+                        Some(ChannelCreate | ChannelDeposit | ChannelWithdraw | ChannelCloseMutual)
+                    );
+                    assert_eq!(tx.signatures().len(), if joint { 2 } else { 1 });
                     assert!(ids.insert(tx.hash()));
                     assert_eq!(view.client_location(tx.hash()).unwrap(), Some(id));
                     let payment = tx.transaction().view();
@@ -127,11 +135,7 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
             account(&state.accounts, &change["key"], &change["after_state"]);
         }
         changes += advance_accounts(&mut balances, row);
-        assert!(
-            balances
-                .iter()
-                .eq(entries(state.accounts.tree()).iter().map(|(k, v)| (k, v)))
-        );
+        scan.verify(state.accounts.tree().root_hash(), &balances);
         if let Some(events) = payments.get("events") {
             compact::transition(
                 events,

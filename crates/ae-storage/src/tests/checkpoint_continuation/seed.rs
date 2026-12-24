@@ -15,6 +15,9 @@ macro_rules! compact_windows {
             (14084, roma_13117_to_14084_preserves_transactions_rewards_and_recovery,
              "b6749ab094e72a1b931e5d2057e08e3c73ea05e13c777957fffdc0b026d780d3",
              "4d13c448ca5edfef2610f5dbf8e78b8656bbb3eb058ebc79d95ffe0f13b019f6"),
+            (15029, roma_14084_to_15029_preserves_channel_lifecycle_and_recovery,
+             "578964141df629ca96e90df2fb5ef6b0066ccdbb229e2911b21ea82eda55e0ba",
+             "7d43b4287ef0ecdc511355896ec6c9d6eb7e291c1ac1dd01c959499af9d169c4"),
         }
     };
 }

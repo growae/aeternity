@@ -19,10 +19,24 @@ pub(super) fn kind(events: &J, row: usize, position: usize) -> Option<Transactio
     actions(events, row)
         .iter()
         .find(|e| e["index"] == position)
-        .map(|e| match (e["before"].is_null(), e["after"].is_null()) {
-            (true, false) => ChannelCreate,
-            (false, true) => ChannelCloseMutual,
-            _ => panic!("unexpected channel operation at row {row}"),
+        // Older samples only create and mutually close channels. Updates
+        // and settlements carry the original transaction kind as well.
+        .map(|e| {
+            match (
+                e["before"].is_null(),
+                e["after"].is_null(),
+                e["kind"].as_str(),
+            ) {
+                (true, false, None | Some("ChannelCreateTx")) => ChannelCreate,
+                (false, true, None | Some("ChannelCloseMutualTx")) => ChannelCloseMutual,
+                (false, true, Some("ChannelSettleTx")) => ChannelSettle,
+                (false, false, Some("ChannelWithdrawTx")) => ChannelWithdraw,
+                (false, false, Some("ChannelDepositTx")) => ChannelDeposit,
+                (false, false, Some("ChannelSnapshotSoloTx")) => ChannelSnapshotSolo,
+                (false, false, Some("ChannelCloseSoloTx")) => ChannelCloseSolo,
+                (false, false, Some("ChannelSlashTx")) => ChannelSlash,
+                _ => panic!("unexpected channel operation at row {row}"),
+            }
         })
 }
 

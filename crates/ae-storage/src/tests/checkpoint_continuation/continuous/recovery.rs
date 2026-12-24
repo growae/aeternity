@@ -222,6 +222,8 @@ pub(super) fn scheduled_subsidy(height: u64) -> Unsigned {
         11624..=12472 => 465u64,
         12473..=13296 => 464u64,
         13297..=14098 => 463u64,
+        14099..=14882 => 462u64,
+        14883..=15650 => 461u64,
         h => panic!("uncovered Roma subsidy at {h}"),
     };
     Unsigned::from(coins).mul_u64(1_000_000_000_000_000_000)
