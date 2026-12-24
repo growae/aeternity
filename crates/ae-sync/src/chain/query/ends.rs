@@ -46,7 +46,10 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             .and_then(|n| n.checked_add(64 << 10))
             .and_then(|n| n.checked_add(rendering_bytes))
             .ok_or(Error::Busy)?;
-        let reservation = self.jobs.reserve(weight)?;
+        let reservation = match selection {
+            EndSet::Branches => self.jobs.reserve(weight)?,
+            EndSet::Client => self.reserve_snapshot(weight)?,
+        };
         let context = self.context.clone();
         let pending = reservation.submit(move |cancel| {
             context.check(&cancel, None)?;

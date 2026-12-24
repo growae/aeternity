@@ -78,7 +78,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             .map_err(|_| chain::Error::Busy)?
             .checked_add(rendering_bytes)
             .ok_or(chain::Error::Busy)?;
-        let reservation = self.jobs.reserve(weight)?;
+        let reservation = self.reserve_snapshot(weight)?;
         let context = self.context.clone();
         let pending = reservation.submit(move |cancel| {
             context.check(&cancel, None)?;

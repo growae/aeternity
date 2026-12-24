@@ -24,7 +24,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             .header_read_weight()?
             .checked_add(rendering_bytes)
             .ok_or(Error::Busy)?;
-        let reservation = self.jobs.reserve(weight)?;
+        let reservation = self.reserve_snapshot(weight)?;
         let context = self.context.clone();
         let pending = reservation.submit(move |cancel| {
             context.check(&cancel, None)?;

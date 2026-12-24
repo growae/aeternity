@@ -1897,3 +1897,147 @@ async fn state_queries_still_apply_size_checks_during_a_download() {
     importer.stop();
     importer.join().await;
 }
+
+#[tokio::test]
+async fn download_observations_hold_one_slot_and_do_not_change_branch_admission() {
+    use crate::chain::query::gas_prices::{Cache, Data};
+    use std::time::Duration;
+    let (_temp, importer) = setup(Config {
+        jobs: 1,
+        ..Default::default()
+    });
+    let importer = importer.with_download_reads().unwrap();
+    let reader = importer.borrowed();
+    let blocks = fixtures::blocks(&NetworkProfile::mainnet());
+    for block in &blocks[..2] {
+        importer
+            .import_block(block.encode().unwrap(), NOW)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+    }
+    let Block::Micro(micro) = &blocks[1] else {
+        panic!("fixture micro")
+    };
+    let now = i128::from(micro.header.time);
+    let key = blocks[0].hash().unwrap();
+    let top = blocks[1].hash().unwrap();
+    let header = || reader.current_header(48 << 20, |h| h);
+    let tips = || reader.client_chain_ends(16_384, 16_384 * 256, |t| t);
+    let prices = |cache| reader.recent_gas_prices(cache, now, 6_000_000.into(), 8 << 20, |v| v);
+    let expected = prices(Arc::new(Cache::new(Default::default()).unwrap()))
+        .unwrap()
+        .wait()
+        .await
+        .unwrap()
+        .unwrap();
+    let cache = Arc::new(Cache::new(Default::default()).unwrap());
+    let before = reader.available();
+    let local = importer.reserve().unwrap();
+    assert!(matches!(tips(), Err(Error::Busy)));
+    assert!(matches!(header(), Err(Error::Busy)));
+    assert!(matches!(prices(cache.clone()), Err(Error::Busy)));
+    drop(local);
+    let download = importer.reserve_generation().unwrap();
+    let occupied = reader.available();
+    let held = header().unwrap().wait_retained().await.unwrap();
+    assert_eq!(held.value.selected.top, top);
+    assert_eq!(held.value.selected.key, key);
+    assert_eq!(held.value.version, micro.header.common.version);
+    assert!(matches!(
+        reader.admit_read(Duration::from_millis(10), tips).await,
+        Err(Error::Busy)
+    ));
+    assert!(matches!(prices(cache.clone()), Err(Error::Busy)));
+    drop(held);
+    let data = prices(cache.clone())
+        .unwrap()
+        .wait_retained()
+        .await
+        .unwrap();
+    assert_eq!(data.value.as_ref().unwrap(), &expected);
+    let observed = cache
+        .get_or_fill(top, || Ok(()), |_| panic!("missing statistics"))
+        .unwrap();
+    assert!(matches!(observed.data(), Data::Observed(_)));
+    assert!(matches!(tips(), Err(Error::Busy)));
+    assert!(matches!(reader.name_query(1), Err(Error::Busy)));
+    drop(data);
+    // The internal branch walk must still use the original worker.
+    assert!(matches!(reader.chain_ends(1, 0, |r| r), Err(Error::Busy)));
+    let retained = tips().unwrap().wait_retained().await.unwrap();
+    assert_eq!(retained.value, [key]);
+    assert_eq!(reader.available(), occupied);
+    assert!(matches!(header(), Err(Error::Busy)));
+    drop(download);
+    assert_eq!(reader.available(), before);
+    let local = importer.reserve().unwrap();
+    drop(retained);
+    assert!(matches!(tips(), Err(Error::Busy)));
+    drop(local);
+    importer.stop();
+    assert!(matches!(header(), Err(Error::Closed)));
+    assert!(matches!(prices(cache), Err(Error::Closed)));
+    assert!(matches!(tips(), Err(Error::Closed)));
+    importer.join().await;
+}
+
+#[tokio::test]
+async fn download_gas_observation_checks_limits_and_releases_after_failed_read() {
+    use crate::chain::query::gas_prices::Cache;
+    let (_temp, importer) = setup(Config {
+        jobs: 1,
+        ..Default::default()
+    });
+    let importer = importer.with_download_reads().unwrap();
+    let cache = Arc::new(Cache::new(Default::default()).unwrap());
+    let generation = importer.reserve_generation().unwrap();
+    let prices = |cost| {
+        importer.recent_gas_prices(
+            cache.clone(),
+            i128::from(NOW),
+            6_000_000.into(),
+            cost,
+            |r| r,
+        )
+    };
+    assert!(matches!(prices(usize::MAX), Err(Error::Busy)));
+    assert!(matches!(
+        importer.current_header(usize::MAX, |h| h),
+        Err(Error::Busy)
+    ));
+    assert!(matches!(
+        importer.client_chain_ends(usize::MAX, 0, |h| h),
+        Err(Error::Busy)
+    ));
+    let empty = prices(8 << 20).unwrap().wait_retained().await.unwrap();
+    assert!(
+        empty
+            .value
+            .as_ref()
+            .unwrap()
+            .iter()
+            .all(|r| r.minimum == 0.into() && r.utilization == 0.into())
+    );
+    assert!(matches!(
+        importer.current_header(0, |h| h),
+        Err(Error::Busy)
+    ));
+    drop(empty);
+    let failed = importer.client_chain_ends(0, 0, |h| h).unwrap();
+    assert!(matches!(failed.wait().await, Err(Error::Busy)));
+    let header = importer
+        .current_header(0, |h| h)
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    assert_eq!(
+        header.selected.top,
+        importer.database().view().unwrap().identity().genesis
+    );
+    drop(generation);
+    importer.stop();
+    importer.join().await;
+}
