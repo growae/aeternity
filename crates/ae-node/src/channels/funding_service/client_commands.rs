@@ -201,16 +201,11 @@ impl Driver {
                 }
                 early::Signature::Accept => (),
             }
-            if let Kind::Rejection { tag, code } = &command.kind {
-                let logged = self
-                    .reports
-                    .prepare_signature_error(*tag, *code)
-                    .map_err(|e| Error::Client(Box::new(e)))?;
-                self.reports.commit_history(logged);
+            if matches!(command.kind, Kind::Rejection { .. }) {
                 command.answer(Ok(Reply::Done));
-                // Before funding completes the ledger has no stable signed
-                // transaction. Native fallback_to_stable_state raises here;
-                // it neither closes with protocol_error nor reports conflict.
+                // Initial funding has no stable signed state to recover.
+                // The callback raises before it can return its tentative
+                // receive row, so terminate/3 sees the prior history.
                 return Err(Error::NativeException("function_clause"));
             }
             let Kind::Signature { tag, signed } = &command.kind else {

@@ -1,14 +1,21 @@
 use super::*;
+use ae_channels::signing::abort::Code;
 use ae_node::channels::{
-    client::{ExitReason, HistoryQuery, HistoryValue},
+    client::{ExitReason, HistoryQuery},
     funding_service,
 };
+#[derive(Clone, Copy)]
+pub struct Rejection {
+    code: u16,
+    pub(super) info: bool,
+    pub(super) debug: bool,
+}
 #[derive(Clone, Copy)]
 pub enum Case {
     Calls,
     RejectOpening,
-    RejectInitiator,
-    RejectResponder,
+    RejectInitiator(Rejection),
+    RejectResponder(Rejection),
     WrongTag,
 }
 async fn run(which: Case) {
@@ -25,13 +32,22 @@ async fn common_client_calls_keep_native_early_replies_and_replay_before_open() 
 async fn early_rejection_cast_before_open_is_protocol_termination() {
     run(Case::RejectOpening).await;
 }
-#[tokio::test]
-async fn initial_create_rejection_preserves_native_exception_and_signed_error_history() {
-    run(Case::RejectInitiator).await;
+async fn rejections(case: fn(Rejection) -> Case) {
+    for code in [42, 2] {
+        for info in [true, false] {
+            for debug in [true, false] {
+                run(case(Rejection { code, info, debug })).await;
+            }
+        }
+    }
 }
 #[tokio::test]
-async fn initial_funding_created_rejection_preserves_native_exception_and_signed_error_history() {
-    run(Case::RejectResponder).await;
+async fn initial_create_rejection_preserves_native_exception_and_prior_history() {
+    rejections(Case::RejectInitiator).await;
+}
+#[tokio::test]
+async fn initial_funding_created_rejection_preserves_native_exception_and_prior_history() {
+    rejections(Case::RejectResponder).await;
 }
 #[tokio::test]
 async fn mismatched_early_rejection_replays_into_native_locked_protocol_close() {
@@ -141,12 +157,36 @@ pub(super) async fn pending(which: Case, commands: &updates::Commands) -> Vec<up
     }
     tickets
 }
-pub(super) async fn reject(service: &mut service::Running, receiver: &mut Receiver, tag: Tag) {
+pub(super) async fn reject(
+    service: &mut service::Running,
+    receiver: &mut Receiver,
+    tag: Tag,
+    Rejection { code, info, debug }: Rejection,
+) {
+    let commands = service.handle.commands();
+    let updates::Reply::History(before) = commands
+        .history(query(), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("initial funding history")
+    };
+    assert!(!before.entries().is_empty());
+    // The public abort call is refused. The matching signed error cast
+    // takes the recovery path and fails before committing the receive row.
     assert!(matches!(
-        service
-            .handle
-            .commands()
-            .reject_signature(tag, 42, deadline())
+        commands
+            .abort_signature(Some(tag), Code::Integer(code), deadline())
+            .unwrap()
+            .wait(deadline())
+            .await,
+        Err(updates::CommandError::NotAllowedNow)
+    ));
+    assert!(matches!(
+        commands
+            .reject_signature(tag, code, deadline())
             .unwrap()
             .wait(deadline())
             .await,
@@ -158,21 +198,30 @@ pub(super) async fn reject(service: &mut service::Running, receiver: &mut Receiv
             funding_service::Error::NativeException("function_clause")
         ))
     ));
-    let died = receiver.recv(deadline()).await.unwrap();
-    assert_eq!(
-        died.message.info,
-        Payload::Died(ExitReason::Exception("function_clause".into()))
-    );
-    let logged = receiver.recv(deadline()).await.unwrap();
-    let Payload::Log(entries) = &logged.message.info else {
-        panic!("final raw log")
-    };
-    assert!(entries.iter().any(|e|e.entry.operation=="rcv" && matches!(e.entry.value.as_ref(),HistoryValue::SignatureError{tag:t,code:42} if *t==tag)));
-    assert!(
-        !entries
-            .iter()
-            .any(|e| e.entry.operation == "evt" && e.entry.tag == "close")
-    );
+    if info {
+        let died = receiver.recv(deadline()).await.unwrap();
+        assert_eq!(died.message.tag, "info");
+        assert_eq!(
+            died.message.info,
+            Payload::Died(ExitReason::Exception("function_clause".into()))
+        );
+    }
+    if debug {
+        let logged = receiver.recv(deadline()).await.unwrap();
+        assert_eq!(logged.message.tag, "debug");
+        let Payload::Log(entries) = &logged.message.info else {
+            panic!("final raw log")
+        };
+        assert_eq!(
+            entries.as_ref(),
+            before.entries(),
+            "failed rejection changed termination history"
+        );
+    }
+    assert!(matches!(
+        receiver.recv(deadline()).await,
+        Err(ae_node::channels::client::Error::Closed)
+    ));
     assert!(matches!(
         service.handle.commands().history(query(), deadline()),
         Err(updates::CommandError::Closed)

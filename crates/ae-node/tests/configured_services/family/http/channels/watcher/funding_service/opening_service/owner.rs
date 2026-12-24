@@ -95,13 +95,20 @@ pub(super) async fn run(
         config.funding.create.gas_price = Some((-1).into());
     }
     config.funding.reports.log_keep = 64;
-    if matches!(case, Case::Early(_)) {
-        config.funding.reports.flags.set("debug", true).unwrap();
+    let mut info = true;
+    if let Case::Early(which) = case {
+        let mut debug = true;
+        if let early::Case::RejectInitiator(r) | early::Case::RejectResponder(r) = which {
+            info = r.info;
+            debug = r.debug;
+        }
+        config.funding.reports.flags.set("info", info).unwrap();
+        config.funding.reports.flags.set("debug", debug).unwrap();
     }
     let (mut b, mut bc) = node
         .start_channel_service(Request::Accept(Box::new(listener)), config.clone())
         .unwrap();
-    let b_token = up(&mut bc).await;
+    let b_token = if info { Some(up(&mut bc).await) } else { None };
     if let Case::Registry(which @ (registry::Case::Opening | registry::Case::RetainClosed)) = case {
         registry::opening(which, node, b, &mut bc).await;
         return;
@@ -114,7 +121,7 @@ pub(super) async fn run(
         return;
     }
     if let Case::Reattach(_) = case {
-        reattach::before_open(b.handle.commands(), b_token.clone()).await;
+        reattach::before_open(b.handle.commands(), b_token.clone().unwrap()).await;
     }
     if matches!(case, Case::Queries | Case::QueryConnecting) {
         queries::not_ready(b.handle.commands()).await;
@@ -177,7 +184,7 @@ pub(super) async fn run(
         }))
     };
     let (mut a, mut ac) = node.start_channel_service(request, config).unwrap();
-    let a_token = up(&mut ac).await;
+    let a_token = if info { Some(up(&mut ac).await) } else { None };
     if matches!(case, Case::NegativeDeposit) {
         assert!(matches!(a.finish(deadline()).await,
             Err(service::Error::Funding(Error::Input(ae_node::channels::inputs::Error::Create(
@@ -220,8 +227,8 @@ pub(super) async fn run(
         let _ = b.finish(deadline()).await;
         return;
     }
-    if matches!(case, Case::Early(early::Case::RejectInitiator)) {
-        early::reject(&mut a, &mut ac, Tag::Create).await;
+    if let Case::Early(early::Case::RejectInitiator(rejection)) = case {
+        early::reject(&mut a, &mut ac, Tag::Create, rejection).await;
         b.stop();
         let _ = b.finish(deadline()).await;
         return;
@@ -235,7 +242,7 @@ pub(super) async fn run(
         queries::initial(a.handle.commands(), &query_terms).await;
     }
     if let Case::Reattach(_) = case {
-        reattach::existing(a.handle.commands(), ac.id(), &a_token).await;
+        reattach::existing(a.handle.commands(), ac.id(), a_token.as_ref().unwrap()).await;
     }
     let signed = sign(&request, network, false);
     a.handle
@@ -257,18 +264,26 @@ pub(super) async fn run(
         queries::initial(a.handle.commands(), &query_terms).await;
     }
     if let Case::Reattach(which) = case {
-        reattach::replace(which, a.handle.commands(), &mut ac, &a_token).await;
+        reattach::replace(
+            which,
+            a.handle.commands(),
+            &mut ac,
+            a_token.as_ref().unwrap(),
+        )
+        .await;
     }
     let request = signing(&mut bc, Tag::FundingCreated).await;
     if matches!(case, Case::Registry(_)) {
         registry::unfunded(node, &request);
     }
-    if matches!(case, Case::Early(early::Case::RejectResponder)) {
-        early::reject(&mut b, &mut bc, Tag::FundingCreated).await;
+    if let Case::Early(early::Case::RejectResponder(rejection)) = case {
+        early::reject(&mut b, &mut bc, Tag::FundingCreated, rejection).await;
         a.stop();
         let _ = a.finish(deadline()).await;
         return;
     }
+    let a_token = a_token.unwrap();
+    let b_token = b_token.unwrap();
     let signed = sign(&request, network, true);
     b.handle
         .commands()
