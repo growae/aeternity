@@ -20,7 +20,32 @@ pub(super) fn fixture(fixtures: [(&str, &str); 3]) -> J {
     for key in ["ga_reorg", "fate_profiles"] {
         value[key] = tail["metadata"][key].clone();
     }
-    assert_eq!(value["ga_reorg"]["blocks"].as_array().unwrap().len(), 188);
+    let rows = value["ga_reorg"]["blocks"].as_array_mut().unwrap();
+    assert_eq!(rows.len(), 188);
+    // The orphan and its reinclusion have the same transaction hash. Bind
+    // native insertion events to each block before importing either branch.
+    let raw = include_str!("../fixtures/ga_reorg_insertion_events.json");
+    assert_eq!(
+        hex::encode(ae_crypto::blake2b_256(raw.as_bytes()).0),
+        "5f2cec7526b5499b2abc86cb73d4eb16bfd77e7bbf45c0abb26806cb3d4f9251"
+    );
+    let events: Vec<J> = serde_json::from_str(raw).unwrap();
+    assert_eq!(events.len(), 3);
+    let mut entries = events.into_iter();
+    for row in rows.iter_mut().filter(|row| row["kind"] == "micro") {
+        let entry = entries.next().unwrap();
+        assert_eq!(row["hash"], entry["block"]);
+        let [tx] = row["transaction_observations"]
+            .as_array()
+            .unwrap()
+            .as_slice()
+        else {
+            panic!("expected one authorization");
+        };
+        assert_eq!(tx["transaction_hash"], entry["transaction_hash"]);
+        row["ga_insertion"] = entry;
+    }
+    assert!(entries.next().is_none());
     assert_eq!(value["ga_reorg"]["closing_height"], 566);
     value
 }
@@ -147,6 +172,8 @@ async fn client_locations(handle: &node::Handle, step: &J) {
     }
 }
 fn observations(db: &ae_storage::Database, fixture: &J) {
+    use ae_chain::transaction_info::{Error as LookupError, Ga, Lookup, repository::Reader};
+
     let view = db.view().unwrap();
     let data = &fixture["ga_reorg"];
     let steps = data["stages"].as_array().unwrap();
@@ -220,7 +247,31 @@ fn observations(db: &ae_storage::Database, fixture: &J) {
         let id = ga_call_id(meta.auth_id().0, contract);
         assert_eq!(id, hash(&expected["id"]));
         let call = trees.calls.lookup(&owner, id.0).unwrap().unwrap();
-        assert_eq!(call.serialize().unwrap(), bytes(&expected["encoded"]));
+        assert_eq!(view.is_canonical(hash(&row["hash"])).unwrap(), i != 0);
+        generalized::historical_receipt(db, row, expected, &call, Some(meta));
+
+        // The second micro at height 385 retains the first receipt, while
+        // the competing 384 keys and the closing key have empty call trees.
+        let mut reader = Reader::new(&view, Default::default()).unwrap();
+        let lookup = |index: usize| hash(&data["blocks"][index]["hash"]);
+        if i == 1 {
+            assert_eq!(
+                reader.ga(meta.account, meta.auth_id(), lookup(6)).unwrap(),
+                Ga::from_call(call.clone()).unwrap()
+            );
+        } else {
+            let absent: &[usize] = if i == 0 {
+                &[0, 2, 3, 4, 7, 187]
+            } else {
+                &[1, 5, 7, 187]
+            };
+            for &index in absent {
+                assert_eq!(
+                    reader.ga(meta.account, meta.auth_id(), lookup(index)),
+                    Err(LookupError::CallNotFound)
+                );
+            }
+        }
         assert!(trees.calls.lookup(&contract, id.0).unwrap().is_none());
         assert_eq!(call.height, (if i == 0 { 383 } else { 385 }).into());
         assert_eq!(call.return_type, ReturnType::Ok);
