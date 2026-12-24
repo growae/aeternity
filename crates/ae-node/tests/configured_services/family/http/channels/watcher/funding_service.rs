@@ -529,7 +529,9 @@ async fn run_inner(case: Case) {
             Case::SignedLock(
                 signed_lock::Options::Change { .. }
                 | signed_lock::Options::Snapshot(..)
-                | signed_lock::Options::Force(..),
+                | signed_lock::Options::Force(..)
+                | signed_lock::Options::Closing(..)
+                | signed_lock::Options::Closed(..),
             ) => Preference {
                 strategy: Some(Strategy::Plain),
                 value: Some(2.into()),
@@ -792,8 +794,12 @@ async fn run_inner(case: Case) {
             .unwrap();
     }
     if let Case::SignedLock(options) = case {
-        boxed_case(|| signed_lock::run(options, &handle, &network, initiator, responder, config))
-            .await;
+        boxed_case(|| {
+            signed_lock::run(
+                options, &handle, &network, &database, initiator, responder, config,
+            )
+        })
+        .await;
     } else if matches!(case, Case::Timeout | Case::KeepRunning) {
         config.timeouts =
             ae_channels::timers::Policy::normalize(std::collections::BTreeMap::from([(

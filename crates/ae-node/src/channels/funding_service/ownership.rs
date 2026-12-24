@@ -167,6 +167,8 @@ impl Driver {
                     Error::Opening(core::Error::ChainHashMismatch) => {
                         client::ExitReason::Error("chain_hash_mismatch".into())
                     }
+                    Error::ClosedConfirmed => client::ExitReason::Atom("normal".into()),
+                    Error::ZombieChannel => client::ExitReason::Atom("zombie_channel".into()),
                     Error::UnexpectedChainChange => {
                         client::ExitReason::Error("unexpected_tx_on_chain".into())
                     }

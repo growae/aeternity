@@ -167,6 +167,20 @@ impl Driver {
             return Ok(());
         }
         if let Kind::Signature { tag, .. } | Kind::Rejection { tag, .. } = &command.kind {
+            if state == early::State::Closed {
+                match &command.kind {
+                    Kind::Signature { tag, signed } => {
+                        self.reports.log_dropped_signature("unknown", *tag, signed)
+                    }
+                    Kind::Rejection { tag, code } => self
+                        .reports
+                        .log_dropped_signature_error("unknown", *tag, *code),
+                    _ => unreachable!(),
+                }
+                .map_err(|e| Error::Client(Box::new(e)))?;
+                command.answer(Ok(Reply::Done));
+                return Ok(());
+            }
             let expected = exchange
                 .as_ref()
                 .and_then(|e| e.sign_request().map(|(tag, _)| signatures::tag(tag)));

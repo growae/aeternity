@@ -315,6 +315,7 @@ impl Funding {
         let phase = match self.exchange.phase() {
             Phase::AwaitingLocked => "awaiting_locked",
             Phase::Signed => "signed",
+            Phase::Closed => "channel_closed",
             _ => return Err(Error::Phase),
         };
         let channel = self.exchange.channel().ok_or(Error::Phase)?;
@@ -362,6 +363,7 @@ impl Funding {
         let state = match self.exchange.phase() {
             Phase::AwaitingLocked => "awaiting_locked",
             Phase::Signed => "signed",
+            Phase::Closed => "channel_closed",
             Phase::Open => "open",
             _ => return Err(Error::Phase),
         };
@@ -494,11 +496,71 @@ impl Funding {
         depth::minimum(depth, fee, &price).map_err(Error::Depth)
     }
 
-    // A snapshot requests its own minimum-depth callback on the existing
-    // channel registration. It never becomes the active funding operation.
+    pub(super) fn resume_closed_timeout(&mut self) -> Result<(), Error> {
+        if self.exchange.phase() != Phase::Closed {
+            return Err(Error::Phase);
+        }
+        self.expired = None;
+        self.client_event()
+    }
+
+    pub(super) fn closed_hash(&self) -> Option<ae_types::Hash256> {
+        self.depth_state
+            .watch()
+            .filter(|watch| watch.tag == ae_channels::assume_depth::Tag::Closed)
+            .map(|watch| watch.transaction)
+    }
+
+    pub(super) fn confirms_close(
+        &self,
+        channel: [u8; 32],
+        transaction: Option<ae_types::Hash256>,
+        tag: &str,
+    ) -> bool {
+        use ae_channels::lifecycle::{self, ClosedEvent, Stop};
+        self.closed_hash().is_some_and(|expected| {
+            lifecycle::closed_depth(
+                expected,
+                transaction,
+                self.exchange.channel() == Some(channel),
+                tag,
+            ) == ClosedEvent::Stop(Stop::ClosedConfirmed)
+        })
+    }
+
+    // Snapshot watches are independent. A close watch instead supersedes
+    // funding, but leaves its physical watcher request alive for late casts.
+    pub(super) async fn watch_closed(
+        &mut self,
+        signed: &ae_execution::channels::state::Signed,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        use ae_channels::assume_depth::{Tag, Watch};
+        self.watch_transaction(signed, Tag::Closed.name(), deadline)
+            .await?;
+        self.exchange
+            .close_watch_installed()
+            .map_err(Error::Exchange)?;
+        self.depth_state.set_watch(Watch {
+            tag: Tag::Closed,
+            transaction: signed.hash(),
+        });
+        Ok(())
+    }
+
     pub(super) async fn watch_snapshot(
         &mut self,
         signed: &ae_execution::channels::state::Signed,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        self.watch_transaction(signed, "snapshot_solo", deadline)
+            .await
+    }
+
+    async fn watch_transaction(
+        &mut self,
+        signed: &ae_execution::channels::state::Signed,
+        tag: &'static str,
         deadline: Instant,
     ) -> Result<(), Error> {
         self.check(deadline)?;
@@ -515,7 +577,7 @@ impl Funding {
                 watcher::Request::Transaction {
                     transaction: signed.hash(),
                     minimum_depth,
-                    tag: "snapshot_solo".into(),
+                    tag: tag.into(),
                 },
                 deadline,
             )
@@ -531,7 +593,7 @@ impl Funding {
         if self.exchange.phase() != Phase::AwaitingWatch {
             return if matches!(
                 self.exchange.phase(),
-                Phase::AwaitingLocked | Phase::Signed | Phase::Open
+                Phase::AwaitingLocked | Phase::Signed | Phase::Closed | Phase::Open
             ) {
                 self.arm_timer()
             } else {
@@ -617,6 +679,11 @@ impl Funding {
             }
             if self.assumed.is_some() || self.pending_chain.is_some() {
                 self.clock.on_event();
+            }
+            if self.exchange.phase() == Phase::Closed
+                && let Some(notification) = self.assumed.take()
+            {
+                return Ok(Event::Chain(notification));
             }
             if let Some(notification) = self.assumed.as_ref().or(self.pending_chain.as_ref()) {
                 if self.service_owns_locks

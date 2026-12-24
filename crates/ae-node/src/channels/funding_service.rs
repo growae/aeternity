@@ -51,6 +51,8 @@ pub enum Error {
     Task,
     EventTimeout(String),
     UnexpectedChainChange,
+    ClosedConfirmed,
+    ZombieChannel,
     Runtime(watch::Error),
     Observation(Box<super::closing::Error>),
     Input(inputs::Error),
@@ -474,6 +476,7 @@ impl Driver {
             Phase::HalfSigned => "half_signed",
             Phase::AwaitingLocked => "awaiting_locked",
             Phase::Signed => "signed",
+            Phase::Closed => "channel_closed",
             Phase::Open => "open",
             Phase::AwaitingBroadcast | Phase::AwaitingWatch => "half_signed",
         }
@@ -530,6 +533,13 @@ impl Driver {
         Ok(())
     }
     async fn command(&mut self, exchange: &mut Exchange, command: Command) -> Result<(), Error> {
+        if command.deadline > Instant::now() && exchange.phase() == Phase::Closed {
+            self.reports
+                .log_dropped_signature("unknown", signatures::tag(command.tag), &command.signed)
+                .map_err(|e| Error::Client(Box::new(e)))?;
+            let _ = command.reply.send(Ok(()));
+            return Ok(());
+        }
         if command.deadline > Instant::now()
             && signatures::funding_action(exchange.phase(), command.tag)
                 == signatures::Action::Protocol
@@ -882,6 +892,11 @@ impl Driver {
                     event=funding.next(deadline)=>match event {
                         Ok(event)=>Input::Event(event),
                         Err(funding::Error::Watcher(watcher::Error::Timeout))|Err(funding::Error::Timeout)=>continue,
+                        Err(funding::Error::EventTimeout{..}) if phase==Phase::Closed && self.keep_running()=>{
+                            funding.resume_closed_timeout().map_err(|e| Error::Funding(Box::new(e)))?;
+                            tokio::task::yield_now().await;
+                            continue;
+                        },
                         Err(funding::Error::EventTimeout{state})=>{
                             self.funding_timeout(phase, &state).await?;
                             return Err(Error::Funding(Box::new(funding::Error::EventTimeout{state})));
@@ -971,11 +986,59 @@ impl Driver {
                         .map_err(|e| Error::Funding(Box::new(e)))?;
                     self.reports.commit_history(logged);
                 }
+                Input::Event(funding::Event::Chain(watcher::Notification::Closed {
+                    channel,
+                    report,
+                })) => {
+                    if funding.exchange().channel() != Some(channel) {
+                        return Err(Error::Configuration);
+                    }
+                    // Install the replacement watch before publishing the close.
+                    // The inbox replays queued inputs under channel_closed next.
+                    funding
+                        .watch_closed(&report.transaction, self.deadline())
+                        .await
+                        .map_err(|e| Error::Funding(Box::new(e)))?;
+                    self.reports
+                        .last_change(Some(report.fields.transaction_hash.0));
+                    self.reports
+                        .log_channel_closed(&report)
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    let payload = client::onchain_payload(&report.transaction, "channel_closed")
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    self.reports
+                        .report("on_chain_tx", payload, None, self.deadline())
+                        .await
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    funding
+                        .client_event()
+                        .map_err(|e| Error::Funding(Box::new(e)))?;
+                }
                 Input::Event(funding::Event::Chain(watcher::Notification::Change(change))) => {
                     use ae_chain::channel::report::ChangeKind;
                     use ae_channels::{lifecycle, unilateral::flow::inner};
                     use ae_tx::TransactionKind;
 
+                    if phase == Phase::Closed && change.kind == ChangeKind::Changed {
+                        let expected = funding.closed_hash().ok_or(Error::Configuration)?;
+                        let hash = change.transaction_hash();
+                        self.reports.last_change(Some(hash.0));
+                        if let lifecycle::ClosedEvent::Stop(reason) = lifecycle::closed_change(
+                            expected,
+                            hash,
+                            funding.exchange().channel() == Some(change.channel_id),
+                        ) {
+                            self.reports
+                                .begin_closed_stop(reason)
+                                .map_err(|e| Error::Client(Box::new(e)))?;
+                            self.info(reason.report()).await?;
+                            self.reports
+                                .log_zombie_channel(&change)
+                                .map_err(|e| Error::Client(Box::new(e)))?;
+                            return Err(Error::ZombieChannel);
+                        }
+                        continue;
+                    }
                     let signed = &change.latest.transaction;
                     let kind = inner(signed).kind();
                     if kind == TransactionKind::ChannelForceProgress {
@@ -984,7 +1047,7 @@ impl Driver {
                         // into open, where the established owner handles it.
                         self.record_change(&change)?;
                         match phase {
-                            Phase::AwaitingLocked => self.postpone(
+                            Phase::AwaitingLocked | Phase::Closed => self.postpone(
                                 phase,
                                 Input::Event(funding::Event::Chain(watcher::Notification::Change(
                                     change,
@@ -1023,8 +1086,18 @@ impl Driver {
                             .map_err(|e| Error::Funding(Box::new(e)))?;
                         continue;
                     }
-                    if change.kind != ChangeKind::Changed {
-                        return Err(Error::UnexpectedChainChange);
+                    if change.kind == ChangeKind::Closing {
+                        if change.channel.is_solo_closing() {
+                            // Only the peer lock installs the signed create.
+                            // Unlike force progress, the native closing check
+                            // rethrows no_tx. Terminate with the prior history,
+                            // before committing the tentative receive row.
+                            return Err(Error::NativeException("no_tx"));
+                        }
+                        // A stale closing notification can describe an active
+                        // channel. Keep its hash without disturbing funding.
+                        self.record_change(&change)?;
+                        continue;
                     }
                     // The local lock clears chain_op before the peer's lock.
                     // The pending create still exists then, but it no longer
@@ -1065,6 +1138,18 @@ impl Driver {
                     }
                 }
                 Input::Event(funding::Event::Chain(watcher::Notification::MinimumDepth {
+                    channel,
+                    transaction,
+                    tag,
+                })) if funding.confirms_close(channel, transaction, &tag) => {
+                    let reason = ae_channels::lifecycle::Stop::ClosedConfirmed;
+                    self.reports
+                        .begin_closed_stop(reason)
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    self.info(reason.report()).await?;
+                    return Err(Error::ClosedConfirmed);
+                }
+                Input::Event(funding::Event::Chain(watcher::Notification::MinimumDepth {
                     transaction: Some(transaction),
                     tag,
                     ..
@@ -1095,6 +1180,22 @@ impl Driver {
                         .map_err(|e| Error::Client(Box::new(e)))?;
                     funding.depth_state.take_assumed(transaction);
                 }
+                Input::Event(funding::Event::Chain(watcher::Notification::MinimumDepth {
+                    channel,
+                    transaction,
+                    tag,
+                })) if phase == Phase::Closed => {
+                    self.reports
+                        .log_dropped_depth(channel, transaction, tag)
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                }
+                Input::Event(funding::Event::Chain(watcher::Notification::Unlocked(unlocked)))
+                    if phase == Phase::Closed =>
+                {
+                    self.reports
+                        .log_dropped_unlock(&unlocked)
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                }
                 Input::Event(funding::Event::Chain(_)) => {
                     return Err(Error::UnexpectedChainChange);
                 }
@@ -1102,6 +1203,22 @@ impl Driver {
                     let message = frame.message().map_err(Error::Codec)?;
                     if matches!(message, codec::Message::Inband { .. }) {
                         self.incoming_message(funding.exchange(), &frame).await?;
+                        funding
+                            .client_event()
+                            .map_err(|e| Error::Funding(Box::new(e)))?;
+                        continue;
+                    }
+                    if phase == Phase::Closed {
+                        match &message {
+                            codec::Message::UpdateError(m)
+                            | codec::Message::DepositError(m)
+                            | codec::Message::WithdrawError(m)
+                                if Self::matching_conflict(funding.exchange(), m) => {}
+                            _ => self
+                                .reports
+                                .log_dropped_peer(&message)
+                                .map_err(|e| Error::Client(Box::new(e)))?,
+                        }
                         funding
                             .client_event()
                             .map_err(|e| Error::Funding(Box::new(e)))?;

@@ -1841,20 +1841,15 @@ fn force_updates() -> (Update, Update) {
     (create, call)
 }
 
-// Build a valid round-three force from a separate copy of the channel.
-// The funding owner has only the pending create and has never seen round two.
-pub(super) async fn initial_force(
+// Construct the external party's round-one ledger independently. The
+// funding owner still has an unsigned ledger until it accepts the peer lock.
+async fn initial_input(
     handle: &node::Handle,
-    network: &ae_protocol::NetworkProfile,
     peer: &opening::Accepted,
     channel: [u8; 32],
     create: &Signed,
-) -> Arc<Signed> {
-    use ae_node::channels::{
-        force_progress as force,
-        updates::{Action, Input, Outcome},
-    };
-    let (contract, call) = force_updates();
+) -> ae_node::channels::updates::Input {
+    use ae_node::channels::updates::{Action, Input, Outcome};
     let genesis = *peer.negotiation().chain_hash();
     let mut input = Input {
         state: peer.negotiation().ledger_snapshot(),
@@ -1874,6 +1869,48 @@ pub(super) async fn initial_force(
         panic!("apply create")
     };
     input.state = Arc::from(initial);
+    input
+}
+
+pub(super) async fn initial_close(
+    handle: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    peer: &opening::Accepted,
+    channel: [u8; 32],
+    create: &Signed,
+) -> Arc<Signed> {
+    let input = initial_input(handle, peer, channel, create).await;
+    prepared_unilateral(
+        handle,
+        network,
+        *peer.negotiation().chain_hash(),
+        channel,
+        input.state,
+        Solo::CloseSolo,
+        2,
+    )
+    .await
+}
+
+// Build a valid round-three force from a separate copy of the channel.
+// The funding owner has only the pending create and has never seen round two.
+pub(super) async fn initial_force(
+    handle: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    peer: &opening::Accepted,
+    channel: [u8; 32],
+    create: &Signed,
+) -> Arc<Signed> {
+    use ae_node::channels::{
+        force_progress as force,
+        updates::{Action, Outcome},
+    };
+    let (contract, call) = force_updates();
+    let genesis = *peer.negotiation().chain_hash();
+    let mut input = initial_input(handle, peer, channel, create).await;
+    let execute = |input, action| {
+        handle.execute_channel_update(genesis, input, action, Default::default(), deadline())
+    };
     input.updates = vec![contract].into();
     let Outcome::Prepared { signed, .. } = execute(input.clone(), Action::Prepare)
         .await

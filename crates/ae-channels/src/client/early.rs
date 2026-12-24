@@ -13,6 +13,7 @@ pub enum State {
     HalfSigned,
     AwaitingLocked,
     Signed,
+    Closed,
 }
 impl State {
     pub fn from_name(name: &str) -> Option<Self> {
@@ -27,6 +28,7 @@ impl State {
             "half_signed" => Self::HalfSigned,
             "awaiting_locked" => Self::AwaitingLocked,
             "signed" => Self::Signed,
+            "channel_closed" => Self::Closed,
             _ => return None,
         })
     }

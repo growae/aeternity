@@ -21,35 +21,114 @@ pub(super) enum Options {
     Early(Early, bool),
     Change { after_depth: bool, report: bool },
     Snapshot(Role, Snapshot),
-    Force(Role, Force),
+    Force(Role, Timing),
+    Closing(Role, Timing),
+    Closed(Role, Closure),
     FeeDepth { role: Role, factor: u64 },
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Force {
+pub(super) enum Timing {
     BeforeDepth,
     AfterDepth,
     PeerFirst,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Closure {
+    EarlyPeer,
+    KeepRunning { info: bool },
+    AssumeClose,
+    AssumedFunding,
+    Rollback,
+    Timeout,
+}
+
+#[tokio::test]
+async fn funding_closed_keep_running_responder_survives_repeated_idle_timeouts() {
+    for info in [true, false] {
+        super::run(Case::SignedLock(Options::Closed(
+            Role::Responder,
+            Closure::KeepRunning { info },
+        )))
+        .await;
+    }
+}
+
+async fn closure_cases(case: Closure) {
+    for role in [Role::Initiator, Role::Responder] {
+        super::run(Case::SignedLock(Options::Closed(role, case))).await;
+    }
+}
+
+#[tokio::test]
+async fn funding_closed_supersedes_funding_depth_and_an_early_peer_lock() {
+    closure_cases(Closure::EarlyPeer).await;
+}
+
+#[tokio::test]
+async fn funding_closed_after_local_lock_accepts_assumed_close_depth() {
+    closure_cases(Closure::AssumeClose).await;
+}
+
+#[tokio::test]
+async fn funding_closed_reports_late_assumed_funding_before_confirmation() {
+    closure_cases(Closure::AssumedFunding).await;
+}
+
+#[tokio::test]
+async fn funding_closed_rollback_reports_zombie_instead_of_reopening() {
+    closure_cases(Closure::Rollback).await;
+}
+
+#[tokio::test]
+async fn funding_closed_owns_its_timeout_even_for_the_responder() {
+    closure_cases(Closure::Timeout).await;
+}
+
+#[tokio::test]
+async fn funding_closing_before_depth_keeps_the_prior_termination_history() {
+    for role in [Role::Initiator, Role::Responder] {
+        super::run(Case::SignedLock(Options::Closing(
+            role,
+            Timing::BeforeDepth,
+        )))
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn funding_closing_before_depth_does_not_replay_an_early_peer_lock() {
+    for role in [Role::Initiator, Role::Responder] {
+        super::run(Case::SignedLock(Options::Closing(role, Timing::PeerFirst))).await;
+    }
+}
+
+#[tokio::test]
+async fn funding_closing_after_depth_still_has_no_signed_round() {
+    for role in [Role::Initiator, Role::Responder] {
+        super::run(Case::SignedLock(Options::Closing(role, Timing::AfterDepth))).await;
+    }
+}
+
 #[tokio::test]
 async fn funding_force_before_depth_replays_in_signed() {
     for role in [Role::Initiator, Role::Responder] {
-        super::run(Case::SignedLock(Options::Force(role, Force::BeforeDepth))).await;
+        super::run(Case::SignedLock(Options::Force(role, Timing::BeforeDepth))).await;
     }
 }
 
 #[tokio::test]
 async fn funding_force_after_depth_keeps_the_pending_create() {
     for role in [Role::Initiator, Role::Responder] {
-        super::run(Case::SignedLock(Options::Force(role, Force::AfterDepth))).await;
+        super::run(Case::SignedLock(Options::Force(role, Timing::AfterDepth))).await;
     }
 }
 
 #[tokio::test]
 async fn funding_force_after_early_peer_lock_replays_in_open() {
     for role in [Role::Initiator, Role::Responder] {
-        super::run(Case::SignedLock(Options::Force(role, Force::PeerFirst))).await;
+        super::run(Case::SignedLock(Options::Force(role, Timing::PeerFirst))).await;
     }
 }
 
@@ -240,18 +319,42 @@ pub(super) async fn run(
     options: Options,
     node: &node::Handle,
     network: &ae_protocol::NetworkProfile,
+    database: &Arc<ae_storage::Database>,
     initiator: opening::Accepted,
     receiver: opening::Accepted,
     mut config: Config,
 ) {
     let (role, report, info, debug) = match options {
+        Options::Closed(role, Closure::KeepRunning { info }) => {
+            config.reports.keep_running = Some(true);
+            config.timeouts =
+                ae_channels::timers::Policy::normalize(std::collections::BTreeMap::from([(
+                    "channel_closed".into(),
+                    ae_channels::timers::Value::Milliseconds(10.into()),
+                )]))
+                .unwrap();
+            (role, true, info, true)
+        }
+        Options::Closed(role, case) => {
+            if matches!(case, Closure::Timeout) {
+                config.timeouts =
+                    ae_channels::timers::Policy::normalize(std::collections::BTreeMap::from([(
+                        "channel_closed".into(),
+                        ae_channels::timers::Value::Milliseconds(0.into()),
+                    )]))
+                    .unwrap();
+            }
+            (role, true, true, true)
+        }
         Options::FeeDepth { role, .. } => {
             miner_price(node, 1_000_000_000).await;
             config.create.fee = Some(CREATE_FEE.into());
             (role, true, true, true)
         }
         Options::Change { report, .. } => (Role::Initiator, report, true, true),
-        Options::Snapshot(role, _) | Options::Force(role, _) => (role, true, true, true),
+        Options::Snapshot(role, _) | Options::Force(role, _) | Options::Closing(role, _) => {
+            (role, true, true, true)
+        }
         Options::Reject(o) => (o.role, !o.queued, !(o.temporary && o.final_id), true),
         Options::Early(case, info) => {
             let role = match case {
@@ -422,6 +525,21 @@ pub(super) async fn run(
     let options = match options {
         Options::Reject(options) => options,
         Options::Early(..) => unreachable!(),
+        Options::Closed(role, case) => {
+            boxed_case(|| {
+                pending_closed(
+                    node,
+                    network,
+                    database,
+                    (peer, owner, client),
+                    channel,
+                    signed,
+                    (role, case),
+                )
+            })
+            .await;
+            return;
+        }
         Options::FeeDepth { role, factor } => {
             boxed_case(|| {
                 fee_depth(
@@ -437,7 +555,10 @@ pub(super) async fn run(
             .await;
             return;
         }
-        Options::Change { .. } | Options::Snapshot(..) | Options::Force(..) => {
+        Options::Change { .. }
+        | Options::Snapshot(..)
+        | Options::Force(..)
+        | Options::Closing(..) => {
             boxed_case(|| {
                 funding_change(
                     node,
@@ -599,7 +720,9 @@ async fn funding_change(
             report,
         } => (Role::Initiator, after_depth, report),
         Options::Snapshot(role, stage) => (role, !matches!(stage, Snapshot::Conflict), true),
-        Options::Force(role, stage) => (role, matches!(stage, Force::AfterDepth), true),
+        Options::Force(role, stage) | Options::Closing(role, stage) => {
+            (role, matches!(stage, Timing::AfterDepth), true)
+        }
         _ => unreachable!(),
     };
     if role == Role::Responder {
@@ -658,6 +781,10 @@ async fn funding_change(
         .await;
         return;
     }
+    if matches!(options, Options::Closing(_, Timing::PeerFirst)) {
+        initial_funding::send(&peer.sender(), &lock).await;
+        pending_marker(&peer, &mut client, role, channel).await;
+    }
     let commands = node
         .channel_by_role(TEMPORARY, role)
         .unwrap()
@@ -672,6 +799,43 @@ async fn funding_change(
     else {
         panic!("missing funding history")
     };
+    if matches!(options, Options::Closing(..)) {
+        let close =
+            boxed_case(|| chain_events::initial_close(node, network, &peer, channel, &signed))
+                .await;
+        admit(node, close).await;
+        mine(node, Kind::Micro).await;
+        let died = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(died.channel, Some(channel));
+        assert_eq!(died.tag, "info");
+        assert_eq!(
+            died.info,
+            Payload::Died(ExitReason::Exception("no_tx".into()))
+        );
+        let debug = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(debug.channel, Some(channel));
+        assert_eq!(debug.tag, "debug");
+        let Payload::Log(entries) = &debug.info else {
+            panic!("missing termination history")
+        };
+        // The failed callback commits neither its change nor a close event.
+        assert_eq!(entries.as_ref(), before.entries());
+        assert!(matches!(
+            client.recv(deadline()).await,
+            Err(client::Error::Closed)
+        ));
+        // No protocol error, lock acknowledgement or later peer traffic.
+        assert!(within(peer.receive()).await.is_none());
+        assert!(matches!(
+            owner.finish(deadline()).await,
+            Err(Error::NativeException("no_tx"))
+        ));
+        peer.shutdown().await;
+        for id in [TEMPORARY, channel] {
+            assert!(node.channel_by_role(id, role).unwrap().is_none());
+        }
+        return;
+    }
     let change = if matches!(options, Options::Snapshot(..)) {
         snapshot(network, channel, Role::Initiator, 2)
     } else {
@@ -1179,14 +1343,14 @@ async fn forced_progress(
     channel: [u8; 32],
     create: Signed,
     role: Role,
-    stage: Force,
+    stage: Timing,
 ) {
     let commands = node
         .channel_by_role(channel, role)
         .unwrap()
         .unwrap()
         .commands;
-    let peer_first = matches!(stage, Force::PeerFirst);
+    let peer_first = matches!(stage, Timing::PeerFirst);
     let lock = Message::FundingLocked {
         temporary_channel_id: &TEMPORARY,
         channel_id: &channel,
@@ -1199,7 +1363,7 @@ async fn forced_progress(
     admit(node, force.clone()).await;
     mine(node, Kind::Micro).await;
     force_history(&commands, &force, 1).await;
-    if !matches!(stage, Force::AfterDepth) {
+    if !matches!(stage, Timing::AfterDepth) {
         mine(node, Kind::Key).await;
         let own = client.recv(deadline()).await.unwrap().message;
         assert_eq!(own.channel, Some(channel));
@@ -1209,7 +1373,7 @@ async fn forced_progress(
             lock
         );
     }
-    if matches!(stage, Force::BeforeDepth) {
+    if matches!(stage, Timing::BeforeDepth) {
         // The original watcher message is dispatched again in signed.
         force_history(&commands, &force, 2).await;
     }
@@ -1545,4 +1709,269 @@ async fn fee_depth(
     }
     assert!(within(peer.receive()).await.is_none());
     peer.shutdown().await;
+}
+
+async fn pending_closed(
+    node: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    database: &Arc<ae_storage::Database>,
+    (mut peer, mut owner, mut client): (opening::Accepted, Running, Receiver),
+    channel: [u8; 32],
+    create: Signed,
+    (role, case): (Role, Closure),
+) {
+    use ae_node::channels::update_service::CommandError as ClientError;
+    let commands = node
+        .channel_by_role(channel, role)
+        .unwrap()
+        .unwrap()
+        .commands;
+    if role == Role::Responder {
+        admit(node, Arc::new(create.clone())).await;
+    }
+    mine(node, Kind::Micro).await;
+    chain_events::report(&mut client, "channel_changed", &create).await;
+    let created = database
+        .view()
+        .unwrap()
+        .location(create.hash())
+        .unwrap()
+        .unwrap();
+    mine(node, Kind::Key).await;
+    let lock = Message::FundingLocked {
+        temporary_channel_id: &TEMPORARY,
+        channel_id: &channel,
+    };
+    if matches!(case, Closure::EarlyPeer | Closure::KeepRunning { .. }) {
+        initial_funding::send(&peer.sender(), &lock).await;
+        pending_marker(&peer, &mut client, role, channel).await;
+    }
+    if matches!(case, Closure::AssumeClose | Closure::AssumedFunding) {
+        if matches!(case, Closure::AssumeClose) {
+            mine(node, Kind::Key).await;
+        } else {
+            assert!(matches!(
+                commands
+                    .assume_minimum_depth(create.hash(), deadline())
+                    .unwrap()
+                    .wait(deadline())
+                    .await
+                    .unwrap(),
+                Reply::Done
+            ));
+        }
+        assert_eq!(
+            client.recv(deadline()).await.unwrap().message.info,
+            Payload::Info("own_funding_locked".into())
+        );
+        assert_eq!(
+            within(peer.receive()).await.unwrap().message().unwrap(),
+            lock
+        );
+    }
+    let ledger = peer.negotiation().ledger();
+    let close = chain_events::onchain(
+        network,
+        2,
+        Operation::CloseMutual {
+            channel,
+            from: Id::new(IdTag::Account, payer().public_key().0),
+            initiator_amount: ledger
+                .balance(payer().public_key())
+                .unwrap()
+                .unwrap()
+                .checked_sub(&100_000_000_000_000u64.into())
+                .unwrap(),
+            responder_amount: ledger.balance(responder().public_key()).unwrap().unwrap(),
+        },
+        true,
+    );
+    admit(node, close.clone()).await;
+    mine(node, Kind::Micro).await;
+    chain_events::report(&mut client, "channel_closed", &close).await;
+    if !matches!(case, Closure::Timeout) {
+        // The original create watch has been superseded, even if the actual
+        // depth callback for that hash is still outstanding.
+        assert!(matches!(
+            commands
+                .assume_minimum_depth(create.hash(), deadline())
+                .unwrap()
+                .wait(deadline())
+                .await,
+            Err(ClientError::UnknownRequest)
+        ));
+        if !matches!(case, Closure::EarlyPeer | Closure::KeepRunning { .. }) {
+            initial_funding::send(&peer.sender(), &lock).await;
+            pending_marker(&peer, &mut client, role, channel).await;
+        }
+        let Reply::History(snapshot) = commands
+            .history(HistoryQuery::new(64, None, None).unwrap(), deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap()
+        else {
+            panic!("closed history")
+        };
+        let entries = snapshot.entries();
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|row| row.entry.operation == "drop" && row.entry.tag == "funding_locked")
+                .count(),
+            1
+        );
+        if matches!(case, Closure::KeepRunning { .. }) {
+            // Each quiet interval exceeds the ten-millisecond closed timer.
+            // A subsequent history reply fences the owner after every expiry.
+            for _ in 0..3 {
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_millis(25)).await;
+                tokio::task::yield_now().await;
+                tokio::time::resume();
+                let Reply::History(after) = commands
+                    .history(HistoryQuery::new(64, None, None).unwrap(), deadline())
+                    .unwrap()
+                    .wait(deadline())
+                    .await
+                    .unwrap()
+                else {
+                    panic!("lost the close watch during an idle timeout")
+                };
+                assert_eq!(after.entries(), entries);
+            }
+        }
+        let idx = entries
+            .iter()
+            .position(|row| row.entry.tag == "channel_closed")
+            .unwrap();
+        assert_eq!(entries[idx].entry.operation, "rcv");
+        assert!(
+            matches!(entries[idx].entry.value.as_ref(),HistoryValue::ChannelClosed{fields,transaction,..}
+            if fields.transaction_hash==close.hash() && transaction.as_ref()==close.encode())
+        );
+        assert!(
+            matches!(entries[idx-1].entry.value.as_report().map(|r|&r.info),Some(Payload::OnChain{info,..}) if info=="channel_closed")
+        );
+    }
+    let reason = match case {
+        Closure::Rollback => {
+            database
+                .rollback(
+                    ae_chain::repository::rollback::Target::Micro(created),
+                    Default::default(),
+                )
+                .unwrap();
+            "zombie_channel"
+        }
+        Closure::AssumeClose => {
+            assert!(matches!(
+                commands
+                    .assume_minimum_depth(close.hash(), deadline())
+                    .unwrap()
+                    .wait(deadline())
+                    .await
+                    .unwrap(),
+                Reply::Done
+            ));
+            "closed_confirmed"
+        }
+        Closure::Timeout => "timeout",
+        Closure::EarlyPeer | Closure::KeepRunning { .. } | Closure::AssumedFunding => {
+            mine(node, Kind::Key).await;
+            if matches!(case, Closure::AssumedFunding) {
+                let late = client.recv(deadline()).await.unwrap().message;
+                assert_eq!(late.notice, Some("already_assumed".into()));
+                assert_eq!(
+                    late.info,
+                    Payload::MinimumDepth {
+                        event: "minimum_depth_achieved".into(),
+                        transaction_type: "channel_create_tx".into(),
+                        transaction: create.hash()
+                    }
+                );
+            }
+            // A live in-band round trip at depth one rules out early closure.
+            pending_marker(&peer, &mut client, role, channel).await;
+            mine(node, Kind::Key).await;
+            "closed_confirmed"
+        }
+    };
+    let zombie = matches!(case, Closure::Rollback);
+    let notice = if matches!(case, Closure::KeepRunning { info: false }) {
+        None
+    } else {
+        let notice = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(notice.channel, Some(channel));
+        assert_eq!(notice.info, Payload::Info(reason.into()));
+        let died = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(
+            died.info,
+            Payload::Died(ExitReason::Atom(
+                if zombie { "zombie_channel" } else { "normal" }.into()
+            ))
+        );
+        Some(notice)
+    };
+    let debug = client.recv(deadline()).await.unwrap().message;
+    let Payload::Log(entries) = &debug.info else {
+        panic!("terminal closed history")
+    };
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|row| row.entry.tag == "close")
+            .count(),
+        1
+    );
+    if zombie {
+        assert_eq!(
+            entries[0].entry.value.as_ref(),
+            &HistoryValue::Event(Event::CloseAtom(reason.into()))
+        );
+        assert!(
+            matches!(entries[1].entry.value.as_ref(),HistoryValue::ChannelChanged{transaction_hash,..} if *transaction_hash==create.hash())
+        );
+        assert_eq!(entries[2].entry.value.as_report(), notice.as_ref());
+    } else {
+        if let Some(notice) = &notice {
+            assert_eq!(entries[0].entry.value.as_report(), Some(notice));
+        } else {
+            assert!(
+                !entries
+                    .iter()
+                    .any(|row| row.entry.operation == "rpt" && row.entry.tag == "info")
+            );
+        }
+        let stopped = if matches!(case, Closure::Timeout) {
+            Event::CloseTimeout("channel_closed".into())
+        } else {
+            Event::CloseAtom(reason.into())
+        };
+        assert_eq!(
+            entries[usize::from(notice.is_some())].entry.value.as_ref(),
+            &HistoryValue::Event(stopped)
+        );
+    }
+    if matches!(case, Closure::EarlyPeer | Closure::KeepRunning { .. }) {
+        assert!(entries.iter().any(|row|matches!(row.entry.value.as_ref(),HistoryValue::DroppedDepth{transaction:Some(hash),tag,..}
+            if *hash==create.hash() && tag=="funding")));
+    }
+    assert!(matches!(
+        client.recv(deadline()).await,
+        Err(client::Error::Closed)
+    ));
+    assert!(within(peer.receive()).await.is_none());
+    let result = owner.finish(deadline()).await;
+    match case {
+        Closure::Rollback => assert!(matches!(result, Err(Error::ZombieChannel))),
+        Closure::Timeout => assert!(
+            matches!(result,Err(Error::Funding(e)) if matches!(e.as_ref(),ae_node::channels::funding::Error::EventTimeout{state} if state=="channel_closed"))
+        ),
+        _ => assert!(matches!(result, Err(Error::ClosedConfirmed))),
+    }
+    peer.shutdown().await;
+    for id in [TEMPORARY, channel] {
+        assert!(node.channel_by_role(id, role).unwrap().is_none());
+    }
 }

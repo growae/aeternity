@@ -248,6 +248,7 @@ pub enum Phase {
     AwaitingWatch,
     AwaitingLocked,
     Signed,
+    Closed,
     Open,
 }
 pub struct Pending {
@@ -690,6 +691,19 @@ impl Exchange {
                 .map_err(Failure::Session)?;
         }
         self.phase = Phase::AwaitingLocked;
+        Ok(())
+    }
+
+    // An on-chain close supersedes both pending locks. Retain the
+    // transport and negotiation until the close is confirmed or rolled back.
+    pub fn close_watch_installed(&mut self) -> Result<(), Failure> {
+        if !matches!(
+            self.phase,
+            Phase::AwaitingLocked | Phase::Signed | Phase::Closed
+        ) {
+            return Err(Failure::WrongPhase);
+        }
+        self.phase = Phase::Closed;
         Ok(())
     }
 
