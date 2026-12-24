@@ -389,6 +389,7 @@ pub(super) enum Failure {
         kind: Change,
         action: Follow,
     },
+    ShutdownAfterTransferRejection(Follow),
     ShutdownControl {
         closing: bool,
     },
@@ -1043,6 +1044,13 @@ pub(super) async fn failure(
             ))
             .await;
         }
+        Failure::ShutdownAfterTransferRejection(action) => {
+            Box::pin(shutdown_ack::reject_transfer(&a.handle)).await;
+            Box::pin(shutdown_ack::recover(
+                network, &mut a, &mut b, &mut ac, &from_b, &channel, action,
+            ))
+            .await;
+        }
         Failure::ShutdownControl { closing } => {
             Box::pin(shutdown_ack::control(
                 handle,
@@ -1332,6 +1340,7 @@ pub(super) async fn failure(
                     ))
                     .await;
                 } else if let Failure::ShutdownAck { action, .. } = case {
+                    phase(&a.handle, Phase::AdjustmentLocked).await;
                     Box::pin(shutdown_ack::recover(
                         network, &mut a, &mut b, &mut ac, &from_b, &channel, action,
                     ))

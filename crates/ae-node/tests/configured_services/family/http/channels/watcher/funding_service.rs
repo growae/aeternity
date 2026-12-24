@@ -691,6 +691,7 @@ async fn run_inner(case: Case) {
     }
     if let Case::AdjustmentFailure(
         adjustment_flow::Failure::ShutdownAck { .. }
+        | adjustment_flow::Failure::ShutdownAfterTransferRejection(_)
         | adjustment_flow::Failure::ShutdownControl { .. }
         | adjustment_flow::Failure::Transfer { .. },
     ) = case

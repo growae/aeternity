@@ -19,16 +19,28 @@ async fn withdraw_shutdown_ack_retains_update_conflicts() {
     cases(Change::Withdraw).await;
 }
 
+const COMPETITORS: [Follow; 7] = [
+    Follow::PeerUpdate,
+    Follow::PeerDeposit,
+    Follow::PeerWithdraw,
+    Follow::LocalTransfer,
+    Follow::LocalDeposit,
+    Follow::LocalWithdraw,
+    Follow::Timeout,
+];
+
+#[tokio::test]
+async fn rejected_transfer_shutdown_ack_retains_update_conflicts_and_timeout() {
+    for action in COMPETITORS {
+        super::super::run(Case::AdjustmentFailure(
+            Failure::ShutdownAfterTransferRejection(action),
+        ))
+        .await;
+    }
+}
+
 async fn cases(kind: Change) {
-    for action in [
-        Follow::PeerUpdate,
-        Follow::PeerDeposit,
-        Follow::PeerWithdraw,
-        Follow::LocalTransfer,
-        Follow::LocalDeposit,
-        Follow::LocalWithdraw,
-        Follow::Timeout,
-    ] {
+    for action in COMPETITORS {
         super::super::run(Case::AdjustmentFailure(Failure::ShutdownAck {
             kind,
             action,
@@ -174,6 +186,38 @@ pub(super) async fn compete(
     }
 }
 
+pub(super) async fn reject_transfer(owner: &service::Handle) {
+    use ae_node::channels::{execution, update_session, updates};
+    use ae_tx::channels::Update;
+
+    let over = vec![Update::Transfer {
+        from: payer().public_key(),
+        to: responder().public_key(),
+        amount: 3_000_000_000_000_000u64.into(),
+    }];
+    let error = owner
+        .update(over.into(), Block::Hash(Hash256::ZERO), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap_err();
+    let service::CommandError::Round(error) = error else {
+        panic!("expected rejected transfer")
+    };
+    let update_session::Error::Execution(error) = *error else {
+        panic!("expected execution error")
+    };
+    let updates::Error::Execution(execution::Error::Execution(
+        ae_chain::channel::execution::Error::Rejected(Some(reason)),
+    )) = *error
+    else {
+        panic!("expected native rejection")
+    };
+    assert_eq!(reason.tag, "insufficient_balance");
+    assert!(!reason.tuple);
+    update_service::open(owner, 1).await;
+}
+
 pub(super) async fn recover(
     network: &ae_protocol::NetworkProfile,
     owner: &mut service::Running,
@@ -183,7 +227,6 @@ pub(super) async fn recover(
     channel: &[u8; 32],
     action: Follow,
 ) {
-    phase(&owner.handle, Phase::AdjustmentLocked).await;
     let before = shutdown(network, owner, other, client, sender, channel, None).await;
     compete(owner, sender, channel, action).await;
     let timeout = matches!(action, Follow::Timeout);

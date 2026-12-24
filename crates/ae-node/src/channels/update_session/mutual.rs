@@ -321,15 +321,16 @@ impl Session {
         p.stage = Stage::Send;
         self.resume_mutual(deadline).await
     }
-    // A shutdown replaces the operation but preserves ongoing_update while
-    // the peer lock is outstanding. Only races and timeout recovery follow
-    // the active shutdown policy. The requested signature remains shutdown_ack.
+    // shutdown_msg_received preserves ongoing_update from either a rejected
+    // transfer in Open or an outstanding peer lock. Only races and timeouts
+    // use the active policy. The requested signature remains shutdown_ack.
     pub(in crate::channels) fn update_policy(&self, state: Flow) -> Flow {
         if state == Flow::SigningShutdownAck
-            && self
-                .mutual
-                .as_ref()
-                .is_some_and(|p| p.after_adjustment_lock)
+            && (self.rejected_transfer
+                || self
+                    .mutual
+                    .as_ref()
+                    .is_some_and(|p| p.after_adjustment_lock))
         {
             Flow::SigningShutdown
         } else {
