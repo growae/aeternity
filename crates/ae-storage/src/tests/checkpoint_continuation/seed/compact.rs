@@ -5,19 +5,105 @@ use serde_json::json;
 // Compact Roma windows share all unchanged roots, account preimages and
 // the last key's cumulative work. A block's hash also appears in the next
 // block's parent field. The test supplies the final key hash independently.
-const CAPTURES: &[(u64, u64, &str)] = &[(
-    10774,
-    11285,
-    "2853648c48e022fa0a7a1915af217f128ac3b655976c84bf6c99bb66ea8b4f29",
-)];
+// End height, tip hash and file digest. Each capture starts immediately
+// after the previous key. The first supplies history for all later tests.
+const CAPTURES: &[(u64, &str, &str)] = &[
+    (
+        11285,
+        "f731fb6762b759c26dda81c539545f785e4ea42c805b52bf6922959e75616a81",
+        "2853648c48e022fa0a7a1915af217f128ac3b655976c84bf6c99bb66ea8b4f29",
+    ),
+    (
+        12164,
+        "77b89ff4bbb1a9d257b5c75f185daca77f91c1958361768de4bd0fa8727a96c3",
+        "1b71b3526ffda1c75aec5e34f9fda122cb6d206e07be48c91fd130687202f012",
+    ),
+];
 
 impl Checked {
+    pub(in super::super) fn compact_cases() -> impl Iterator<Item = (u64, &'static str)> {
+        CAPTURES.iter().skip(1).map(|&(end, tip, _)| (end, tip))
+    }
+
+    // Recover the opening account tree from consecutive deltas. Keep
+    // the two extra channels at 11285 once, then fold subsequent events
+    // in transaction order. from_6998 checks links, work and context, and
+    // materialize reconstructs and checks every opening root from leaves.
+    pub(in super::super) fn compact_case(end: u64) -> (Self, J, J) {
+        let (mut rows, mut trees) = Self::through_10774();
+        let mut channels = BTreeMap::from_iter(continuation::pairs(&trees["channels"]));
+        let (first, tip, _) = CAPTURES[0];
+        let mut initial = Self::compact_window(rows.last().unwrap(), first, tip);
+        rows.append(initial["rows"].as_array_mut().unwrap());
+        let mut start = (first, tip);
+        for (h, tip) in Self::compact_cases() {
+            let opening = rows.last().unwrap();
+            assert_eq!(opening["height"], start.0);
+            assert_eq!(opening["hash"], start.1);
+            let mut fixture = Self::compact_window(opening, h, tip);
+            if start.0 == first {
+                for (key, value) in continuation::pairs(&fixture["layout"]["added"]) {
+                    assert!(channels.insert(key, value).is_none());
+                }
+            }
+            if h == end {
+                let opening = opening.clone();
+                let layout = &mut fixture["layout"];
+                trees["channels"] = J::Array(
+                    channels
+                        .into_iter()
+                        .map(|(key, raw)| json!({"key":hex::encode(key),"value":hex::encode(raw)}))
+                        .collect(),
+                );
+                let checked = Self::from_6998(
+                    Layout {
+                        height: start.0,
+                        hash: start.1,
+                        counts: serde_json::from_value(layout["counts"].take()).unwrap(),
+                        microblocks: serde_json::from_value(layout["micros"].take()).unwrap(),
+                    },
+                    trees,
+                    rows,
+                    serde_json::from_value(layout["expected"].take()).unwrap(),
+                );
+                return (checked, opening, fixture);
+            }
+            for row in fixture["payments"]["events"].as_array().unwrap() {
+                for event in row["channels"].as_array().unwrap() {
+                    Self::apply_channel_change(&mut channels, event);
+                }
+            }
+            rows.append(fixture["rows"].as_array_mut().unwrap());
+            start = (h, tip);
+        }
+        panic!("unknown compact capture {end}")
+    }
+
+    pub(in super::super) fn apply_channel_change(
+        leaves: &mut BTreeMap<Vec<u8>, Vec<u8>>,
+        event: &J,
+    ) {
+        let key = bytes(&event["key"]);
+        let before = &event["before"];
+        assert_eq!(
+            leaves.remove(&key),
+            (!before.is_null()).then(|| bytes(before))
+        );
+        if !event["after"].is_null() {
+            leaves.insert(key, bytes(&event["after"]));
+        }
+    }
+
     pub(in super::super) fn compact_window(opening: &J, end: u64, tip: &str) -> J {
-        let start = opening["height"].as_u64().unwrap();
-        let &(_, _, digest) = CAPTURES
+        let pos = CAPTURES
             .iter()
-            .find(|&&(a, b, _)| (a, b) == (start, end))
+            .position(|&(h, t, _)| h == end && t == tip)
             .unwrap();
+        assert_eq!(
+            opening["height"],
+            if pos == 0 { 10774 } else { CAPTURES[pos - 1].0 }
+        );
+        let digest = CAPTURES[pos].2;
         let mut fixture = checked_json(
             &format!("tests/fixtures/mainnet_checkpoint_{end}.json"),
             digest,
@@ -64,6 +150,7 @@ impl Checked {
             }));
         }
         rows.last_mut().unwrap()["hash"] = tip.into();
-        json!({"rows":rows,"payments":fixture["payments"]})
+        fixture["rows"] = J::Array(rows);
+        fixture
     }
 }

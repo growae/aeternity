@@ -5,6 +5,7 @@ use super::*;
 use ae_types::AccountPublicKey;
 mod carry;
 mod channels;
+mod compact;
 mod continuation;
 mod deposit;
 mod interleaved;
@@ -84,7 +85,9 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
                 micros += 1;
                 assert!(!m.transactions.is_empty());
                 for (position, tx) in m.transactions.iter().enumerate() {
-                    let channel = if start == 10774 {
+                    let channel = if let Some(events) = payments.get("events") {
+                        compact::kind(events, i, position)
+                    } else if start == 10774 {
                         ordered_channels::kind(i, position)
                     } else {
                         channel.filter(|_| position == 0)
@@ -99,7 +102,19 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
                     fees = fees.add(payment.fee());
                 }
             }
-            Block::Key(_) => height += 1,
+            Block::Key(_) => {
+                height += 1;
+                if payments.get("events").is_some() {
+                    // The issue schedule drops at 11624, but the lower
+                    // subsidy is first credited at 11804.
+                    for h in [height, height - 180] {
+                        assert_eq!(
+                            ae_protocol::coinbase::mining_reward(&h.into()),
+                            recovery::scheduled_subsidy(h)
+                        );
+                    }
+                }
+            }
         }
         assert_eq!(height, candidate.header().common().height);
         assert_eq!(fees, number(&row["fees"]));
@@ -117,7 +132,14 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
                 .iter()
                 .eq(entries(state.accounts.tree()).iter().map(|(k, v)| (k, v)))
         );
-        if start == 10774 {
+        if let Some(events) = payments.get("events") {
+            compact::transition(
+                events,
+                i,
+                entries(previous.channels.tree()),
+                entries(state.channels.tree()),
+            );
+        } else if start == 10774 {
             ordered_channels::transition(
                 i,
                 entries(previous.channels.tree()),
@@ -468,6 +490,7 @@ fn reopen(directory: &Temp, height: u64) {
         10650 => lifecycle::TEST_NAME,
         10774 => deposit::TEST_NAME,
         11285 => ordered_channels::TEST_NAME,
+        h if seed::Checked::compact_cases().any(|(end, _)| h == end) => compact::TEST_NAME,
         _ => panic!("unexpected reader height"),
     };
     let reader = std::process::Command::new(std::env::current_exe().unwrap())

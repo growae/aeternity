@@ -219,6 +219,7 @@ pub(super) fn scheduled_subsidy(height: u64) -> Unsigned {
         8867..=9828 => 468u64,
         9829..=10744 => 467u64,
         10745..=11623 => 466u64,
+        11624..=12472 => 465u64,
         h => panic!("uncovered Roma subsidy at {h}"),
     };
     Unsigned::from(coins).mul_u64(1_000_000_000_000_000_000)
@@ -438,7 +439,9 @@ fn check_spend_balances(
         for (tx_index, tx) in micro.transactions.iter().enumerate() {
             let p = match tx.transaction().view().leaf() {
                 ae_tx::TransactionLeaf::Spend(p) => p,
-                ae_tx::TransactionLeaf::Channel(_) if window.is_some_and(|w| w["end"] == 11285) => {
+                ae_tx::TransactionLeaf::Channel(_)
+                    if window.is_some_and(|w| w["end"] == 11285 || w["events"].is_array()) =>
+                {
                     continue;
                 }
                 _ => panic!("unexpected transaction in spend journal"),

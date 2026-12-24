@@ -5,9 +5,9 @@ use super::*;
 type Cut = (usize, Target, (usize, usize, usize), usize, u64);
 
 pub(super) struct Window {
-    rows: Vec<J>,
+    pub(super) rows: Vec<J>,
     blocks: Vec<Block>,
-    payments: J,
+    pub(super) payments: J,
     height: u64,
 }
 
@@ -64,8 +64,8 @@ impl Window {
         checked: seed::Checked,
         first_complete: u64,
         cuts: &[Cut],
-        check: fn(&Database, &[Block], u64),
-        after_rollback: fn(&Database, &[Block], usize, usize),
+        check: impl Fn(&Database, &[Block], u64),
+        after_rollback: impl Fn(&Database, &[Block], usize, usize),
     ) {
         let rows = &self.rows;
         let blocks = &self.blocks;

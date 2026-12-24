@@ -291,7 +291,7 @@ impl Checked {
         )
     }
 
-    fn through_10774() -> (Vec<J>, J) {
+    pub(super) fn through_10774() -> (Vec<J>, J) {
         let (mut rows, trees) = Self::through_10650();
         // The deposit channel opened and closed inside this interval.
         // No other channel changed before the closing key.
@@ -316,7 +316,7 @@ impl Checked {
         (checked, opening)
     }
 
-    fn from_6998(
+    pub(super) fn from_6998(
         layout: Layout,
         trees: J,
         additional: Vec<J>,

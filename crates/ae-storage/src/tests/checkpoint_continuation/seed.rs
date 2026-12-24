@@ -265,6 +265,7 @@ impl Checked {
         let mut selected = BTreeMap::new();
         let mut micros = Vec::new();
         let mut stored = BTreeMap::new();
+        let mut transaction_entries = 0;
         for row in records.iter().chain([
             &context["genesis_reference"],
             &context["lower_boundary_previous_block"],
@@ -288,6 +289,9 @@ impl Checked {
             // Even a legacy microblock with an inline body needs matching
             // signed records on a full read. Only selected micros have locations.
             if let Block::Micro(micro) = &block {
+                // Count bodies in the pinned input before deduplication.
+                // Only in-window transactions also need a location.
+                transaction_entries += micro.transactions.len() * (1 + usize::from(within_window));
                 for tx in &micro.transactions {
                     writes.insert(repo::key(repo::TRANSACTIONS, tx.hash().0), tx.encode());
                 }
@@ -389,7 +393,12 @@ impl Checked {
             }
             .encode(),
         );
-        let entry_limit = if matches!(
+        let entry_limit = if layout.height >= 11285 {
+            6 * (259 + layout.microblocks)
+                + transaction_entries
+                + 3 * layout.counts.iter().sum::<usize>()
+                + 16
+        } else if matches!(
             layout.height,
             4188 | 4214
                 | 4714
@@ -573,7 +582,11 @@ impl Checked {
                     micros += 1;
                 } else {
                     assert_eq!(micro.header.common.height, self.layout.first_key() - 1);
-                    assert_eq!(micro.transactions.len(), 1);
+                    if self.layout.height < 11285 {
+                        assert_eq!(micro.transactions.len(), 1);
+                    } else {
+                        assert!(!micro.transactions.is_empty());
+                    }
                 }
                 for tx in micro.transactions {
                     transactions += 1;

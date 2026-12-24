@@ -1,0 +1,214 @@
+use super::*;
+use ae_execution::{Context, transactions::batch};
+use ae_tx::{TransactionKind, TransactionLeaf};
+
+pub(super) const TEST_NAME: &str = "tests::checkpoint_continuation::continuous::spend_windows::busy::compact::roma_compact_windows_preserve_transactions_rewards_and_recovery";
+
+fn index(v: &J) -> usize {
+    usize::try_from(v.as_u64().unwrap()).unwrap()
+}
+
+fn actions(events: &J, row: usize) -> &[J] {
+    events
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["row"] == row)
+        .map_or(&[], |e| e["channels"].as_array().unwrap().as_slice())
+}
+
+pub(super) fn kind(events: &J, row: usize, position: usize) -> Option<TransactionKind> {
+    actions(events, row)
+        .iter()
+        .find(|e| e["index"] == position)
+        .map(|e| match (e["before"].is_null(), e["after"].is_null()) {
+            (true, false) => ChannelCreate,
+            (false, true) => ChannelCloseMutual,
+            _ => panic!("unexpected channel operation at row {row}"),
+        })
+}
+
+type Leaves = Vec<(Vec<u8>, Vec<u8>)>;
+pub(super) fn transition(events: &J, row: usize, before: Leaves, after: Leaves) {
+    let mut leaves = BTreeMap::from_iter(before);
+    for action in actions(events, row) {
+        seed::Checked::apply_channel_change(&mut leaves, action);
+    }
+    assert_eq!(leaves.into_iter().collect::<Vec<_>>(), after);
+}
+
+// Re-execute every prefix from the authentic parent. The committed
+// states supply the two endpoints. Only intermediate roots need extra
+// storage, e.g. the payment before the close in micro 11690-25.
+fn prefixes(
+    view: &repo::View<Snapshot<'_>>,
+    micro: &ae_chain::block::MicroBlock,
+    event: &J,
+    before: &J,
+    after: &J,
+) {
+    let parent = hash(&before["hash"]);
+    assert_eq!(micro.header.common.previous_hash, parent.0);
+    let original = view.trees(parent, Default::default()).unwrap();
+    assert_eq!(Roots::of(&original), roots(before));
+    let context = Context::transaction(micro.header.common.height, ae_protocol::Protocol::Roma);
+    let intermediate = event["intermediate"].as_array().unwrap();
+    assert_eq!(intermediate.len() + 1, micro.transactions.len());
+    execution::configured(|config| {
+        let mut fees = Unsigned::from(0u64);
+        for (i, expected) in intermediate.iter().chain([after]).enumerate() {
+            fees = fees.add(micro.transactions[i].transaction().view().fee());
+            let mut state = original.clone();
+            let receipt = batch::apply_micro(
+                &micro.transactions[..=i],
+                &mut state,
+                &context,
+                config,
+                execution::rules().admission.configured_gas_limit,
+                0.into(),
+            )
+            .unwrap();
+            assert_eq!(
+                receipt.fees,
+                num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Plus, fees.as_bytes())
+            );
+            assert_eq!(Roots::of(&state), roots(expected));
+            assert_eq!(state.roots().hash(), hash(&expected["state"]));
+        }
+    });
+}
+
+// A height rollback retains the generation's micros off chain, whereas
+// rolling back to its key removes them. Inspect the journal and both
+// location indexes even for events with no channel effects.
+fn journal(
+    db: &Database,
+    window: &replay::Window,
+    blocks: &[Block],
+    canonical: usize,
+    retained: usize,
+) {
+    let view = db.view().unwrap();
+    let rows = &window.rows;
+    assert_eq!(view.status().tip, Some(hash(&rows[canonical - 1]["hash"])));
+    let events = &window.payments["events"];
+    let mut last = 0;
+    for event in events.as_array().unwrap() {
+        let i = index(&event["row"]);
+        assert!(last < i && i < rows.len());
+        last = i;
+        if i >= blocks.len() {
+            continue;
+        }
+        let Block::Micro(m) = &blocks[i] else {
+            panic!()
+        };
+        let id = blocks[i].hash().unwrap();
+        let stored = i < canonical + retained;
+        for tx in &m.transactions {
+            assert_eq!(
+                view.location(tx.hash()).unwrap(),
+                (i < canonical).then_some(id)
+            );
+            assert_eq!(
+                view.client_location(tx.hash()).unwrap(),
+                stored.then_some(id)
+            );
+        }
+        let actual = view.channel_events(id).unwrap();
+        if !stored {
+            assert!(actual.is_none() && view.block(id).unwrap().is_none());
+            continue;
+        }
+        let actual = actual.unwrap();
+        let expected = actions(events, i);
+        assert_eq!(actual.len(), expected.len());
+        for (effect, e) in actual.iter().zip(expected) {
+            let pos = index(&e["index"]);
+            let signed = &m.transactions[pos];
+            assert_eq!(effect.transaction, signed.hash());
+            assert_eq!(effect.channel, hash(&e["key"]).0);
+            assert_eq!(effect.kind, kind(events, i, pos).unwrap());
+            let TransactionLeaf::Channel(tx) = signed.transaction().leaf() else {
+                panic!()
+            };
+            assert_eq!(tx.nonce().to_u64().unwrap(), e["nonce"].as_u64().unwrap());
+            assert_eq!(tx.fee(), &number(&e["fee"]));
+        }
+        let before = view
+            .trees(hash(&rows[i - 1]["hash"]), Default::default())
+            .unwrap();
+        let after = view.trees(id, Default::default()).unwrap();
+        assert_eq!(Roots::of(&after), roots(&rows[i]));
+        for delta in rows[i]["accounts"].as_array().unwrap() {
+            account(&before.accounts, &delta["key"], &delta["before"]);
+            account(&after.accounts, &delta["key"], &delta["after_state"]);
+        }
+        transition(
+            events,
+            i,
+            entries(before.channels.tree()),
+            entries(after.channels.tree()),
+        );
+        prefixes(&view, m, event, &rows[i - 1], &rows[i]);
+    }
+}
+
+fn run(end: u64, tip: &str) {
+    let (checked, opening, fixture) = seed::Checked::compact_case(end);
+    let summary = &fixture["payments"]["summary"];
+    let count = index(&summary["micros"])
+        + usize::try_from(end - opening["height"].as_u64().unwrap()).unwrap()
+        + 1;
+    let first = fixture["first"].as_u64().unwrap();
+    let state = fixture["state"].as_str().unwrap().to_owned();
+    let plan = fixture["cuts"].as_array().unwrap().clone();
+    let window = replay::Window::new(opening, fixture, end, count, tip, &state);
+    let cuts: Vec<_> = plan
+        .iter()
+        .map(|cut| {
+            let i = index(&cut["row"]);
+            let target = match cut["kind"].as_str().unwrap() {
+                "height" => {
+                    assert_eq!(window.rows[i]["kind"], "key");
+                    Target::Height(window.rows[i]["height"].as_u64().unwrap())
+                }
+                "key" => window.key(i),
+                "micro" => window.micro(i),
+                _ => panic!("unexpected rollback target"),
+            };
+            (
+                index(&cut["end"]),
+                target,
+                (i + 1, index(&cut["retained"]), index(&cut["discarded"])),
+                index(&cut["budget"]),
+                cut["revision"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    window.run_with_rollback(
+        checked,
+        first,
+        &cuts,
+        |db, blocks, revision| {
+            assert_eq!(db.view().unwrap().status().revision, revision);
+            journal(db, &window, blocks, blocks.len(), 0);
+        },
+        |db, blocks, kept, retained| journal(db, &window, blocks, kept, retained),
+    );
+}
+
+#[test]
+fn roma_compact_windows_preserve_transactions_rewards_and_recovery() {
+    let reader = std::env::var(READER)
+        .ok()
+        .map(|v| v.parse::<u64>().unwrap());
+    let mut matched = false;
+    for (end, tip) in seed::Checked::compact_cases() {
+        if reader.is_none_or(|h| h == end) {
+            run(end, tip);
+            matched = true;
+        }
+    }
+    assert!(matched);
+}
