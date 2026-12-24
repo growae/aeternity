@@ -222,9 +222,14 @@ impl Checked {
         )
     }
 
-    pub(in super::super) fn fixture_10381() -> (Self, J) {
+    fn through_10381() -> (Vec<J>, J) {
         let (mut rows, trees) = Self::through_10380();
         rows.append(Self::payments_10381()["rows"].as_array_mut().unwrap());
+        (rows, trees)
+    }
+
+    pub(in super::super) fn fixture_10381() -> (Self, J) {
+        let (rows, trees) = Self::through_10381();
         let opening = rows.last().unwrap().clone();
         let checked = Self::from_6998(
             Layout {
@@ -236,6 +241,40 @@ impl Checked {
             trees,
             rows,
             (9545, 1555, 29_684),
+        );
+        (checked, opening)
+    }
+
+    pub(in super::super) const CHANNEL_10452_KEY: &str =
+        "de36820342c654d013c814d63a264b6fe0bdc552015871fb57e049ea21b4cc8d";
+    pub(in super::super) const CHANNEL_10452_VALUE: &str = "f8773a01a1016ab81dd54d49b84d3b41219cf14eefad27027efe6f1c4996069642142f51d59aa101913952c59fcb575d26f5a39eedf9658d9eb9c657be0b0f6050e18a6ffc253b4f830186a082c35082c3500ac0a03076fd6f6757a2fa16ca10dfd7691524fc1734b096b92ce9c0f06f3056cd8b3401000300";
+
+    pub(in super::super) fn payments_10650() -> J {
+        checked_json(
+            "tests/fixtures/mainnet_checkpoint_10650.json",
+            "221ffc3ae730edefc4dca743c1517c5041dd7e54156da86457708a3616274b34",
+        )
+    }
+
+    pub(in super::super) fn fixture_10650() -> (Self, J) {
+        let (mut rows, mut trees) = Self::through_10381();
+        rows.append(Self::payments_10650()["rows"].as_array_mut().unwrap());
+        // The original channel closed at 10449. Only the replacement
+        // remains in the new anchor, under the creator's next nonce.
+        let channels = trees["channels"].as_array_mut().unwrap();
+        channels.push(json!({"key":Self::CHANNEL_10452_KEY,"value":Self::CHANNEL_10452_VALUE}));
+        channels.sort_by_key(|leaf| bytes(&leaf["key"]));
+        let opening = rows.last().unwrap().clone();
+        let checked = Self::from_6998(
+            Layout {
+                height: 10650,
+                hash: "bedd808c5a0d42eb4bf698e31f1813a6d16b65d17287225d4f8d21b548bce9b2",
+                counts: [3844, 0, 9, 34, 9, 0, 18, 0],
+                microblocks: 118,
+            },
+            trees,
+            rows,
+            (9733, 147, 30_467),
         );
         (checked, opening)
     }

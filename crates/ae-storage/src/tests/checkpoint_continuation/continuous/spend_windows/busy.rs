@@ -6,6 +6,7 @@ use ae_types::AccountPublicKey;
 mod carry;
 mod channels;
 mod continuation;
+mod deposit;
 mod interleaved;
 mod lifecycle;
 mod ordered;
@@ -52,6 +53,7 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
         10243 => 3789,
         10380 => 3823,
         10381 => 3823,
+        10650 => 3844,
         _ => panic!("unexpected opening height {start}"),
     };
     assert_eq!(balances.len(), expected);
@@ -72,6 +74,7 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
         let channel = match start {
             9851 if i == channels::CREATE => Some(ChannelCreate),
             10381 => lifecycle::kind(i),
+            10650 => deposit::kind(i),
             _ => None,
         };
         assert_eq!(Roots::of(&state).state.hash(), hash(&row["state"]));
@@ -79,7 +82,8 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
             Block::Micro(m) => {
                 micros += 1;
                 assert!(!m.transactions.is_empty());
-                for tx in &m.transactions {
+                for (position, tx) in m.transactions.iter().enumerate() {
+                    let channel = channel.filter(|_| position == 0);
                     assert_eq!(tx.signatures().len(), if channel.is_some() { 2 } else { 1 });
                     assert!(ids.insert(tx.hash()));
                     assert_eq!(view.client_location(tx.hash()).unwrap(), Some(id));
@@ -110,6 +114,12 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
         );
         if channel.is_some() && start == 9851 {
             channels::creation(&view, blocks);
+        } else if channel.is_some() && start == 10650 {
+            deposit::transition(
+                i,
+                entries(previous.channels.tree()),
+                entries(state.channels.tree()),
+            );
         } else if channel.is_some() {
             lifecycle::transition(
                 i,
@@ -142,14 +152,22 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
     assert_eq!(height, payments["end"].as_u64().unwrap());
     if start == 9851 {
         channels::spends(&view, rows);
-    } else if start == 10381 {
-        // The three channel micros contain no spends. Keep every key for
-        // reward accounting, including each channel fee in its closing key.
+    } else if matches!(start, 10381 | 10650) {
+        // Keep every closing key in the reward check. Only spend-only
+        // micros use the payment journal. The mixed micro at 10719 has
+        // its spend checked alongside channel creation in deposit::mixed.
+        let channel = |i| {
+            if start == 10381 {
+                lifecycle::kind(i)
+            } else {
+                deposit::kind(i)
+            }
+        };
         let spends: Vec<_> = rows
             .iter()
             .enumerate()
             .skip(1)
-            .filter(|(i, _)| lifecycle::kind(*i).is_none())
+            .filter(|(i, _)| channel(*i).is_none())
             .map(|(_, row)| row.clone())
             .collect();
         recovery::check_spend_window(&view, &spends, payments, start);
@@ -183,6 +201,13 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
                 125_623,
                 (10650, 188, 276),
                 (783, 326, 3844),
+            ),
+            10650 => (
+                (19, 10),
+                200_000_001_035_915,
+                57_908,
+                (10774, 859, 1160),
+                (2172, 1142, 3895),
             ),
             _ => unreachable!(),
         };
@@ -416,6 +441,7 @@ fn reopen(directory: &Temp, height: u64) {
         10380 => ordered::TEST_NAME,
         10381 => carry::TEST_NAME,
         10650 => lifecycle::TEST_NAME,
+        10774 => deposit::TEST_NAME,
         _ => panic!("unexpected reader height"),
     };
     let reader = std::process::Command::new(std::env::current_exe().unwrap())

@@ -11,8 +11,8 @@ const OPEN: usize = 182;
 const CLOSE: usize = 185;
 const AGAIN: usize = 189;
 const ORIGINAL: &str = "7a9575ecaf86a220c40f5c90ceedc34b67d14b78f29faf93a68ff5256727365c";
-const REPLACEMENT: &str = "de36820342c654d013c814d63a264b6fe0bdc552015871fb57e049ea21b4cc8d";
-const VALUE: &str = "f8773a01a1016ab81dd54d49b84d3b41219cf14eefad27027efe6f1c4996069642142f51d59aa101913952c59fcb575d26f5a39eedf9658d9eb9c657be0b0f6050e18a6ffc253b4f830186a082c35082c3500ac0a03076fd6f6757a2fa16ca10dfd7691524fc1734b096b92ce9c0f06f3056cd8b3401000300";
+const REPLACEMENT: &str = seed::Checked::CHANNEL_10452_KEY;
+const VALUE: &str = seed::Checked::CHANNEL_10452_VALUE;
 
 pub(super) fn kind(index: usize) -> Option<TransactionKind> {
     match index {
@@ -271,10 +271,7 @@ fn check(db: &Database, blocks: &[Block], revision: u64) {
 #[test]
 fn roma_10381_to_10650_preserves_channel_closure_and_reopening() {
     let (checked, anchor) = seed::Checked::fixture_10381();
-    let fixture = checked_json(
-        "tests/fixtures/mainnet_checkpoint_10650.json",
-        "221ffc3ae730edefc4dca743c1517c5041dd7e54156da86457708a3616274b34",
-    );
+    let fixture = seed::Checked::payments_10650();
     let window = replay::Window::new(
         anchor,
         fixture,

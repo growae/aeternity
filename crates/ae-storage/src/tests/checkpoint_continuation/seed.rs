@@ -403,6 +403,7 @@ impl Checked {
                 | 10243
                 | 10380
                 | 10381
+                | 10650
         ) {
             // At most six metadata/index entries per declared block, two per
             // signed transaction, and three Patricia nodes per raw leaf plus
@@ -423,10 +424,11 @@ impl Checked {
                 10243 => 957,
                 10380 => 1473,
                 10381 => 1555,
+                10650 => 147,
                 _ => unreachable!(),
             };
-            // The boundary micros at 9978 and 9986 each contain one spend.
-            let boundary_bodies = usize::from(matches!(layout.height, 10235 | 10243));
+            // The boundary micros at 9978, 9986 and 10393 each contain one spend.
+            let boundary_bodies = usize::from(matches!(layout.height, 10235 | 10243 | 10650));
             6 * (259 + layout.microblocks)
                 + 2 * transactions
                 + boundary_bodies
