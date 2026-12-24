@@ -135,6 +135,24 @@ fn record(row: &Value) -> repo::Record {
     }
 }
 
+fn store_block(data: &mut BTreeMap<Vec<u8>, Vec<u8>>, item: &Value) {
+    let h = hash(&item["hash"]);
+    let raw = bytes(&item["block"]);
+    let block = Block::decode(&raw, Default::default()).unwrap();
+    assert_eq!(block.hash().unwrap(), h);
+    let stored = record(item);
+    assert_eq!(
+        stored.roots.state.hash().0,
+        block.header().common().state_hash
+    );
+    assert_eq!(
+        block.header().common().height,
+        item["height"].as_u64().unwrap()
+    );
+    data.insert(repo::key(repo::BLOCKS, h.0), raw);
+    data.insert(repo::key(repo::RECORDS, h.0), stored.encode());
+}
+
 impl History {
     pub(super) fn view(&self, tip: Hash256, floor: u64) -> repo::View<Self> {
         repo::View::load(Self {
@@ -181,21 +199,7 @@ impl History {
                 assert_eq!(record(parent).roots.state.calls, calls.root_hash());
                 assert_eq!(record(parent).roots.state.contracts, contracts.root_hash());
                 for item in [parent, row, next] {
-                    let h = hash(&item["hash"]);
-                    let raw = bytes(&item["block"]);
-                    let block = Block::decode(&raw, Default::default()).unwrap();
-                    assert_eq!(block.hash().unwrap(), h);
-                    let stored = record(item);
-                    assert_eq!(
-                        stored.roots.state.hash().0,
-                        block.header().common().state_hash
-                    );
-                    assert_eq!(
-                        block.header().common().height,
-                        item["height"].as_u64().unwrap()
-                    );
-                    data.insert(repo::key(repo::BLOCKS, h.0), raw);
-                    data.insert(repo::key(repo::RECORDS, h.0), stored.encode());
+                    store_block(&mut data, item);
                 }
                 let Block::Micro(m) =
                     Block::decode(&bytes(&row["block"]), Default::default()).unwrap()
@@ -371,5 +375,116 @@ fn transfer(row: &Value, m: &ae_chain::block::MicroBlock) {
         number(&caller["after_state"]["balance"])
             .add(&paid)
             .add(&costs)
+    );
+}
+
+// A force-progress call uses its off-chain round as height and nonce.
+// The on-chain receipt is keyed by the signed hash, while retention
+// follows the height of the microblock that contains the transaction.
+#[test]
+fn roma_force_progress_receipt_is_selected_by_mined_hash_and_round() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/roma_force_progress_15291.json"
+    ))
+    .unwrap();
+    let rows = fixture["blocks"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    let mut data = BTreeMap::new();
+    for row in rows {
+        store_block(&mut data, row);
+    }
+    let parent = hash(&rows[0]["hash"]);
+    let mined = hash(&rows[1]["hash"]);
+    let tip = hash(&rows[2]["hash"]);
+    let Block::Micro(micro) = Block::decode(&bytes(&rows[1]["block"]), Default::default()).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(micro.header.common.previous_hash, parent.0);
+    assert_eq!(micro.header.common.height, 15_291);
+    let next = Block::decode(&bytes(&rows[2]["block"]), Default::default()).unwrap();
+    assert_eq!(next.header().common().previous_hash, mined.0);
+    assert_eq!(next.header().common().height, 15_292);
+    assert_eq!(micro.transactions.len(), 1);
+    let signed = &micro.transactions[0];
+    let tx_id = signed.hash();
+    let kind = signed.transaction().view().kind();
+    assert_eq!(kind, TransactionKind::ChannelForceProgress);
+    let encoded = api::encode(ApiType::TxHash, &tx_id.0);
+    assert_eq!(fixture["hash"], encoded);
+    let stored =
+        ae_tx::storage::encode(signed, repo::ReadConfig::default().transaction_record()).unwrap();
+    data.insert(repo::key(repo::TRANSACTIONS, tx_id.0), stored);
+    data.insert(repo::key(repo::LOCATIONS, tx_id.0), mined.0.to_vec());
+    let identity = repo::Identity::new(
+        &ae_protocol::NetworkProfile::mainnet(),
+        record(&rows[0]).fork,
+        Hash256::ZERO,
+    );
+    data.insert(repo::IDENTITY.to_vec(), identity.encode());
+
+    let receipt = &fixture["receipt"];
+    let raw = bytes(&receipt["encoded"]);
+    let call = Call::deserialize(hash(&receipt["id"]).0, &raw).unwrap();
+    assert_eq!(call.contract, tx_id.0);
+    assert_ne!(call.contract, hash(&fixture["offchain_contract"]).0);
+    assert_eq!(call.nonce, 201u64.into());
+    assert_eq!(call.height, 201u64.into());
+    assert_eq!(call.gas_price, 1u64.into());
+    assert_eq!(call.gas_used, 1_000_000u64.into());
+    assert_eq!(call.return_value, b"bad_call_data");
+    assert_eq!(record(&rows[1]).fees, 85_180u64.into());
+    assert_eq!(record(&rows[2]).fees, 1_085_180u64.into());
+    let mut calls = Calls::default();
+    calls.insert(&call).unwrap();
+    assert_eq!(record(&rows[0]).roots.state.calls, None);
+    assert_eq!(record(&rows[1]).roots.state.calls, calls.root_hash());
+    assert_eq!(record(&rows[2]).roots.state.calls, None);
+    for (h, v) in calls.tree().store().nodes() {
+        data.insert(repo::key(repo::NODES, h.0), v.clone());
+    }
+    let history = History {
+        data: Arc::new(data),
+        tip,
+        floor: 0,
+    };
+    let op = route(&[b"transactions", encoded.as_bytes(), b"info"]).unwrap();
+    let view = history.view(tip, 0);
+    let mut reader = Reader::new(&view, Default::default()).unwrap();
+    for block in [parent, tip] {
+        assert_eq!(
+            info::select(signed, block, &mut reader, Default::default()),
+            Err(info::Error::CallNotFound)
+        );
+    }
+    let reply = query(&history, &op, 15_291);
+    let Reply::Info {
+        kind: actual,
+        info: Ok(info::Info::Call(selected)),
+    } = &reply
+    else {
+        panic!("missing mined force-progress receipt")
+    };
+    assert_eq!(*actual, kind);
+    assert_eq!(selected.id, call.id);
+    assert_eq!(selected.serialize().unwrap(), raw);
+    let mut expected = json!({"call_info": receipt["public"]});
+    for v3 in [false, true] {
+        assert_eq!(
+            response_body(render(&op, reply.clone(), v3, false), 200),
+            expected
+        );
+    }
+    for key in ["height", "caller_nonce", "gas_price", "gas_used"] {
+        expected["call_info"][key] =
+            Value::String(receipt["public"][key].as_u64().unwrap().to_string());
+    }
+    assert_eq!(response_body(render(&op, reply, true, true), 200), expected);
+    assert_eq!(
+        query(&history, &op, 15_292),
+        Reply::Info {
+            kind,
+            info: Err(info::Error::GarbageCollected)
+        }
     );
 }
