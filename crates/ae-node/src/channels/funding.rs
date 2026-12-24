@@ -299,10 +299,6 @@ impl Funding {
         self.clock.on_event();
         self.arm_timer()
     }
-    pub(super) fn keep_running_timeout(&mut self) -> Result<(), Error> {
-        self.expired = None;
-        self.client_event()
-    }
     pub(super) fn delegate_locks_to_service(&mut self) {
         self.service_owns_locks = true;
     }

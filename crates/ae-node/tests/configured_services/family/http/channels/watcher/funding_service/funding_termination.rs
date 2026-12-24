@@ -1,11 +1,16 @@
 use super::*;
-use ae_node::channels::{client::ExitReason, funding_service::Running};
+use ae_node::channels::{
+    client::{self, Event, ExitReason, HistoryValue},
+    funding_service::Running,
+};
 #[derive(Clone, Copy)]
 pub(super) enum Case {
     Signing,
     Deadline,
     Broadcast,
     PeerDisconnect,
+    PeerBeforeSignature,
+    PeerAwaitingCreated,
 }
 #[tokio::test]
 async fn funding_signature_owner_retains_transport_through_blocked_terminal_reports() {
@@ -25,6 +30,108 @@ async fn funded_peer_disconnect_preserves_native_terminal_reason() {
     super::run(super::Case::FundingTermination(Case::PeerDisconnect)).await;
 }
 
+#[tokio::test]
+async fn peer_disconnect_while_signing_keeps_the_request_in_terminal_history() {
+    super::run(super::Case::FundingTermination(Case::PeerBeforeSignature)).await;
+}
+
+#[tokio::test]
+async fn accepted_responder_records_disconnect_before_keep_running_is_available() {
+    super::run(super::Case::FundingTermination(Case::PeerAwaitingCreated)).await;
+}
+
+async fn peer_reports(client: &mut Receiver, case: Case) {
+    let died = client.recv(deadline()).await.unwrap().message;
+    assert_eq!(died.tag, "info");
+    assert_eq!(
+        died.info,
+        Payload::Died(ExitReason::Atom("disconnect".into()))
+    );
+    assert_eq!(died.channel.is_some(), matches!(case, Case::PeerDisconnect));
+    let debug = client.recv(deadline()).await.unwrap().message;
+    assert_eq!(debug.channel, died.channel);
+    assert_eq!(debug.tag, "debug");
+    let Payload::Log(entries) = &debug.info else {
+        panic!("missing terminal history")
+    };
+    let close = &entries[0].entry;
+    assert_eq!(
+        (close.operation.as_str(), close.tag.as_str()),
+        ("evt", "close")
+    );
+    assert_eq!(
+        close.value.as_ref(),
+        &HistoryValue::Event(Event::CloseAtom("disconnect".into()))
+    );
+    let down = &entries[1].entry;
+    assert_eq!(
+        (down.operation.as_str(), down.tag.as_str()),
+        ("rcv", "disconnect")
+    );
+    assert_eq!(
+        down.value.as_ref(),
+        &HistoryValue::Event(Event::PeerDisconnected)
+    );
+    let prior = entries[2].entry.value.as_report().unwrap();
+    match case {
+        Case::PeerDisconnect => assert!(
+            matches!(&prior.info, Payload::OnChain { info, .. } if info == "funding_signed")
+        ),
+        Case::PeerBeforeSignature => {
+            assert!(matches!(&prior.info, Payload::Sign(request) if request.tag == Tag::Create))
+        }
+        Case::PeerAwaitingCreated => assert!(matches!(&prior.info, Payload::FsmUp(_))),
+        _ => unreachable!(),
+    }
+    assert!(matches!(
+        client.recv(deadline()).await,
+        Err(client::Error::Closed)
+    ));
+}
+
+pub(super) async fn timeout_reports(client: &mut Receiver, state: &str) {
+    let timeout = client.recv(deadline()).await.unwrap().message;
+    assert_eq!(timeout.tag, "info");
+    assert_eq!(timeout.info, Payload::Info("timeout".into()));
+    assert_eq!(timeout.channel.is_some(), state == "awaiting_locked");
+    let died = client.recv(deadline()).await.unwrap().message;
+    assert_eq!(died.channel, timeout.channel);
+    assert_eq!(died.info, Payload::Died(ExitReason::Atom("normal".into())));
+    let debug = client.recv(deadline()).await.unwrap().message;
+    assert_eq!(debug.channel, timeout.channel);
+    assert_eq!(debug.tag, "debug");
+    let Payload::Log(entries) = &debug.info else {
+        panic!("missing terminal history")
+    };
+    let notice = &entries[0].entry;
+    assert_eq!(
+        (notice.operation.as_str(), notice.tag.as_str()),
+        ("rpt", "info")
+    );
+    assert_eq!(notice.value.as_report(), Some(&timeout));
+    let close = &entries[1].entry;
+    assert_eq!(
+        (close.operation.as_str(), close.tag.as_str()),
+        ("evt", "close")
+    );
+    assert_eq!(
+        close.value.as_ref(),
+        &HistoryValue::Event(Event::CloseTimeout(state.into()))
+    );
+    let prior = entries[2].entry.value.as_report().unwrap();
+    match state {
+        "accepted" => assert!(matches!(&prior.info, Payload::FsmUp(_))),
+        "awaiting_locked" => assert!(
+            matches!(&prior.info, Payload::OnChain { info, .. } if info == "funding_signed")
+        ),
+        _ => unreachable!(),
+    }
+    assert!(matches!(
+        client.recv(deadline()).await,
+        Err(client::Error::Closed)
+    ));
+}
+
 pub(super) async fn run(
     case: Case,
     handle: &node::Handle,
@@ -33,6 +140,26 @@ pub(super) async fn run(
     request: Arc<ae_channels::signing::Request>,
     sender: ae_channels::noise::session::Sender,
 ) {
+    if matches!(case, Case::PeerBeforeSignature | Case::PeerAwaitingCreated) {
+        let (local, peer, client) = if matches!(case, Case::PeerAwaitingCreated) {
+            assert!(matches!(
+                &bc.recv(deadline()).await.unwrap().message.info,
+                Payload::FsmUp(_)
+            ));
+            (&mut b, &mut a, &mut bc)
+        } else {
+            (&mut a, &mut b, &mut ac)
+        };
+        peer.stop();
+        assert!(matches!(peer.finish(deadline()).await, Err(Error::Stopped)));
+        assert!(matches!(
+            local.finish(deadline()).await,
+            Err(Error::PeerClosed)
+        ));
+        peer_reports(client, case).await;
+        assert!(!sender.is_running());
+        return;
+    }
     for _ in 0..32 {
         let invalid = SignedTransaction::new(request.signed().transaction().clone(), vec![]);
         assert!(matches!(
@@ -97,18 +224,7 @@ pub(super) async fn run(
         assert!(
             matches!(a.finish(deadline()).await, Err(Error::Funding(error)) if matches!(error.as_ref(), ae_node::channels::funding::Error::Closed))
         );
-        assert_eq!(
-            ac.recv(deadline()).await.unwrap().message.info,
-            Payload::Died(ExitReason::Atom("disconnect".into()))
-        );
-        assert!(matches!(
-            ac.recv(deadline()).await.unwrap().message.info,
-            Payload::Log(_)
-        ));
-        assert!(matches!(
-            ac.recv(deadline()).await,
-            Err(ae_node::channels::client::Error::Closed)
-        ));
+        peer_reports(&mut ac, case).await;
         assert!(!sender.is_running());
         return;
     }

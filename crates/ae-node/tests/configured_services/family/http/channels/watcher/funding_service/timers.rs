@@ -40,6 +40,10 @@ impl Case {
         }
         let config = if self.initiator { initiator } else { responder };
         config.timeouts = Policy::normalize(overrides).unwrap();
+        if self.initiator && self.policy == "zero" {
+            config.reports.flags.set("debug", true).unwrap();
+            config.reports.log_keep = 64;
+        }
     }
 }
 
@@ -207,13 +211,19 @@ pub(super) async fn run(
                     .iter()
                     .any(|effect| effect["kind"] == "timeout")
             );
-            assert_eq!(
-                client.recv(deadline()).await.unwrap().message.info,
-                Payload::Info("timeout".into())
-            );
-            assert!(
-                matches!(service.finish(deadline()).await, Err(Error::Funding(error)) if matches!(*error, funding::Error::EventTimeout { ref state } if state == "awaiting_locked"))
-            );
+            if case.initiator {
+                assert!(
+                    matches!(service.finish(deadline()).await, Err(Error::Funding(error)) if matches!(*error, funding::Error::EventTimeout { ref state } if state == "awaiting_locked"))
+                );
+                funding_termination::timeout_reports(client, "awaiting_locked").await;
+            } else {
+                // The timer fixture stops on delivery. The responder's
+                // actual timeout callback tries recovery before any notice.
+                assert!(matches!(
+                    service.finish(deadline()).await,
+                    Err(Error::NativeException("function_clause"))
+                ));
+            }
         }
         "negative" => {
             assert_eq!(expected["outcome"], "bad_action_from_state_function");
@@ -229,18 +239,20 @@ pub(super) async fn run(
         }
     }
     let reason = match case.policy {
-        "zero" => ae_node::channels::client::ExitReason::Atom("normal".into()),
+        "zero" => ae_node::channels::client::ExitReason::Exception("function_clause".into()),
         "infinity" | "positive" => ae_node::channels::client::ExitReason::Local("stopped".into()),
         _ => ae_node::channels::client::ExitReason::Local("service_failure".into()),
     };
-    assert_eq!(
-        client.recv(deadline()).await.unwrap().message.info,
-        Payload::Died(reason)
-    );
-    assert!(matches!(
-        client.recv(deadline()).await,
-        Err(ae_node::channels::client::Error::Closed)
-    ));
+    if !case.initiator || case.policy != "zero" {
+        assert_eq!(
+            client.recv(deadline()).await.unwrap().message.info,
+            Payload::Died(reason)
+        );
+        assert!(matches!(
+            client.recv(deadline()).await,
+            Err(ae_node::channels::client::Error::Closed)
+        ));
+    }
     a.stop();
     b.stop();
     let _ = a.finish(deadline()).await;

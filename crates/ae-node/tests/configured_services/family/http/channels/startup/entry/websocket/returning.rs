@@ -50,6 +50,7 @@ struct World {
     b_token: String,
     channel: String,
 }
+#[track_caller]
 fn token(up: &Value) -> String {
     assert_eq!(up["params"]["data"]["event"], "fsm_up", "{up}");
     up["params"]["data"]["fsm_id"].as_str().unwrap().into()
@@ -134,13 +135,15 @@ impl World {
         let (mut running, profile, _) = launch_mode_with_logging(&lab, true, debug, logging).await;
         let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = reserved.local_addr().unwrap().port();
-        drop(reserved);
+        // Keep the responder port reserved while the HTTP listeners bind
+        // their own ephemeral ports.
         let address = running
             .listen_configured_http(Default::default(), None)
             .await
             .unwrap()[4]
             .status()
             .address;
+        drop(reserved);
         let extra = format!("&keep_running={keep}{options}");
         let mut b = connect(address, &query_string("responder", port, &extra)).await;
         let b_token = token(&next(&mut b).await);

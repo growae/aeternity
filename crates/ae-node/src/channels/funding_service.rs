@@ -416,6 +416,41 @@ impl Driver {
     fn keep_running(&self) -> bool {
         self.role == Role::Responder && self.config.reports.keep_running == Some(true)
     }
+    async fn peer_disconnected(&mut self) -> Result<(), Error> {
+        let action = ae_channels::lifecycle::disconnected(
+            false,
+            self.role,
+            self.keep_running(),
+            self.may_disconnect,
+        );
+        if action == ae_channels::lifecycle::Disconnect::Reestablish {
+            // The notice is delivered before fallback. Until both funding
+            // locks arrive there is no stable state, so OTP terminates using
+            // the history from before this cast, even when info is enabled.
+            self.reports
+                .transient_report(
+                    "info",
+                    client::Payload::Info("peer_disconnected".into()),
+                    self.deadline(),
+                )
+                .await
+                .map_err(|e| Error::Client(Box::new(e)))?;
+            return Err(Error::NativeException("function_clause"));
+        }
+        self.reports.observe_peer_down(action);
+        Ok(())
+    }
+    async fn funding_timeout(&mut self, phase: Phase, state: &str) -> Result<(), Error> {
+        // Sending funding_signed marks the responder's update ongoing. OTP
+        // tries the same unavailable fallback before checking keep_running.
+        if self.role == Role::Responder && matches!(phase, Phase::AwaitingLocked | Phase::Signed) {
+            return Err(Error::NativeException("function_clause"));
+        }
+        self.reports
+            .log_closed_timeout(Some(state))
+            .map_err(|e| Error::Client(Box::new(e)))?;
+        self.info("timeout").await
+    }
     async fn info(&mut self, info: &str) -> Result<(), Error> {
         self.reports
             .report(
@@ -645,7 +680,13 @@ impl Driver {
                 tokio::select! {
                     command=self.inbox.control.as_mut().expect("command owner").receiver.recv()=>command.ok_or(Error::Closed)?,
                     _=self.reports.client_closed(),if !self.client_down=>Input::Down,
-                    peer=exchange.receive()=>Input::Peer(peer.ok_or(Error::PeerClosed)?),
+                    peer=exchange.receive()=>match peer {
+                        Some(frame)=>Input::Peer(frame),
+                        None=>{
+                            self.peer_disconnected().await?;
+                            return Err(Error::PeerClosed);
+                        }
+                    },
                     state=self.clock.wait()=>Input::Timeout(state.into()),
                 }
             };
@@ -659,7 +700,7 @@ impl Driver {
                 Input::Down => self.disconnect().await?,
                 Input::Timeout(state) => {
                     if !self.keep_running() {
-                        self.info("timeout").await?;
+                        self.funding_timeout(phase, &state).await?;
                         return Err(Error::EventTimeout(state));
                     }
                     tokio::task::yield_now().await;
@@ -830,8 +871,14 @@ impl Driver {
                     event=funding.next(deadline)=>match event {
                         Ok(event)=>Input::Event(event),
                         Err(funding::Error::Watcher(watcher::Error::Timeout))|Err(funding::Error::Timeout)=>continue,
-                        Err(funding::Error::EventTimeout{..}) if self.keep_running()=>{funding.keep_running_timeout().map_err(|e|Error::Funding(Box::new(e)))?;tokio::task::yield_now().await;continue;},
-                        Err(error @ funding::Error::EventTimeout{..})=>{self.info("timeout").await?;return Err(Error::Funding(Box::new(error)));},
+                        Err(funding::Error::EventTimeout{state})=>{
+                            self.funding_timeout(phase, &state).await?;
+                            return Err(Error::Funding(Box::new(funding::Error::EventTimeout{state})));
+                        },
+                        Err(error @ funding::Error::Closed)=>{
+                            self.peer_disconnected().await?;
+                            return Err(Error::Funding(Box::new(error)));
+                        },
                         Err(error)=>return Err(Error::Funding(Box::new(error))),
                     },
                     command=self.inbox.control.as_mut().expect("command owner").receiver.recv()=>command.ok_or(Error::Closed)?,

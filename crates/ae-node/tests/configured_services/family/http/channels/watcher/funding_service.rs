@@ -634,6 +634,7 @@ async fn run_inner(case: Case) {
         Case::Termination(_)
             | Case::AdjustmentFailure(adjustment_flow::Failure::Fatal { .. })
             | Case::FundingTermination(_)
+            | Case::Timeout
             | Case::Closed
             | Case::ClosingTimeout
             | Case::ClosedZombie
@@ -745,7 +746,8 @@ async fn run_inner(case: Case) {
         case,
         Case::Leave(
             leave::Case::KeepResponder | leave::Case::HistoryCapacity | leave::Case::Pair(false)
-        ) | Case::RetirementOverlap(false)
+        ) | Case::FundingTermination(funding_termination::Case::PeerAwaitingCreated)
+            | Case::RetirementOverlap(false)
             | Case::Reconnect(reconnect::Case::Owned(reconnect::owned::Case::PeerLossOpen))
             | Case::Retained(
                 retained::Case::Pair
@@ -784,11 +786,16 @@ async fn run_inner(case: Case) {
             )]))
             .unwrap();
         config.reports.keep_running = Some(matches!(case, Case::KeepRunning));
-        let (mut service, _client) = handle.start_channel_funding(responder, config).unwrap();
+        let (mut service, mut client) = handle.start_channel_funding(responder, config).unwrap();
         if matches!(case, Case::Timeout) {
             assert!(
                 matches!(service.finish(deadline()).await,Err(Error::EventTimeout(state)) if state=="accepted")
             );
+            assert!(matches!(
+                &client.recv(deadline()).await.unwrap().message.info,
+                Payload::FsmUp(_)
+            ));
+            funding_termination::timeout_reports(&mut client, "accepted").await;
         } else {
             assert!(matches!(
                 service

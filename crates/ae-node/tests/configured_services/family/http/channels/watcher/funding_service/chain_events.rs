@@ -214,6 +214,15 @@ pub(super) async fn take(mut running: service::Running) -> service::Handoff {
     assert_eq!(handoff.session.pending_inputs(), 0);
     handoff
 }
+async fn shutdown_pair(a: service::Running, b: service::Running) {
+    // Closing either transport can make its peer exit before the requested
+    // handoff. Keep both sessions alive until both owners have handed off.
+    let a = take(a).await;
+    let b = take(b).await;
+    a.session.shutdown().await;
+    b.session.shutdown().await;
+}
+
 fn start(handle: &node::Handle, handoff: service::Handoff) -> service::Running {
     handle
         .start_channel_updates(
@@ -246,8 +255,7 @@ pub(super) async fn run(
         }
         Case::UnilateralPreparation => {
             boxed_case(|| preparation(handle, database, network, channel, initial)).await;
-            take(a).await.session.shutdown().await;
-            take(b).await.session.shutdown().await;
+            shutdown_pair(a, b).await;
         }
         Case::ChainEvents
         | Case::ImmediateSettlement
@@ -945,8 +953,7 @@ async fn solo_rejections(
     assert_eq!(a.handle.status().round, 3.into());
     assert!(!pooled(handle, wrong.hash()).await);
     assert_ne!(channel, [0xff; 32]);
-    take(a).await.session.shutdown().await;
-    take(b).await.session.shutdown().await;
+    shutdown_pair(a, b).await;
 }
 #[allow(clippy::too_many_arguments)]
 async fn snapshot_close(
