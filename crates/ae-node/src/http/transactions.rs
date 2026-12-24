@@ -218,6 +218,7 @@ pub(super) async fn query(
     operation: &Operation,
     v3: bool,
     strings: bool,
+    validators: &mut super::cache::Validators,
 ) -> Result<Retained<Response>, Response> {
     operation.validate_path()?;
     if !parent.status().ready {
@@ -249,7 +250,9 @@ pub(super) async fn query(
     };
     let operation = operation.clone();
     let ticket = permit
-        .submit(request, move |reply| render(&operation, reply, v3, strings))
+        .submit_located(request, move |reply, location| {
+            (render(&operation, reply, v3, strings), location)
+        })
         .map_err(super::transport::failure)?;
     let result = tokio::time::timeout(remaining, ticket.wait_retained())
         .await
@@ -265,5 +268,10 @@ pub(super) async fn query(
     if super::reachability::replaced(parent, gc.as_ref()) {
         return Err(Response::unavailable(false));
     }
-    Ok(result)
+    let (response, location) = result.value;
+    validators.transaction(request, location);
+    Ok(Retained {
+        value: response,
+        credits: result.credits,
+    })
 }

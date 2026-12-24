@@ -134,7 +134,9 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         .ok_or(Error::Busy)?;
         Ok(Permit {
             importer: self,
-            reservation: self.jobs.reserve(weight)?,
+            // The ETag and expiry callbacks read committed data before the
+            // HTTP body. Share its bounded snapshot slot during downloads.
+            reservation: self.reserve_snapshot(weight)?,
             limits,
         })
     }

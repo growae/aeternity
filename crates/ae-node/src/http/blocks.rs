@@ -246,6 +246,7 @@ pub(super) async fn query(
     captured: Option<&Arc<chain::Importer>>,
     operation: &Operation,
     v3: bool,
+    validators: &mut super::cache::Validators,
 ) -> Result<Value, Response> {
     // Schema parameter handling runs before the stability/queue wrapper;
     // dispatcher hash decoding runs after it.
@@ -282,6 +283,7 @@ pub(super) async fn query(
         {
             return Err(Response::unavailable(false));
         }
+        validators.block(operation, &result);
         body(operation, result)
     };
     tokio::time::timeout(remaining, read)

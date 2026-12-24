@@ -784,6 +784,7 @@ async fn respond(
             Err(response) => plan = Err(response),
         }
     }
+    let mut validators = super::cache::Validators::Captured(cache_headers);
     let headers = request.headers;
     let query = request.query;
     let mut retained = None;
@@ -1140,6 +1141,7 @@ async fn respond(
                 operation,
                 *v3,
                 *strings,
+                &mut validators,
             )
             .await
             {
@@ -1156,7 +1158,15 @@ async fn respond(
         Ok((Operation::PeerPublicKey, _)) => super::key::query(parent, config).await,
         Ok((Operation::Status { .. }, _)) => super::status::query(parent, config).await,
         Ok((Operation::Blocks { operation, v3 }, _)) => {
-            super::blocks::query(parent, config, captured.as_ref(), operation, *v3).await
+            super::blocks::query(
+                parent,
+                config,
+                captured.as_ref(),
+                operation,
+                *v3,
+                &mut validators,
+            )
+            .await
         }
         Ok((Operation::Specification, _)) => Err(Response::internal()),
         Err(_) => Err(Response::unavailable(false)),
@@ -1166,7 +1176,7 @@ async fn respond(
     drop(read_lease);
     drop(update_lease);
     let mut response = rendered.unwrap_or_else(|| dispatch(plan, result));
-    response.cache_headers(cache_headers);
+    validators.apply(&headers, &mut response);
     response.stamp_cors(cors, &headers, height);
     close |= response.status == 408;
     let written = matches!(

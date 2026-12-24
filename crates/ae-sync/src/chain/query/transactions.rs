@@ -35,13 +35,14 @@ pub enum Reply {
 }
 
 pub fn read<S: Read>(view: View<S>, request: Request) -> Result<Reply, repository::Error> {
-    read_with_gc(view, request, Some(Reachability::from(true)))
+    read_with_gc(view, request, Some(Reachability::from(true)), &mut None)
 }
 
 fn read_with_gc<S: Read>(
     view: View<S>,
     request: Request,
     reachability: Option<Reachability>,
+    selected: &mut Option<Location>,
 ) -> Result<Reply, repository::Error> {
     let hash = match request {
         Request::Hash(hash) | Request::Info(hash) => {
@@ -49,6 +50,7 @@ fn read_with_gc<S: Read>(
             return match stored.find_transaction(hash)? {
                 None => Ok(Reply::MissingTransaction),
                 Some((location, transaction)) => {
+                    *selected = Some(location);
                     if matches!(request, Request::Info(_)) {
                         let Location::Block(block) = location else {
                             return Ok(Reply::NotMined);
@@ -179,6 +181,16 @@ impl<O: MapOrder + Send + Sync + 'static> Permit<'_, O> {
         request: Request,
         render: impl FnOnce(Reply) -> T + Send + 'static,
     ) -> Result<Ticket<T>, Error> {
+        self.submit_located(request, move |reply, _| render(reply))
+    }
+    // Hash and info queries return their location from the same lookup as
+    // the body, even when the transaction has no call info. Microblock
+    // responses are addressed by block hash and leave the location unset.
+    pub fn submit_located<T: Send + 'static>(
+        self,
+        request: Request,
+        render: impl FnOnce(Reply, Option<Location>) -> T + Send + 'static,
+    ) -> Result<Ticket<T>, Error> {
         self.importer.check_open()?;
         match (self.scope, request) {
             (Scope::Any, _)
@@ -190,9 +202,10 @@ impl<O: MapOrder + Send + Sync + 'static> Permit<'_, O> {
         let reachability = self.reachability;
         let pending = self.reservation.submit(move |cancel| {
             context.check(&cancel, None)?;
-            let reply = read_with_gc(context.db.view()?, request, reachability)?;
+            let mut location = None;
+            let reply = read_with_gc(context.db.view()?, request, reachability, &mut location)?;
             context.check(&cancel, None)?;
-            let result = render(reply);
+            let result = render(reply, location);
             context.check(&cancel, None)?;
             Ok(result)
         })?;

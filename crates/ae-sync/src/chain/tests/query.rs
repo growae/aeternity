@@ -1549,3 +1549,123 @@ async fn download_reads_cancellation_keeps_capacity_until_render_and_joins_on_sh
     assert_eq!(*reads.active.borrow(), 0);
     assert!(reads.jobs.stopped());
 }
+
+#[tokio::test]
+async fn download_reads_serve_http_cache_metadata_and_bodies_from_committed_data() {
+    use crate::chain::query::{blocks, http_cache::Weight, transactions};
+    use ae_mempool::pool::Location;
+
+    let (_temp, importer) = setup(Default::default());
+    let importer = importer.with_download_reads().unwrap();
+    let fixtures = fixtures::blocks(&NetworkProfile::mainnet());
+    for block in &fixtures[..2] {
+        importer
+            .import_block(block.encode().unwrap(), NOW)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+    }
+    let Block::Micro(micro) = &fixtures[1] else {
+        panic!("fixture microblock")
+    };
+    let key = fixtures[0].hash().unwrap();
+    let top = fixtures[1].hash().unwrap();
+    let tx = micro.transactions[0].hash();
+    let reader = importer.borrowed();
+    let full = reader.available();
+    let local = importer.reserve().unwrap();
+    let weights = [Weight::Block, Weight::Generation, Weight::Transaction];
+    for weight in weights {
+        assert!(matches!(reader.http_cache_query(weight), Err(Error::Busy)));
+    }
+    drop(local);
+
+    // Hold the same reservation while a generation response is outstanding.
+    // None of the following reads may depend on it being released.
+    let download = importer.reserve_generation().unwrap();
+    let during = reader.available();
+    within(async {
+        let block = reader
+            .http_cache_query(Weight::Block)
+            .unwrap()
+            .submit(|r| (r.top_block(), r.top_key_block()))
+            .unwrap()
+            .wait_retained()
+            .await
+            .unwrap();
+        assert_eq!(
+            block.value,
+            (
+                Ok(Some(fixtures[1].header())),
+                Ok(Some(fixtures[0].header()))
+            )
+        );
+        assert!(matches!(reader.block_query(), Err(Error::Busy)));
+        assert!(matches!(
+            reader.http_cache_query(Weight::Transaction),
+            Err(Error::Busy)
+        ));
+        drop(block);
+
+        let generation = reader
+            .http_cache_query(Weight::Generation)
+            .unwrap()
+            .submit(move |r| r.generation(key))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap()
+            .unwrap();
+        let blocks::Reply::Generation {
+            key: selected,
+            micros,
+        } = reader
+            .block_query()
+            .unwrap()
+            .submit(blocks::Request::GenerationHash(key))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap()
+        else {
+            panic!("expected a committed generation");
+        };
+        assert_eq!(selected.header.hash().unwrap(), key);
+        assert_eq!(micros, [top]);
+        assert_eq!(generation, micros.last().copied());
+
+        let location = reader
+            .http_cache_query(Weight::Transaction)
+            .unwrap()
+            .submit(move |r| r.transaction(tx))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap()
+            .unwrap();
+        let transactions::Reply::Transaction {
+            transaction,
+            header: Some(header),
+        } = reader
+            .transaction_hash_query(16 << 20)
+            .unwrap()
+            .submit(transactions::Request::Hash(tx), |r| r)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap()
+        else {
+            panic!("expected a mined transaction");
+        };
+        assert_eq!(transaction.hash(), tx);
+        assert_eq!(header.hash().unwrap(), top);
+        assert_eq!(location, Some(Location::Block(top)));
+    })
+    .await;
+    assert_eq!(reader.available(), during);
+    drop(download);
+    assert_eq!(reader.available(), full);
+    importer.stop();
+    importer.join().await;
+}

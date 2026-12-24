@@ -523,3 +523,153 @@ async fn conditional_wire_headers_and_keep_alive_preserve_empty_response_framing
     }
     assert!(within(running.shutdown()).await.unwrap().status().joined);
 }
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn cache_validators_follow_the_body_when_a_key_arrives_after_metadata() {
+    let lab = Lab::new();
+    let mut running = prepared(&lab, true, 8)
+        .launch(commands(&lab), || Ok(Default::default()))
+        .unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let cfg = config();
+    let probe = cfg.read_probe.clone();
+    let http = running.listen_http(cfg).await.unwrap();
+    let address = http.status().address;
+    for version in ["v2", "v3"] {
+        let path = format!("/{version}/key-blocks/current");
+        let original = get(address, &path, "").await;
+        assert_eq!(original.0, 200);
+
+        // The real read queue gate runs after REST metadata and before
+        // the body query. Change the selected key between these two reads.
+        let mut gate = probe.hold_next();
+        let target = path.clone();
+        let client = tokio::spawn(async move { get(address, &target, "").await });
+        within(gate.entered()).await.unwrap();
+        produce(
+            &h,
+            Command::Blocks {
+                count: 1,
+                kind: Kind::Key,
+            },
+        )
+        .await;
+        assert!(gate.release());
+        let changed = within(client).await.unwrap();
+        let current = get(address, &path, "").await;
+        assert_eq!((changed.0, current.0), (200, 200));
+        assert_ne!(current.1["etag"], original.1["etag"]);
+        assert_eq!(changed.2, current.2);
+        assert_eq!(changed.1["etag"], current.1["etag"]);
+        assert!(!changed.1.contains_key("expires"));
+        assert!(current.1.contains_key("expires"));
+
+        // A strong condition on the prior key no longer selects this body.
+        let mut gate = probe.hold_next();
+        let condition = format!("If-Match: {}\r\n", current.1["etag"]);
+        let client = tokio::spawn(async move { get(address, &path, &condition).await });
+        within(gate.entered()).await.unwrap();
+        produce(
+            &h,
+            Command::Blocks {
+                count: 1,
+                kind: Kind::Key,
+            },
+        )
+        .await;
+        assert!(gate.release());
+        let failed = within(client).await.unwrap();
+        assert_eq!(failed.0, 412);
+        assert!(failed.2.is_empty());
+        assert!(!failed.1.contains_key("etag"));
+        assert!(!failed.1.contains_key("expires"));
+
+        // The same change does not invalidate a stable historical height.
+        let historical = format!("/{version}/key-blocks/height/1");
+        let first = get(address, &historical, "").await;
+        assert_eq!(first.0, 200);
+        let mut gate = probe.hold_next();
+        let condition = format!("If-Match: {}\r\n", first.1["etag"]);
+        let client = tokio::spawn(async move { get(address, &historical, &condition).await });
+        within(gate.entered()).await.unwrap();
+        produce(
+            &h,
+            Command::Blocks {
+                count: 1,
+                kind: Kind::Key,
+            },
+        )
+        .await;
+        assert!(gate.release());
+        let stable = within(client).await.unwrap();
+        assert_eq!(stable.0, 200);
+        assert_eq!(stable.1["etag"], first.1["etag"]);
+        assert!(stable.1.contains_key("expires"));
+        assert_eq!(stable.2, first.2);
+    }
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+    assert!(http.status().joined);
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn cache_validators_follow_a_transaction_mined_after_metadata() {
+    let lab = Lab::new();
+    let prepared = prepared(&lab, true, 8);
+    let tx = transfer(prepared.configured());
+    let mut running = prepared
+        .launch(commands(&lab), || Ok(Default::default()))
+        .unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let mut cfg = config();
+    cfg.groups.insert("transaction".into());
+    let probe = cfg.read_probe.clone();
+    let http = running.listen_http(cfg).await.unwrap();
+    let address = http.status().address;
+    let pool = h
+        .pow()
+        .unwrap()
+        .workers()
+        .unwrap()
+        .bindings()
+        .admission
+        .current()
+        .unwrap()
+        .client;
+    let path = format!(
+        "/v3/transactions/{}",
+        api::encode(ApiType::TxHash, tx.hash().as_ref())
+    );
+    pool.push(tx.clone(), ae_mempool::pool::Event::Created, false)
+        .unwrap()
+        .await
+        .unwrap();
+    let pending = get(address, &path, "").await;
+    assert_eq!(pending.0, 200);
+    let mut gate = probe.hold_next();
+    let target = path.clone();
+    let client = tokio::spawn(async move { get(address, &target, "").await });
+    within(gate.entered()).await.unwrap();
+    produce(
+        &h,
+        Command::Blocks {
+            count: 2,
+            kind: Kind::Any,
+        },
+    )
+    .await;
+    assert!(gate.release());
+    let changed = within(client).await.unwrap();
+    let mined = get(address, &path, "").await;
+    assert_eq!((changed.0, mined.0), (200, 200));
+    assert_ne!(mined.1["etag"], pending.1["etag"]);
+    assert_eq!(changed.2, mined.2);
+    assert_eq!(changed.1["etag"], mined.1["etag"]);
+    let conditional = format!("If-None-Match: {}\r\n", changed.1["etag"]);
+    assert_eq!(get(address, &path, &conditional).await.0, 304);
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+    assert!(http.status().joined);
+}

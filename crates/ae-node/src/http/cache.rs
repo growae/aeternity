@@ -278,20 +278,100 @@ fn read_tag(query: TagQuery, reader: &mut dyn Reader) -> Result<Option<String>, 
             Some(header) => reader.generation(header_hash(&header)?)?,
             None => None,
         },
-        TagQuery::Transaction(h) => {
-            return Ok(match reader.transaction(h)? {
-                Some(Location::Pool) => Some(hex::encode_upper(h.0)),
-                Some(Location::Block(block)) => {
-                    let mut md5 = Md5::new();
-                    md5.update(h.0);
-                    md5.update(block.0);
-                    Some(hex::encode_upper(md5.finalize()))
-                }
-                _ => None,
-            });
-        }
+        TagQuery::Transaction(h) => return Ok(transaction_tag(h, reader.transaction(h)?)),
     };
     Ok(hash.map(|h| hex::encode_upper(h.0)))
+}
+fn transaction_tag(hash: Hash256, location: Option<Location>) -> Option<String> {
+    match location {
+        Some(Location::Pool) => Some(hex::encode_upper(hash.0)),
+        Some(Location::Block(block)) => {
+            let mut md5 = Md5::new();
+            md5.update(hash.0);
+            md5.update(block.0);
+            Some(hex::encode_upper(md5.finalize()))
+        }
+        _ => None,
+    }
+}
+
+// The REST callbacks precede admission of the body query. Never attach an
+// earlier tip's validator to a different body, or hold a read reservation
+// while waiting for the body. Recheck only tags that depend on chain state.
+pub(super) enum Validators {
+    Captured(Headers),
+    Changed(Option<String>),
+}
+impl Validators {
+    fn compare(&mut self, current: impl FnOnce() -> Option<String>) {
+        if let Self::Captured(headers) = self
+            && let Some(previous) = headers.get("etag")
+        {
+            let current = current();
+            if current
+                .as_ref()
+                .is_none_or(|tag| previous != &format!(r#""{tag}""#))
+            {
+                *self = Self::Changed(current);
+            }
+        }
+    }
+    pub(super) fn block(
+        &mut self,
+        operation: &blocks::Operation,
+        reply: &chain::query::blocks::Reply,
+    ) {
+        use blocks::Operation::*;
+        use chain::query::blocks::Reply;
+        if matches!(
+            operation,
+            Top { envelope: true }
+                | CurrentKey
+                | KeyHeight(_)
+                | GenerationHeight(_)
+                | GenerationHash(_)
+        ) {
+            self.compare(|| {
+                let hash = match reply {
+                    Reply::Header(h) => h.header.hash().ok()?,
+                    Reply::Generation { key, micros } => match micros.last() {
+                        Some(hash) => *hash,
+                        None => key.header.hash().ok()?,
+                    },
+                    _ => return None,
+                };
+                Some(hex::encode_upper(hash.0))
+            });
+        }
+    }
+    pub(super) fn transaction(
+        &mut self,
+        request: chain::query::transactions::Request,
+        location: Option<Location>,
+    ) {
+        use chain::query::transactions::Request;
+        if let Request::Hash(hash) | Request::Info(hash) = request {
+            self.compare(|| transaction_tag(hash, location));
+        }
+    }
+    pub(super) fn apply(self, request: &Headers, response: &mut Response) {
+        match self {
+            Self::Captured(headers) => response.cache_headers(headers),
+            Self::Changed(tag) => {
+                // Reuse the original preconditions on the actual selection.
+                // The previous expiry belonged to a different object.
+                let mut flow = Flow::new(Endpoint::None, "GET", request);
+                flow.tag = Some(tag);
+                flow.expires = Some(None);
+                match flow.advance() {
+                    Ok(Step::Done(Outcome::Continue(headers))) => response.cache_headers(headers),
+                    Ok(Step::Done(Outcome::Terminal(terminal))) => *response = terminal,
+                    Err(error) => *response = error.response(),
+                    _ => unreachable!("resolved validator and expiry"),
+                }
+            }
+        }
+    }
 }
 fn next_time(micro: bool, reader: &mut dyn Reader, policy: &Policy) -> Result<BigInt, Error> {
     let header = reader.top_header()?.ok_or(Error::Callback)?;
