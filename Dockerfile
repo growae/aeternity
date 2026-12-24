@@ -58,8 +58,11 @@ COPY --chmod=0755 <<'LAUNCH' bin/aeternity
 set -eu
 root=/home/aeternity/node
 node=$root/bin/ae-node
-# The socket must not survive an unclean container restart.
-socket=/dev/shm/aeternity/node.sock
+# Lifecycle and admin requests use separate protocols. Keep both sockets
+# in the container's tmpfs so an unclean restart leaves no stale files.
+socket_dir=/dev/shm/aeternity
+socket=$socket_dir/node.sock
+admin_socket=$socket_dir/admin.sock
 case ${1-} in bin/aeternity|aeternity) shift ;; esac
 mode=foreground
 case ${1-} in
@@ -68,6 +71,15 @@ case ${1-} in
         if [ "${1-}" = -noinput ]; then shift; fi
         ;;
     import|repair-state) mode=$1; shift ;;
+    status)
+        shift
+        if [ "${1-}" = --socket ]; then
+            if [ "$#" -lt 2 ]; then echo "status requires a path after --socket" >&2; exit 2; fi
+            admin_socket=$2
+            shift 2
+        fi
+        exec "$node" admin --socket "$admin_socket" status "$@"
+        ;;
     ping|pid|stop|restart|reboot|reload)
         action=$1
         shift
@@ -90,14 +102,18 @@ for option do
         --resource-dir) resources= ;;
         --release-home) home= ;;
         --control-socket) socket= ;;
+        --admin-socket) admin_socket= ;;
     esac
 done
 if [ -n "$profile" ]; then set -- --execution-profile "$profile" "$@"; fi
 if [ -n "$resources" ]; then set -- --resource-dir "$resources" "$@"; fi
 if [ -n "$home" ]; then set -- --release-home "$home" "$@"; fi
-if [ "$mode" = foreground ] && [ -n "$socket" ]; then
-    mkdir -p -m 0700 "${socket%/*}"
-    set -- --control-socket "$socket" "$@"
+if [ "$mode" = foreground ]; then
+    if [ -n "$socket" ] || [ -n "$admin_socket" ]; then
+        mkdir -p -m 0700 "$socket_dir"
+    fi
+    if [ -n "$socket" ]; then set -- --control-socket "$socket" "$@"; fi
+    if [ -n "$admin_socket" ]; then set -- --admin-socket "$admin_socket" "$@"; fi
 fi
 exec "$node" "$mode" "$@"
 LAUNCH
