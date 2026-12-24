@@ -281,8 +281,8 @@ async fn websocket_abort_funding_calls_are_denied_without_losing_signatures() {
     event(&mut a, "channels.on_chain_tx").await;
     event(&mut b, "channels.on_chain_tx").await;
     let h = running.handle();
-    info::mine(&h, 1, Kind::Micro).await;
-    info::mine(&h, 1, Kind::Key).await;
+    crate::family::http::channels::watcher::mine(&h, Kind::Micro).await;
+    crate::family::http::channels::watcher::mine(&h, Kind::Key).await;
     event(&mut a, "channels.update").await;
     event(&mut b, "channels.update").await;
     assert!(running.shutdown().await.unwrap().status().joined);

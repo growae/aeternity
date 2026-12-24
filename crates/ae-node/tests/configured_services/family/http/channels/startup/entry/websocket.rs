@@ -513,8 +513,8 @@ async fn funding_and_update(configured: bool) {
     .await;
     event(&mut a, "channels.on_chain_tx").await;
     event(&mut b, "channels.on_chain_tx").await;
-    info::mine(&node, 1, Kind::Micro).await;
-    info::mine(&node, 1, Kind::Key).await;
+    crate::family::http::channels::watcher::mine(&node, Kind::Micro).await;
+    crate::family::http::channels::watcher::mine(&node, Kind::Key).await;
     event(&mut a, "channels.update").await;
     event(&mut b, "channels.update").await;
     let from = api::encode(ApiType::AccountPubkey, payer().public_key().as_ref());

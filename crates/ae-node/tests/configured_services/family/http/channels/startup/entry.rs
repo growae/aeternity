@@ -203,8 +203,8 @@ async fn fresh_queries_start_retained_actors_and_fund_with_original_connection_a
             }
         }
     }
-    info::mine(&node, 1, Kind::Micro).await;
-    info::mine(&node, 1, Kind::Key).await;
+    crate::family::http::channels::watcher::mine(&node, Kind::Micro).await;
+    crate::family::http::channels::watcher::mine(&node, Kind::Key).await;
     for started in [&mut a, &mut b] {
         let mut handle = started.actor.handle().clone();
         while handle.phase() != service::Phase::Updates {

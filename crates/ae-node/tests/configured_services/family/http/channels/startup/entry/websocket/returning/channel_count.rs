@@ -27,8 +27,8 @@ async fn channel_count_http_tracks_funding_aliases_leave_and_anonymous_cached_in
     let address = listeners[1].address;
     count(address, 2).await;
     // Publishing on-chain names must not count the same actors twice.
-    info::mine(&h, 1, Kind::Micro).await;
-    info::mine(&h, 1, Kind::Key).await;
+    crate::family::http::channels::watcher::mine(&h, Kind::Micro).await;
+    crate::family::http::channels::watcher::mine(&h, Kind::Key).await;
     event(&mut world.a, "channels.update").await;
     event(&mut world.b, "channels.update").await;
     count(address, 2).await;

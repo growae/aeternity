@@ -339,8 +339,8 @@ async fn websocket_messages_switch_to_the_final_channel_id_at_the_first_signatur
     event(&mut a, "channels.on_chain_tx").await;
     event(&mut b, "channels.on_chain_tx").await;
     let h = running.handle();
-    info::mine(&h, 1, Kind::Micro).await;
-    info::mine(&h, 1, Kind::Key).await;
+    crate::family::http::channels::watcher::mine(&h, Kind::Micro).await;
+    crate::family::http::channels::watcher::mine(&h, Kind::Key).await;
     for socket in [&mut a, &mut b] {
         let opened = event(socket, "channels.update").await;
         assert_eq!(opened["params"]["channel_id"], channel);
