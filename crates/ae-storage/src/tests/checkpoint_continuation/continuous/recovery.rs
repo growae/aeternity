@@ -221,6 +221,7 @@ pub(super) fn scheduled_subsidy(height: u64) -> Unsigned {
         10745..=11623 => 466u64,
         11624..=12472 => 465u64,
         12473..=13296 => 464u64,
+        13297..=14098 => 463u64,
         h => panic!("uncovered Roma subsidy at {h}"),
     };
     Unsigned::from(coins).mul_u64(1_000_000_000_000_000_000)
@@ -394,6 +395,7 @@ fn check_spend_balances(
     let mut transfers = 0;
     let mut total = Unsigned::from(0u64);
     let mut self_payments = Vec::new();
+    let mut full_balance_self_payments = Vec::new();
     let mut zero_payments = Vec::new();
     let mut zero_positions = Vec::new();
     let heights = rows.last().unwrap()["height"]
@@ -454,6 +456,12 @@ fn check_spend_balances(
             *nonce = nonce.add(&1u64.into());
             assert_eq!(&*nonce, p.nonce());
             *balance = balance.checked_sub(&p.amount().add(p.fee())).unwrap();
+            // The 13224 self-transfer uses the full available balance.
+            // Observe the zero debit balance before crediting the same key.
+            if src == dst && *balance == 0u64.into() {
+                full_balance_self_payments
+                    .push((micro.header.common.height, p.nonce().to_u64().unwrap()));
+            }
             let (balance, _) = expected.entry(dst).or_insert_with(|| initial(dst));
             *balance = balance.add(p.amount());
             if src == dst {
@@ -494,6 +502,9 @@ fn check_spend_balances(
         assert_eq!(window["spends"], transfers);
         assert_eq!(total, number(&window["amount"]));
         assert_eq!(serde_json::json!(self_payments), window["self_payments"]);
+        if let Some(expected) = window.get("full_balance_self_payments") {
+            assert_eq!(&serde_json::json!(full_balance_self_payments), expected);
+        }
         assert_eq!(serde_json::json!(zero_positions), window["zero_payments"]);
         assert_eq!(
             serde_json::json!(micros_by_height),
@@ -1434,6 +1445,25 @@ pub(super) fn rollback(
             (suffix.len(), kept_depth, ancestry),
             (44, 257, 257) | (43, 258, 258)
         ));
+    } else if let Target::Micro(_) = target
+        && keep.last().unwrap()["height"].as_u64().unwrap() >= 13117
+    {
+        // Derive the retained walk independently from the micro's
+        // previous-key link. In generation 13125 the final micro keeps
+        // 281 blocks even though only its successor key is removed.
+        let leader = kept_blocks
+            .last()
+            .unwrap()
+            .header()
+            .common()
+            .previous_key_hash;
+        let key = keep
+            .iter()
+            .rposition(|row| row["kind"] == "key" && hash(&row["hash"]).0 == leader)
+            .unwrap();
+        let depth = keep.len() - key;
+        assert_eq!(kept_depth, depth);
+        assert_eq!(ancestry, depth.max(suffix.len()));
     } else {
         assert_eq!(ancestry, suffix.len());
     }
