@@ -402,6 +402,7 @@ impl Checked {
                 | 10235
                 | 10243
                 | 10380
+                | 10381
         ) {
             // At most six metadata/index entries per declared block, two per
             // signed transaction, and three Patricia nodes per raw leaf plus
@@ -421,6 +422,7 @@ impl Checked {
                 10235 => 368,
                 10243 => 957,
                 10380 => 1473,
+                10381 => 1555,
                 _ => unreachable!(),
             };
             // The boundary micros at 9978 and 9986 each contain one spend.

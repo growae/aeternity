@@ -132,10 +132,7 @@ fn check(db: &Database, blocks: &[Block], revision: u64) {
 #[test]
 fn roma_10380_preserves_payment_order_and_delayed_credit() {
     let (checked, anchor) = seed::Checked::fixture_10380();
-    let fixture = checked_json(
-        "tests/fixtures/mainnet_checkpoint_10381.json",
-        "19dfe29bf2511d9866e4f94d4d80d49a6552160243879c87c5f41238e1374b13",
-    );
+    let fixture = seed::Checked::payments_10381();
     let window = replay::Window::new(
         anchor,
         fixture,

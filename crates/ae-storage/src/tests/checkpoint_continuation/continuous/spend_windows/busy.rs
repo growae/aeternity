@@ -7,6 +7,7 @@ mod carry;
 mod channels;
 mod continuation;
 mod interleaved;
+mod lifecycle;
 mod ordered;
 mod replay;
 mod settlement;
@@ -50,6 +51,7 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
         10235 => 3765,
         10243 => 3789,
         10380 => 3823,
+        10381 => 3823,
         _ => panic!("unexpected opening height {start}"),
     };
     assert_eq!(balances.len(), expected);
@@ -67,19 +69,23 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
             hash(&rows[i - 1]["hash"]).0
         );
         let state = check_stored(&view, row, candidate);
-        let creation = start == 9851 && i == channels::CREATE;
+        let channel = match start {
+            9851 if i == channels::CREATE => Some(ChannelCreate),
+            10381 => lifecycle::kind(i),
+            _ => None,
+        };
         assert_eq!(Roots::of(&state).state.hash(), hash(&row["state"]));
         match candidate {
             Block::Micro(m) => {
                 micros += 1;
                 assert!(!m.transactions.is_empty());
                 for tx in &m.transactions {
-                    assert_eq!(tx.signatures().len(), if creation { 2 } else { 1 });
+                    assert_eq!(tx.signatures().len(), if channel.is_some() { 2 } else { 1 });
                     assert!(ids.insert(tx.hash()));
                     assert_eq!(view.client_location(tx.hash()).unwrap(), Some(id));
                     let payment = tx.transaction().view();
                     let wire = ae_tx::WireTransaction::decode(&payment.encode()).unwrap();
-                    let kind = if creation { ChannelCreate } else { Spend };
+                    let kind = channel.unwrap_or(Spend);
                     assert_eq!((wire.kind(), wire.version()), (kind, 1));
                     fees = fees.add(payment.fee());
                 }
@@ -102,8 +108,14 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
                 .iter()
                 .eq(entries(state.accounts.tree()).iter().map(|(k, v)| (k, v)))
         );
-        if creation {
+        if channel.is_some() && start == 9851 {
             channels::creation(&view, blocks);
+        } else if channel.is_some() {
+            lifecycle::transition(
+                i,
+                entries(previous.channels.tree()),
+                entries(state.channels.tree()),
+            );
         } else {
             assert_eq!(
                 entries(previous.channels.tree()),
@@ -130,6 +142,17 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
     assert_eq!(height, payments["end"].as_u64().unwrap());
     if start == 9851 {
         channels::spends(&view, rows);
+    } else if start == 10381 {
+        // The three channel micros contain no spends. Keep every key for
+        // reward accounting, including each channel fee in its closing key.
+        let spends: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(i, _)| lifecycle::kind(*i).is_none())
+            .map(|(_, row)| row.clone())
+            .collect();
+        recovery::check_spend_window(&view, &spends, payments, start);
     } else {
         recovery::check_spend_window(&view, &rows[1..], payments, start);
     }
@@ -154,6 +177,13 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
                 (1024, 562, 3823),
             ),
             10380 => ((0, 0), 0, 467, (10381, 82, 82), (165, 84, 3823)),
+            10381 => (
+                (81, 43),
+                633_000_036_366_540,
+                125_623,
+                (10650, 188, 276),
+                (783, 326, 3844),
+            ),
             _ => unreachable!(),
         };
         assert_eq!((same, split), payouts);
@@ -385,6 +415,7 @@ fn reopen(directory: &Temp, height: u64) {
         10243 => interleaved::TEST_NAME,
         10380 => ordered::TEST_NAME,
         10381 => carry::TEST_NAME,
+        10650 => lifecycle::TEST_NAME,
         _ => panic!("unexpected reader height"),
     };
     let reader = std::process::Command::new(std::env::current_exe().unwrap())

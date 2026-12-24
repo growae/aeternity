@@ -56,6 +56,17 @@ impl Window {
         cuts: &[Cut],
         check: fn(&Database, &[Block], u64),
     ) {
+        self.run_with_rollback(checked, first_complete, cuts, check, |_, _, _, _| {});
+    }
+
+    pub(super) fn run_with_rollback(
+        &self,
+        checked: seed::Checked,
+        first_complete: u64,
+        cuts: &[Cut],
+        check: fn(&Database, &[Block], u64),
+        after_rollback: fn(&Database, &[Block], usize, usize),
+    ) {
         let rows = &self.rows;
         let blocks = &self.blocks;
         let identity = checked.identity().clone();
@@ -107,6 +118,7 @@ impl Window {
                 db, &directory, &identity, prefix, candidates, target, split, budget,
             );
             retained(&rolled, prefix, split.0, split.1);
+            after_rollback(&rolled, candidates, split.0, split.1);
             db = recovery::restore(rolled, &directory, &identity, prefix, candidates, &change);
             check(&db, candidates, revision);
         }
