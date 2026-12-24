@@ -19,7 +19,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             .ok_or(Error::Busy)?;
         Ok(Permit {
             importer: self,
-            reservation: self.jobs.reserve(weight)?,
+            reservation: self.reserve_snapshot(weight)?,
             limits,
         })
     }

@@ -1778,3 +1778,122 @@ async fn download_reads_serve_transaction_info_with_one_retained_snapshot() {
     assert!(matches!(permit(), Err(Error::Closed)));
     importer.join().await;
 }
+
+#[tokio::test]
+async fn download_reads_share_one_snapshot_across_names_oracles_and_contracts() {
+    use ae_chain::{contract, name, oracle};
+    use std::time::Duration;
+
+    let (_temp, importer) = setup(Default::default());
+    let importer = importer.with_download_reads().unwrap();
+    let reader = importer.borrowed();
+    let bytes = 48 << 20;
+    // Local writes do not authorize a second worker.
+    let local = importer.reserve().unwrap();
+    assert!(matches!(reader.name_query(bytes), Err(Error::Busy)));
+    assert!(matches!(reader.contract_query(bytes), Err(Error::Busy)));
+    assert!(matches!(reader.oracle_query(bytes), Err(Error::Busy)));
+    drop(local);
+
+    let before = reader.available();
+    let generation = importer.reserve_generation().unwrap();
+    let busy = reader.available();
+    let key = [3; 32];
+    let names = || reader.name_query(bytes);
+    let contracts = || reader.contract_query(bytes);
+    let oracles = || reader.oracle_query(bytes);
+
+    let held = names()
+        .unwrap()
+        .submit(key.to_vec(), name::Kind::Hash, |r| r)
+        .unwrap()
+        .wait_retained()
+        .await
+        .unwrap();
+    assert_eq!(held.value, Err(name::Error::NotPresent));
+    assert!(matches!(oracles(), Err(Error::Busy)));
+    assert!(matches!(contracts(), Err(Error::Busy)));
+    assert!(matches!(
+        reader.transaction_info_query(16 << 20),
+        Err(Error::Busy)
+    ));
+    assert_eq!(reader.available(), busy);
+    let mut waiting = Box::pin(reader.admit_read(Duration::from_secs(2), contracts));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), waiting.as_mut())
+            .await
+            .is_err()
+    );
+    drop(held);
+    let code = waiting
+        .await
+        .unwrap()
+        .submit(key, contract::Kind::Code, |r| r)
+        .unwrap()
+        .wait_retained()
+        .await
+        .unwrap();
+    assert_eq!(code.value, Err(contract::Error::NotPresent));
+    assert!(matches!(
+        reader.admit_read(Duration::from_millis(10), oracles).await,
+        Err(Error::Busy)
+    ));
+    drop(code);
+    let metadata = oracles()
+        .unwrap()
+        .submit(key, oracle::Kind::Metadata, |r| r)
+        .unwrap()
+        .wait_retained()
+        .await
+        .unwrap();
+    assert_eq!(metadata.value, Err(oracle::Error::NotPresent));
+    assert!(matches!(names(), Err(Error::Busy)));
+    assert_eq!(reader.available(), busy);
+    drop(generation);
+    assert_eq!(reader.available(), before);
+    // An outstanding response must not extend the lifetime of a download.
+    let local = importer.reserve().unwrap();
+    drop(metadata);
+    assert!(matches!(reader.name_query(bytes), Err(Error::Busy)));
+    drop(local);
+
+    let generation = importer.reserve_generation().unwrap();
+    let permit = oracles().unwrap();
+    importer.stop();
+    assert!(matches!(
+        permit.submit(key, oracle::Kind::Metadata, |r| r),
+        Err(Error::Closed)
+    ));
+    assert!(matches!(contracts(), Err(Error::Closed)));
+    assert!(matches!(names(), Err(Error::Closed)));
+    drop(generation);
+    importer.join().await;
+}
+
+#[tokio::test]
+async fn state_queries_still_apply_size_checks_during_a_download() {
+    use ae_chain::name;
+    let (_temp, importer) = setup(Config {
+        bytes: 80 << 20,
+        ..Default::default()
+    });
+    let importer = importer.with_download_reads().unwrap();
+    let generation = importer.reserve_generation().unwrap();
+    for charge in [80 << 20, usize::MAX] {
+        assert!(matches!(importer.name_query(charge), Err(Error::Busy)));
+        assert!(matches!(importer.oracle_query(charge), Err(Error::Busy)));
+        assert!(matches!(importer.contract_query(charge), Err(Error::Busy)));
+    }
+    let too_long = vec![0; name::Limits::default().input_bytes + 1];
+    assert!(matches!(
+        importer
+            .name_query(0)
+            .unwrap()
+            .submit(too_long, name::Kind::Hash, |_| ()),
+        Err(Error::Busy)
+    ));
+    drop(importer.oracle_query(0).unwrap());
+    drop(generation);
+    importer.stop();
+    importer.join().await;
+}
