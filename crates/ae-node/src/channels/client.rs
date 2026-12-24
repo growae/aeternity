@@ -301,6 +301,24 @@ impl Session {
         .await?;
         Ok(())
     }
+    pub(super) async fn report_snapshot_depth(
+        &mut self,
+        transaction: ae_types::Hash256,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        self.report(
+            "info",
+            Payload::MinimumDepth {
+                event: "min_depth_achieved".into(),
+                transaction_type: "channel_snapshot_solo_tx".into(),
+                transaction,
+            },
+            None,
+            deadline,
+        )
+        .await?;
+        Ok(())
+    }
     pub(super) fn restored(
         owner: &cache::Lease,
         policy: Policy,

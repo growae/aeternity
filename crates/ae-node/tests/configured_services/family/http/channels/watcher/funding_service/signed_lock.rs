@@ -4,8 +4,10 @@ use ae_channels::{
     funding::exchange::Failure,
     noise::Role,
 };
+use ae_execution::channels::state::Signed;
 use ae_node::channels::{
     client::{self, Event, ExitReason, HistoryQuery, HistoryValue},
+    funding_service::{Established, Running},
     update_service::Reply,
 };
 
@@ -18,6 +20,45 @@ pub(super) enum Options {
     Recovery(Recovery),
     Early(Early, bool),
     Change { after_depth: bool, report: bool },
+    Snapshot(Role, Snapshot),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Snapshot {
+    Conflict,
+    WhileSigned,
+    AfterHandoff,
+}
+
+#[tokio::test]
+async fn funding_snapshot_before_depth_is_a_conflicting_change() {
+    super::run(Case::SignedLock(Options::Snapshot(
+        Role::Initiator,
+        Snapshot::Conflict,
+    )))
+    .await;
+}
+
+#[tokio::test]
+async fn funding_snapshot_depth_reports_only_the_local_origin_while_waiting_for_peer() {
+    for role in [Role::Initiator, Role::Responder] {
+        super::run(Case::SignedLock(Options::Snapshot(
+            role,
+            Snapshot::WhileSigned,
+        )))
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn funding_snapshot_depth_follows_the_watcher_into_the_open_channel() {
+    for role in [Role::Initiator, Role::Responder] {
+        super::run(Case::SignedLock(Options::Snapshot(
+            role,
+            Snapshot::AfterHandoff,
+        )))
+        .await;
+    }
 }
 
 #[tokio::test]
@@ -150,6 +191,7 @@ pub(super) async fn run(
 ) {
     let (role, report, info, debug) = match options {
         Options::Change { report, .. } => (Role::Initiator, report, true, true),
+        Options::Snapshot(role, _) => (role, true, true, true),
         Options::Reject(o) => (o.role, !o.queued, !(o.temporary && o.final_id), true),
         Options::Early(case, info) => {
             let role = match case {
@@ -313,10 +355,7 @@ pub(super) async fn run(
     let options = match options {
         Options::Reject(options) => options,
         Options::Early(..) => unreachable!(),
-        Options::Change {
-            after_depth,
-            report,
-        } => {
+        Options::Change { .. } | Options::Snapshot(..) => {
             boxed_case(|| {
                 funding_change(
                     node,
@@ -324,8 +363,7 @@ pub(super) async fn run(
                     (peer, owner, client),
                     channel,
                     signed,
-                    after_depth,
-                    report,
+                    options,
                 )
             })
             .await;
@@ -487,16 +525,23 @@ pub(super) async fn run(
 async fn funding_change(
     node: &node::Handle,
     network: &ae_protocol::NetworkProfile,
-    (mut peer, mut owner, mut client): (
-        opening::Accepted,
-        ae_node::channels::funding_service::Running,
-        Receiver,
-    ),
+    (mut peer, mut owner, mut client): (opening::Accepted, Running, Receiver),
     channel: [u8; 32],
-    signed: ae_execution::channels::state::Signed,
-    after_depth: bool,
-    report: bool,
+    signed: Signed,
+    options: Options,
 ) {
+    let (role, after_depth, report) = match options {
+        Options::Change {
+            after_depth,
+            report,
+        } => (Role::Initiator, after_depth, report),
+        Options::Snapshot(role, stage) => (role, !matches!(stage, Snapshot::Conflict), true),
+        _ => unreachable!(),
+    };
+    if role == Role::Responder {
+        // The directly observed initiator publishes the co-signed create.
+        admit(node, Arc::new(signed.clone())).await;
+    }
     mine(node, Kind::Micro).await;
     assert_eq!(
         transaction_report(&mut client, "channel_changed").await,
@@ -517,8 +562,25 @@ async fn funding_change(
             lock
         );
     }
+    if let Options::Snapshot(_, stage) = options
+        && after_depth
+    {
+        boxed_case(|| {
+            snapshots(
+                node,
+                network,
+                (peer, owner, client),
+                channel,
+                signed,
+                role,
+                stage,
+            )
+        })
+        .await;
+        return;
+    }
     let commands = node
-        .channel_by_role(TEMPORARY, Role::Initiator)
+        .channel_by_role(TEMPORARY, role)
         .unwrap()
         .unwrap()
         .commands;
@@ -531,19 +593,23 @@ async fn funding_change(
     else {
         panic!("missing funding history")
     };
-    let deposit = chain_events::onchain(
-        network,
-        2,
-        Operation::Deposit {
-            channel,
-            from: payer().public_key(),
-            amount: 1.into(),
-            state_hash: [2; 32],
-            round: 2.into(),
-        },
-        true,
-    );
-    admit(node, deposit.clone()).await;
+    let change = if matches!(options, Options::Snapshot(..)) {
+        snapshot(network, channel, Role::Initiator, 2)
+    } else {
+        chain_events::onchain(
+            network,
+            2,
+            Operation::Deposit {
+                channel,
+                from: payer().public_key(),
+                amount: 1.into(),
+                state_hash: [2; 32],
+                round: 2.into(),
+            },
+            true,
+        )
+    };
+    admit(node, change.clone()).await;
     mine(node, Kind::Micro).await;
     if after_depth {
         let changed = client.recv(deadline()).await.unwrap().message;
@@ -552,7 +618,7 @@ async fn funding_change(
         assert_eq!(
             changed.info,
             Payload::OnChain {
-                transaction: deposit.encode().into(),
+                transaction: change.encode().into(),
                 transaction_type: "channel_deposit_tx".into(),
                 info: "channel_changed".into(),
             }
@@ -566,7 +632,7 @@ async fn funding_change(
             Some(&["channel_changed".into()]),
         );
         assert_eq!(changes.len(), 2);
-        for (row, hash) in changes.iter().zip([deposit.hash(), signed.hash()]) {
+        for (row, hash) in changes.iter().zip([change.hash(), signed.hash()]) {
             assert!(
                 matches!(row.entry.value.as_ref(), HistoryValue::ChannelChanged {transaction_hash, ..} if *transaction_hash == hash)
             );
@@ -624,7 +690,7 @@ async fn funding_change(
             Err(Error::UnexpectedChainChange)
         ));
         for id in [TEMPORARY, channel] {
-            assert!(node.channel_by_role(id, Role::Initiator).unwrap().is_none());
+            assert!(node.channel_by_role(id, role).unwrap().is_none());
         }
     }
     peer.shutdown().await;
@@ -908,4 +974,182 @@ impl Recovery {
             assert!(node.channel_by_role(id, Role::Responder).unwrap().is_none());
         }
     }
+}
+
+fn snapshot(
+    network: &ae_protocol::NetworkProfile,
+    channel: [u8; 32],
+    origin: Role,
+    round: u64,
+) -> Arc<Signed> {
+    let payload = chain_events::onchain(
+        network,
+        round,
+        Operation::Offchain {
+            channel,
+            updates: None,
+            state_hash: vec![round as u8; 32],
+        },
+        true,
+    );
+    let (account, nonce) = match origin {
+        Role::Initiator => (payer(), 2u64),
+        Role::Responder => (responder(), 1u64),
+    };
+    let snapshot = ChannelTransaction::new(
+        Operation::SnapshotSolo {
+            channel,
+            from: account.public_key(),
+            payload: payload.encode(),
+        },
+        nonce.into(),
+        100_000_000_000_000u64.into(),
+        0.into(),
+        Default::default(),
+    )
+    .unwrap();
+    let tx = Transaction::new(TransactionLeaf::Channel(Box::new(snapshot)));
+    let mut bytes = network.signing_prefix(false);
+    bytes.extend(tx.encode());
+    Arc::new(SignedTransaction::new(tx, vec![account.sign(&bytes)]))
+}
+
+async fn lock_after_snapshot(
+    peer: &opening::Accepted,
+    owner: &mut Running,
+    client: &mut Receiver,
+    channel: [u8; 32],
+    create: &Signed,
+    last: Hash256,
+) -> Established {
+    initial_funding::send(
+        &peer.sender(),
+        &Message::FundingLocked {
+            temporary_channel_id: &TEMPORARY,
+            channel_id: &channel,
+        },
+    )
+    .await;
+    let established = owner.finish(deadline()).await.unwrap();
+    assert_eq!(established.channel.id(), channel);
+    for name in ["funding_locked", "open"] {
+        assert_eq!(
+            client.recv(deadline()).await.unwrap().message.info,
+            Payload::Info(name.into())
+        );
+    }
+    assert_eq!(update_service::update(client, 1).await, create.encode());
+    let cached = established.channel.cache().fetch(deadline()).await.unwrap();
+    assert_eq!(
+        cached.options["last_channel_change"],
+        [vec![1], last.0.to_vec()].concat()
+    );
+    established
+}
+
+async fn snapshots(
+    node: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    (mut peer, mut owner, mut client): (opening::Accepted, Running, Receiver),
+    channel: [u8; 32],
+    create: Signed,
+    role: Role,
+    stage: Snapshot,
+) {
+    let first = snapshot(network, channel, Role::Initiator, 2);
+    let second = snapshot(network, channel, Role::Responder, 3);
+    let commands = node
+        .channel_by_role(channel, role)
+        .unwrap()
+        .unwrap()
+        .commands;
+    // The two depth windows overlap. The second snapshot must not conflict
+    // with the first, and neither may replace the pending peer lock.
+    for (i, tx) in [&first, &second].into_iter().enumerate() {
+        if i == 1 {
+            mine(node, Kind::Key).await;
+        }
+        admit(node, tx.clone()).await;
+        mine(node, Kind::Micro).await;
+        chain_events::report(&mut client, "channel_changed", tx).await;
+        // A command completes only after the watcher request is installed.
+        let Reply::History(history) = commands
+            .history(HistoryQuery::new(64, None, None).unwrap(), deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap()
+        else {
+            panic!("missing snapshot history")
+        };
+        assert!(matches!(history.entries()[1].entry.value.as_ref(),
+             HistoryValue::ChannelChanged{transaction_hash,..} if *transaction_hash==tx.hash()));
+    }
+    let updates = if matches!(stage, Snapshot::AfterHandoff) {
+        let established = lock_after_snapshot(
+            &peer,
+            &mut owner,
+            &mut client,
+            channel,
+            &create,
+            second.hash(),
+        )
+        .await;
+        let running = node
+            .start_channel_updates(established, Default::default())
+            .unwrap();
+        update_service::open(&running.handle, 1).await;
+        Some(running)
+    } else {
+        None
+    };
+    let mut last = second.hash();
+    for (origin, tx, nonce) in [
+        (Role::Initiator, &first, 3u64),
+        (Role::Responder, &second, 4u64),
+    ] {
+        mine(node, Kind::Key).await;
+        if role == origin {
+            let receipt = client.recv(deadline()).await.unwrap().message;
+            assert_eq!(receipt.channel, Some(channel));
+            assert_eq!(receipt.tag, "info");
+            assert_eq!(receipt.notice, None);
+            assert_eq!(
+                receipt.info,
+                Payload::MinimumDepth {
+                    event: "min_depth_achieved".into(),
+                    transaction_type: "channel_snapshot_solo_tx".into(),
+                    transaction: tx.hash(),
+                }
+            );
+        }
+        // A later change on the same watcher orders the negative assertion
+        // without sleeps. Extra or misdirected depth reports fail here.
+        let deposit = chain_events::onchain(
+            network,
+            nonce,
+            Operation::Deposit {
+                channel,
+                from: payer().public_key(),
+                amount: 1.into(),
+                state_hash: [nonce as u8 + 1; 32],
+                round: (nonce + 1).into(),
+            },
+            true,
+        );
+        admit(node, deposit.clone()).await;
+        mine(node, Kind::Micro).await;
+        chain_events::report(&mut client, "channel_changed", &deposit).await;
+        last = deposit.hash();
+    }
+    if let Some(updates) = updates {
+        chain_events::take(updates).await.session.shutdown().await;
+    } else {
+        lock_after_snapshot(&peer, &mut owner, &mut client, channel, &create, last)
+            .await
+            .shutdown()
+            .await;
+    }
+    assert!(within(peer.receive()).await.is_none());
+    peer.shutdown().await;
 }

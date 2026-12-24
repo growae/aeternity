@@ -524,7 +524,12 @@ async fn run_inner(case: Case) {
             // Leave one generation between funding inclusion and local lock
             // for the competing transaction cases.
             value: Some(
-                if matches!(case, Case::SignedLock(signed_lock::Options::Change { .. })) {
+                if matches!(
+                    case,
+                    Case::SignedLock(
+                        signed_lock::Options::Change { .. } | signed_lock::Options::Snapshot(..)
+                    )
+                ) {
                     2.into()
                 } else {
                     1.into()

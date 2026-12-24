@@ -464,6 +464,66 @@ impl Funding {
         self.complete_watch(deadline)?;
         self.arm_timer()
     }
+    async fn transaction_depth(
+        &mut self,
+        fee: &Unsigned,
+        deadline: Instant,
+    ) -> Result<Unsigned, Error> {
+        let depth = self
+            .exchange
+            .opening()
+            .negotiation()
+            .depth()
+            .ok_or(Error::Configuration)?;
+        let price = if depth.strategy == Strategy::Plain {
+            0.into()
+        } else {
+            if self.price.is_none() {
+                self.price = Some(
+                    self.pool()?
+                        .bounded_miner_gas_price(4096)
+                        .map_err(Error::Pool)?,
+                );
+            }
+            let result = timeout_at(deadline, self.price.as_mut().expect("retained price query"))
+                .await
+                .map_err(|_| Error::Timeout)?;
+            self.price = None;
+            result.map_err(Error::Pool)?.value
+        };
+        depth::minimum(depth, fee, &price).map_err(Error::Depth)
+    }
+
+    // A snapshot requests its own minimum-depth callback on the existing
+    // channel registration. It never becomes the active funding operation.
+    pub(super) async fn watch_snapshot(
+        &mut self,
+        signed: &ae_execution::channels::state::Signed,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        self.check(deadline)?;
+        let channel = self.exchange.channel().ok_or(Error::Phase)?;
+        let minimum_depth = self
+            .transaction_depth(signed.transaction().view().fee(), deadline)
+            .await?;
+        self.check(deadline)?;
+        self.watcher
+            .as_ref()
+            .ok_or(Error::Phase)?
+            .request(
+                channel,
+                watcher::Request::Transaction {
+                    transaction: signed.hash(),
+                    minimum_depth,
+                    tag: "snapshot_solo".into(),
+                },
+                deadline,
+            )
+            .await
+            .map_err(Error::Watcher)?;
+        Ok(())
+    }
+
     // Keep watcher acknowledgement separate from synchronous publication so
     // the client owner can reserve native signature/send history in between.
     pub(super) async fn prepare_watch(&mut self, deadline: Instant) -> Result<(), Error> {
@@ -480,29 +540,6 @@ impl Funding {
         }
         self.check(deadline)?;
         if self.minimum_depth.is_none() {
-            let depth = self
-                .exchange
-                .opening()
-                .negotiation()
-                .depth()
-                .ok_or(Error::Configuration)?;
-            let price = if depth.strategy == Strategy::Plain {
-                0.into()
-            } else {
-                if self.price.is_none() {
-                    self.price = Some(
-                        self.pool()?
-                            .bounded_miner_gas_price(4096)
-                            .map_err(Error::Pool)?,
-                    );
-                }
-                let result =
-                    timeout_at(deadline, self.price.as_mut().expect("retained price query"))
-                        .await
-                        .map_err(|_| Error::Timeout)?;
-                self.price = None;
-                result.map_err(Error::Pool)?.value
-            };
             let fee = self
                 .exchange
                 .pending()
@@ -510,8 +547,9 @@ impl Funding {
                 .signed()
                 .transaction()
                 .view()
-                .fee();
-            self.minimum_depth = Some(depth::minimum(depth, fee, &price).map_err(Error::Depth)?);
+                .fee()
+                .clone();
+            self.minimum_depth = Some(self.transaction_depth(&fee, deadline).await?);
         }
         self.check(deadline)?;
         if self.watcher.is_none() {

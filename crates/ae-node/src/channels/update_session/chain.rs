@@ -698,16 +698,7 @@ impl Session {
             Plan::Depth { transaction } => {
                 self.established
                     .reports
-                    .report(
-                        "info",
-                        client::Payload::MinimumDepth {
-                            event: "min_depth_achieved".into(),
-                            transaction_type: "channel_snapshot_solo_tx".into(),
-                            transaction,
-                        },
-                        None,
-                        deadline,
-                    )
+                    .report_snapshot_depth(transaction, deadline)
                     .await
                     .map_err(|e| Error::Client(Box::new(e)))?;
             }

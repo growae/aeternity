@@ -137,7 +137,7 @@ pub(super) fn onchain(
     }
     Arc::new(SignedTransaction::new(transaction, signatures))
 }
-async fn report(client: &mut Receiver, info: &str, signed: &Signed) {
+pub(super) async fn report(client: &mut Receiver, info: &str, signed: &Signed) {
     let message = client
         .recv(deadline())
         .await

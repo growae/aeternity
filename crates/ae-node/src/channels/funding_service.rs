@@ -387,16 +387,19 @@ struct Driver {
     clock: timers::Clock,
 }
 impl Driver {
+    fn local_account(&self, negotiation: &ae_channels::opening::Negotiation) -> [u8; 32] {
+        let parameters = negotiation.parameters();
+        match self.role {
+            Role::Initiator => parameters.initiator,
+            Role::Responder => parameters.responder,
+        }
+    }
     fn register_identity(
         &self,
         channel: [u8; 32],
         negotiation: &ae_channels::opening::Negotiation,
     ) -> Result<(), Error> {
-        let parameters = negotiation.parameters();
-        let account = match self.role {
-            Role::Initiator => parameters.initiator,
-            Role::Responder => parameters.responder,
-        };
+        let account = self.local_account(negotiation);
         self.reports
             .register_channel(channel, account)
             .map_err(Error::Registry)
@@ -966,10 +969,10 @@ impl Driver {
                     use ae_tx::TransactionKind;
 
                     let signed = &change.latest.transaction;
-                    // Closing and force progress use separate native handlers. A
-                    // solo snapshot can require a new transaction depth watch.
+                    let kind = inner(signed).kind();
+                    // Closing and force progress use separate native handlers.
                     if change.kind != ChangeKind::Changed
-                        || inner(signed).kind() == TransactionKind::ChannelForceProgress
+                        || kind == TransactionKind::ChannelForceProgress
                     {
                         return Err(Error::UnexpectedChainChange);
                     }
@@ -992,9 +995,6 @@ impl Driver {
                             .await;
                         return Err(Error::UnexpectedChainChange);
                     }
-                    if inner(signed).kind() == TransactionKind::ChannelSnapshotSolo {
-                        return Err(Error::UnexpectedChainChange);
-                    }
                     self.reports
                         .log_channel_change(&change)
                         .map_err(|e| Error::Client(Box::new(e)))?;
@@ -1005,12 +1005,33 @@ impl Driver {
                         .report("on_chain_tx", payload, None, self.deadline())
                         .await
                         .map_err(|e| Error::Client(Box::new(e)))?;
+                    if kind == TransactionKind::ChannelSnapshotSolo
+                        && inner(signed).origin().is_ok_and(|origin| {
+                            origin.0
+                                == self.local_account(funding.exchange().opening().negotiation())
+                        })
+                    {
+                        funding
+                            .watch_snapshot(signed, self.deadline())
+                            .await
+                            .map_err(|e| Error::Funding(Box::new(e)))?;
+                    }
                 }
                 Input::Event(funding::Event::Chain(watcher::Notification::MinimumDepth {
                     transaction: Some(transaction),
                     tag,
                     ..
-                })) if tag != "snapshot_solo" && funding.depth_state.was_assumed(transaction) => {
+                })) if tag == "snapshot_solo" => {
+                    self.reports
+                        .report_snapshot_depth(transaction, self.deadline())
+                        .await
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                }
+                Input::Event(funding::Event::Chain(watcher::Notification::MinimumDepth {
+                    transaction: Some(transaction),
+                    tag,
+                    ..
+                })) if funding.depth_state.was_assumed(transaction) => {
                     self.reports
                         .report(
                             "info",
