@@ -1900,11 +1900,22 @@ impl Driver {
                                     }
                                     continue;
                                 }
+                                if matches!(error, round::Error::AdjustmentOuter) {
+                                    // Both deposit checks match the channel in the
+                                    // function head, before decoding or logging.
+                                    let outer = match &message {
+                                        codec::Message::DepositCreated(m) => Some(m.channel_id),
+                                        codec::Message::DepositSigned(m) => Some(m.channel_id),
+                                        _ => None,
+                                    };
+                                    if outer.is_some_and(|id| id != self.session.channel()) {
+                                        return Err(Error::NativeException("function_clause"));
+                                    }
+                                    return Err(Error::ProtocolError);
+                                }
                                 if matches!(
                                     error,
-                                    round::Error::AdjustmentOuter
-                                        | round::Error::AdjustmentFatal
-                                        | round::Error::LeaveChannel
+                                    round::Error::AdjustmentFatal | round::Error::LeaveChannel
                                 ) {
                                     return Err(Error::ProtocolError);
                                 }

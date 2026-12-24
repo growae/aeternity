@@ -10,6 +10,21 @@ use ae_node::channels::{
 };
 
 #[tokio::test]
+async fn wrong_channel_deposit_preserves_the_native_exception_and_history() {
+    for during in [Phase::Open, Phase::AdjustmentHalf] {
+        for debug in [true, false] {
+            super::super::run(super::super::Case::AdjustmentFailure(Failure::Protocol {
+                kind: Change::Deposit,
+                during,
+                debug,
+                trigger: Trigger::Deposit,
+            }))
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn half_signed_keeps_the_protocol_close_reason() {
     cases(Phase::AdjustmentHalf).await;
 }
@@ -105,9 +120,23 @@ pub(super) async fn terminal(
 
     let mut other = *channel;
     other[0] ^= 1;
-    let exception = matches!(trigger, Trigger::Shutdown) && during == Phase::AdjustmentLocked;
+    let exception = matches!(trigger, Trigger::Deposit)
+        || matches!(trigger, Trigger::Shutdown) && during == Phase::AdjustmentLocked;
     let tx;
     let message = match trigger {
+        Trigger::Deposit if during == Phase::Open => {
+            Message::DepositCreated(ae_channels::codec::Created {
+                channel_id: &other,
+                block_hash: &[0; 32],
+                tx: &[],
+                updates: vec![],
+            })
+        }
+        Trigger::Deposit => Message::DepositSigned(ae_channels::codec::Signed {
+            channel_id: &other,
+            block_hash: &[0; 32],
+            tx: &[],
+        }),
         Trigger::UpdateError { other_channel } => Message::UpdateError(Rejected {
             channel_id: if other_channel { &other } else { channel },
             round: 999.into(),

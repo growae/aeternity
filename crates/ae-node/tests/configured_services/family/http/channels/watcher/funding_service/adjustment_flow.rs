@@ -354,6 +354,7 @@ pub(super) enum Mismatch {
 #[derive(Clone, Copy)]
 pub(super) enum Trigger {
     UpdateError { other_channel: bool },
+    Deposit,
     Shutdown,
     ShutdownError,
 }
@@ -1006,7 +1007,7 @@ pub(super) async fn failure(
             } else {
                 assert!(matches!(
                     a.finish(deadline()).await,
-                    Err(service::Error::ProtocolError)
+                    Err(service::Error::NativeException("function_clause"))
                 ));
             }
         }
@@ -1026,6 +1027,15 @@ pub(super) async fn failure(
                 a.finish(deadline()).await,
                 Err(service::Error::ProtocolError)
             ));
+        }
+        Failure::Protocol {
+            during: Phase::Open,
+            ..
+        } => {
+            Box::pin(protocol::terminal(
+                &mut a, &mut b, &mut ac, &from_b, &channel, case, network,
+            ))
+            .await;
         }
         Failure::Fatal { kind, .. }
         | Failure::Protocol { kind, .. }
