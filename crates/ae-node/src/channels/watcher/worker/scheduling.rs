@@ -195,7 +195,11 @@ impl Worker {
                     events: relevant,
                 };
                 let alive = move || active.load(Ordering::Acquire) && !sender.is_closed();
-                let resolved = if report_closed {
+                // aesc_chain_watcher only emits closed_on_chain for a live
+                // has_tx event. A fork audit checks the selected state. If
+                // the channel is absent it keeps the watch without replaying
+                // an earlier close from the winning branch's history.
+                let resolved = if report_closed && !pass.fork {
                     read::resolve(&self.parent, &self.importer, request, alive).await?
                 } else {
                     read::resolve_status(&self.parent, &self.importer, request, alive).await?

@@ -58,8 +58,10 @@ async fn watcher_reads_old_open_and_closed_channels_and_reports_a_fresh_deposit(
     assert_eq!(channel, channels[0]);
     assert_eq!(report.transaction.encode(), close.encode());
     client.barrier(deadline()).await.unwrap();
-    for _ in 0..8 {
-        keys(&fixture.node.handle, 512).await;
+    // Bound each setup command by the same deadline even on slower test hosts.
+    const BATCH: usize = 64;
+    for _ in 0..4096 / BATCH {
+        keys(&fixture.node.handle, BATCH).await;
     }
     keys(&fixture.node.handle, 17).await;
     client.barrier(deadline()).await.unwrap();

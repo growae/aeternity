@@ -41,7 +41,30 @@ pub(super) enum Closure {
     AssumeClose,
     AssumedFunding,
     Rollback,
+    Fork(Fork),
     Timeout,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Fork {
+    Reincluded,
+    OtherClose,
+    Deposit,
+}
+
+#[tokio::test]
+async fn funding_closed_fork_reincluded_close_keeps_txfee_depth_at_its_new_height() {
+    closure_cases(Closure::Fork(Fork::Reincluded)).await;
+}
+
+#[tokio::test]
+async fn funding_closed_fork_other_close_does_not_replace_the_watch() {
+    closure_cases(Closure::Fork(Fork::OtherClose)).await;
+}
+
+#[tokio::test]
+async fn funding_closed_fork_restored_deposit_reports_the_actual_zombie_change() {
+    closure_cases(Closure::Fork(Fork::Deposit)).await;
 }
 
 #[tokio::test]
@@ -335,6 +358,11 @@ pub(super) async fn run(
                 .unwrap();
             (role, true, info, true)
         }
+        Options::Closed(role, Closure::Fork(_)) | Options::FeeDepth { role, .. } => {
+            miner_price(node, 1_000_000_000).await;
+            config.create.fee = Some(CREATE_FEE.into());
+            (role, true, true, true)
+        }
         Options::Closed(role, case) => {
             if matches!(case, Closure::Timeout) {
                 config.timeouts =
@@ -344,11 +372,6 @@ pub(super) async fn run(
                     )]))
                     .unwrap();
             }
-            (role, true, true, true)
-        }
-        Options::FeeDepth { role, .. } => {
-            miner_price(node, 1_000_000_000).await;
-            config.create.fee = Some(CREATE_FEE.into());
             (role, true, true, true)
         }
         Options::Change { report, .. } => (Role::Initiator, report, true, true),
@@ -449,7 +472,10 @@ pub(super) async fn run(
                     &peer,
                     &ae_channels::funding::Options {
                         fee: Some(
-                            if matches!(options, Options::FeeDepth { .. }) {
+                            if matches!(
+                                options,
+                                Options::FeeDepth { .. } | Options::Closed(_, Closure::Fork(_))
+                            ) {
                                 CREATE_FEE
                             } else {
                                 100_000_000_000_000u64
@@ -1711,6 +1737,83 @@ async fn fee_depth(
     peer.shutdown().await;
 }
 
+async fn import_on_branch(node: &node::Handle, database: &ae_storage::Database, hash: Hash256) {
+    let bytes = database
+        .view()
+        .unwrap()
+        .block(hash)
+        .unwrap()
+        .unwrap()
+        .encode()
+        .unwrap();
+    node.importer()
+        .unwrap()
+        .import_block(bytes, u64::MAX - 600_000)
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+}
+
+// Both branches contain the funding micro and key two. Branch A closes at
+// two. Branch B reaches three before including its transaction. Import B
+// while A has four keys, so the fork selects a tip above B's transaction.
+async fn competing_branch(
+    node: &node::Handle,
+    database: &ae_storage::Database,
+    created: Hash256,
+    replacement: Arc<Signed>,
+) {
+    let lab = funding_lab();
+    let prepared = prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()));
+    let db = prepared.configured().chain().database().clone();
+    let running = prepared
+        .launch(commands(&lab), || Ok(Default::default()))
+        .unwrap();
+    let mut side = running.handle();
+    ready(&mut side).await;
+    let key = |h| database.view().unwrap().canonical_key(h).unwrap().unwrap();
+    for hash in [key(1), created, key(2)] {
+        import_on_branch(&side, database, hash).await;
+    }
+    assert_eq!(db.view().unwrap().status().tip, Some(key(2)));
+    mine(&side, Kind::Key).await;
+    let third = db.view().unwrap().status().tip.unwrap();
+    admit(&side, replacement.clone()).await;
+    mine(&side, Kind::Micro).await;
+    let included = db
+        .view()
+        .unwrap()
+        .location(replacement.hash())
+        .unwrap()
+        .unwrap();
+    assert_eq!(db.view().unwrap().status().tip, Some(included));
+    let old_tip = key(4);
+    for hash in [third, included] {
+        import_on_branch(node, &db, hash).await;
+        assert_eq!(database.view().unwrap().status().tip, Some(old_tip));
+    }
+    for _ in 0..2 {
+        mine(&side, Kind::Key).await;
+        let hash = db.view().unwrap().status().tip.unwrap();
+        import_on_branch(node, &db, hash).await;
+    }
+    assert_eq!(
+        database.view().unwrap().status().tip,
+        db.view().unwrap().status().tip
+    );
+    assert_eq!(
+        database
+            .view()
+            .unwrap()
+            .location(replacement.hash())
+            .unwrap(),
+        Some(included)
+    );
+    let exit = within(running.shutdown()).await.unwrap();
+    assert!(exit.status().joined && exit.status().failure.is_none());
+}
+
 async fn pending_closed(
     node: &node::Handle,
     network: &ae_protocol::NetworkProfile,
@@ -1786,6 +1889,16 @@ async fn pending_closed(
         },
         true,
     );
+    if matches!(case, Closure::Fork(_)) {
+        // Factor ten gives four keys for the create at the initial price.
+        // The close at the new price needs seven (eight with the create fee).
+        assert_eq!(create.transaction().view().fee(), &CREATE_FEE.into());
+        assert_eq!(
+            close.transaction().view().fee(),
+            &100_000_000_000_000u64.into()
+        );
+        miner_price(node, 1_000_000).await;
+    }
     admit(node, close.clone()).await;
     mine(node, Kind::Micro).await;
     chain_events::report(&mut client, "channel_closed", &close).await;
@@ -1854,7 +1967,114 @@ async fn pending_closed(
             matches!(entries[idx-1].entry.value.as_report().map(|r|&r.info),Some(Payload::OnChain{info,..}) if info=="channel_closed")
         );
     }
+    let mut restored = create.hash();
     let reason = match case {
+        Closure::Fork(fork) => {
+            // Changing the price after registration must not change the watch.
+            miner_price(node, 1_000_000_000).await;
+            let observer = node.watch_channels(deadline()).await.unwrap();
+            for _ in 0..2 {
+                mine(node, Kind::Key).await;
+                observer.barrier(deadline()).await.unwrap();
+            }
+            let replacement = match fork {
+                Fork::Reincluded => close.clone(),
+                Fork::OtherClose => chain_events::onchain(
+                    network,
+                    2,
+                    Operation::CloseMutual {
+                        channel,
+                        from: Id::new(IdTag::Account, payer().public_key().0),
+                        initiator_amount: 899_999_999_999_999u64.into(),
+                        responder_amount: 2_000_000_000_000_001u64.into(),
+                    },
+                    true,
+                ),
+                Fork::Deposit => chain_events::onchain(
+                    network,
+                    2,
+                    Operation::Deposit {
+                        channel,
+                        from: payer().public_key(),
+                        amount: 1.into(),
+                        state_hash: [13; 32],
+                        round: 2.into(),
+                    },
+                    true,
+                ),
+            };
+            boxed_case(|| competing_branch(node, database, created, replacement.clone())).await;
+            observer.barrier(deadline()).await.unwrap();
+            assert_eq!(
+                database
+                    .view()
+                    .unwrap()
+                    .location(close.hash())
+                    .unwrap()
+                    .is_some(),
+                matches!(fork, Fork::Reincluded)
+            );
+            if matches!(fork, Fork::Deposit) {
+                restored = replacement.hash();
+                "zombie_channel"
+            } else {
+                let Reply::History(after) = commands
+                    .history(HistoryQuery::new(64, None, None).unwrap(), deadline())
+                    .unwrap()
+                    .wait(deadline())
+                    .await
+                    .unwrap()
+                else {
+                    panic!("missing post-fork history")
+                };
+                let hashes = after
+                    .entries()
+                    .iter()
+                    .filter_map(|row| match row.entry.value.as_ref() {
+                        HistoryValue::ChannelClosed { fields, .. } => Some(fields.transaction_hash),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    hashes,
+                    [close.hash()],
+                    "fork audit replayed a historical close"
+                );
+                // At nine the old inclusion would have reached depth seven.
+                // Fence each publication before checking that the owner and
+                // the original watch remain active without another report.
+                for height in 5..=9 {
+                    if height > 5 {
+                        mine(node, Kind::Key).await;
+                        observer.barrier(deadline()).await.unwrap();
+                    }
+                    pending_marker(&peer, &mut client, role, channel).await;
+                }
+                mine(node, Kind::Key).await;
+                if matches!(fork, Fork::OtherClose) {
+                    observer.barrier(deadline()).await.unwrap();
+                    pending_marker(&peer, &mut client, role, channel).await;
+                    assert!(matches!(
+                        commands
+                            .assume_minimum_depth(replacement.hash(), deadline())
+                            .unwrap()
+                            .wait(deadline())
+                            .await,
+                        Err(ClientError::UnknownRequest)
+                    ));
+                    assert!(matches!(
+                        commands
+                            .assume_minimum_depth(close.hash(), deadline())
+                            .unwrap()
+                            .wait(deadline())
+                            .await
+                            .unwrap(),
+                        Reply::Done
+                    ));
+                }
+                "closed_confirmed"
+            }
+        }
         Closure::Rollback => {
             database
                 .rollback(
@@ -1897,7 +2117,7 @@ async fn pending_closed(
             "closed_confirmed"
         }
     };
-    let zombie = matches!(case, Closure::Rollback);
+    let zombie = matches!(case, Closure::Rollback | Closure::Fork(Fork::Deposit));
     let notice = if matches!(case, Closure::KeepRunning { info: false }) {
         None
     } else {
@@ -1924,13 +2144,20 @@ async fn pending_closed(
             .count(),
         1
     );
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|row| row.entry.operation == "rcv" && row.entry.tag == "channel_closed")
+            .count(),
+        1
+    );
     if zombie {
         assert_eq!(
             entries[0].entry.value.as_ref(),
             &HistoryValue::Event(Event::CloseAtom(reason.into()))
         );
         assert!(
-            matches!(entries[1].entry.value.as_ref(),HistoryValue::ChannelChanged{transaction_hash,..} if *transaction_hash==create.hash())
+            matches!(entries[1].entry.value.as_ref(),HistoryValue::ChannelChanged{transaction_hash,..} if *transaction_hash==restored)
         );
         assert_eq!(entries[2].entry.value.as_report(), notice.as_ref());
     } else {
@@ -1964,7 +2191,9 @@ async fn pending_closed(
     assert!(within(peer.receive()).await.is_none());
     let result = owner.finish(deadline()).await;
     match case {
-        Closure::Rollback => assert!(matches!(result, Err(Error::ZombieChannel))),
+        Closure::Rollback | Closure::Fork(Fork::Deposit) => {
+            assert!(matches!(result, Err(Error::ZombieChannel)))
+        }
         Closure::Timeout => assert!(
             matches!(result,Err(Error::Funding(e)) if matches!(e.as_ref(),ae_node::channels::funding::Error::EventTimeout{state} if state=="channel_closed"))
         ),

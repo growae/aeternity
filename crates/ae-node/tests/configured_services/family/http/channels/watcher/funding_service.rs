@@ -492,9 +492,14 @@ fn run(case: Case) -> impl std::future::Future<Output = ()> {
     boxed_case(|| run_inner(case))
 }
 
-async fn run_inner(case: Case) {
+fn funding_lab() -> Lab {
     let lab = Lab::new();
     lab.write("alloc.json",serde_json::to_vec(&json!({api::encode(ApiType::AccountPubkey,payer().public_key().as_ref()):1_000_000_000_000_000_000u64,api::encode(ApiType::AccountPubkey,responder().public_key().as_ref()):1_000_000_000_000_000_000u64})).unwrap());
+    lab
+}
+
+async fn run_inner(case: Case) {
+    let lab = funding_lab();
     let prepared = prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()));
     let database = prepared.configured().chain().database().clone();
     let network = prepared.configured().chain().settings().profile().clone();
@@ -524,6 +529,12 @@ async fn run_inner(case: Case) {
                 strategy: Some(Strategy::TxFee),
                 value: Some(factor.into()),
             },
+            Case::SignedLock(signed_lock::Options::Closed(_, signed_lock::Closure::Fork(_))) => {
+                Preference {
+                    strategy: Some(Strategy::TxFee),
+                    value: Some(10.into()),
+                }
+            }
             // Leave one generation between funding inclusion and local lock
             // for the competing transaction cases.
             Case::SignedLock(
