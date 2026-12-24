@@ -218,6 +218,7 @@ pub(super) fn scheduled_subsidy(height: u64) -> Unsigned {
         7844..=8866 => 469u64,
         8867..=9828 => 468u64,
         9829..=10744 => 467u64,
+        10745..=11623 => 466u64,
         h => panic!("uncovered Roma subsidy at {h}"),
     };
     Unsigned::from(coins).mul_u64(1_000_000_000_000_000_000)
@@ -409,7 +410,18 @@ fn check_spend_balances(
         if first == 7345 || window.is_some() {
             let index = usize::try_from(micro.header.common.height - first).unwrap();
             micros_by_height[index] += 1;
-            spends_by_height[index] += micro.transactions.len();
+            // The mixed close in generation 11206 sits between two
+            // runs of payments. The window checks channel effects separately.
+            spends_by_height[index] += micro
+                .transactions
+                .iter()
+                .filter(|tx| {
+                    matches!(
+                        tx.transaction().view().leaf(),
+                        ae_tx::TransactionLeaf::Spend(_)
+                    )
+                })
+                .count();
         }
         let prior = Hash256(micro.header.common.previous_hash);
         let before = view.trees(prior, Default::default()).unwrap().accounts;
@@ -424,8 +436,12 @@ fn check_spend_balances(
         };
         let mut expected = BTreeMap::new();
         for (tx_index, tx) in micro.transactions.iter().enumerate() {
-            let ae_tx::TransactionLeaf::Spend(p) = tx.transaction().view().leaf() else {
-                panic!()
+            let p = match tx.transaction().view().leaf() {
+                ae_tx::TransactionLeaf::Spend(p) => p,
+                ae_tx::TransactionLeaf::Channel(_) if window.is_some_and(|w| w["end"] == 11285) => {
+                    continue;
+                }
+                _ => panic!("unexpected transaction in spend journal"),
             };
             assert_eq!(p.recipient().tag, IdTag::Account);
             let src = p.sender();

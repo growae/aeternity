@@ -256,7 +256,7 @@ impl Checked {
         )
     }
 
-    pub(in super::super) fn fixture_10650() -> (Self, J) {
+    fn through_10650() -> (Vec<J>, J) {
         let (mut rows, mut trees) = Self::through_10381();
         rows.append(Self::payments_10650()["rows"].as_array_mut().unwrap());
         // The original channel closed at 10449. Only the replacement
@@ -264,6 +264,11 @@ impl Checked {
         let channels = trees["channels"].as_array_mut().unwrap();
         channels.push(json!({"key":Self::CHANNEL_10452_KEY,"value":Self::CHANNEL_10452_VALUE}));
         channels.sort_by_key(|leaf| bytes(&leaf["key"]));
+        (rows, trees)
+    }
+
+    pub(in super::super) fn fixture_10650() -> (Self, J) {
+        let (rows, trees) = Self::through_10650();
         let opening = rows.last().unwrap().clone();
         let checked = Self::from_6998(
             Layout {
@@ -275,6 +280,38 @@ impl Checked {
             trees,
             rows,
             (9733, 147, 30_467),
+        );
+        (checked, opening)
+    }
+
+    pub(in super::super) fn payments_10774() -> J {
+        checked_json(
+            "tests/fixtures/mainnet_checkpoint_10774.json",
+            "8365c147f3f86dc7c98a17ef88a845dc26ba227ff91ba60afcb9693b3daa5a4f",
+        )
+    }
+
+    fn through_10774() -> (Vec<J>, J) {
+        let (mut rows, trees) = Self::through_10650();
+        // The deposit channel opened and closed inside this interval.
+        // No other channel changed before the closing key.
+        rows.append(Self::payments_10774()["rows"].as_array_mut().unwrap());
+        (rows, trees)
+    }
+
+    pub(in super::super) fn fixture_10774() -> (Self, J) {
+        let (rows, trees) = Self::through_10774();
+        let opening = rows.last().unwrap().clone();
+        let checked = Self::from_6998(
+            Layout {
+                height: 10774,
+                hash: "1ff19c8d5db424bf42916d5429a0a6f2d0214a0928e980498e61dd6b4bdb48af",
+                counts: [3895, 0, 9, 34, 9, 0, 18, 0],
+                microblocks: 882,
+            },
+            trees,
+            rows,
+            (10_592, 1191, 32_639),
         );
         (checked, opening)
     }

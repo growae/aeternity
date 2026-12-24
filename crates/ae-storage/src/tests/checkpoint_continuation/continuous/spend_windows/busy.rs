@@ -10,6 +10,7 @@ mod deposit;
 mod interleaved;
 mod lifecycle;
 mod ordered;
+mod ordered_channels;
 mod replay;
 mod settlement;
 use serde_json::json;
@@ -54,7 +55,7 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
         10380 => 3823,
         10381 => 3823,
         10650 => 3844,
-        _ => panic!("unexpected opening height {start}"),
+        _ => usize::try_from(payments["summary"]["opening"].as_u64().unwrap()).unwrap(),
     };
     assert_eq!(balances.len(), expected);
     let mut ids = BTreeSet::new();
@@ -83,7 +84,11 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
                 micros += 1;
                 assert!(!m.transactions.is_empty());
                 for (position, tx) in m.transactions.iter().enumerate() {
-                    let channel = channel.filter(|_| position == 0);
+                    let channel = if start == 10774 {
+                        ordered_channels::kind(i, position)
+                    } else {
+                        channel.filter(|_| position == 0)
+                    };
                     assert_eq!(tx.signatures().len(), if channel.is_some() { 2 } else { 1 });
                     assert!(ids.insert(tx.hash()));
                     assert_eq!(view.client_location(tx.hash()).unwrap(), Some(id));
@@ -112,7 +117,13 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
                 .iter()
                 .eq(entries(state.accounts.tree()).iter().map(|(k, v)| (k, v)))
         );
-        if channel.is_some() && start == 9851 {
+        if start == 10774 {
+            ordered_channels::transition(
+                i,
+                entries(previous.channels.tree()),
+                entries(state.channels.tree()),
+            );
+        } else if channel.is_some() && start == 9851 {
             channels::creation(&view, blocks);
         } else if channel.is_some() && start == 10650 {
             deposit::transition(
@@ -175,6 +186,20 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
         recovery::check_spend_window(&view, &rows[1..], payments, start);
     }
     let (same, split, delayed, subsidy) = maturity::payouts(&view, rows);
+    // New windows carry the independent execution totals beside their
+    // payment vectors. No per-height entry in the legacy table is needed.
+    if let Some(summary) = payments.get("summary") {
+        assert_eq!(summary["merged"], same);
+        assert_eq!(summary["split"], split);
+        assert_eq!(delayed, number(&payments["delayed"]));
+        assert_eq!(subsidy, number(&summary["subsidy"]));
+        assert_eq!(summary["micros"], micros);
+        assert_eq!(summary["transactions"], ids.len());
+        assert_eq!(summary["changes"], changes);
+        assert_eq!(summary["distinct"], touched.len());
+        assert_eq!(summary["closing"], balances.len());
+        return;
+    }
     if start >= 10000 {
         // Fee splits, delayed fees, paid AE, (tip, micros, transactions),
         // and (account changes, distinct keys, closing leaves).
@@ -442,6 +467,7 @@ fn reopen(directory: &Temp, height: u64) {
         10381 => carry::TEST_NAME,
         10650 => lifecycle::TEST_NAME,
         10774 => deposit::TEST_NAME,
+        11285 => ordered_channels::TEST_NAME,
         _ => panic!("unexpected reader height"),
     };
     let reader = std::process::Command::new(std::env::current_exe().unwrap())

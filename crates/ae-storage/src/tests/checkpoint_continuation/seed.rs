@@ -1,6 +1,7 @@
 use super::*;
 use ae_trie::scan;
 
+mod compact;
 mod roma_9050;
 
 // There is no general checkpoint/import constructor and no unchecked write
@@ -404,6 +405,7 @@ impl Checked {
                 | 10380
                 | 10381
                 | 10650
+                | 10774
         ) {
             // At most six metadata/index entries per declared block, two per
             // signed transaction, and three Patricia nodes per raw leaf plus
@@ -425,6 +427,7 @@ impl Checked {
                 10380 => 1473,
                 10381 => 1555,
                 10650 => 147,
+                10774 => 1191,
                 _ => unreachable!(),
             };
             // The boundary micros at 9978, 9986 and 10393 each contain one spend.

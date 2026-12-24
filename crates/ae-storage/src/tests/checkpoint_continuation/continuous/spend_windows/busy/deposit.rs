@@ -326,10 +326,7 @@ fn check(db: &Database, blocks: &[Block], revision: u64) {
 #[test]
 fn roma_10650_to_10774_preserves_deposit_and_mixed_creation() {
     let (checked, anchor) = seed::Checked::fixture_10650();
-    let fixture = checked_json(
-        "tests/fixtures/mainnet_checkpoint_10774.json",
-        "8365c147f3f86dc7c98a17ef88a845dc26ba227ff91ba60afcb9693b3daa5a4f",
-    );
+    let fixture = seed::Checked::payments_10774();
     let window = replay::Window::new(
         anchor,
         fixture,
