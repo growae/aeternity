@@ -348,7 +348,7 @@ impl Plan {
         check_database(&assembly.snapshot.resolved(), &assembly.options.database)?;
         let open = bootstrap
             .open(&assembly.options.database, assembly.options.storage.clone())
-            .map_err(|e| Error::at("database", e))?;
+            .map_err(Error::database)?;
         let storage = Storage::new(
             open.chain(),
             assembly.options.database.clone(),

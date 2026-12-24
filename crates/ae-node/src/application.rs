@@ -29,13 +29,27 @@ fn runs_http(mode: ApplicationMode) -> bool {
 pub struct Error {
     pub phase: &'static str,
     detail: String,
+    hint: Option<&'static str>,
 }
 impl Error {
     fn at(phase: &'static str, error: impl std::fmt::Debug) -> Self {
         Self {
             phase,
             detail: format!("{error:?}"),
+            hint: None,
         }
+    }
+    fn database(error: bootstrap::configured::Error) -> Self {
+        let mut failure = Self::at("database", &error);
+        if let bootstrap::configured::Error::Genesis(bootstrap::genesis::Error::Database(
+            bootstrap::Error::Repository(ae_chain::repository::Error::IncompleteImport),
+        )) = error
+        {
+            failure.hint = Some(
+                "Archive import is incomplete. Resume with `import --archive <directory>` using the same archive, database and configuration.",
+            );
+        }
+        failure
     }
     pub fn detail(&self) -> &str {
         &self.detail
@@ -43,7 +57,11 @@ impl Error {
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "node startup failed during {}", self.phase)
+        write!(f, "node startup failed during {}", self.phase)?;
+        if let Some(hint) = self.hint {
+            write!(f, ". {hint}")?;
+        }
+        Ok(())
     }
 }
 impl std::error::Error for Error {}

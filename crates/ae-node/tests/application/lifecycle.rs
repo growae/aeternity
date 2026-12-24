@@ -186,6 +186,7 @@ fn restart_failure_exits_after_join_without_fallback_and_database_remains_reopen
     process.wait(false);
     let error = std::fs::read_to_string(&process.log).unwrap();
     assert!(error.contains("database"), "{error}");
+    assert!(!error.contains("import --archive"), "{error}");
     assert!(!path.exists());
     for address in addresses(&ready) {
         drop(TcpListener::bind(address).unwrap());

@@ -158,6 +158,19 @@ fn terminal(process: &Process) -> Value {
     }
 }
 
+// A normal open must leave the durable cursor available to the importer.
+fn assert_incomplete_startup(lab: &Lab, label: &str) {
+    let mut node = Process::spawn(lab, lab.command(), label);
+    node.wait(false);
+    let error = std::fs::read_to_string(&node.log).unwrap();
+    assert!(
+        error.contains("node startup failed during database. Archive import is incomplete.")
+            && error.contains("import --archive")
+            && error.contains("same archive, database and configuration"),
+        "{error}"
+    );
+}
+
 #[test]
 fn native_archive_import_resumes_with_configured_execution_and_verified_roots() {
     for index in 0..2 {
@@ -175,6 +188,7 @@ fn native_archive_import_resumes_with_configured_execution_and_verified_roots() 
             ae_storage::Database::open(lab.0.join("chain"), identity.clone()),
             Err(ae_chain::repository::Error::IncompleteImport)
         ));
+        assert_incomplete_startup(&lab, "during-replay");
         let mut import = prepare(
             &lab,
             import::Limits {
@@ -195,6 +209,9 @@ fn native_archive_import_resumes_with_configured_execution_and_verified_roots() 
         import.step(1, now()).unwrap();
         let progress = import.progress().clone();
         drop(import);
+        if progress.phase == Phase::Verify {
+            assert_incomplete_startup(&lab, "during-verification");
+        }
         let mut import = prepare(&lab, Default::default()).unwrap().start().unwrap();
         assert_eq!(import.progress(), &progress);
         while import.progress().phase != Phase::Complete {
