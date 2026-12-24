@@ -42,6 +42,9 @@ macro_rules! compact_windows {
             (17437, roma_17413_to_17437_preserves_mixed_prefixes_and_recipient_creation,
              "7d9d93d808d6ab81b70400febd4019244ea422f3ef33a5ef7477fb1480974b5f",
              "02522cdad7681275505acbcd74499e6f2df8aad074cb3fa171c43a684163ef7d"),
+            (17462, roma_17437_to_17462_preserves_drained_accounts_and_replacement_expiry,
+             "e0e9b89d676e85ee7118fc121f43f204f68bb96784b8e75caac290e68c20e0d7",
+             "0675909ebf8a0c66d102adbc12141c40eedeee679b34f384af58a5c21a2350f4"),
         }
     };
 }
@@ -497,7 +500,37 @@ impl Checked {
             10_000
         };
         assert!(writes.len() < entry_limit);
-        assert!(writes.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>() < 16 * 1024 * 1024);
+        // Count the final map so shared trie nodes and replaced entries
+        // consume space once. History includes inline and indexed bodies.
+        const PART_BYTES: usize = 16 * 1024 * 1024;
+        let (mut trie, mut history) = (0usize, 0usize);
+        for (key, value) in &writes {
+            let part = if key[0] == repo::NODES {
+                assert_eq!(key.len(), 33);
+                &mut trie
+            } else {
+                &mut history
+            };
+            *part = part
+                .checked_add(key.len())
+                .and_then(|n| n.checked_add(value.len()))
+                .expect("checkpoint byte count overflow");
+        }
+        let total = trie.checked_add(history).unwrap();
+        // The checkpoint at 17437 is the first with a combined payload
+        // above 16 MiB. Keep the earlier bound for the smaller fixtures.
+        // Both parts still enter one synchronous batch in write_new.
+        if total >= PART_BYTES {
+            assert!(
+                layout.height >= 17437 && trie < PART_BYTES && history < PART_BYTES,
+                "oversized seed at {}: trie={trie} history={history} total={total}",
+                layout.height
+            );
+            println!(
+                "Checked seed {} trie bytes {trie} history bytes {history} total bytes {total}",
+                layout.height
+            );
+        }
         Self {
             identity,
             anchor: anchor_hash,

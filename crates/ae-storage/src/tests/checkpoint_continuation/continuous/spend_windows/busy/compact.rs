@@ -97,13 +97,15 @@ fn prefixes(
         assert_eq!(steps.len(), micro.transactions.len());
         check_images(&original.accounts, &steps[0], "before");
     }
-    if let Some(probe) = event.get("ttl") {
-        assert!((1..micro.transactions.len()).contains(&index(&probe["position"])));
+    let ttl_probe = event.get("ttl");
+    if let Some(probe) = ttl_probe {
+        assert!(index(&probe["position"]) < micro.transactions.len());
     }
     let intermediate = event["intermediate"].as_array().unwrap();
     assert_eq!(intermediate.len() + 1, micro.transactions.len());
     execution::configured(|config| {
         let mut fees = Unsigned::from(0u64);
+        let mut previous = None;
         for (i, expected) in intermediate.iter().chain([after]).enumerate() {
             fees = fees.add(micro.transactions[i].transaction().view().fee());
             let mut state = original.clone();
@@ -128,18 +130,21 @@ fn prefixes(
                     check_images(&state.accounts, following, "before");
                 }
             }
-            // Vary the height only. The spend begins after preclaims in
-            // the same microblock, so use the preceding prefix as input.
-            if let Some(probe) = event.get("ttl")
-                && i + 1 == index(&probe["position"])
+            // Vary only the height, keeping the payment's actual input.
+            // Index zero starts from the canonical parent, including when
+            // this is the only transaction in the microblock.
+            if let Some(probe) = ttl_probe
+                && i == index(&probe["position"])
             {
-                let payment = &micro.transactions[i + 1];
+                let payment = &micro.transactions[i];
                 let TransactionLeaf::Spend(tx) = payment.transaction().leaf() else {
                     panic!()
                 };
                 let ttl = probe["height"].as_u64().unwrap();
                 assert_eq!(tx.ttl(), &ttl.into());
-                let mut exact = state.clone();
+                let mut input = previous.take().unwrap_or_else(|| original.clone());
+                let prior_roots = Roots::of(&input);
+                let mut exact = input.clone();
                 let apply = |height, candidate: &mut _| {
                     batch::apply_micro(
                         std::slice::from_ref(payment),
@@ -151,22 +156,24 @@ fn prefixes(
                     )
                 };
                 let receipt = apply(ttl, &mut exact).unwrap();
-                let target = intermediate.get(i + 1).unwrap_or(after);
-                assert_eq!(Roots::of(&exact), roots(target));
+                assert_eq!(Roots::of(&exact), roots(expected));
                 assert_eq!(
                     receipt.fees,
                     num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Plus, tx.fee().as_bytes())
                 );
-                let error = apply(ttl + 1, &mut state).err().unwrap();
+                let error = apply(ttl + 1, &mut input).err().unwrap();
                 assert_eq!(error.index, 0);
                 assert!(matches!(error.failure,batch::Failure::Transaction(cause)
                     if matches!(*cause, ae_execution::transactions::Error::Primitive(ae_execution::Error::TtlExpired))));
-                assert_eq!(Roots::of(&state), roots(expected));
+                assert_eq!(Roots::of(&input), prior_roots);
             }
             if let Some(images) = images {
                 for image in images[i + 1].as_array().unwrap() {
                     account(&state.accounts, &image["key"], image);
                 }
+            }
+            if ttl_probe.is_some_and(|p| i + 1 == index(&p["position"])) {
+                previous = Some(state);
             }
         }
     });
@@ -267,24 +274,33 @@ fn journal(
             .unwrap();
         assert_eq!(Roots::of(&trees), roots(&rows[canonical - 1]));
         seed::naming::check_replacements(&trees.names, canonical - 1, history);
-        // Each new recipient in this sample is credited once. Even a
-        // retained off-chain payment must be invisible at the rolled tip.
-        if let Some(births) = window.payments["new_recipients"].as_array() {
-            for item in births {
+        // These accounts change exactly once. New recipients are absent
+        // before the credit. A fully spent account keeps its nonce at zero
+        // balance, even after the database is reopened.
+        for (group, created) in [("new_recipients", true), ("drained", false)] {
+            let Some(samples) = window.payments[group].as_array() else {
+                continue;
+            };
+            for item in samples {
                 let i = index(&item["row"]);
-                let created = rows[i]["accounts"]
+                let change = rows[i]["accounts"]
                     .as_array()
                     .unwrap()
                     .iter()
                     .find(|a| a["key"] == item["key"])
                     .unwrap();
-                assert!(created["before"].is_null());
+                assert_eq!(change["before"].is_null(), created);
+                if !created {
+                    assert_ne!(change["before"]["balance"], "0");
+                    assert_eq!(change["after_state"]["balance"], "0");
+                    assert_ne!(change["after_state"]["nonce"], change["before"]["nonce"]);
+                }
                 let side = if i < canonical {
                     "after_state"
                 } else {
                     "before"
                 };
-                account(&trees.accounts, &item["key"], &created[side]);
+                account(&trees.accounts, &item["key"], &change[side]);
             }
         }
         // A claim consumes its commitment but keeps the old expiry entry.
