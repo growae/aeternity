@@ -115,28 +115,39 @@ fn read_with_gc<S: Read>(
     }
 }
 
+#[derive(Clone, Copy)]
+enum Scope {
+    Any,
+    Micro,
+    Hash,
+}
+
 pub struct Permit<'a, O> {
     importer: &'a Importer<O>,
     reservation: blocking::Reservation,
     reachability: Option<Reachability>,
-    micro_only: bool,
+    scope: Scope,
 }
 impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
     // Rendering executes on the same joined worker as the database read.
     // Reserve before API hash validation. Rendering credit is supplied by the
     // adapter and added to the repository read admission estimate.
     pub fn transaction_query(&self, rendering_bytes: usize) -> Result<Permit<'_, O>, Error> {
-        self.reserve_transactions(rendering_bytes, false)
+        self.reserve_transactions(rendering_bytes, Scope::Any)
+    }
+    // Both the location and the signed transaction come from one database
+    // snapshot, including pending membership. No pool actor call is needed.
+    pub fn transaction_hash_query(&self, rendering_bytes: usize) -> Result<Permit<'_, O>, Error> {
+        self.reserve_transactions(rendering_bytes, Scope::Hash)
     }
     // The adapter already knows the route before it validates the hash.
-    // Only reads of a stored microblock can use the download read worker.
     pub fn micro_transaction_query(&self, rendering_bytes: usize) -> Result<Permit<'_, O>, Error> {
-        self.reserve_transactions(rendering_bytes, true)
+        self.reserve_transactions(rendering_bytes, Scope::Micro)
     }
     fn reserve_transactions(
         &self,
         rendering_bytes: usize,
-        micro_only: bool,
+        scope: Scope,
     ) -> Result<Permit<'_, O>, Error> {
         self.check_open()?;
         let config = &self.context.config;
@@ -149,12 +160,11 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             .ok_or(Error::Busy)?;
         Ok(Permit {
             importer: self,
-            reservation: if micro_only {
-                self.reserve_snapshot(weight)?
-            } else {
-                self.jobs.reserve(weight)?
+            reservation: match scope {
+                Scope::Any => self.jobs.reserve(weight)?,
+                Scope::Micro | Scope::Hash => self.reserve_snapshot(weight)?,
             },
-            micro_only,
+            scope,
             reachability: Some(Reachability::from(true)),
         })
     }
@@ -170,8 +180,11 @@ impl<O: MapOrder + Send + Sync + 'static> Permit<'_, O> {
         render: impl FnOnce(Reply) -> T + Send + 'static,
     ) -> Result<Ticket<T>, Error> {
         self.importer.check_open()?;
-        if self.micro_only && !matches!(request, Request::Micro(_) | Request::MicroIndex { .. }) {
-            return Err(Error::Configuration);
+        match (self.scope, request) {
+            (Scope::Any, _)
+            | (Scope::Hash, Request::Hash(_))
+            | (Scope::Micro, Request::Micro(_) | Request::MicroIndex { .. }) => {}
+            _ => return Err(Error::Configuration),
         }
         let context = self.importer.context.clone();
         let reachability = self.reachability;

@@ -1269,6 +1269,57 @@ async fn download_reads_serve_committed_accounts_and_full_blocks_while_importer_
         let Block::Micro(micro) = &fixtures[1] else {
             panic!("fixture microblock")
         };
+        let tx = &micro.transactions[0];
+        for invalid in [
+            transactions::Request::Info(tx.hash()),
+            transactions::Request::Micro(hash),
+            transactions::Request::MicroIndex {
+                hash,
+                index: Some(1),
+            },
+        ] {
+            let permit = reader.transaction_hash_query(16 << 20).unwrap();
+            assert!(matches!(
+                permit.submit(invalid, |reply| reply),
+                Err(Error::Configuration)
+            ));
+        }
+        let by_hash = |id| {
+            reader
+                .transaction_hash_query(16 << 20)
+                .unwrap()
+                .submit(transactions::Request::Hash(id), |reply| reply)
+                .unwrap()
+        };
+        assert_eq!(
+            by_hash(hash).wait().await.unwrap(),
+            transactions::Reply::MissingTransaction
+        );
+        let held = by_hash(tx.hash()).wait_retained().await.unwrap();
+        assert_eq!(
+            held.value,
+            transactions::Reply::Transaction {
+                transaction: Box::new(tx.clone()),
+                header: Some(fixtures[1].header()),
+            }
+        );
+        assert!(matches!(reader.channel_query(48 << 20), Err(Error::Busy)));
+        drop(held);
+        let channel = reader
+            .channel_query(48 << 20)
+            .unwrap()
+            .submit([3; 32], |reply| reply)
+            .unwrap()
+            .wait_retained()
+            .await
+            .unwrap();
+        assert_eq!(channel.value, Err(ae_chain::channel::Error::NotPresent));
+        assert!(matches!(
+            reader.transaction_hash_query(16 << 20),
+            Err(Error::Busy)
+        ));
+        drop(channel);
+        assert_eq!(reader.available(), during);
         let read = |request| {
             reader
                 .micro_transaction_query(16 << 20)
@@ -1364,6 +1415,11 @@ async fn download_reads_keep_permit_scope_overload_and_recovery_checks() {
     let account = ae_types::AccountPublicKey([3; 32]);
     let local = importer.reserve().unwrap();
     assert!(matches!(importer.block_query(), Err(Error::Busy)));
+    assert!(matches!(
+        importer.transaction_hash_query(16 << 20),
+        Err(Error::Busy)
+    ));
+    assert!(matches!(importer.channel_query(48 << 20), Err(Error::Busy)));
     assert!(matches!(
         importer.account_state_query(80 << 20),
         Err(Error::Busy)
