@@ -123,6 +123,15 @@ fn journal(
             assert!(!cache.contains_key(&bytes(&update["added"])));
         }
     }
+    if let Some(history) = window.payments.get("naming") {
+        // Old cache entries can remove a newer commitment. Crossing
+        // that key in either direction must retain the new cache entry.
+        let trees = view
+            .trees(hash(&rows[canonical - 1]["hash"]), Default::default())
+            .unwrap();
+        assert_eq!(Roots::of(&trees), roots(&rows[canonical - 1]));
+        seed::naming::check_replacements(&trees.names, canonical - 1, history);
+    }
     let events = &window.payments["events"];
     let mut last = 0;
     for event in events.as_array().unwrap() {
@@ -209,6 +218,17 @@ fn journal(
             if canonical != rows.len() {
                 continue;
             }
+        }
+        // Long name-history batches include up to 242 payments. Run
+        // every strict prefix on the final restoration and cold reopen.
+        if let Some(final_revision) = window
+            .payments
+            .get("naming")
+            .and_then(|h| h["restored"].as_u64())
+            && m.transactions.len() > 1
+            && view.status().revision != final_revision
+        {
+            continue;
         }
         prefixes(&view, m, event, &rows[i - 1], &rows[i]);
     }

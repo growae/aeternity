@@ -112,6 +112,15 @@ impl Checked {
                     Self::apply_revocation(&mut names, &mut expiry, update);
                 }
             }
+            if let Some(history) = fixture["payments"].get("naming") {
+                // Rebuild both tries from the signed operations. The expiry
+                // index still contains deadlines for consumed commitments.
+                let mut projected = naming::History::new(&names, &expiry);
+                for row in fixture["rows"].as_array().unwrap() {
+                    projected.apply(&block(row), row);
+                }
+                (names, expiry) = projected.finish(history);
+            }
             rows.append(fixture["rows"].as_array_mut().unwrap());
             start = (h, tip);
         }

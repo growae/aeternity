@@ -72,6 +72,9 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
     let mut pending_gas = Unsigned::from(0u64);
     let mut names = BTreeMap::from_iter(entries(previous.names.tree()));
     let mut expiry = BTreeMap::from_iter(entries(previous.names.cache()));
+    let mut naming = payments
+        .get("naming")
+        .map(|_| seed::naming::History::new(&names, &expiry));
     let revocations = payments["revocations"]
         .as_array()
         .map_or(&[][..], Vec::as_slice);
@@ -114,7 +117,12 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
                     assert_eq!(view.client_location(tx.hash()).unwrap(), Some(id));
                     let payment = tx.transaction().view();
                     let wire = ae_tx::WireTransaction::decode(&payment.encode()).unwrap();
-                    let kind = channel.unwrap_or(Spend);
+                    let kind = match payment.leaf() {
+                        ae_tx::TransactionLeaf::Name(name) if naming.is_some() => {
+                            name.operation().kind()
+                        }
+                        _ => channel.unwrap_or(Spend),
+                    };
                     assert_eq!((wire.kind(), wire.version()), (kind, 1));
                     fees = fees.add(payment.fee());
                     if kind == ChannelForceProgress {
@@ -197,21 +205,26 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
                 .iter()
                 .eq(entries(state.calls.tree()).iter().map(|(k, v)| (k, v)))
         );
-        for update in revocations.iter().filter(|u| u["row"] == i) {
-            assert!(matches!(candidate, Block::Key(_)));
-            assert_eq!(update["height"], height);
-            seed::Checked::apply_revocation(&mut names, &mut expiry, update);
+        if let Some(model) = &mut naming {
+            model.apply(candidate, row);
+            model.check(&previous.names, &state.names, i, &payments["naming"]);
+        } else {
+            for update in revocations.iter().filter(|u| u["row"] == i) {
+                assert!(matches!(candidate, Block::Key(_)));
+                assert_eq!(update["height"], height);
+                seed::Checked::apply_revocation(&mut names, &mut expiry, update);
+            }
+            assert!(
+                names
+                    .iter()
+                    .eq(entries(state.names.tree()).iter().map(|(k, v)| (k, v)))
+            );
+            assert!(
+                expiry
+                    .iter()
+                    .eq(entries(state.names.cache()).iter().map(|(k, v)| (k, v)))
+            );
         }
-        assert!(
-            names
-                .iter()
-                .eq(entries(state.names.tree()).iter().map(|(k, v)| (k, v)))
-        );
-        assert!(
-            expiry
-                .iter()
-                .eq(entries(state.names.cache()).iter().map(|(k, v)| (k, v)))
-        );
         for (a, b) in [
             (previous.contracts.tree(), state.contracts.tree()),
             (previous.oracles.tree(), state.oracles.tree()),
@@ -227,6 +240,11 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
     }
     assert_eq!(fees, 0u64.into());
     assert_eq!(height, payments["end"].as_u64().unwrap());
+    if let Some(model) = naming {
+        let (main, cache) = model.finish(&payments["naming"]);
+        assert_eq!(main, BTreeMap::from_iter(entries(previous.names.tree())));
+        assert_eq!(cache, BTreeMap::from_iter(entries(previous.names.cache())));
+    }
     if start == 9851 {
         channels::spends(&view, rows);
     } else if matches!(start, 10381 | 10650) {

@@ -21,12 +21,16 @@ macro_rules! compact_windows {
             (16475, roma_15029_to_16475_preserves_force_progress_and_recovery,
              "542a275ae98e015ca422d94ae5ad780c6a503b2dedecb56f5cfe4ddf95f7769d",
              "50609f65693deaf18531a5287797286518990f41e74988529fdbaaf9a5835494"),
+            (16998, roma_16475_to_16998_preserves_name_claims_and_recovery,
+             "e4337c46fc31d481b2b32568a0943f4a13f0659efb98677322cc2ba61a3722dd",
+             "0a8a079c12d953220580d1ea568b18f7674b51d6db57232cc362816b6518f3bb"),
         }
     };
 }
 pub(super) use compact_windows;
 
 mod compact;
+pub(super) mod naming;
 mod roma_9050;
 
 // There is no general checkpoint/import constructor and no unchecked write

@@ -457,6 +457,28 @@ fn check_spend_balances(
         for (tx_index, tx) in micro.transactions.iter().enumerate() {
             let p = match tx.transaction().view().leaf() {
                 ae_tx::TransactionLeaf::Spend(p) => p,
+                ae_tx::TransactionLeaf::Name(p)
+                    if window.is_some_and(|w| w["naming"].is_object()) =>
+                {
+                    // Roma v1 claim fees move to the locked account. Only
+                    // the ordinary transaction fee goes to the beneficiary.
+                    let owner = p.account();
+                    let (balance, nonce) = expected.entry(owner).or_insert_with(|| initial(owner));
+                    *nonce = nonce.add(&1u64.into());
+                    assert_eq!(&*nonce, p.nonce());
+                    *balance = balance.checked_sub(p.fee()).unwrap();
+                    if matches!(
+                        p.operation(),
+                        ae_tx::NameOperation::Claim { name_fee: None, .. }
+                    ) {
+                        *balance = balance.checked_sub(&3u64.into()).unwrap();
+                        let locked = AccountPublicKey::ZERO;
+                        let (balance, _) =
+                            expected.entry(locked).or_insert_with(|| initial(locked));
+                        *balance = balance.add(&3u64.into());
+                    }
+                    continue;
+                }
                 ae_tx::TransactionLeaf::Channel(_)
                     if window.is_some_and(|w| w["end"] == 11285 || w["events"].is_array()) =>
                 {
