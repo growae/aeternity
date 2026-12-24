@@ -5,6 +5,9 @@ use super::*;
 use ae_types::AccountPublicKey;
 mod channels;
 mod continuation;
+mod interleaved;
+mod ordered;
+mod replay;
 mod settlement;
 use serde_json::json;
 
@@ -29,7 +32,7 @@ fn append(db: &Database, rows: &[J], blocks: &[Block]) {
 fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u64) {
     assert_eq!(rows.len(), blocks.len());
     let start = rows[0]["height"].as_u64().unwrap();
-    let floor = if start == 10000 { 10000 } else { FLOOR };
+    let floor = if start < 10000 { FLOOR } else { start };
     verify_history(db, floor - 256);
     verify_boundary(db, floor);
     let view = db.view().unwrap();
@@ -43,6 +46,8 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
         9760 => 3533,
         9851 => 3711,
         10000 => 3742,
+        10235 => 3765,
+        10243 => 3789,
         _ => panic!("unexpected opening height {start}"),
     };
     assert_eq!(balances.len(), expected);
@@ -127,15 +132,35 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
         recovery::check_spend_window(&view, &rows[1..], payments, start);
     }
     let (same, split, delayed, subsidy) = maturity::payouts(&view, rows);
-    if start == 10000 {
-        assert_eq!((same, split), (43, 28));
-        assert_eq!(delayed, 16_090_100_013_178_390u64.into());
+    if start >= 10000 {
+        // Fee splits, delayed fees, paid AE, (tip, micros, transactions),
+        // and (account changes, distinct keys, closing leaves).
+        let (payouts, fees, paid, blocks, accounts) = match start {
+            10000 => (
+                (43, 28),
+                16_090_100_013_178_390u64,
+                109_753u64,
+                (10235, 321, 361),
+                (940, 365, 3765),
+            ),
+            10235 => ((0, 0), 0, 3736, (10243, 417, 592), (1144, 588, 3789)),
+            10243 => (
+                (6, 3),
+                176_090,
+                63_979,
+                (10380, 342, 527),
+                (1024, 562, 3823),
+            ),
+            _ => unreachable!(),
+        };
+        assert_eq!((same, split), payouts);
+        assert_eq!(delayed, fees.into());
         assert_eq!(
             subsidy,
-            Unsigned::from(109_753u64).mul_u64(1_000_000_000_000_000_000)
+            Unsigned::from(paid).mul_u64(1_000_000_000_000_000_000)
         );
-        assert_eq!((height, micros, ids.len()), (10235, 321, 361));
-        assert_eq!((changes, touched.len(), balances.len()), (940, 365, 3765));
+        assert_eq!((height, micros, ids.len()), blocks);
+        assert_eq!((changes, touched.len(), balances.len()), accounts);
         return;
     }
     assert_eq!(
@@ -354,6 +379,8 @@ fn reopen(directory: &Temp, height: u64) {
         9851 => continuation::TEST_NAME,
         10000 => channels::TEST_NAME,
         10235 => settlement::TEST_NAME,
+        10243 => interleaved::TEST_NAME,
+        10380 => ordered::TEST_NAME,
         _ => panic!("unexpected reader height"),
     };
     let reader = std::process::Command::new(std::env::current_exe().unwrap())

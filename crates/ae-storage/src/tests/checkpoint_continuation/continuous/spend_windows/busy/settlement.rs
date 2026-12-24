@@ -5,27 +5,6 @@ use existing_recipient::account as balance;
 pub(super) const TEST_NAME: &str = "tests::checkpoint_continuation::continuous::spend_windows::busy::settlement::roma_10000_to_10235_preserves_matured_fees_and_dense_generations";
 const RESTORED: u64 = 1079;
 
-fn window(opening: J) -> (Vec<J>, Vec<Block>, J) {
-    let mut fixture = checked_json(
-        "tests/fixtures/mainnet_checkpoint_10235.json",
-        "c3176b728b69d3df3ecf1a698344c501f8db5b98875b446b808069e8f7d28c54",
-    );
-    let mut rows = vec![opening];
-    rows.append(fixture["rows"].as_array_mut().unwrap());
-    assert_eq!(rows.len(), 557);
-    assert_eq!(rows[0]["height"], 10000);
-    assert_eq!(
-        rows[556]["hash"],
-        "20f76fc9a881fb8953ec3c067ddf5f1a21ba54c93da537d987e4698c2362a47b"
-    );
-    assert_eq!(
-        rows[556]["state"],
-        "4e2408a1f8c5887546110b758a8b1580cf6264bc3a6bcc121542859af7066dae"
-    );
-    let blocks = rows.iter().map(block).collect();
-    (rows, blocks, fixture["payments"].take())
-}
-
 fn key(view: &repo::View<Snapshot<'_>>, h: u64) -> (Hash256, AccountPublicKey) {
     let id = view.canonical_key(h).unwrap().unwrap();
     let Header::Key(header) = view.require_header(id).unwrap() else {
@@ -174,99 +153,25 @@ fn check(db: &Database, blocks: &[Block], revision: u64) {
 #[test]
 fn roma_10000_to_10235_preserves_matured_fees_and_dense_generations() {
     let (checked, anchor) = seed::Checked::fixture_10000();
-    let (rows, blocks, payments) = window(anchor);
-    let identity = checked.identity().clone();
-    if let Ok(tip) = std::env::var(READER) {
-        assert_eq!(tip, "10235");
-        let path = std::env::current_dir().unwrap();
-        assert!(path.join("CURRENT").is_file());
-        assert!(
-            path.file_name()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .starts_with("ae-store-unit-")
-        );
-        let db = Database::open(path, identity).unwrap();
-        super::verify(&db, &rows, &blocks, &payments, RESTORED);
-        check(&db, &blocks, RESTORED);
-        println!("{VERIFIED} {tip}");
-        return;
-    }
-    let directory = Temp::new();
-    checked.write_new(&directory.0);
-    let mut db = Database::open(&directory.0, identity.clone()).unwrap();
-    checked.verify(&db);
-    drop(checked);
-    let mut inserted = 1;
+    let window = replay::Window::new(
+        anchor,
+        seed::Checked::payments_10235(),
+        10235,
+        557,
+        "20f76fc9a881fb8953ec3c067ddf5f1a21ba54c93da537d987e4698c2362a47b",
+        "4e2408a1f8c5887546110b758a8b1580cf6264bc3a6bcc121542859af7066dae",
+    );
     // Roll back across both payouts. Each dense generation then exercises
     // partial retention by micro hash and full detachment by height.
     // Selecting the 10232 key also removes all 172 payments in its micros.
-    for (end, target, split, budget, revision) in [
+    let cuts = [
         (90, Target::Height(10008), (9, 0, 2), 2, 172),
         (245, Target::Height(10174), (185, 0, 5), 5, 388),
-        (
-            371,
-            Target::Micro(hash(&rows[312]["hash"])),
-            (313, 0, 57),
-            118,
-            573,
-        ),
+        (371, window.micro(312), (313, 0, 57), 118, 573),
         (371, Target::Height(10230), (257, 113, 0), 118, 575),
-        (
-            557,
-            Target::Micro(hash(&rows[451]["hash"])),
-            (452, 0, 125),
-            217,
-            867,
-        ),
+        (557, window.micro(451), (452, 0, 125), 217, 867),
         (557, Target::Height(10232), (372, 160, 45), 217, 893),
-        (
-            557,
-            Target::Key(hash(&rows[371]["hash"])),
-            (372, 0, 217),
-            217,
-            RESTORED,
-        ),
-    ] {
-        let prefix = &rows[..end];
-        let candidates = &blocks[..end];
-        if end > inserted {
-            append(&db, &rows[inserted..end], &blocks[inserted..end]);
-            drop(db);
-            db = Database::open(&directory.0, identity.clone()).unwrap();
-            inserted = end;
-            check(
-                &db,
-                candidates,
-                revision - 1 - (end - split.0 - split.1) as u64,
-            );
-            if end == rows.len() {
-                super::verify(&db, &rows, &blocks, &payments, 761);
-            }
-        }
-        let (rolled, change) = recovery::rollback(
-            db, &directory, &identity, prefix, candidates, target, split, budget,
-        );
-        {
-            let view = rolled.view().unwrap();
-            assert_eq!(
-                view.canonical_key(prefix[split.0 - 1]["height"].as_u64().unwrap() + 1)
-                    .unwrap(),
-                None
-            );
-            for row in &prefix[split.0..split.0 + split.1] {
-                let state = view.trees(hash(&row["hash"]), Default::default()).unwrap();
-                assert_eq!(Roots::of(&state), roots(row));
-                for delta in row["accounts"].as_array().unwrap() {
-                    account(&state.accounts, &delta["key"], &delta["after_state"]);
-                }
-            }
-        }
-        db = recovery::restore(rolled, &directory, &identity, prefix, candidates, &change);
-        check(&db, candidates, revision);
-    }
-    super::verify(&db, &rows, &blocks, &payments, RESTORED);
-    drop(db);
-    reopen(&directory, 10235);
+        (557, window.key(371), (372, 0, 217), 217, RESTORED),
+    ];
+    window.run(checked, 761, &cuts, check);
 }

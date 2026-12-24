@@ -284,6 +284,13 @@ impl Checked {
             writes.insert(repo::key(repo::CHILDREN, child), vec![]);
             let within_window =
                 (layout.first_key()..=layout.height).contains(&header.common().height);
+            // Even a legacy microblock with an inline body needs matching
+            // signed records on a full read. Only selected micros have locations.
+            if let Block::Micro(micro) = &block {
+                for tx in &micro.transactions {
+                    writes.insert(repo::key(repo::TRANSACTIONS, tx.hash().0), tx.encode());
+                }
+            }
             if within_window || hash == genesis {
                 writes.insert(repo::key(repo::CANONICAL, hash.0), vec![]);
                 match block {
@@ -299,7 +306,6 @@ impl Checked {
                     Block::Micro(micro) => {
                         micros.push((micro.header.common.height, hash));
                         for tx in micro.transactions {
-                            writes.insert(repo::key(repo::TRANSACTIONS, tx.hash().0), tx.encode());
                             writes.insert(repo::key(repo::LOCATIONS, tx.hash().0), hash.0.to_vec());
                         }
                     }
@@ -384,7 +390,7 @@ impl Checked {
         );
         let entry_limit = if matches!(
             layout.height,
-            4188 | 4214 | 4714 | 5714 | 6114 | 6614 | 6998 | 9050 | 9750 | 10000
+            4188 | 4214 | 4714 | 5714 | 6114 | 6614 | 6998 | 9050 | 9750 | 10000 | 10235 | 10243
         ) {
             // At most six metadata/index entries per declared block, two per
             // signed transaction, and three Patricia nodes per raw leaf plus
@@ -401,10 +407,15 @@ impl Checked {
                 9050 => 1697,
                 9750 => 69,
                 10000 => 2029,
+                10235 => 368,
+                10243 => 957,
                 _ => unreachable!(),
             };
+            // The boundary micros at 9978 and 9986 each contain one spend.
+            let boundary_bodies = usize::from(matches!(layout.height, 10235 | 10243));
             6 * (259 + layout.microblocks)
                 + 2 * transactions
+                + boundary_bodies
                 + 3 * layout.counts.iter().sum::<usize>()
                 + 16
         } else {
@@ -519,6 +530,7 @@ impl Checked {
             number(&self.context["anchor"]["cumulative_work"])
         );
         let mut transactions = 0;
+        let mut locations = 0;
         let mut micros = 0;
         for row in self.context["records"].as_array().unwrap().iter().chain([
             &self.context["genesis_reference"],
@@ -536,7 +548,14 @@ impl Checked {
             assert!(!record.fraud);
             assert_eq!(record.fork, self.identity.genesis);
             if let Block::Micro(micro) = block(row) {
-                micros += 1;
+                let indexed = micro.header.common.height >= self.layout.first_key();
+                assert_eq!(view.is_canonical(hash).unwrap(), indexed);
+                if indexed {
+                    micros += 1;
+                } else {
+                    assert_eq!(micro.header.common.height, self.layout.first_key() - 1);
+                    assert_eq!(micro.transactions.len(), 1);
+                }
                 for tx in micro.transactions {
                     transactions += 1;
                     let stored = view.transaction(tx.hash()).unwrap().unwrap();
@@ -548,7 +567,10 @@ impl Checked {
                             .unwrap(),
                         Some(tx.encode())
                     );
-                    assert_eq!(view.location(tx.hash()).unwrap(), Some(hash));
+                    let expected = indexed.then_some(hash);
+                    locations += usize::from(indexed);
+                    assert_eq!(view.location(tx.hash()).unwrap(), expected);
+                    assert_eq!(view.client_location(tx.hash()).unwrap(), expected);
                 }
             }
         }
@@ -563,10 +585,10 @@ impl Checked {
         );
         assert_eq!(
             view.source()
-                .prefix(&[repo::LOCATIONS], transactions + 1)
+                .prefix(&[repo::LOCATIONS], locations + 1)
                 .unwrap()
                 .len(),
-            transactions
+            locations
         );
     }
 }
