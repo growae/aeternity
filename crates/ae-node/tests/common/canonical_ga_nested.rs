@@ -465,7 +465,9 @@ pub(super) async fn replay_tail(
     let mut checked = 0;
     let mut transactions_checked = 0;
     // The named-call captures cover transaction helpers without a listener.
-    let check_http = fixture.get("ga_create").is_some() && fixture.get("ga_named").is_none();
+    let check_http = fixture.get("ga_create").is_some()
+        && fixture.get("ga_named").is_none()
+        && fixture.get("ga_named_amount").is_none();
     let mut lookups = 0;
     let mut old_events: Option<(ae_storage::events::Reader, ae_storage::events::Cursor)> = None;
     for end in ends {

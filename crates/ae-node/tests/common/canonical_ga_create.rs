@@ -43,6 +43,8 @@ pub(super) fn fixture(fixtures: [(&str, &str); 3]) -> J {
 mod limits;
 #[path = "canonical_ga_named.rs"]
 mod named;
+#[path = "canonical_ga_named_amount.rs"]
+mod named_amount;
 #[path = "canonical_ga_named_http.rs"]
 mod named_http;
 #[path = "canonical_ga_create_recovery.rs"]
@@ -77,6 +79,17 @@ pub(super) async fn replay(lab: &Lab, specification: &Specification, fixture: &J
         )
         .await;
         Box::pin(named_http::recovery(lab, specification, fixture)).await;
+    }
+    if let Some(data) = fixture.get("ga_named_amount") {
+        ga_nested::replay_tail(
+            lab,
+            specification,
+            fixture,
+            data,
+            [10, 7, 7],
+            named_amount::observations,
+        )
+        .await;
     }
     if fixture.get("ga_limits").is_some() {
         limits::verify_reopened(lab, specification, fixture);
