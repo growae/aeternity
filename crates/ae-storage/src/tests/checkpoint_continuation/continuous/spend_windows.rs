@@ -6,6 +6,7 @@ mod channel_create;
 pub(super) mod consecutive;
 pub(super) mod existing_recipient;
 pub(super) mod generations;
+mod interrupted;
 pub(super) mod issuance;
 pub(super) mod maturity;
 pub(super) mod nonce_boundary;
