@@ -1,0 +1,335 @@
+use super::super::super::continuation::{
+    account, advance_accounts, entries, verify_boundary, verify_history,
+};
+use super::*;
+use ae_types::AccountPublicKey;
+mod continuation;
+use serde_json::json;
+
+const FLOOR: u64 = 9750;
+const BUSY_KEY: usize = 13;
+const FINAL_REVISION: u64 = 701;
+const READER: &str = "AE_STORAGE_REOPEN_ROMA_PAYMENTS";
+const VERIFIED: &str = "Verified payment history through";
+
+// The checkpoints end on keys. The first following micro belongs to
+// the preceding key even if it is in the next capture.
+fn append(db: &Database, rows: &[J], blocks: &[Block]) {
+    assert_eq!(rows.len(), blocks.len());
+    execution::configured(|config| {
+        for (row, candidate) in rows.iter().zip(blocks) {
+            anchored::insert(db, config, row, candidate);
+            verify_history(db, FLOOR - 256);
+        }
+    });
+}
+
+fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u64) {
+    assert_eq!(rows.len(), blocks.len());
+    verify_history(db, FLOOR - 256);
+    verify_boundary(db, FLOOR);
+    let view = db.view().unwrap();
+    view.verify_tip().unwrap();
+    assert_eq!(view.status().revision, revision);
+    assert_eq!(view.status().tip, Some(hash(&rows.last().unwrap()["hash"])));
+    let mut previous = check_stored(&view, &rows[0], &blocks[0]);
+    let mut balances = BTreeMap::from_iter(entries(previous.accounts.tree()));
+    let start = rows[0]["height"].as_u64().unwrap();
+    let expected = match start {
+        FLOOR => 3518,
+        9760 => 3533,
+        _ => panic!("unexpected opening height {start}"),
+    };
+    assert_eq!(balances.len(), expected);
+    let mut ids = BTreeSet::new();
+    let mut touched = BTreeSet::new();
+    let mut changes = 0;
+    let mut fees = Unsigned::from(0u64);
+    let mut micros = 0;
+    let mut height = start;
+    for (i, (row, candidate)) in rows.iter().zip(blocks).enumerate().skip(1) {
+        let id = hash(&row["hash"]);
+        assert_eq!(candidate.hash().unwrap(), id);
+        assert_eq!(
+            candidate.header().common().previous_hash,
+            hash(&rows[i - 1]["hash"]).0
+        );
+        let state = check_stored(&view, row, candidate);
+        assert_eq!(Roots::of(&state).state.hash(), hash(&row["state"]));
+        match candidate {
+            Block::Micro(m) => {
+                micros += 1;
+                assert!(!m.transactions.is_empty());
+                for tx in &m.transactions {
+                    assert_eq!(tx.signatures().len(), 1);
+                    assert!(ids.insert(tx.hash()));
+                    assert_eq!(view.client_location(tx.hash()).unwrap(), Some(id));
+                    let payment = tx.transaction().view();
+                    let wire = ae_tx::WireTransaction::decode(&payment.encode()).unwrap();
+                    assert_eq!((wire.kind(), wire.version()), (Spend, 1));
+                    fees = fees.add(payment.fee());
+                }
+            }
+            Block::Key(_) => height += 1,
+        }
+        assert_eq!(height, candidate.header().common().height);
+        assert_eq!(fees, number(&row["fees"]));
+        if matches!(candidate, Block::Key(_)) {
+            fees = 0u64.into();
+        }
+        for change in row["accounts"].as_array().unwrap() {
+            touched.insert(hash(&change["key"]));
+            account(&previous.accounts, &change["key"], &change["before"]);
+            account(&state.accounts, &change["key"], &change["after_state"]);
+        }
+        changes += advance_accounts(&mut balances, row);
+        assert!(
+            balances
+                .iter()
+                .eq(entries(state.accounts.tree()).iter().map(|(k, v)| (k, v)))
+        );
+        for (a, b) in [
+            (previous.calls.tree(), state.calls.tree()),
+            (previous.channels.tree(), state.channels.tree()),
+            (previous.contracts.tree(), state.contracts.tree()),
+            (previous.names.tree(), state.names.tree()),
+            (previous.names.cache(), state.names.cache()),
+            (previous.oracles.tree(), state.oracles.tree()),
+            (previous.oracles.cache(), state.oracles.cache()),
+        ] {
+            assert_eq!(entries(a), entries(b));
+        }
+        previous = state;
+        if start == FLOOR && i == BUSY_KEY {
+            assert_eq!((height, micros, ids.len()), (9759, 4, 4));
+            assert_eq!((changes, touched.len(), balances.len()), (17, 9, 3520));
+        }
+    }
+    assert_eq!(fees, 0u64.into());
+    assert_eq!(height, payments["end"].as_u64().unwrap());
+    recovery::check_spend_window(&view, &rows[1..], payments, start);
+    let (same, split, delayed, subsidy) = maturity::payouts(&view, rows);
+    assert_eq!(
+        subsidy,
+        Unsigned::from((height - start) * 468).mul_u64(1_000_000_000_000_000_000)
+    );
+    if start == 9760 {
+        assert_eq!((same, split), (12, 6));
+        assert_eq!(delayed, 385_820u64.into());
+        assert_eq!((height, micros, ids.len()), (9851, 351, 1178));
+        assert_eq!((changes, touched.len(), balances.len()), (1744, 1094, 3711));
+        return;
+    }
+    assert_eq!((same, split), (2, 0));
+    assert_eq!(delayed, 210_000_000_018_080u64.into());
+    if height == 9759 {
+        assert_eq!(rows.len(), 14);
+    } else {
+        assert_eq!((height, micros, ids.len()), (9760, 276, 280));
+        assert_eq!((changes, touched.len(), balances.len()), (568, 286, 3533));
+        distribution(&view, &blocks[BUSY_KEY..]);
+    }
+}
+
+// The first micro contains two spends from the same account to the
+// same recipient. Each following micro includes one distribution payment
+// by the beneficiary, sometimes with an unrelated transaction.
+fn distribution(view: &repo::View<Snapshot<'_>>, blocks: &[Block]) {
+    use existing_recipient::account as balance;
+    assert_eq!(blocks.len(), 274);
+    let Block::Key(key) = &blocks[0] else {
+        panic!()
+    };
+    let sender = AccountPublicKey(key.beneficiary);
+    let first = consecutive::spend(&blocks[1], 0);
+    let second = consecutive::spend(&blocks[1], 1);
+    assert_eq!(first.sender(), second.sender());
+    assert_ne!(first.sender(), sender);
+    assert_eq!(first.recipient(), second.recipient());
+    assert_eq!(first.nonce(), &1u64.into());
+    assert_eq!(second.nonce(), &2u64.into());
+    let (mut funds, mut nonce) = balance(view, &blocks[0], sender).unwrap();
+    assert_eq!(nonce, 7446u64.into());
+    let mut recipients = BTreeSet::new();
+    let mut total = Unsigned::from(0u64);
+    let mut doubles = Vec::new();
+    for (n, block) in blocks[1..273].iter().enumerate() {
+        let Block::Micro(m) = block else { panic!() };
+        assert_eq!(m.header.common.height, 9759);
+        if m.transactions.len() == 2 {
+            doubles.push(n);
+        }
+        let mut payments = 0;
+        for i in 0..m.transactions.len() {
+            let tx = consecutive::spend(block, i);
+            assert_ne!(tx.recipient().value, sender.0);
+            if tx.sender() != sender {
+                continue;
+            }
+            payments += 1;
+            assert!(recipients.insert(tx.recipient().value));
+            nonce = nonce.add(&1u64.into());
+            assert_eq!(&nonce, tx.nonce());
+            assert_eq!(tx.fee(), &21_000u64.into());
+            total = total.add(tx.amount());
+            funds = funds.checked_sub(&tx.amount().add(tx.fee())).unwrap();
+        }
+        assert_eq!(payments, usize::from(n != 0));
+        assert_eq!(
+            balance(view, block, sender),
+            Some((funds.clone(), nonce.clone()))
+        );
+    }
+    assert_eq!(doubles, [0, 153, 221, 271]);
+    assert_eq!(recipients.len(), 271);
+    assert_eq!(nonce, 7717u64.into());
+    assert_eq!(
+        total,
+        Unsigned::from_decimal("34415252100000000000000").unwrap()
+    );
+    for block in &blocks[272..] {
+        assert_eq!(
+            view.require_record(block.hash().unwrap()).unwrap().fees,
+            5_783_040u64.into()
+        );
+    }
+}
+
+fn payment_window() -> J {
+    checked_json(
+        "tests/fixtures/mainnet_checkpoint_9760.json",
+        "4e04c949d9cffcaac296fbd6e12cd36ec7cd9fda69b45e599d4bd5e0f6129ef3",
+    )
+}
+
+#[test]
+fn roma_9759_payments_through_9760_survive_rollback_and_reopen() {
+    let (checked, anchor) = seed::Checked::fixture_9750();
+    let mut fixture = payment_window();
+    let mut rows = vec![anchor];
+    rows.append(fixture["rows"].as_array_mut().unwrap());
+    assert_eq!(rows.len(), 287);
+    assert_eq!(rows[BUSY_KEY]["kind"], "key");
+    assert_eq!(rows[BUSY_KEY]["height"], 9759);
+    assert_eq!(
+        rows[BUSY_KEY]["hash"],
+        "2f6941f8f474c1cf71599245152754f31226ad4e573157fa2d7a9ad234af8900"
+    );
+    assert_eq!(
+        rows[286]["hash"],
+        "dbd43e32eac47f7f12cf2bb0f7d904b32fbae6ccf889698e6a63233dc6370874"
+    );
+    let blocks: Vec<_> = rows.iter().map(block).collect();
+    let prefix = &rows[..=BUSY_KEY];
+    let candidates = &blocks[..=BUSY_KEY];
+    let initial = json!({
+        "end":9759, "spends":4,"amount":"577880000000000000020",
+        "fees":"75950","delayed":"210000000018080",
+        "self_payments":[],"zero_payments":[],
+        "micros_by_height":[1,0,0,2,1,0,0,0,0,0],
+        "spends_by_height":[1,0,0,2,1,0,0,0,0,0]
+    });
+    let mut complete = fixture["payments"].take();
+    complete["end"] = json!(9760);
+    complete["self_payments"] = json!([]);
+    complete["zero_payments"] = json!([]);
+    complete["micros_by_height"] = json!([1, 0, 0, 2, 1, 0, 0, 0, 0, 272, 0]);
+    complete["spends_by_height"] = json!([1, 0, 0, 2, 1, 0, 0, 0, 0, 276, 0]);
+    let identity = checked.identity().clone();
+    if let Ok(tip) = std::env::var(READER) {
+        let path = std::env::current_dir().unwrap();
+        assert!(path.join("CURRENT").is_file());
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("ae-store-unit-")
+        );
+        let db = Database::open(path, identity).unwrap();
+        match tip.as_str() {
+            "9759" => verify(&db, prefix, candidates, &initial, 14),
+            "9760" => verify(&db, &rows, &blocks, &complete, FINAL_REVISION),
+            _ => panic!("unexpected reader height"),
+        }
+        println!("{VERIFIED} {tip}");
+        return;
+    }
+    let directory = Temp::new();
+    checked.write_new(&directory.0);
+    let db = Database::open(&directory.0, identity.clone()).unwrap();
+    checked.verify(&db);
+    drop(checked);
+    append(&db, &prefix[1..], &candidates[1..]);
+    drop(db);
+    reopen(&directory, 9759);
+    let db = Database::open(&directory.0, identity.clone()).unwrap();
+    verify(&db, prefix, candidates, &initial, 14);
+    append(&db, &rows[BUSY_KEY + 1..], &blocks[BUSY_KEY + 1..]);
+    drop(db);
+    let mut db = Database::open(&directory.0, identity.clone()).unwrap();
+    verify(&db, &rows, &blocks, &complete, 287);
+
+    // At micro 136 the kept generation and detached suffix are each
+    // 137 blocks deep. The height retains all payments off the canonical
+    // branch. The key hash removes them and their indexes altogether.
+    for (target, split, revision) in [
+        (Target::Micro(hash(&rows[149]["hash"])), (150, 0, 139), 425),
+        (Target::Height(9759), (14, 272, 0), 427),
+        (
+            Target::Key(hash(&rows[BUSY_KEY]["hash"])),
+            (14, 0, 276),
+            FINAL_REVISION,
+        ),
+    ] {
+        let (rolled, change) = recovery::rollback(
+            db, &directory, &identity, &rows, &blocks, target, split, 276,
+        );
+        {
+            let view = rolled.view().unwrap();
+            if split.1 == 272 {
+                for row in &rows[14..286] {
+                    let state = view.trees(hash(&row["hash"]), Default::default()).unwrap();
+                    assert_eq!(Roots::of(&state), roots(row));
+                    for change in row["accounts"].as_array().unwrap() {
+                        account(&state.accounts, &change["key"], &change["after_state"]);
+                    }
+                }
+            }
+            if split.0 == 150 {
+                assert_eq!(
+                    view.require_record(change.new_tip).unwrap().fees,
+                    2_870_880u64.into()
+                );
+            }
+        }
+        db = recovery::restore(rolled, &directory, &identity, &rows, &blocks, &change);
+        verify(&db, &rows, &blocks, &complete, revision);
+    }
+    drop(db);
+    reopen(&directory, 9760);
+}
+
+fn reopen(directory: &Temp, height: u64) {
+    let test = match height {
+        9759 | 9760 => {
+            "tests::checkpoint_continuation::continuous::spend_windows::busy::roma_9759_payments_through_9760_survive_rollback_and_reopen"
+        }
+        9851 => continuation::TEST_NAME,
+        _ => panic!("unexpected reader height"),
+    };
+    let reader = std::process::Command::new(std::env::current_exe().unwrap())
+        .current_dir(&directory.0)
+        .env(READER, height.to_string())
+        .args([test, "--exact", "--test-threads=1", "--nocapture"])
+        .output()
+        .unwrap();
+    let output = String::from_utf8_lossy(&reader.stdout);
+    let expected = format!("{VERIFIED} {height}");
+    assert!(
+        reader.status.success() && output.matches(&expected).count() == 1,
+        "{output} {}",
+        String::from_utf8_lossy(&reader.stderr)
+    );
+    println!("{expected}");
+}

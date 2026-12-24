@@ -384,7 +384,7 @@ impl Checked {
         );
         let entry_limit = if matches!(
             layout.height,
-            4188 | 4214 | 4714 | 5714 | 6114 | 6614 | 6998 | 9050
+            4188 | 4214 | 4714 | 5714 | 6114 | 6614 | 6998 | 9050 | 9750
         ) {
             // At most six metadata/index entries per declared block, two per
             // signed transaction, and three Patricia nodes per raw leaf plus
@@ -399,6 +399,7 @@ impl Checked {
                 6614 => 112,
                 6998 => 1200,
                 9050 => 1697,
+                9750 => 69,
                 _ => unreachable!(),
             };
             6 * (259 + layout.microblocks)
