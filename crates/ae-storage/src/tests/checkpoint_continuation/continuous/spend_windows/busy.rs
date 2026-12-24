@@ -3,7 +3,9 @@ use super::super::super::continuation::{
 };
 use super::*;
 use ae_types::AccountPublicKey;
+mod channels;
 mod continuation;
+mod settlement;
 use serde_json::json;
 
 const FLOOR: u64 = 9750;
@@ -26,18 +28,21 @@ fn append(db: &Database, rows: &[J], blocks: &[Block]) {
 
 fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u64) {
     assert_eq!(rows.len(), blocks.len());
-    verify_history(db, FLOOR - 256);
-    verify_boundary(db, FLOOR);
+    let start = rows[0]["height"].as_u64().unwrap();
+    let floor = if start == 10000 { 10000 } else { FLOOR };
+    verify_history(db, floor - 256);
+    verify_boundary(db, floor);
     let view = db.view().unwrap();
     view.verify_tip().unwrap();
     assert_eq!(view.status().revision, revision);
     assert_eq!(view.status().tip, Some(hash(&rows.last().unwrap()["hash"])));
     let mut previous = check_stored(&view, &rows[0], &blocks[0]);
     let mut balances = BTreeMap::from_iter(entries(previous.accounts.tree()));
-    let start = rows[0]["height"].as_u64().unwrap();
     let expected = match start {
         FLOOR => 3518,
         9760 => 3533,
+        9851 => 3711,
+        10000 => 3742,
         _ => panic!("unexpected opening height {start}"),
     };
     assert_eq!(balances.len(), expected);
@@ -55,18 +60,20 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
             hash(&rows[i - 1]["hash"]).0
         );
         let state = check_stored(&view, row, candidate);
+        let creation = start == 9851 && i == channels::CREATE;
         assert_eq!(Roots::of(&state).state.hash(), hash(&row["state"]));
         match candidate {
             Block::Micro(m) => {
                 micros += 1;
                 assert!(!m.transactions.is_empty());
                 for tx in &m.transactions {
-                    assert_eq!(tx.signatures().len(), 1);
+                    assert_eq!(tx.signatures().len(), if creation { 2 } else { 1 });
                     assert!(ids.insert(tx.hash()));
                     assert_eq!(view.client_location(tx.hash()).unwrap(), Some(id));
                     let payment = tx.transaction().view();
                     let wire = ae_tx::WireTransaction::decode(&payment.encode()).unwrap();
-                    assert_eq!((wire.kind(), wire.version()), (Spend, 1));
+                    let kind = if creation { ChannelCreate } else { Spend };
+                    assert_eq!((wire.kind(), wire.version()), (kind, 1));
                     fees = fees.add(payment.fee());
                 }
             }
@@ -88,9 +95,16 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
                 .iter()
                 .eq(entries(state.accounts.tree()).iter().map(|(k, v)| (k, v)))
         );
+        if creation {
+            channels::creation(&view, blocks);
+        } else {
+            assert_eq!(
+                entries(previous.channels.tree()),
+                entries(state.channels.tree())
+            );
+        }
         for (a, b) in [
             (previous.calls.tree(), state.calls.tree()),
-            (previous.channels.tree(), state.channels.tree()),
             (previous.contracts.tree(), state.contracts.tree()),
             (previous.names.tree(), state.names.tree()),
             (previous.names.cache(), state.names.cache()),
@@ -107,12 +121,34 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
     }
     assert_eq!(fees, 0u64.into());
     assert_eq!(height, payments["end"].as_u64().unwrap());
-    recovery::check_spend_window(&view, &rows[1..], payments, start);
+    if start == 9851 {
+        channels::spends(&view, rows);
+    } else {
+        recovery::check_spend_window(&view, &rows[1..], payments, start);
+    }
     let (same, split, delayed, subsidy) = maturity::payouts(&view, rows);
+    if start == 10000 {
+        assert_eq!((same, split), (43, 28));
+        assert_eq!(delayed, 16_090_100_013_178_390u64.into());
+        assert_eq!(
+            subsidy,
+            Unsigned::from(109_753u64).mul_u64(1_000_000_000_000_000_000)
+        );
+        assert_eq!((height, micros, ids.len()), (10235, 321, 361));
+        assert_eq!((changes, touched.len(), balances.len()), (940, 365, 3765));
+        return;
+    }
     assert_eq!(
         subsidy,
         Unsigned::from((height - start) * 468).mul_u64(1_000_000_000_000_000_000)
     );
+    if start == 9851 {
+        assert_eq!((same, split), (23, 14));
+        assert_eq!(delayed, 12_502_000_027_383_820u64.into());
+        assert_eq!((height, micros, ids.len()), (10000, 285, 571));
+        assert_eq!((changes, touched.len(), balances.len()), (1044, 589, 3742));
+        return;
+    }
     if start == 9760 {
         assert_eq!((same, split), (12, 6));
         assert_eq!(delayed, 385_820u64.into());
@@ -316,6 +352,8 @@ fn reopen(directory: &Temp, height: u64) {
             "tests::checkpoint_continuation::continuous::spend_windows::busy::roma_9759_payments_through_9760_survive_rollback_and_reopen"
         }
         9851 => continuation::TEST_NAME,
+        10000 => channels::TEST_NAME,
+        10235 => settlement::TEST_NAME,
         _ => panic!("unexpected reader height"),
     };
     let reader = std::process::Command::new(std::env::current_exe().unwrap())

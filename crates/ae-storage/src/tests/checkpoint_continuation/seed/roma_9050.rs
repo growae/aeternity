@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::json;
 
-// Both anchors are reconstructed from fixed, independently checked history.
+// The anchors are reconstructed from fixed, independently checked history.
 // Only their last 257 keys and intervening micros become canonical context.
 impl Checked {
     pub(in super::super) fn fixture_9050() -> Self {
@@ -18,7 +18,7 @@ impl Checked {
         )
     }
 
-    pub(in super::super) fn fixture_9750() -> (Self, J) {
+    fn through_9750() -> (Vec<J>, J) {
         let mut initial = continuous::channel_window();
         let mut trees = initial["anchor_trees"].take();
         let channels = trees["channels"].as_array_mut().unwrap();
@@ -49,6 +49,11 @@ impl Checked {
             assert_eq!(rows.last().unwrap()["height"], height);
         }
         channels.sort_by_key(|leaf| bytes(&leaf["key"]));
+        (rows, trees)
+    }
+
+    pub(in super::super) fn fixture_9750() -> (Self, J) {
+        let (rows, trees) = Self::through_9750();
         let opening = rows.last().unwrap().clone();
         let checked = Self::from_6998(
             Layout {
@@ -60,6 +65,57 @@ impl Checked {
             trees,
             rows,
             (7471, 69, 23_055),
+        );
+        (checked, opening)
+    }
+
+    pub(in super::super) fn channel_9994() -> (Vec<u8>, Vec<u8>) {
+        (
+        hex::decode("98101c7f37cb19ef8ca00820642cef57d529df5ddde1a4e34d2ff403f4771342").unwrap(),
+        hex::decode("f8773a01a101c54301722d5d070b3e8e0034ec47ab453f49b82fb0bb3b4896592d4e97f58244a1018dd9d4d4c32c3c7d0c6864844c97f31b05aac0d1b2925ea21e97778cad7fbb068207d08203e88203e881c8c0a0eb50059a291b43705d3cf9986c85e4794c551c43acb2a122aacf48c63e84deba01000a00").unwrap()
+    )
+    }
+
+    pub(in super::super) fn fixture_10000() -> (Self, J) {
+        let (mut rows, mut trees) = Self::through_9750();
+        for (height, digest) in [
+            (
+                9760,
+                "4e04c949d9cffcaac296fbd6e12cd36ec7cd9fda69b45e599d4bd5e0f6129ef3",
+            ),
+            (
+                9851,
+                "bbc6cb93c1e5e0abc3939c7d439511b535f30fd2169dc8fa2ab00e8ffc1be25c",
+            ),
+            (
+                10000,
+                "a9682f373ab9637880105789ee01dd1d08455c0df41d2519de37451a20f1595b",
+            ),
+        ] {
+            let mut window = checked_json(
+                &format!("tests/fixtures/mainnet_checkpoint_{height}.json"),
+                digest,
+            );
+            rows.append(window["rows"].as_array_mut().unwrap());
+            assert_eq!(rows.last().unwrap()["height"], height);
+        }
+        // The eighth channel is the only nonaccount change in these
+        // three windows. Share the exact raw entry with its creation test.
+        let (key, value) = Self::channel_9994();
+        let channels = trees["channels"].as_array_mut().unwrap();
+        channels.push(json!({"key":hex::encode(key),"value":hex::encode(value)}));
+        channels.sort_by_key(|leaf| bytes(&leaf["key"]));
+        let opening = rows.last().unwrap().clone();
+        let checked = Self::from_6998(
+            Layout {
+                height: 10000,
+                hash: "e0c95af831a4891b72289286d16b8e798101e1c20c49ba3827aa94b4c7d38b14",
+                counts: [3742, 0, 8, 34, 9, 0, 18, 0],
+                microblocks: 912,
+            },
+            trees,
+            rows,
+            (8383, 2029, 26_411),
         );
         (checked, opening)
     }

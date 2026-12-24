@@ -5,7 +5,7 @@ use ae_protocol::coinbase;
 pub(super) const TEST_NAME: &str = "tests::checkpoint_continuation::continuous::spend_windows::busy::continuation::roma_9771_self_payments_and_9829_subsidy_survive_rollback_and_reopen";
 const RESTORED: u64 = 823;
 
-fn window(opening: J) -> (Vec<J>, Vec<Block>, J) {
+pub(super) fn window(opening: J) -> (Vec<J>, Vec<Block>, J) {
     let mut fixture = checked_json(
         "tests/fixtures/mainnet_checkpoint_9851.json",
         "bbc6cb93c1e5e0abc3939c7d439511b535f30fd2169dc8fa2ab00e8ffc1be25c",
