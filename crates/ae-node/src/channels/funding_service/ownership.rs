@@ -66,6 +66,47 @@ impl Owned {
     }
 }
 impl Driver {
+    async fn peer_funding_exit(
+        &mut self,
+        error: &AsyncError<authentication::Error>,
+    ) -> client::ExitReason {
+        use ae_chain::channel::{authentication::Error as Check, pin::Error as Pin};
+        use ae_execution::channels::state::Error as State;
+        use authentication::Error::Verification;
+        // accepted/3 and half_signed/3 unwrap {error, Reason} before close/2.
+        // These atoms never send the generic peer error used by signed/3.
+        let reason = match error {
+            AsyncError::Protocol(Failure::TemporaryId) => {
+                // The temporary ID is matched in the callback head, before logging.
+                return client::ExitReason::Exception("function_clause".into());
+            }
+            AsyncError::Validation(Verification(Check::Pin(error))) => match error {
+                Pin::UnknownHash => "unknown_block_hash",
+                Pin::TooOld => "block_hash_too_old",
+                Pin::TooNew => "block_hash_too_new",
+                Pin::InFork => "block_hash_in_fork",
+                Pin::MalformedHash | Pin::Repository(_) => {
+                    return client::ExitReason::Local("service_failure".into());
+                }
+            },
+            AsyncError::Protocol(Failure::State(State::Rejected("bad_state_hash"))) => {
+                "bad_state_hash"
+            }
+            AsyncError::Validation(Verification(Check::NotCreateTransaction))
+            | AsyncError::Authentication(Verification(Check::NotCreateTransaction)) => {
+                "not_create_tx"
+            }
+            _ => return client::ExitReason::Local("service_failure".into()),
+        };
+        let _ = self.reports.log_close_atom(reason);
+        if matches!(reason, "bad_state_hash" | "not_create_tx") {
+            let _ = self.info(reason).await;
+            client::ExitReason::Atom("normal".into())
+        } else {
+            client::ExitReason::Atom(reason.into())
+        }
+    }
+
     pub(super) async fn finish(
         mut self,
         mut owned: Owned,
@@ -81,6 +122,7 @@ impl Driver {
             }),
             Err(error) => {
                 let reason = match &error {
+                    Error::Authentication(error) => self.peer_funding_exit(error).await,
                     Error::Exchange(failure) => {
                         if let Some((reason, channel, sender)) = owned.rejected_lock(failure) {
                             // The terminal owner still holds the client and transport.

@@ -16,6 +16,35 @@ const OTHER: [u8; 32] = [10; 32];
 pub(super) enum Options {
     Reject(Reject),
     Recovery(Recovery),
+    Early(Early, bool),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Early {
+    Unknown,
+    Old,
+    New,
+    WrongState,
+    WrongType,
+    StaleCreated,
+    StaleSigned,
+}
+
+#[tokio::test]
+async fn funding_rejections_preserve_the_close_atom_notice_and_prior_history() {
+    for case in [
+        Early::Unknown,
+        Early::Old,
+        Early::New,
+        Early::WrongState,
+        Early::WrongType,
+        Early::StaleCreated,
+        Early::StaleSigned,
+    ] {
+        for info in [true, false] {
+            super::run(Case::SignedLock(Options::Early(case, info))).await;
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -100,6 +129,21 @@ pub(super) async fn run(
 ) {
     let (role, report, info, debug) = match options {
         Options::Reject(o) => (o.role, !o.queued, !(o.temporary && o.final_id), true),
+        Options::Early(case, info) => {
+            let role = match case {
+                Early::StaleSigned => Role::Initiator,
+                Early::Old => {
+                    config.pin.not_older_than = 0.into();
+                    Role::Responder
+                }
+                Early::New => {
+                    config.pin.not_newer_than = 1.into();
+                    Role::Responder
+                }
+                _ => Role::Responder,
+            };
+            (role, true, info, true)
+        }
         Options::Recovery(o) => {
             config.reports.keep_running = Some(o.keep_running);
             if o.timeout {
@@ -146,15 +190,26 @@ pub(super) async fn run(
             };
             assert_eq!(msg.channel_id, TEMPORARY);
             assert_eq!(msg.tx, half.encode());
+            let stale = matches!(options, Options::Early(Early::StaleSigned, _));
             initial_funding::send(
                 &sender,
                 &Message::FundingSigned(codec::Signed {
-                    channel_id: msg.channel_id,
+                    channel_id: if stale { &OTHER } else { msg.channel_id },
                     block_hash: msg.block_hash,
                     tx: &both.encode(),
                 }),
             )
             .await;
+            if stale {
+                let channel = ae_execution::channels::channel_key(&both).unwrap();
+                Early::StaleSigned
+                    .check(info, Some(channel), owner, client)
+                    .await;
+                assert!(within(peer.receive()).await.is_none());
+                peer.shutdown().await;
+                assert!(node.channel_by_role(TEMPORARY, role).unwrap().is_none());
+                return;
+            }
             assert_eq!(
                 transaction_report(&mut client, "funding_signed").await,
                 both.encode()
@@ -175,20 +230,39 @@ pub(super) async fn run(
                 )
                 .await
                 .unwrap();
-            let tx = request.transaction().transaction().clone();
+            let mut tx = request.transaction().transaction().clone();
+            let mut id = TEMPORARY;
+            let mut block_hash = *request.block_hash();
+            if let Options::Early(case, _) = options {
+                match case {
+                    Early::Unknown => block_hash = [99; 32],
+                    Early::Old => block_hash = *peer.negotiation().chain_hash(),
+                    Early::New => assert_ne!(block_hash, *peer.negotiation().chain_hash()),
+                    Early::StaleCreated => id = OTHER,
+                    Early::WrongState | Early::WrongType => tx = case.proposal(tx),
+                    Early::StaleSigned => unreachable!(),
+                }
+            }
             let mut bytes = network.signing_prefix(false);
             bytes.extend(tx.encode());
             let half = SignedTransaction::new(tx, vec![payer().sign(&bytes)]);
             initial_funding::send(
                 &sender,
                 &Message::FundingCreated(codec::Created {
-                    channel_id: &TEMPORARY,
-                    block_hash: request.block_hash(),
+                    channel_id: &id,
+                    block_hash: &block_hash,
                     tx: &half.encode(),
                     updates: vec![],
                 }),
             )
             .await;
+            if let Options::Early(case, _) = options {
+                case.check(info, None, owner, client).await;
+                assert!(within(peer.receive()).await.is_none());
+                peer.shutdown().await;
+                assert!(node.channel_by_role(TEMPORARY, role).unwrap().is_none());
+                return;
+            }
             let request = signing(&mut client, Tag::FundingCreated).await;
             let both = sign(&request, network, true);
             owner
@@ -216,6 +290,7 @@ pub(super) async fn run(
     assert_ne!(channel, TEMPORARY);
     let options = match options {
         Options::Reject(options) => options,
+        Options::Early(..) => unreachable!(),
         Options::Recovery(options) => {
             options
                 .check(node, peer, owner, client, channel, signed.hash())
@@ -366,6 +441,143 @@ pub(super) async fn run(
     peer.shutdown().await;
     for id in [TEMPORARY, channel] {
         assert!(node.channel_by_role(id, role).unwrap().is_none());
+    }
+}
+
+impl Early {
+    fn proposal(self, tx: ae_tx::Transaction) -> ae_tx::Transaction {
+        let TransactionLeaf::Channel(create) = tx.leaf() else {
+            panic!("create")
+        };
+        let mut op = create.operation().clone();
+        if matches!(self, Self::WrongType) {
+            op = Operation::Settle {
+                channel: OTHER,
+                from: payer().public_key(),
+                initiator_amount: 1.into(),
+                responder_amount: 1.into(),
+            };
+        } else {
+            let Operation::Create { state_hash, .. } = &mut op else {
+                panic!("create")
+            };
+            state_hash[0] ^= 1;
+        }
+        let changed = ae_tx::channels::ChannelTransaction::new(
+            op,
+            create.nonce().clone(),
+            create.fee().clone(),
+            create.ttl().clone(),
+            Default::default(),
+        )
+        .unwrap();
+        ae_tx::Transaction::new(TransactionLeaf::Channel(Box::new(changed)))
+    }
+
+    async fn check(
+        self,
+        info: bool,
+        channel: Option<[u8; 32]>,
+        mut owner: ae_node::channels::funding_service::Running,
+        mut client: Receiver,
+    ) {
+        use ae_chain::channel::{authentication::Error as Check, pin::Error as Pin};
+        use ae_channels::funding::exchange::AsyncError;
+        use ae_node::channels::authentication::Error::Verification;
+        let (reason, notice) = match self {
+            Self::Unknown => ("unknown_block_hash", false),
+            Self::Old => ("block_hash_too_old", false),
+            Self::New => ("block_hash_too_new", false),
+            Self::WrongState => ("bad_state_hash", true),
+            Self::WrongType => ("not_create_tx", true),
+            Self::StaleCreated | Self::StaleSigned => ("function_clause", false),
+        };
+        let stale = matches!(self, Self::StaleCreated | Self::StaleSigned);
+        let up = if info && channel.is_none() {
+            let up = client.recv(deadline()).await.unwrap().message;
+            assert!(matches!(&up.info, Payload::FsmUp(_)));
+            Some(up)
+        } else {
+            None
+        };
+        let report = if info && notice {
+            let m = client.recv(deadline()).await.unwrap().message;
+            assert_eq!(m.channel, channel);
+            assert_eq!(m.tag, "info");
+            assert_eq!(m.info, Payload::Info(reason.into()));
+            Some(m)
+        } else {
+            None
+        };
+        if info {
+            let died = client.recv(deadline()).await.unwrap().message;
+            assert_eq!(died.channel, channel);
+            let exit = if stale {
+                ExitReason::Exception(reason.into())
+            } else {
+                ExitReason::Atom(if notice { "normal" } else { reason }.into())
+            };
+            assert_eq!(died.info, Payload::Died(exit));
+        }
+        let debug = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(debug.channel, channel);
+        let Payload::Log(log) = &debug.info else {
+            panic!("missing history")
+        };
+        let mut rows = log.iter();
+        if let Some(report) = &report {
+            assert_eq!(rows.next().unwrap().entry.value.as_report(), Some(report));
+        }
+        if !stale {
+            let close = &rows.next().unwrap().entry;
+            assert_eq!(
+                (close.operation.as_str(), close.tag.as_str()),
+                ("evt", "close")
+            );
+            assert_eq!(
+                close.value.as_ref(),
+                &HistoryValue::Event(Event::CloseAtom(reason.into()))
+            );
+        }
+        if channel.is_some() {
+            let sent = &rows.next().unwrap().entry;
+            assert_eq!(
+                (sent.operation.as_str(), sent.tag.as_str()),
+                ("snd", "funding_created")
+            );
+        } else {
+            if let Some(up) = &up {
+                assert_eq!(rows.next().unwrap().entry.value.as_report(), Some(up));
+            }
+            assert!(rows.next().is_none());
+        }
+        assert!(matches!(
+            client.recv(deadline()).await,
+            Err(client::Error::Closed)
+        ));
+        let Err(Error::Authentication(error)) = owner.finish(deadline()).await else {
+            panic!("missing structured peer funding rejection")
+        };
+        match (self, error.as_ref()) {
+            (Self::Unknown, AsyncError::Validation(Verification(Check::Pin(Pin::UnknownHash))))
+            | (Self::Old, AsyncError::Validation(Verification(Check::Pin(Pin::TooOld))))
+            | (Self::New, AsyncError::Validation(Verification(Check::Pin(Pin::TooNew))))
+            | (
+                Self::WrongType,
+                AsyncError::Validation(Verification(Check::NotCreateTransaction)),
+            )
+            | (
+                Self::WrongState,
+                AsyncError::Protocol(Failure::State(
+                    ae_execution::channels::state::Error::Rejected("bad_state_hash"),
+                )),
+            )
+            | (
+                Self::StaleCreated | Self::StaleSigned,
+                AsyncError::Protocol(Failure::TemporaryId),
+            ) => (),
+            _ => panic!("unexpected peer funding outcome {error:?}"),
+        }
     }
 }
 
