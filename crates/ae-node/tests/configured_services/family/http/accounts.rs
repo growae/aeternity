@@ -423,3 +423,56 @@ async fn account_http_queries_follow_pending_nonces_historical_key_micro_state_g
     assert!(exit.status().joined);
     assert!(http.status().joined);
 }
+
+#[tokio::test]
+async fn absolute_form_account_and_transaction_reads_match_direct_requests() {
+    let lab = Lab::new();
+    let p = prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()));
+    let tx = spend(p.configured(), 1);
+    let mut running = p.launch(commands(&lab), || Ok(Default::default())).unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let mut cfg = config();
+    cfg.groups
+        .extend(["account".to_owned(), "transaction".to_owned()]);
+    let http = running.listen_http(cfg).await.unwrap();
+    let address = http.status().address;
+    let workers = h.pow().unwrap().workers().unwrap();
+    let pool = workers.bindings().admission.current().unwrap().client;
+    pool.push(tx.clone(), ae_mempool::pool::Event::Created, false)
+        .unwrap()
+        .await
+        .unwrap();
+    let account = api::encode(ApiType::AccountPubkey, payer().public_key().as_ref());
+    let hash = api::encode(ApiType::TxHash, tx.hash().as_ref());
+    for version in ["v2", "v3"] {
+        for suffix in [
+            format!("accounts/{account}/height/0"),
+            format!("accounts/{account}/next-nonce?strategy=continuity&int-as-string=true"),
+            format!("transactions/{hash}"),
+        ] {
+            let path = format!("/{version}/{suffix}");
+            let (status, headers, expected) = get(address, &path).await;
+            assert_eq!(status, 200, "{path} {expected}");
+            if suffix.contains("/next-nonce") {
+                assert_eq!(
+                    expected["next_nonce"],
+                    if version == "v3" {
+                        json!("2")
+                    } else {
+                        json!(2)
+                    }
+                );
+            }
+            for base in ["http://localhost", "https://localhost"] {
+                let (status, actual_headers, actual) = get(address, &format!("{base}{path}")).await;
+                assert_eq!(status, 200, "{base}{path}");
+                assert_eq!(actual, expected);
+                for key in ["content-type", "x-ae-height", "access-control-allow-origin"] {
+                    assert_eq!(actual_headers[key], headers[key]);
+                }
+            }
+        }
+    }
+    assert!(running.shutdown().await.unwrap().status().joined);
+}

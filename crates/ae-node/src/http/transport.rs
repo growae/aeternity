@@ -12,6 +12,7 @@ use tokio::{
 };
 mod body;
 mod io;
+mod target;
 use io::Socket;
 
 struct Request {
@@ -54,11 +55,6 @@ async fn read(
                     return Err(501);
                 }
                 let uri = request.path.ok_or(400u16)?;
-                if !uri.starts_with('/') || uri.contains('#') {
-                    return Err(400);
-                }
-                let (path, query) = uri.split_once('?').unwrap_or((uri, ""));
-                let path = path.to_owned();
                 let mut fields = Headers::new();
                 for header in request.headers {
                     let key = header.name.to_ascii_lowercase();
@@ -81,6 +77,8 @@ async fn read(
                 if request.version == Some(1) && fields.get("host").is_none_or(String::is_empty) {
                     return Err(400);
                 }
+                let (path, query) =
+                    target::split(&method, uri, fields.get("host").map(String::as_str))?;
                 if fields.contains_key("transfer-encoding") {
                     if fields.contains_key("content-length") {
                         return Err(400);
@@ -102,7 +100,7 @@ async fn read(
                 return Ok(Some(Read {
                     request: Request {
                         method,
-                        path,
+                        path: path.into(),
                         query: query.into(),
                         headers: fields,
                     },
@@ -1383,6 +1381,7 @@ async fn write(
         406 => "Not Acceptable",
         408 => "Request Timeout",
         413 => "Payload Too Large",
+        414 => "Request-URI Too Long",
         415 => "Unsupported Media Type",
         417 => "Expectation Failed",
         431 => "Request Header Fields Too Large",
