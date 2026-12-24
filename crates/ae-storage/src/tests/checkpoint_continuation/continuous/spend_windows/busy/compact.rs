@@ -6,7 +6,7 @@ fn index(v: &J) -> usize {
     usize::try_from(v.as_u64().unwrap()).unwrap()
 }
 
-fn actions(events: &J, row: usize) -> &[J] {
+pub(super) fn actions(events: &J, row: usize) -> &[J] {
     events
         .as_array()
         .unwrap()
@@ -35,6 +35,7 @@ pub(super) fn kind(events: &J, row: usize, position: usize) -> Option<Transactio
                 (false, false, Some("ChannelSnapshotSoloTx")) => ChannelSnapshotSolo,
                 (false, false, Some("ChannelCloseSoloTx")) => ChannelCloseSolo,
                 (false, false, Some("ChannelSlashTx")) => ChannelSlash,
+                (false, false, Some("ChannelForceProgressTx")) => ChannelForceProgress,
                 _ => panic!("unexpected channel operation at row {row}"),
             }
         })
@@ -103,6 +104,25 @@ fn journal(
     let view = db.view().unwrap();
     let rows = &window.rows;
     assert_eq!(view.status().tip, Some(hash(&rows[canonical - 1]["hash"])));
+    // A key rollback crossing name expiry must restore the claimed name
+    // and the original expiry entry, with no new deadline left behind.
+    if let Some(changes) = window.payments["revocations"].as_array() {
+        for update in changes {
+            let i = index(&update["row"]);
+            if !(canonical..blocks.len()).contains(&i) {
+                continue;
+            }
+            assert!(view.block(hash(&rows[i]["hash"])).unwrap().is_none());
+            let at = view
+                .trees(hash(&rows[canonical - 1]["hash"]), Default::default())
+                .unwrap();
+            let name = at.names.name(hash(&update["key"]).0).unwrap().unwrap();
+            assert_eq!(name.serialize().unwrap(), bytes(&update["before"]));
+            let cache = BTreeMap::from_iter(entries(at.names.cache()));
+            assert_eq!(cache.get(&bytes(&update["removed"])), Some(&vec![0u8]));
+            assert!(!cache.contains_key(&bytes(&update["added"])));
+        }
+    }
     let events = &window.payments["events"];
     let mut last = 0;
     for event in events.as_array().unwrap() {
@@ -152,6 +172,12 @@ fn journal(
             .unwrap();
         let after = view.trees(id, Default::default()).unwrap();
         assert_eq!(Roots::of(&after), roots(&rows[i]));
+        for e in expected {
+            if e.get("call").is_some() {
+                // Includes the retained off-chain micro after a height rollback.
+                force_progress::receipt(&after.calls, &m.transactions[index(&e["index"])], e);
+            }
+        }
         for delta in rows[i]["accounts"].as_array().unwrap() {
             account(&before.accounts, &delta["key"], &delta["before"]);
             account(&after.accounts, &delta["key"], &delta["after_state"]);

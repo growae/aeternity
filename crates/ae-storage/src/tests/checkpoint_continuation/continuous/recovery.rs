@@ -224,6 +224,8 @@ pub(super) fn scheduled_subsidy(height: u64) -> Unsigned {
         13297..=14098 => 463u64,
         14099..=14882 => 462u64,
         14883..=15650 => 461u64,
+        15651..=16403 => 460u64,
+        16404..=17143 => 459u64,
         h => panic!("uncovered Roma subsidy at {h}"),
     };
     Unsigned::from(coins).mul_u64(1_000_000_000_000_000_000)
@@ -285,6 +287,17 @@ pub(super) fn check_rewards(
             };
             assert_eq!(carried, fees.into());
             assert_eq!(settled, carried.add(&1_383u64.into()));
+        } else if height == 15472 {
+            // The 15291 force-progress micro carries the origin fee.
+            // Its failed off-chain contract call uses the full gas limit.
+            // The charge enters the next key and matures 180 keys later.
+            let micro = Hash256(view.require_header(due).unwrap().common().previous_hash);
+            let record = view.require_record(micro).unwrap();
+            assert_eq!(record.fees, 85_180u64.into());
+            assert!(record.roots.state.calls.is_some());
+            let next = view.require_record(due).unwrap();
+            assert!(next.roots.state.calls.is_none());
+            assert_eq!(settled, record.fees.add(&1_000_000u64.into()));
         } else if height == 7320 {
             // The last micro in generation 7139 contains the call. Its
             // gas is added at key 7140 before calls are cleared.

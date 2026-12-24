@@ -9,6 +9,7 @@ mod channels;
 mod compact;
 mod continuation;
 mod deposit;
+mod force_progress;
 mod interleaved;
 mod lifecycle;
 mod ordered;
@@ -67,6 +68,14 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
     let mut fees = Unsigned::from(0u64);
     let mut micros = 0;
     let mut height = start;
+    let mut calls = BTreeMap::new();
+    let mut pending_gas = Unsigned::from(0u64);
+    let mut names = BTreeMap::from_iter(entries(previous.names.tree()));
+    let mut expiry = BTreeMap::from_iter(entries(previous.names.cache()));
+    let revocations = payments["revocations"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    assert!(previous.calls.root_hash().is_none());
     for (i, (row, candidate)) in rows.iter().zip(blocks).enumerate().skip(1) {
         let id = hash(&row["hash"]);
         assert_eq!(candidate.hash().unwrap(), id);
@@ -108,10 +117,24 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
                     let kind = channel.unwrap_or(Spend);
                     assert_eq!((wire.kind(), wire.version()), (kind, 1));
                     fees = fees.add(payment.fee());
+                    if kind == ChannelForceProgress {
+                        let action = compact::actions(&payments["events"], i)
+                            .iter()
+                            .find(|e| e["index"] == position)
+                            .unwrap();
+                        let (key, raw, charge) = force_progress::receipt(&state.calls, tx, action);
+                        assert!(calls.insert(key, raw).is_none());
+                        pending_gas = pending_gas.add(&charge);
+                    }
                 }
             }
             Block::Key(_) => {
                 height += 1;
+                // Only the generation's successor key collects the gas
+                // charges from the calls it prunes.
+                fees = fees.add(&pending_gas);
+                pending_gas = 0u64.into();
+                calls.clear();
                 if payments.get("events").is_some() {
                     // The issue schedule drops at 11624, but the lower
                     // subsidy is first credited at 11804.
@@ -169,11 +192,28 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
                 entries(state.channels.tree())
             );
         }
+        assert!(
+            calls
+                .iter()
+                .eq(entries(state.calls.tree()).iter().map(|(k, v)| (k, v)))
+        );
+        for update in revocations.iter().filter(|u| u["row"] == i) {
+            assert!(matches!(candidate, Block::Key(_)));
+            assert_eq!(update["height"], height);
+            seed::Checked::apply_revocation(&mut names, &mut expiry, update);
+        }
+        assert!(
+            names
+                .iter()
+                .eq(entries(state.names.tree()).iter().map(|(k, v)| (k, v)))
+        );
+        assert!(
+            expiry
+                .iter()
+                .eq(entries(state.names.cache()).iter().map(|(k, v)| (k, v)))
+        );
         for (a, b) in [
-            (previous.calls.tree(), state.calls.tree()),
             (previous.contracts.tree(), state.contracts.tree()),
-            (previous.names.tree(), state.names.tree()),
-            (previous.names.cache(), state.names.cache()),
             (previous.oracles.tree(), state.oracles.tree()),
             (previous.oracles.cache(), state.oracles.cache()),
         ] {

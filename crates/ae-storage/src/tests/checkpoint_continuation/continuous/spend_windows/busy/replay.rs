@@ -143,6 +143,7 @@ fn retained(db: &Database, rows: &[J], canonical: usize, count: usize) {
     }
     let initial = view.trees(hash(&tip["hash"]), Default::default()).unwrap();
     let mut balances = BTreeMap::from_iter(entries(initial.accounts.tree()));
+    let scan = accounts::Scan::new(view.source());
     for row in &rows[canonical..canonical + count] {
         let state = view.trees(hash(&row["hash"]), Default::default()).unwrap();
         assert_eq!(Roots::of(&state), roots(row));
@@ -150,10 +151,6 @@ fn retained(db: &Database, rows: &[J], canonical: usize, count: usize) {
             account(&state.accounts, &delta["key"], &delta["after_state"]);
         }
         advance_accounts(&mut balances, row);
-        assert!(
-            balances
-                .iter()
-                .eq(entries(state.accounts.tree()).iter().map(|(k, v)| (k, v)))
-        );
+        scan.verify(state.accounts.tree().root_hash(), &balances);
     }
 }

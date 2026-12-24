@@ -18,6 +18,9 @@ macro_rules! compact_windows {
             (15029, roma_14084_to_15029_preserves_channel_lifecycle_and_recovery,
              "578964141df629ca96e90df2fb5ef6b0066ccdbb229e2911b21ea82eda55e0ba",
              "7d43b4287ef0ecdc511355896ec6c9d6eb7e291c1ac1dd01c959499af9d169c4"),
+            (16475, roma_15029_to_16475_preserves_force_progress_and_recovery,
+             "542a275ae98e015ca422d94ae5ad780c6a503b2dedecb56f5cfe4ddf95f7769d",
+             "50609f65693deaf18531a5287797286518990f41e74988529fdbaaf9a5835494"),
         }
     };
 }

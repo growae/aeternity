@@ -59,6 +59,8 @@ impl Checked {
     pub(in super::super) fn compact_case(end: u64) -> (Self, J, J) {
         let (mut rows, mut trees) = Self::through_10774();
         let mut channels = BTreeMap::from_iter(continuation::pairs(&trees["channels"]));
+        let mut names = BTreeMap::from_iter(continuation::pairs(&trees["names"]));
+        let mut expiry = BTreeMap::from_iter(continuation::pairs(&trees["name_expiry"]));
         let (first, tip, _) = CAPTURES[0];
         let mut initial = Self::compact_window(rows.last().unwrap(), first, tip);
         rows.append(initial["rows"].as_array_mut().unwrap());
@@ -76,12 +78,17 @@ impl Checked {
             if h == end {
                 let opening = opening.clone();
                 let layout = &mut fixture["layout"];
-                trees["channels"] = J::Array(
-                    channels
-                        .into_iter()
+                for (tree, leaves) in [
+                    ("channels", channels),
+                    ("names", names),
+                    ("name_expiry", expiry),
+                ] {
+                    trees[tree] = J::Array(
+                        leaves.into_iter()
                         .map(|(key, raw)| json!({"key":hex::encode(key),"value":hex::encode(raw)}))
                         .collect(),
-                );
+                    );
+                }
                 let checked = Self::from_6998(
                     Layout {
                         height: start.0,
@@ -100,10 +107,39 @@ impl Checked {
                     Self::apply_channel_change(&mut channels, event);
                 }
             }
+            if let Some(updates) = fixture["payments"]["revocations"].as_array() {
+                for update in updates {
+                    Self::apply_revocation(&mut names, &mut expiry, update);
+                }
+            }
             rows.append(fixture["rows"].as_array_mut().unwrap());
             start = (h, tip);
         }
         panic!("unknown compact capture {end}")
+    }
+
+    // A claimed name remains in the tree during the Roma protection
+    // period. Only its status, deadline and matching cache key change.
+    pub(in super::super) fn apply_revocation(
+        names: &mut BTreeMap<Vec<u8>, Vec<u8>>,
+        expiry: &mut BTreeMap<Vec<u8>, Vec<u8>>,
+        update: &J,
+    ) {
+        let key = hash(&update["key"]).0;
+        let before = bytes(&update["before"]);
+        let after = bytes(&update["after"]);
+        let mut name = ae_state::names::Name::deserialize(key, &before).unwrap();
+        assert_eq!(name.status.as_slice(), b"claimed");
+        assert_eq!(
+            name.expires_by.add(&1u64.into()),
+            update["height"].as_u64().unwrap().into()
+        );
+        name.expires_by = name.expires_by.add(&2016u64.into());
+        name.status = b"revoked".to_vec();
+        assert_eq!(name.serialize().unwrap(), after);
+        assert_eq!(names.insert(key.to_vec(), after), Some(before));
+        assert_eq!(expiry.remove(&bytes(&update["removed"])), Some(vec![0]));
+        assert!(expiry.insert(bytes(&update["added"]), vec![0]).is_none());
     }
 
     pub(in super::super) fn apply_channel_change(
@@ -163,8 +199,16 @@ impl Checked {
                 "micro"
             };
             roots[0] = row["accounts_root"].take();
+            // An explicit empty root marks pruning at the next key.
+            if let Some(calls) = row.get("calls_root") {
+                roots[1] = calls.clone();
+            }
             if let Some(channels) = row.get("channels_root") {
                 roots[2] = channels.clone();
+            }
+            if let Some(names) = row.get("names_root") {
+                roots[4] = names.clone();
+                roots[6] = row["name_expiry_root"].clone();
             }
             let mut changes = Vec::new();
             for delta in row["changes"].as_array_mut().unwrap() {
