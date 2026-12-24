@@ -7,10 +7,13 @@ WORKDIR /src
 COPY Cargo.lock Cargo.toml rust-toolchain.toml ./
 COPY crates/ crates/
 ARG CARGO_BUILD_JOBS=4
+# A cached target can be newer than sources copied from another checkout.
+# Refresh workspace inputs under the cache lock before Cargo checks mtimes.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
-    cargo build --locked --release --jobs "$CARGO_BUILD_JOBS" -p ae-node --bins \
+    find crates -type f -exec touch {} + \
+    && cargo build --locked --release --jobs "$CARGO_BUILD_JOBS" -p ae-node --bins \
     && mkdir /out \
     && cp target/release/ae-node target/release/ae-check-config \
           target/release/ae-dry-run-worker target/release/ae-schema-fetch /out/
