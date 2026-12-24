@@ -105,6 +105,61 @@ fn prefixes(
     });
 }
 
+// Check both generation traversal directions against the independently
+// ordered header hashes. A rollback can end inside a generation or leave
+// its micros stored off chain. Only the canonical prefix may be served.
+fn ordered_generation(view: &repo::View<Snapshot<'_>>, rows: &[J], canonical: usize, sample: &J) {
+    use ae_chain::repository::serving::{Limits, generation_summary};
+    let key = index(&sample["key"]);
+    let next = index(&sample["next"]);
+    if key >= canonical {
+        return;
+    }
+    let first = key + 1;
+    let visible = &rows[first..next.min(canonical)];
+    let expected: Vec<_> = visible.iter().map(|row| hash(&row["hash"])).collect();
+    let limits = Limits {
+        items: expected.len() + 1,
+        bytes: 8 * 1024 * 1024,
+    };
+    let read = |i: usize, forward| {
+        generation_summary(view, hash(&rows[i]["hash"]), forward, limits)
+            .unwrap()
+            .unwrap()
+    };
+    let forward = read(key, true);
+    assert_eq!(forward.micros, expected);
+    if next < canonical {
+        let backward = read(next, false);
+        assert_eq!(backward.micros, expected);
+    }
+    // Check transaction ordering as well as header order. In generation
+    // 17365 the first micro contains 22 preclaims, then one per micro.
+    let mut nonce = sample["first_nonce"].as_u64().unwrap();
+    let owner = hash(&sample["owner"]).0;
+    for id in expected {
+        let Block::Micro(m) = view.require_block(id).unwrap() else {
+            panic!()
+        };
+        for signed in &m.transactions {
+            let TransactionLeaf::Name(tx) = signed.transaction().leaf() else {
+                panic!()
+            };
+            assert!(matches!(
+                tx.operation(),
+                ae_tx::NameOperation::Preclaim { .. }
+            ));
+            assert_eq!(tx.account().0, owner);
+            assert_eq!(tx.nonce(), &nonce.into());
+            assert_eq!(tx.ttl(), &number(&sample["ttl"]));
+            nonce += 1;
+        }
+    }
+    if next < canonical {
+        assert_eq!(sample["last_nonce"], nonce - 1);
+    }
+}
+
 // A height rollback retains the generation's micros off chain, whereas
 // rolling back to its key removes them. Inspect the journal and both
 // location indexes even for events with no channel effects.
@@ -145,6 +200,35 @@ fn journal(
             .unwrap();
         assert_eq!(Roots::of(&trees), roots(&rows[canonical - 1]));
         seed::naming::check_replacements(&trees.names, canonical - 1, history);
+        // A claim consumes its commitment but keeps the old expiry entry.
+        // Some preclaims belong to the opening state. Others are created
+        // within the window, so rollback can remove both the leaf and marker.
+        if let Some(consumed) = history["consumed"].as_array() {
+            for item in consumed {
+                let created = item.get("created").is_none_or(|row| index(row) < canonical);
+                let claimed = index(&item["row"]) < canonical;
+                assert!(!claimed || created);
+                let commitment = trees.names.commitment(hash(&item["commitment"]).0).unwrap();
+                let name = trees.names.name(hash(&item["name"]).0).unwrap();
+                assert_eq!(
+                    commitment.map(|c| c.serialize().unwrap()),
+                    (created && !claimed).then(|| bytes(&item["before"]))
+                );
+                assert_eq!(
+                    name.map(|n| n.serialize().unwrap()),
+                    claimed.then(|| bytes(&item["after"]))
+                );
+                let cache = trees
+                    .names
+                    .cache()
+                    .get(&Nibbles::from_bytes(&bytes(&item["cache"])))
+                    .unwrap();
+                assert_eq!(cache, created.then(|| Value::Bytes(vec![0])));
+            }
+        }
+    }
+    if let Some(sample) = window.payments.get("preclaim_generation") {
+        ordered_generation(&view, rows, canonical, sample);
     }
     let events = &window.payments["events"];
     if window.payments.get("contracts").is_some() {

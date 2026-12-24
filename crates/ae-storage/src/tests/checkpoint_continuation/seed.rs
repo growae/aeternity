@@ -33,6 +33,12 @@ macro_rules! compact_windows {
             (17328, roma_17267_to_17328_preserves_matured_gas_and_expiry,
              "3220c3180944a17870afd30aaf869d144897134efc8157d97852ea646d8529ef",
              "9d75844e12806964d86f72c7687a896776cb6361ad8ebf7ba1b9e75a49a41fa9"),
+            (17370, roma_17328_to_17370_preserves_long_generation_and_claims,
+             "efdb6f88d91146cb8e29564a5adc664585d532e9bea6a8b96f8d80d0d5522e95",
+             "4a76fa7938ad6d77b10557cc861243d777d00eb5a12ff4ea33e35678a7f63392"),
+            (17413, roma_17370_to_17413_preserves_replacement_expiry_and_payment_order,
+             "57af82785de0374931e1700cb7853bd0912c28901bc9c7678fae52ea1737dbf2",
+             "bc0306612bd3b5ff6c574ae1ac8ec3c33c2f6fd14d4f4ff41bf19e724248f621"),
         }
     };
 }
