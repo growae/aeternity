@@ -82,7 +82,8 @@ async fn http_read_queue_is_shared_across_targets_and_releases_before_socket_out
     ready(&mut handle).await;
     let external_probe = ReadProbe::default();
     let rosetta_probe = ReadProbe::default();
-    let external = configured(&external_probe);
+    let mut external = configured(&external_probe);
+    external.groups.insert("account".into());
     let output = external.output_probe.clone();
     let rosetta = Config {
         target: Target::Rosetta,
@@ -110,6 +111,17 @@ async fn http_read_queue_is_shared_across_targets_and_releases_before_socket_out
         (503, json!({"reason":"Temporary overload"}))
     );
     assert_eq!(headers["retry-after"], "3");
+    // Hash lookups can still reach committed state when http_read is full.
+    let owner = api::encode(ApiType::AccountPubkey, payer().public_key().as_ref());
+    let genesis = api::encode(ApiType::KeyBlockHash, before.tip.unwrap().as_ref());
+    for version in ["v2", "v3"] {
+        let path = format!("/{version}/accounts/{owner}/hash/{genesis}");
+        let (status, _, account) = get(a, &path).await;
+        assert_eq!(status, 200, "{path} {account}");
+        assert_eq!(account["id"], owner);
+        assert_eq!(account["balance"], 1_000_000_000_000_000_000u64);
+    }
+    queue(&external_probe, 1, 1).await;
     // Install the output barrier after the overload response has completed.
     let mut writing = output.hold_next();
     assert!(held.release());

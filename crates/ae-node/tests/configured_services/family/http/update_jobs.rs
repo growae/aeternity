@@ -159,6 +159,22 @@ async fn http_update_queue_is_shared_schema_first_and_independent_of_reads_and_s
         (503, json!({"reason":"Temporary overload"}))
     );
     assert_eq!(headers["retry-after"], "3");
+    // The same genesis account uses different queues by hash and by height.
+    let owner = api::encode(ApiType::AccountPubkey, payer().public_key().as_ref());
+    let genesis = api::encode(ApiType::KeyBlockHash, before.tip.unwrap().as_ref());
+    for version in ["v2", "v3"] {
+        let path = format!("/{version}/accounts/{owner}");
+        let (status, headers, body) = get(a, &format!("{path}/hash/{genesis}")).await;
+        assert_eq!(
+            (status, body),
+            (503, json!({"reason":"Temporary overload"}))
+        );
+        assert_eq!(headers["retry-after"], "3");
+        let (status, _, account) = get(a, &format!("{path}/height/0")).await;
+        assert_eq!(status, 200, "{path} {account}");
+        assert_eq!(account["id"], owner);
+    }
+    queue(&a_probe, 1, 1).await;
     let mut writing = output.hold_next();
     assert!(held.release());
     assert_eq!(within(writing.entered()).await.unwrap(), 200);

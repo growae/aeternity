@@ -140,6 +140,20 @@ fn http_read_classification_preserves_native_operation_queues_and_error_projecti
             "{path}"
         );
     }
+    for version in ["v2", "v3"] {
+        for (suffix, read) in [
+            ("", true),
+            ("/height/0", true),
+            ("/hash/x", false),
+            ("/transactions/pending", true),
+            ("/next-nonce", true),
+        ] {
+            let path = format!("/{version}/accounts/x{suffix}");
+            let (_, operation) = response::route(&path, &config).unwrap();
+            assert_eq!(is_read(&operation), read, "{path}");
+            assert_eq!(update::in_transport(&operation), !read, "{path}");
+        }
+    }
     // GET is not sufficient: the original catch-all sends Currency to update.
     for path in ["/v3/currency", "/v3/transactions", "/v3/dry-run"] {
         assert!(

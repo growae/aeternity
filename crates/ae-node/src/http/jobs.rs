@@ -24,6 +24,12 @@ pub(super) fn is_read(operation: &Operation) -> bool {
             operation,
             super::internal::Operation::NetworkStatus | super::internal::Operation::ChannelCount
         ),
+        // GetAccountByPubkeyAndHash falls through to http_update in
+        // aehttp_dispatch_ext. The importer still serves a committed read.
+        Operation::Accounts {
+            operation: super::accounts::Operation::Hash { .. },
+            ..
+        } => false,
         Operation::GasPrices { .. }
         | Operation::ChainEnds { .. }
         | Operation::Parameters
