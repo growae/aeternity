@@ -50,6 +50,24 @@ pub(super) fn transition(events: &J, row: usize, before: Leaves, after: Leaves) 
     assert_eq!(leaves.into_iter().collect::<Vec<_>>(), after);
 }
 
+// The larger batches pin only the accounts touched by the next
+// transaction, including a null preimage for a newly funded recipient.
+fn check_images<S: ae_trie::NodeReader>(
+    accounts: &ae_state::accounts::Accounts<S>,
+    changes: &J,
+    side: &str,
+) {
+    for image in changes.as_array().unwrap() {
+        let key = AccountPublicKey(hash(&image["key"]).0);
+        let stored = accounts
+            .lookup(key)
+            .unwrap()
+            .map(|a| a.serialize().unwrap());
+        let expected = &image[side];
+        assert_eq!(stored, (!expected.is_null()).then(|| bytes(expected)));
+    }
+}
+
 // Re-execute every prefix from the authentic parent. The committed
 // states supply the two endpoints. Only intermediate roots need extra
 // storage, e.g. the payment before the close in micro 11690-25.
@@ -74,6 +92,14 @@ fn prefixes(
             account(&original.accounts, &image["key"], image);
         }
     }
+    let changes = event["changes"].as_array();
+    if let Some(steps) = changes {
+        assert_eq!(steps.len(), micro.transactions.len());
+        check_images(&original.accounts, &steps[0], "before");
+    }
+    if let Some(probe) = event.get("ttl") {
+        assert!((1..micro.transactions.len()).contains(&index(&probe["position"])));
+    }
     let intermediate = event["intermediate"].as_array().unwrap();
     assert_eq!(intermediate.len() + 1, micro.transactions.len());
     execution::configured(|config| {
@@ -96,6 +122,47 @@ fn prefixes(
             );
             assert_eq!(Roots::of(&state), roots(expected));
             assert_eq!(state.roots().hash(), hash(&expected["state"]));
+            if let Some(steps) = changes {
+                check_images(&state.accounts, &steps[i], "after");
+                if let Some(following) = steps.get(i + 1) {
+                    check_images(&state.accounts, following, "before");
+                }
+            }
+            // Vary the height only. The spend begins after preclaims in
+            // the same microblock, so use the preceding prefix as input.
+            if let Some(probe) = event.get("ttl")
+                && i + 1 == index(&probe["position"])
+            {
+                let payment = &micro.transactions[i + 1];
+                let TransactionLeaf::Spend(tx) = payment.transaction().leaf() else {
+                    panic!()
+                };
+                let ttl = probe["height"].as_u64().unwrap();
+                assert_eq!(tx.ttl(), &ttl.into());
+                let mut exact = state.clone();
+                let apply = |height, candidate: &mut _| {
+                    batch::apply_micro(
+                        std::slice::from_ref(payment),
+                        candidate,
+                        &Context::transaction(height, ae_protocol::Protocol::Roma),
+                        config,
+                        execution::rules().admission.configured_gas_limit,
+                        0.into(),
+                    )
+                };
+                let receipt = apply(ttl, &mut exact).unwrap();
+                let target = intermediate.get(i + 1).unwrap_or(after);
+                assert_eq!(Roots::of(&exact), roots(target));
+                assert_eq!(
+                    receipt.fees,
+                    num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Plus, tx.fee().as_bytes())
+                );
+                let error = apply(ttl + 1, &mut state).err().unwrap();
+                assert_eq!(error.index, 0);
+                assert!(matches!(error.failure,batch::Failure::Transaction(cause)
+                    if matches!(*cause, ae_execution::transactions::Error::Primitive(ae_execution::Error::TtlExpired))));
+                assert_eq!(Roots::of(&state), roots(expected));
+            }
             if let Some(images) = images {
                 for image in images[i + 1].as_array().unwrap() {
                     account(&state.accounts, &image["key"], image);
@@ -200,6 +267,26 @@ fn journal(
             .unwrap();
         assert_eq!(Roots::of(&trees), roots(&rows[canonical - 1]));
         seed::naming::check_replacements(&trees.names, canonical - 1, history);
+        // Each new recipient in this sample is credited once. Even a
+        // retained off-chain payment must be invisible at the rolled tip.
+        if let Some(births) = window.payments["new_recipients"].as_array() {
+            for item in births {
+                let i = index(&item["row"]);
+                let created = rows[i]["accounts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|a| a["key"] == item["key"])
+                    .unwrap();
+                assert!(created["before"].is_null());
+                let side = if i < canonical {
+                    "after_state"
+                } else {
+                    "before"
+                };
+                account(&trees.accounts, &item["key"], &created[side]);
+            }
+        }
         // A claim consumes its commitment but keeps the old expiry entry.
         // Some preclaims belong to the opening state. Others are created
         // within the window, so rollback can remove both the leaf and marker.

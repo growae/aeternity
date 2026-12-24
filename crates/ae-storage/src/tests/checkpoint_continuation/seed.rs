@@ -39,6 +39,9 @@ macro_rules! compact_windows {
             (17413, roma_17370_to_17413_preserves_replacement_expiry_and_payment_order,
              "57af82785de0374931e1700cb7853bd0912c28901bc9c7678fae52ea1737dbf2",
              "bc0306612bd3b5ff6c574ae1ac8ec3c33c2f6fd14d4f4ff41bf19e724248f621"),
+            (17437, roma_17413_to_17437_preserves_mixed_prefixes_and_recipient_creation,
+             "7d9d93d808d6ab81b70400febd4019244ea422f3ef33a5ef7477fb1480974b5f",
+             "02522cdad7681275505acbcd74499e6f2df8aad074cb3fa171c43a684163ef7d"),
         }
     };
 }
