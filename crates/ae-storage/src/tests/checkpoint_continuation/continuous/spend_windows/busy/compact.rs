@@ -65,6 +65,15 @@ fn prefixes(
     let original = view.trees(parent, Default::default()).unwrap();
     assert_eq!(Roots::of(&original), roots(before));
     let context = Context::transaction(micro.header.common.height, ae_protocol::Protocol::Roma);
+    // At 17011-43 two claims enclose a self-payment. Inspect the
+    // serialized payer and locked account after each individual step.
+    let images = event["images"].as_array();
+    if let Some(images) = images {
+        assert_eq!(images.len(), micro.transactions.len() + 1);
+        for image in images[0].as_array().unwrap() {
+            account(&original.accounts, &image["key"], image);
+        }
+    }
     let intermediate = event["intermediate"].as_array().unwrap();
     assert_eq!(intermediate.len() + 1, micro.transactions.len());
     execution::configured(|config| {
@@ -87,6 +96,11 @@ fn prefixes(
             );
             assert_eq!(Roots::of(&state), roots(expected));
             assert_eq!(state.roots().hash(), hash(&expected["state"]));
+            if let Some(images) = images {
+                for image in images[i + 1].as_array().unwrap() {
+                    account(&state.accounts, &image["key"], image);
+                }
+            }
         }
     });
 }
@@ -133,6 +147,9 @@ fn journal(
         seed::naming::check_replacements(&trees.names, canonical - 1, history);
     }
     let events = &window.payments["events"];
+    if window.payments.get("contracts").is_some() {
+        contracts::journal(&view, rows, canonical, events);
+    }
     let mut last = 0;
     for event in events.as_array().unwrap() {
         let i = index(&event["row"]);
@@ -181,6 +198,10 @@ fn journal(
             .unwrap();
         let after = view.trees(id, Default::default()).unwrap();
         assert_eq!(Roots::of(&after), roots(&rows[i]));
+        if let Some(receipt) = event.get("contract") {
+            let signed = &m.transactions[index(&receipt["index"])];
+            contracts::receipt(&before, &after, signed, receipt, m.header.common.height);
+        }
         for e in expected {
             if e.get("call").is_some() {
                 // Includes the retained off-chain micro after a height rollback.

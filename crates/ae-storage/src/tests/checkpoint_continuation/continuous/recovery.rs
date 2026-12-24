@@ -226,6 +226,7 @@ pub(super) fn scheduled_subsidy(height: u64) -> Unsigned {
         14883..=15650 => 461u64,
         15651..=16403 => 460u64,
         16404..=17143 => 459u64,
+        17144..=17873 => 458u64,
         h => panic!("uncovered Roma subsidy at {h}"),
     };
     Unsigned::from(coins).mul_u64(1_000_000_000_000_000_000)
@@ -398,6 +399,107 @@ pub(super) fn check_spend_window(
     let first = rows[0]["height"].as_u64().unwrap();
     assert!(first == start || first == start + 1);
     check_spend_balances(view, rows, first, Some(window));
+    if let Some(settlements) = window["settlements"].as_array() {
+        for item in settlements {
+            check_delayed_gas(view, rows, item);
+        }
+    }
+}
+// Historical receipt leaves are outside the materialized state range of
+// this checkpoint. Rebuild the calls trie from those bytes and bind it
+// to the last microblock before the key that collected their gas.
+fn check_delayed_gas(view: &repo::View<Snapshot<'_>>, rows: &[J], event: &J) {
+    use ae_codec::headers::Header;
+    use ae_state::calls::{Call, Calls, call_id};
+    use ae_types::AccountPublicKey;
+    let height = event["height"].as_u64().unwrap();
+    let beneficiary = |h| {
+        let id = view.canonical_key(h).unwrap().unwrap();
+        let Header::Key(key) = view.require_header(id).unwrap() else {
+            panic!()
+        };
+        AccountPublicKey(key.beneficiary)
+    };
+    let due = height - 180;
+    let settlement = view.canonical_key(due).unwrap().unwrap();
+    let prior = Hash256(
+        view.require_header(settlement)
+            .unwrap()
+            .common()
+            .previous_hash,
+    );
+    let before = view.require_record(prior).unwrap();
+    let collected = view.require_record(settlement).unwrap();
+    let mut calls = Calls::default();
+    let mut gas = Unsigned::from(0u64);
+    for receipt in event["receipts"].as_array().unwrap() {
+        let tx_hash = hash(&receipt["transaction"]);
+        let location = view.location(tx_hash).unwrap().unwrap();
+        assert_eq!(
+            view.require_header(location).unwrap().common().height,
+            due - 1
+        );
+        let signed = view.transaction(tx_hash).unwrap().unwrap();
+        assert_eq!(signed.hash(), tx_hash);
+        let ae_tx::TransactionLeaf::Contract(tx) = signed.transaction().leaf() else {
+            panic!()
+        };
+        let raw = bytes(&receipt["encoded"]);
+        let call = Call::deserialize(hash(&receipt["id"]).0, &raw).unwrap();
+        assert_eq!(call.serialize().unwrap(), raw);
+        assert_eq!(call.caller.value, tx.signer().0);
+        assert_eq!(&call.nonce, tx.nonce());
+        assert_eq!(call.height, (due - 1).into());
+        assert_eq!(
+            call.id,
+            call_id(call.caller.value, &call.nonce, call.contract).0
+        );
+        assert_eq!(&call.gas_price, tx.gas_price());
+        gas = gas.add(&call.gas_price.mul_u64(call.gas_used.to_u64().unwrap()));
+        calls.insert(&call).unwrap();
+    }
+    assert_eq!(calls.root_hash(), before.roots.state.calls);
+    assert!(collected.roots.state.calls.is_none());
+    assert_eq!(gas, number(&event["gas"]));
+    // Two consecutive keys have no intermediate fees. Do not carry
+    // forward the previous key's already collected total.
+    let ordinary = match view.require_header(prior).unwrap() {
+        Header::Key(_) => 0u64.into(),
+        Header::Micro(_) => before.fees,
+    };
+    assert_eq!(ordinary, number(&event["ordinary"]));
+    let total = ordinary.add(&gas);
+    assert_eq!(total, collected.fees);
+    let first = total.mul_u64(2).div_rem_u64(5).unwrap().0;
+    let reward = matured_subsidy(height);
+    assert_eq!(reward, number(&event["subsidy"]));
+    let second = reward.add(&total.checked_sub(&first).unwrap());
+    assert_eq!(first, number(&event["first"]));
+    assert_eq!(second, number(&event["second"]));
+
+    // At 17327 and 17328 the two beneficiaries swap roles. Use the
+    // actual two persisted account states across each payout boundary.
+    let key = view.canonical_key(height).unwrap().unwrap();
+    let parent = Hash256(view.require_header(key).unwrap().common().previous_hash);
+    let prior = view.trees(parent, Default::default()).unwrap().accounts;
+    let paid = view.trees(key, Default::default()).unwrap().accounts;
+    let mut credits = BTreeMap::new();
+    if first != 0u64.into() {
+        credits.insert(beneficiary(due - 1), first);
+    }
+    let amount = credits
+        .entry(beneficiary(due))
+        .or_insert_with(|| 0u64.into());
+    *amount = amount.add(&second);
+    let row = &rows[usize::try_from(event["row"].as_u64().unwrap()).unwrap() - 1];
+    assert_eq!(hash(&row["hash"]), key);
+    assert_eq!(row["accounts"].as_array().unwrap().len(), credits.len());
+    for (id, credit) in credits {
+        let a = prior.lookup(id).unwrap().unwrap();
+        let b = paid.lookup(id).unwrap().unwrap();
+        assert_eq!(a.nonce(), b.nonce());
+        assert_eq!(&a.balance().add(&credit), b.balance());
+    }
 }
 
 fn check_spend_balances(
@@ -457,6 +559,13 @@ fn check_spend_balances(
         for (tx_index, tx) in micro.transactions.iter().enumerate() {
             let p = match tx.transaction().view().leaf() {
                 ae_tx::TransactionLeaf::Spend(p) => p,
+                // The contract journal verifies payer and recipient together
+                // with the actual gas receipt and deposit.
+                ae_tx::TransactionLeaf::Contract(_)
+                    if window.is_some_and(|w| w.get("contracts").is_some()) =>
+                {
+                    continue;
+                }
                 ae_tx::TransactionLeaf::Name(p)
                     if window.is_some_and(|w| w["naming"].is_object()) =>
                 {

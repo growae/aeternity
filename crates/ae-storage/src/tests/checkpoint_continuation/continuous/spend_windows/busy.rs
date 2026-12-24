@@ -8,6 +8,7 @@ mod carry;
 mod channels;
 mod compact;
 mod continuation;
+mod contracts;
 mod deposit;
 mod force_progress;
 mod interleaved;
@@ -69,6 +70,10 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
     let mut micros = 0;
     let mut height = start;
     let mut calls = BTreeMap::new();
+    let mut contract_leaves = BTreeMap::from_iter(entries(previous.contracts.tree()));
+    let mut creates = 0usize;
+    let mut invocations = 0usize;
+    let mut contract_gas = Unsigned::from(0u64);
     let mut pending_gas = Unsigned::from(0u64);
     let mut names = BTreeMap::from_iter(entries(previous.names.tree()));
     let mut expiry = BTreeMap::from_iter(entries(previous.names.cache()));
@@ -94,6 +99,7 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
             _ => None,
         };
         assert_eq!(Roots::of(&state).state.hash(), hash(&row["state"]));
+        let contract = contracts::action(&payments["events"], i);
         match candidate {
             Block::Micro(m) => {
                 micros += 1;
@@ -121,10 +127,30 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
                         ae_tx::TransactionLeaf::Name(name) if naming.is_some() => {
                             name.operation().kind()
                         }
+                        ae_tx::TransactionLeaf::Contract(_) => {
+                            let event = contract.expect("missing contract action");
+                            assert_eq!(event["index"], position);
+                            if event["create"].as_bool().unwrap() {
+                                creates += 1;
+                                ContractCreate
+                            } else {
+                                invocations += 1;
+                                ContractCall
+                            }
+                        }
                         _ => channel.unwrap_or(Spend),
                     };
                     assert_eq!((wire.kind(), wire.version()), (kind, 1));
                     fees = fees.add(payment.fee());
+                    if matches!(kind, ContractCreate | ContractCall) {
+                        let action = contract.unwrap();
+                        let (key, raw, charge) =
+                            contracts::receipt(&previous, &state, tx, action, height);
+                        assert!(calls.insert(key, raw).is_none());
+                        seed::Checked::apply_contract_changes(&mut contract_leaves, action);
+                        pending_gas = pending_gas.add(&charge);
+                        contract_gas = contract_gas.add(&charge);
+                    }
                     if kind == ChannelForceProgress {
                         let action = compact::actions(&payments["events"], i)
                             .iter()
@@ -225,8 +251,12 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
                     .eq(entries(state.names.cache()).iter().map(|(k, v)| (k, v)))
             );
         }
+        assert!(
+            contract_leaves
+                .iter()
+                .eq(entries(state.contracts.tree()).iter().map(|(k, v)| (k, v)))
+        );
         for (a, b) in [
-            (previous.contracts.tree(), state.contracts.tree()),
             (previous.oracles.tree(), state.oracles.tree()),
             (previous.oracles.cache(), state.oracles.cache()),
         ] {
@@ -240,6 +270,12 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
     }
     assert_eq!(fees, 0u64.into());
     assert_eq!(height, payments["end"].as_u64().unwrap());
+    if let Some(expected) = payments.get("contracts") {
+        assert_eq!(expected["created"], creates);
+        assert_eq!(expected["called"], invocations);
+        assert_eq!(number(&expected["gas"]), contract_gas);
+        assert!(calls.is_empty() && pending_gas == 0u64.into());
+    }
     if let Some(model) = naming {
         let (main, cache) = model.finish(&payments["naming"]);
         assert_eq!(main, BTreeMap::from_iter(entries(previous.names.tree())));

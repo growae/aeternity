@@ -24,6 +24,15 @@ macro_rules! compact_windows {
             (16998, roma_16475_to_16998_preserves_name_claims_and_recovery,
              "e4337c46fc31d481b2b32568a0943f4a13f0659efb98677322cc2ba61a3722dd",
              "0a8a079c12d953220580d1ea568b18f7674b51d6db57232cc362816b6518f3bb"),
+            (17053, roma_16998_to_17053_preserves_claims_deadlines_and_self_payment,
+             "95e032fcd7a29946bac85d357e2de7fc5a6a77bd9799092d0ac09275a327c82a",
+             "f00259bea40ddc93f102901c06134719150467880c8c4771d6aff0ac32886f26"),
+            (17267, roma_17053_to_17267_preserves_aevm_storage_gas_and_receipts,
+             "b1eeedc468519cd7d01fca299c5331c8045c1f66324bd9955767333224b63102",
+             "bb88e873cd5c0f2dfde70e5a3dd96e78626974f28ef6d6bd3e1eca17dc50dbbf"),
+            (17328, roma_17267_to_17328_preserves_matured_gas_and_expiry,
+             "3220c3180944a17870afd30aaf869d144897134efc8157d97852ea646d8529ef",
+             "9d75844e12806964d86f72c7687a896776cb6361ad8ebf7ba1b9e75a49a41fa9"),
         }
     };
 }

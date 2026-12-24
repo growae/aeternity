@@ -59,6 +59,7 @@ impl Checked {
     pub(in super::super) fn compact_case(end: u64) -> (Self, J, J) {
         let (mut rows, mut trees) = Self::through_10774();
         let mut channels = BTreeMap::from_iter(continuation::pairs(&trees["channels"]));
+        let mut contracts = BTreeMap::from_iter(continuation::pairs(&trees["contracts"]));
         let mut names = BTreeMap::from_iter(continuation::pairs(&trees["names"]));
         let mut expiry = BTreeMap::from_iter(continuation::pairs(&trees["name_expiry"]));
         let (first, tip, _) = CAPTURES[0];
@@ -80,6 +81,7 @@ impl Checked {
                 let layout = &mut fixture["layout"];
                 for (tree, leaves) in [
                     ("channels", channels),
+                    ("contracts", contracts),
                     ("names", names),
                     ("name_expiry", expiry),
                 ] {
@@ -103,6 +105,9 @@ impl Checked {
                 return (checked, opening, fixture);
             }
             for row in fixture["payments"]["events"].as_array().unwrap() {
+                if let Some(receipt) = row.get("contract") {
+                    Self::apply_contract_changes(&mut contracts, receipt);
+                }
                 for event in row["channels"].as_array().unwrap() {
                     Self::apply_channel_change(&mut channels, event);
                 }
@@ -149,6 +154,24 @@ impl Checked {
         assert_eq!(names.insert(key.to_vec(), after), Some(before));
         assert_eq!(expiry.remove(&bytes(&update["removed"])), Some(vec![0]));
         assert!(expiry.insert(bytes(&update["added"]), vec![0]).is_none());
+    }
+
+    // A deployment adds the contract, marker and storage slots. Later
+    // calls can update individual slots while retaining the other bytes.
+    pub(in super::super) fn apply_contract_changes(
+        contracts: &mut BTreeMap<Vec<u8>, Vec<u8>>,
+        receipt: &J,
+    ) {
+        let prefix = bytes(&receipt["key"]);
+        for change in receipt["changes"].as_array().unwrap() {
+            let key = bytes(&change["key"]);
+            assert!(key.starts_with(&prefix));
+            let before = &change["before"];
+            assert_eq!(
+                contracts.insert(key, bytes(&change["after"])),
+                (!before.is_null()).then(|| bytes(before))
+            );
+        }
     }
 
     pub(in super::super) fn apply_channel_change(
@@ -214,6 +237,9 @@ impl Checked {
             }
             if let Some(channels) = row.get("channels_root") {
                 roots[2] = channels.clone();
+            }
+            if let Some(contracts) = row.get("contracts_root") {
+                roots[3] = contracts.clone();
             }
             if let Some(names) = row.get("names_root") {
                 roots[4] = names.clone();

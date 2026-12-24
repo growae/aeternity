@@ -163,7 +163,12 @@ impl History {
             }
         }
         for change in history["early"].as_array().unwrap() {
-            if change["created"] == i || change["row"] == i || change["row"] == i + 1 {
+            if change["created"] == i
+                || change["row"] == i
+                || change["row"] == i + 1
+                || change["expires"] == i
+                || change["expires"] == i + 1
+            {
                 check_replacements(stored, i, history);
                 break;
             }
@@ -202,7 +207,25 @@ pub(in super::super) fn check_replacements<S: NodeReader, C: NodeReader>(
             .get(&Nibbles::from_bytes(&bytes(&event["key"])))
             .unwrap();
         assert_eq!(leaf, present.then(|| Value::Bytes(bytes(&event["before"]))));
-        for (part, exists) in [("old", present), ("new", true)] {
+        // The second deadline removes a cache entry even when the
+        // commitment already disappeared in an earlier generation.
+        // Neither deadline removes the separately claimed name.
+        if let Some(name) = event.get("name") {
+            let claim = stored
+                .tree()
+                .get(&Nibbles::from_bytes(&bytes(name)))
+                .unwrap();
+            assert_eq!(claim, Some(Value::Bytes(bytes(&event["record"]))));
+        }
+        let pending = event["expires"]
+            .as_u64()
+            .is_none_or(|row| i < usize::try_from(row).unwrap());
+        for (part, exists) in [("old", present), ("new", pending)] {
+            if part == "old" && event["row"] == 0 {
+                // Already consumed in the preceding checkpoint.
+                assert!(event.get("old").is_none());
+                continue;
+            }
             let value = stored
                 .cache()
                 .get(&Nibbles::from_bytes(&bytes(&event[part])))
