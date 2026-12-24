@@ -112,6 +112,25 @@ impl std::fmt::Debug for Snapshot<'_> {
 fn backend(e: rocksdb::Error) -> Error {
     Error::Backend(e.to_string())
 }
+#[cfg(any(test, target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+// Reserve most descriptors for peers, other services and compaction. Keep
+// the previous default on constrained hosts and cap the table metadata
+// retained by each database, even when the process has no soft limit.
+fn disk_file_budget(soft: Option<u64>) -> i32 {
+    (soft.unwrap_or(u64::MAX) / 4).clamp(64, 256) as i32
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+fn disk_open_files() -> i32 {
+    use rustix::process::{Resource, getrlimit};
+    disk_file_budget(getrlimit(Resource::Nofile).current)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
+fn disk_open_files() -> i32 {
+    64
+}
+
 fn write_options() -> WriteOptions {
     let mut o = WriteOptions::default();
     o.set_sync(true);
@@ -273,13 +292,18 @@ impl Database {
         let mut o = Options::default();
         o.create_if_missing(!maintenance);
         o.set_paranoid_checks(true);
-        o.set_max_open_files(64);
         o.set_write_buffer_size(16 * 1024 * 1024);
         o.set_max_write_buffer_number(2);
         o.set_max_background_jobs(2);
         if path.is_none() {
+            o.set_max_open_files(64);
             o.set_env(&Env::mem_env().map_err(backend)?);
         } else {
+            o.set_max_open_files(disk_open_files());
+            // RocksDB reserves ten files and divides the table cache into
+            // shards. With 64 shards a small budget holds only one reader
+            // per shard. Eight shards let hot tables share the space.
+            o.set_table_cache_num_shard_bits(3);
             // Trie hashes span the key range of nearly every flushed table.
             // Skip tables that cannot hold a requested key before reading
             // their data blocks. Existing tables without filters remain valid.

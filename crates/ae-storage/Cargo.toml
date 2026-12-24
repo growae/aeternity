@@ -24,6 +24,9 @@ ae-tx.workspace = true
 ae-protocol.workspace = true
 rocksdb.workspace = true
 
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 ae-vm-aevm.workspace = true
 hex.workspace = true

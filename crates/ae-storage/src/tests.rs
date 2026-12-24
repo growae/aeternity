@@ -23,6 +23,26 @@ mod memory;
 mod name_auction_lifecycle;
 mod oracle_expiry_refund;
 mod roma_minerva_transition;
+
+#[test]
+fn disk_file_budget_keeps_a_bounded_share_of_process_descriptors() {
+    for (soft, expected) in [
+        (0, 64),
+        (64, 64),
+        (255, 64),
+        (256, 64),
+        (512, 128),
+        (1023, 255),
+        (1024, 256),
+        (65536, 256),
+        (u64::MAX, 256),
+    ] {
+        assert_eq!(disk_file_budget(Some(soft)), expected);
+    }
+    assert_eq!(disk_file_budget(None), 256);
+    assert!((64..=256).contains(&disk_open_files()));
+}
+
 pub(crate) struct Temp(pub(crate) PathBuf);
 impl Temp {
     pub(crate) fn new() -> Self {
