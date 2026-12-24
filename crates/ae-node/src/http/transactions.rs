@@ -234,7 +234,7 @@ pub(super) async fn query(
                 importer.micro_transaction_query(bytes)
             }
             Operation::Hash(_) => importer.transaction_hash_query(bytes),
-            Operation::Info(_) => importer.transaction_query(bytes),
+            Operation::Info(_) => importer.transaction_info_query(bytes),
         }
     })
     .await?;

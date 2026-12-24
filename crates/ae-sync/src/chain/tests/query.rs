@@ -1496,6 +1496,14 @@ async fn download_reads_respect_the_individual_read_budget() {
         Err(Error::Busy)
     ));
     drop(importer.account_state_query(0).unwrap());
+    assert!(matches!(
+        importer.transaction_info_query(usize::MAX),
+        Err(Error::Busy)
+    ));
+    assert!(matches!(
+        importer.transaction_info_query(80 << 20),
+        Err(Error::Busy)
+    ));
     importer.stop();
     importer.join().await;
 }
@@ -1667,5 +1675,106 @@ async fn download_reads_serve_http_cache_metadata_and_bodies_from_committed_data
     drop(download);
     assert_eq!(reader.available(), full);
     importer.stop();
+    importer.join().await;
+}
+
+#[tokio::test]
+async fn download_reads_serve_transaction_info_with_one_retained_snapshot() {
+    use crate::chain::query::transactions::{Reply, Request};
+    use ae_mempool::pool::Location;
+    use std::time::Duration;
+
+    let (_temp, importer) = setup(Default::default());
+    let importer = importer.with_download_reads().unwrap();
+    let blocks = fixtures::blocks(&NetworkProfile::mainnet());
+    for block in &blocks[..2] {
+        importer
+            .import_block(block.encode().unwrap(), NOW)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+    }
+    let Block::Micro(micro) = &blocks[1] else {
+        panic!("expected a microblock")
+    };
+    let hash = micro.transactions[0].hash();
+    let block = blocks[1].hash().unwrap();
+    let full = importer.available();
+    let generation = importer.reserve_generation().unwrap();
+    let reader = importer.borrowed();
+    let during = reader.available();
+    let charge = 16 << 20;
+    // The general permit would have to wait for the generation to finish.
+    assert!(matches!(
+        reader
+            .admit_read(Duration::from_millis(10), || reader
+                .transaction_query(charge))
+            .await,
+        Err(Error::Busy)
+    ));
+    let permit = || reader.transaction_info_query(charge);
+    for request in [
+        Request::Hash(hash),
+        Request::Micro(block),
+        Request::MicroIndex {
+            hash: block,
+            index: Some(1),
+        },
+    ] {
+        assert!(matches!(
+            permit().unwrap().submit(request, |r| r),
+            Err(Error::Configuration)
+        ));
+    }
+    let held = reader
+        .admit_read(Duration::from_secs(1), permit)
+        .await
+        .unwrap()
+        .submit_located(Request::Info(hash), |reply, location| (reply, location))
+        .unwrap()
+        .wait_retained()
+        .await
+        .unwrap();
+    assert_eq!(
+        held.value,
+        (
+            Reply::Info {
+                kind: micro.transactions[0].transaction().view().kind(),
+                info: Err(ae_chain::transaction_info::Error::WithoutInfo)
+            },
+            Some(Location::Block(block))
+        )
+    );
+    assert_eq!(reader.available(), during);
+    assert!(matches!(
+        reader.transaction_hash_query(charge),
+        Err(Error::Busy)
+    ));
+    assert!(matches!(permit(), Err(Error::Busy)));
+    let mut waiting = Box::pin(reader.admit_read(Duration::from_secs(2), permit));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), waiting.as_mut())
+            .await
+            .is_err()
+    );
+    drop(held);
+    let missing = waiting
+        .await
+        .unwrap()
+        .submit_located(Request::Info(block), |r, l| (r, l))
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    assert_eq!(missing, (Reply::MissingTransaction, None));
+    assert_eq!(reader.available(), during);
+    drop(generation);
+    assert_eq!(reader.available(), full);
+    let local = importer.reserve().unwrap();
+    assert!(matches!(permit(), Err(Error::Busy)));
+    drop(local);
+    importer.stop();
+    assert!(matches!(permit(), Err(Error::Closed)));
     importer.join().await;
 }

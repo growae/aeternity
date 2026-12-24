@@ -122,6 +122,7 @@ enum Scope {
     Any,
     Micro,
     Hash,
+    Info,
 }
 
 pub struct Permit<'a, O> {
@@ -141,6 +142,11 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
     // snapshot, including pending membership. No pool actor call is needed.
     pub fn transaction_hash_query(&self, rendering_bytes: usize) -> Result<Permit<'_, O>, Error> {
         self.reserve_transactions(rendering_bytes, Scope::Hash)
+    }
+    // The receipt, transaction location and GC state are read from one
+    // committed view. During a download they can share the snapshot worker.
+    pub fn transaction_info_query(&self, rendering_bytes: usize) -> Result<Permit<'_, O>, Error> {
+        self.reserve_transactions(rendering_bytes, Scope::Info)
     }
     // The adapter already knows the route before it validates the hash.
     pub fn micro_transaction_query(&self, rendering_bytes: usize) -> Result<Permit<'_, O>, Error> {
@@ -164,7 +170,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             importer: self,
             reservation: match scope {
                 Scope::Any => self.jobs.reserve(weight)?,
-                Scope::Micro | Scope::Hash => self.reserve_snapshot(weight)?,
+                Scope::Micro | Scope::Hash | Scope::Info => self.reserve_snapshot(weight)?,
             },
             scope,
             reachability: Some(Reachability::from(true)),
@@ -195,6 +201,7 @@ impl<O: MapOrder + Send + Sync + 'static> Permit<'_, O> {
         match (self.scope, request) {
             (Scope::Any, _)
             | (Scope::Hash, Request::Hash(_))
+            | (Scope::Info, Request::Info(_))
             | (Scope::Micro, Request::Micro(_) | Request::MicroIndex { .. }) => {}
             _ => return Err(Error::Configuration),
         }
