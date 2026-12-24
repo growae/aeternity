@@ -114,7 +114,7 @@ fn historical_contract_receipts_match_public_json() {
         "37048b7c7a5e98c91171507c33a761f17359338a67639f0f772e6f8afffdee44",
     );
     let old = old.as_array().unwrap();
-    assert_eq!((old.len(), cases.len()), (7, 20));
+    assert_eq!((old.len(), cases.len()), (7, 24));
     let view = history.view(history.tip, 0);
     let mut counts = [0; 2];
     let mut observed = Vec::new();
@@ -199,7 +199,8 @@ fn historical_contract_receipts_match_public_json() {
         let v2 = render(&op, expired, false, false);
         assert!(v2.status == 500 && v2.body.is_empty());
     }
-    assert_eq!(counts, [7, 13]);
+    assert_eq!(counts, [9, 15]);
+    independent_counters(&history, &cases[20..]);
     assert_eq!(
         observed,
         [
@@ -222,7 +223,54 @@ fn historical_contract_receipts_match_public_json() {
             (7622, 29, 1374),
             (7622, 30, 23185),
             (7622, 31, 1413),
-            (7660, 5, 1335)
+            (7660, 5, 1335),
+            (17146, 32, 288),
+            (17147, 33, 270),
+            (17147, 34, 288),
+            (17147, 35, 270),
         ]
     );
+}
+
+// The same owner deployed the same program twice. Each call increments
+// its own counter, even when a preclaim follows in the same microblock.
+fn independent_counters(history: &History, cases: &[Case]) {
+    let [first, increment, second, mixed] = cases else {
+        panic!("Roma counter sequence")
+    };
+    let key = |c: &Case| hash(&c.receipt["contract"]["pubkey"]).0;
+    let a = key(first);
+    let b = key(second);
+    assert_ne!(a, b);
+    assert_eq!(key(increment), a);
+    assert_eq!(key(mixed), b);
+    assert_eq!(
+        first.receipt["contract"]["code"],
+        second.receipt["contract"]["code"]
+    );
+    assert_eq!(
+        first.receipt["public"]["caller_id"],
+        second.receipt["public"]["caller_id"]
+    );
+    let at = |tip, id| {
+        let view = history.view(tip, 0);
+        let root = view.require_record(tip).unwrap().roots.state.contracts;
+        let tree = Contracts::from_root(root, view.source().clone()).unwrap();
+        tree.read_store(id).unwrap().contents().unwrap()
+    };
+    let zero = at(first.block, a);
+    let one = at(increment.block, a);
+    let mut value = vec![0; 64];
+    value[31] = 32;
+    assert_eq!(zero.len(), 2);
+    assert_eq!(zero[&[0u8][..]], value);
+    value[63] = 1;
+    assert_eq!(one[&[0u8][..]], value);
+    assert_eq!(zero[&[1u8][..]], one[&[1u8][..]]);
+    assert_eq!(at(second.block, a), one);
+    assert_eq!(at(second.block, b), zero);
+    for tip in [mixed.block, mixed.next_key, history.tip] {
+        assert_eq!(at(tip, a), one);
+        assert_eq!(at(tip, b), one);
+    }
 }

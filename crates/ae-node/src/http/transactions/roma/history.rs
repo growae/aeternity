@@ -171,8 +171,14 @@ impl History {
         let mut gas = 0u64;
         let mut settlements = Vec::new();
         let mut tip = Hash256::ZERO;
-        for (label, digest) in CHECKPOINTS {
-            let checkpoint = fixture(&format!("mainnet_checkpoint_{label}"), digest);
+        let checkpoints = CHECKPOINTS
+            .into_iter()
+            .map(|(label, digest)| fixture(&format!("mainnet_checkpoint_{label}"), digest));
+        let deployments = serde_json::from_slice(include_bytes!(
+            "../../../../tests/fixtures/roma_deployments_17147.json"
+        ))
+        .unwrap();
+        for checkpoint in checkpoints.chain(std::iter::once(deployments)) {
             let rows = checkpoint["rows"].as_array().unwrap();
             for (i, row) in rows.iter().enumerate() {
                 if row["kind"] == "key" {
@@ -262,6 +268,16 @@ impl History {
                 if height == 7622 && m.transactions.len() == 3 {
                     transfer(row, &m);
                 }
+                if height == 17147 && m.transactions.len() == 2 {
+                    assert!(matches!(
+                        m.transactions[0].transaction().view().leaf(),
+                        ae_tx::TransactionLeaf::Contract(_)
+                    ));
+                    assert_eq!(
+                        m.transactions[1].transaction().view().leaf().kind(),
+                        TransactionKind::NamePreclaim
+                    );
+                }
                 let roots = record(row).roots.state;
                 assert_eq!(calls.root_hash(), roots.calls);
                 assert_eq!(contracts.root_hash(), roots.contracts);
@@ -281,7 +297,7 @@ impl History {
                 }
             }
             let last = rows.last().unwrap();
-            if label == "7662" {
+            if last["height"] == 17148 {
                 tip = hash(&last["hash"]);
                 let stored = record(last);
                 assert_eq!(stored.roots.state.calls, None);
@@ -307,7 +323,9 @@ impl History {
                 (7140, 2463),
                 (7600, 6537),
                 (7623, 28914),
-                (7661, 1335)
+                (7661, 1335),
+                (17147, 288),
+                (17148, 828),
             ]
         );
         for (h, v) in contracts.tree().store().nodes() {
@@ -325,7 +343,7 @@ impl History {
                 .unwrap()
                 .common()
                 .height,
-            7662
+            17148
         );
         (history, cases)
     }
