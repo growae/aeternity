@@ -2041,3 +2041,177 @@ async fn download_gas_observation_checks_limits_and_releases_after_failed_read()
     importer.stop();
     importer.join().await;
 }
+
+#[tokio::test]
+async fn download_pool_account_reads_use_one_slot_and_keep_actor_credits() {
+    use crate::chain::query::accounts::{Kind, Reply, Request};
+    use ae_mempool::pool::accounts::Strategy;
+    use ae_storage::pool::worker::{Settings, Worker};
+    use ae_tx::{SignedTransaction, Spend, Transaction, TransactionLeaf};
+    use ae_types::{Id, IdTag};
+
+    let (_temp, importer) = setup(Config {
+        jobs: 1,
+        ..Default::default()
+    });
+    let importer = importer.with_download_reads().unwrap();
+    let worker = Worker::spawn(
+        importer.context.db.clone(),
+        NetworkProfile::mainnet(),
+        Default::default(),
+        Settings {
+            origins_interval: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let client = worker.client();
+    let (account, _) = genesis::allocations(Network::Mainnet).unwrap().remove(0);
+    // Populate the actor index with a gap. Neither a chain-only fallback
+    // nor an unfiltered pool listing can satisfy these three requests.
+    let other = ae_types::AccountPublicKey([9; 32]);
+    for (sender, nonce) in [(account, 1u64), (account, 3), (other, 4)] {
+        let mut tx = Spend::new(sender, Id::new(IdTag::Account, [7; 32])).unwrap();
+        tx.set_nonce(nonce.into());
+        tx.set_fee(1_000_000_000_000u64.into());
+        let signed = Arc::new(SignedTransaction::new(
+            Transaction::new(TransactionLeaf::Spend(tx)),
+            vec![],
+        ));
+        client.force_push(signed).unwrap().wait().unwrap();
+    }
+    let revision = importer.database().pool_view().unwrap().revision();
+    let before = importer.available();
+    let downloading = importer.reserve_generation().unwrap();
+    let occupied = importer.available();
+    let reader = importer.borrowed();
+    let request = |kind| {
+        reader
+            .account_pool_query(80 << 20)
+            .unwrap()
+            .submit(
+                Request { account, kind },
+                false,
+                Some(client.clone()),
+                Duration::from_secs(5),
+                |r| r,
+            )
+            .unwrap()
+    };
+    for (strategy, n) in [(Strategy::Max, 4u64), (Strategy::Continuity, 2)] {
+        let held = request(Kind::Nonce(strategy))
+            .wait_retained()
+            .await
+            .unwrap();
+        assert!(matches!(&held.value.value,Reply::Nonce(v) if *v==n.into()));
+        assert!(held.value.pool_credits.is_some());
+        assert_eq!(client.account_query_usage().0, 1);
+        assert_eq!(reader.available(), occupied);
+        assert!(matches!(reader.account_state_query(1), Err(Error::Busy)));
+        assert!(matches!(reader.account_pool_query(1), Err(Error::Busy)));
+        drop(held);
+        assert_eq!(client.account_query_usage(), (0, 0));
+    }
+    let held = request(Kind::Pending).wait_retained().await.unwrap();
+    let Reply::Pending(txs) = &held.value.value else {
+        panic!("missing pool transactions")
+    };
+    let mut nonces = txs
+        .iter()
+        .map(|t| t.transaction().view().nonce().to_u64().unwrap())
+        .collect::<Vec<_>>();
+    nonces.sort_unstable();
+    assert_eq!(nonces, [1, 3]);
+    assert!(
+        txs.iter()
+            .all(|t| t.transaction().view().origin().unwrap() == account)
+    );
+    assert_eq!(
+        importer.database().pool_view().unwrap().revision(),
+        revision
+    );
+    assert_eq!(client.account_query_usage().0, 1);
+    drop(downloading);
+    assert_eq!(importer.available(), before);
+    let local = importer.reserve().unwrap();
+    drop(held);
+    assert_eq!(client.account_query_usage(), (0, 0));
+    assert!(matches!(reader.account_pool_query(0), Err(Error::Busy)));
+    drop(local);
+    worker.shutdown().unwrap();
+    importer.stop();
+    importer.join().await;
+}
+
+#[tokio::test]
+async fn download_pool_account_permit_enforces_scope_limits_and_owner_binding() {
+    use crate::chain::query::accounts::{Kind, Reply, Request};
+    use ae_chain::account::Selection;
+    use ae_storage::pool::worker::{self, Settings, Worker};
+
+    let (_temp, importer) = setup(Config {
+        jobs: 1,
+        ..Default::default()
+    });
+    let importer = importer.with_download_reads().unwrap();
+    let (_other, foreign) = setup(Default::default());
+    let worker = Worker::spawn(
+        foreign.context.db.clone(),
+        NetworkProfile::mainnet(),
+        Default::default(),
+        Settings {
+            origins_interval: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let client = worker.client();
+    let (account, _) = genesis::allocations(Network::Mainnet).unwrap().remove(0);
+    let active = importer.reserve_generation().unwrap();
+    let permit = || importer.account_pool_query(80 << 20).unwrap();
+    assert!(matches!(
+        importer.account_pool_query(usize::MAX),
+        Err(Error::Busy)
+    ));
+    assert!(matches!(importer.account_query(80 << 20), Err(Error::Busy)));
+    let current = Request {
+        account,
+        kind: Kind::State(Selection::Current),
+    };
+    assert!(matches!(
+        permit().submit(current, false, None, Duration::ZERO, |_| ()),
+        Err(Error::Configuration)
+    ));
+    let pending = Request {
+        account,
+        kind: Kind::Pending,
+    };
+    let before = client.info().submitted;
+    for pool in [Some(client.clone()), None] {
+        let result = permit()
+            .submit(pending, false, pool, Duration::from_secs(5), |r| r)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert!(matches!(
+            result.value,
+            Reply::PoolError(worker::Error::Stopped)
+        ));
+        assert!(result.pool_credits.is_none());
+    }
+    assert_eq!(client.info().submitted, before);
+    assert_eq!(client.account_query_usage(), (0, 0));
+    let reserved = permit();
+    importer.stop();
+    assert!(matches!(
+        reserved.submit(pending, false, None, Duration::ZERO, |_| ()),
+        Err(Error::Closed)
+    ));
+    assert!(matches!(importer.account_pool_query(1), Err(Error::Closed)));
+    drop(active);
+    importer.join().await;
+    worker.shutdown().unwrap();
+    foreign.stop();
+    foreign.join().await;
+}

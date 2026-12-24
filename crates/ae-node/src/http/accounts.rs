@@ -284,7 +284,7 @@ pub(super) async fn query(
             Operation::Current(_) | Operation::Height { .. } | Operation::Hash { .. } => {
                 importer.account_state_query(bytes)
             }
-            Operation::Pending(_) | Operation::Nonce { .. } => importer.account_query(bytes),
+            Operation::Pending(_) | Operation::Nonce { .. } => importer.account_pool_query(bytes),
         }
     })
     .await?;
@@ -304,13 +304,9 @@ pub(super) async fn query(
         .map(|b| b.client);
     let op = operation.clone();
     let ticket = permit
-        .submit(
-            request,
-            access,
-            pool.clone(),
-            config.timeout,
-            move |reply| render(&op, reply, v3, strings),
-        )
+        .submit(request, access, pool.clone(), remaining, move |reply| {
+            render(&op, reply, v3, strings)
+        })
         .map_err(super::transport::failure)?;
     let reply = tokio::time::timeout(remaining, ticket.wait_retained())
         .await

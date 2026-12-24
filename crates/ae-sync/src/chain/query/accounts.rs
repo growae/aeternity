@@ -28,11 +28,17 @@ pub struct Rendered<T> {
     pub value: T,
     pub pool_credits: Option<worker::accounts::Credits>,
 }
+#[derive(Clone, Copy)]
+enum Scope {
+    Any,
+    State,
+    Pool,
+}
 pub struct Permit<'a, O> {
     importer: &'a Importer<O>,
     reservation: blocking::Reservation,
     limits: account::Limits,
-    state_only: bool,
+    scope: Scope,
 }
 pub fn limits() -> account::Limits {
     account::Limits {
@@ -49,16 +55,21 @@ pub fn limits() -> account::Limits {
 }
 impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
     pub fn account_query(&self, rendering_bytes: usize) -> Result<Permit<'_, O>, Error> {
-        self.reserve_account(rendering_bytes, false)
+        self.reserve_account(rendering_bytes, Scope::Any)
     }
     /// Reserve a committed account read without access to the pool actor.
     pub fn account_state_query(&self, rendering_bytes: usize) -> Result<Permit<'_, O>, Error> {
-        self.reserve_account(rendering_bytes, true)
+        self.reserve_account(rendering_bytes, Scope::State)
+    }
+    /// A pending-list or next-nonce read uses a committed account and the
+    /// independent pool actor. The snapshot is dropped before contacting it.
+    pub fn account_pool_query(&self, rendering_bytes: usize) -> Result<Permit<'_, O>, Error> {
+        self.reserve_account(rendering_bytes, Scope::Pool)
     }
     fn reserve_account(
         &self,
         rendering_bytes: usize,
-        state_only: bool,
+        scope: Scope,
     ) -> Result<Permit<'_, O>, Error> {
         self.check_open()?;
         let limits = limits();
@@ -74,13 +85,12 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             .ok_or(Error::Busy)?;
         Ok(Permit {
             importer: self,
-            reservation: if state_only {
-                self.reserve_snapshot(weight)?
-            } else {
-                self.jobs.reserve(weight)?
+            reservation: match scope {
+                Scope::Any => self.jobs.reserve(weight)?,
+                Scope::State | Scope::Pool => self.reserve_snapshot(weight)?,
             },
             limits,
-            state_only,
+            scope,
         })
     }
 }
@@ -94,8 +104,11 @@ impl<O: MapOrder + Send + Sync + 'static> Permit<'_, O> {
         render: impl FnOnce(Reply) -> T + Send + 'static,
     ) -> Result<Ticket<Rendered<T>>, Error> {
         self.importer.check_open()?;
-        if self.state_only && !matches!(request.kind, Kind::State(_)) {
-            return Err(Error::Configuration);
+        match (self.scope, request.kind) {
+            (Scope::Any, _)
+            | (Scope::State, Kind::State(_))
+            | (Scope::Pool, Kind::Pending | Kind::Nonce(_)) => {}
+            _ => return Err(Error::Configuration),
         }
         let context = self.importer.context.clone();
         let gc_enabled = gc_enabled.into();
