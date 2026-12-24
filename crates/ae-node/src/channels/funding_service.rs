@@ -52,6 +52,7 @@ pub enum Error {
     EventTimeout(String),
     UnexpectedChainChange,
     Runtime(watch::Error),
+    Observation(Box<super::closing::Error>),
     Input(inputs::Error),
     Client(Box<client::Error>),
     Authentication(Box<AsyncError<authentication::Error>>),
@@ -485,6 +486,13 @@ impl Driver {
             .events
             .postpone(Self::phase_name(phase), input)
             .map_err(|_| Error::Capacity)
+    }
+    fn record_change(&mut self, change: &ae_chain::channel::report::Change) -> Result<(), Error> {
+        self.reports
+            .log_channel_change(change)
+            .map_err(|e| Error::Client(Box::new(e)))?;
+        self.reports.last_change(Some(change.transaction_hash().0));
+        Ok(())
     }
     async fn disconnect(&mut self) -> Result<(), Error> {
         self.reports.observe_client_down(self.may_disconnect);
@@ -970,10 +978,52 @@ impl Driver {
 
                     let signed = &change.latest.transaction;
                     let kind = inner(signed).kind();
-                    // Closing and force progress use separate native handlers.
-                    if change.kind != ChangeKind::Changed
-                        || kind == TransactionKind::ChannelForceProgress
-                    {
+                    if kind == TransactionKind::ChannelForceProgress {
+                        // Both changed and closing casts log before dispatch.
+                        // An earlier postponed peer lock can move the replay
+                        // into open, where the established owner handles it.
+                        self.record_change(&change)?;
+                        match phase {
+                            Phase::AwaitingLocked => self.postpone(
+                                phase,
+                                Input::Event(funding::Event::Chain(watcher::Notification::Change(
+                                    change,
+                                ))),
+                            )?,
+                            Phase::Signed => {
+                                let observed = self
+                                    .parent
+                                    .channel_closing_observation(
+                                        change.channel_id,
+                                        Default::default(),
+                                        self.deadline(),
+                                    )
+                                    .await
+                                    .map_err(|e| Error::Observation(Box::new(e)))?;
+                                if observed.channel.is_none() {
+                                    return Err(Error::NativeException("badmatch"));
+                                }
+                                // The create is still pending until the peer lock.
+                                // The original callback catches no_tx here and
+                                // keeps the logged event without a client report.
+                                debug_assert!(
+                                    funding
+                                        .exchange()
+                                        .opening()
+                                        .negotiation()
+                                        .ledger()
+                                        .latest_signed()
+                                        .is_err()
+                                );
+                            }
+                            _ => return Err(Error::Configuration),
+                        }
+                        funding
+                            .client_event()
+                            .map_err(|e| Error::Funding(Box::new(e)))?;
+                        continue;
+                    }
+                    if change.kind != ChangeKind::Changed {
                         return Err(Error::UnexpectedChainChange);
                     }
                     // The local lock clears chain_op before the peer's lock.
@@ -995,10 +1045,7 @@ impl Driver {
                             .await;
                         return Err(Error::UnexpectedChainChange);
                     }
-                    self.reports
-                        .log_channel_change(&change)
-                        .map_err(|e| Error::Client(Box::new(e)))?;
-                    self.reports.last_change(Some(change.transaction_hash().0));
+                    self.record_change(&change)?;
                     let payload = client::onchain_payload(signed, "channel_changed")
                         .map_err(|e| Error::Client(Box::new(e)))?;
                     self.reports

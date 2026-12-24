@@ -519,22 +519,25 @@ async fn run_inner(case: Case) {
     }
     let setup = Setup {
         chain_hash: genesis.0,
-        minimum_depth: Preference {
-            strategy: Some(Strategy::Plain),
+        minimum_depth: match case {
+            Case::SignedLock(signed_lock::Options::FeeDepth { factor, .. }) => Preference {
+                strategy: Some(Strategy::TxFee),
+                value: Some(factor.into()),
+            },
             // Leave one generation between funding inclusion and local lock
             // for the competing transaction cases.
-            value: Some(
-                if matches!(
-                    case,
-                    Case::SignedLock(
-                        signed_lock::Options::Change { .. } | signed_lock::Options::Snapshot(..)
-                    )
-                ) {
-                    2.into()
-                } else {
-                    1.into()
-                },
-            ),
+            Case::SignedLock(
+                signed_lock::Options::Change { .. }
+                | signed_lock::Options::Snapshot(..)
+                | signed_lock::Options::Force(..),
+            ) => Preference {
+                strategy: Some(Strategy::Plain),
+                value: Some(2.into()),
+            },
+            _ => Preference {
+                strategy: Some(Strategy::Plain),
+                value: Some(1.into()),
+            },
         },
         terms: Terms {
             initiator: payer().public_key().0,

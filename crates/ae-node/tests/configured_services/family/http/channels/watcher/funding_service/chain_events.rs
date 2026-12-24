@@ -1800,17 +1800,7 @@ async fn closed(
         assert_eq!(stopped.state_hash, state.hash());
     }
 }
-#[allow(clippy::too_many_arguments)]
-async fn force(
-    handle: &node::Handle,
-    network: &ae_protocol::NetworkProfile,
-    pin: Hash256,
-    a: service::Running,
-    b: service::Running,
-    a_client: &mut Receiver,
-    b_client: &mut Receiver,
-    closing: bool,
-) {
+fn force_updates() -> (Update, Update) {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../ae-execution/tests/fixtures/erlang_channel_session_state.json"
@@ -1831,6 +1821,120 @@ async fn force(
         panic!("create fixture")
     };
     *owner = payer().public_key();
+    let mut call = decode(1);
+    let Update::CallContract {
+        caller,
+        contract,
+        gas_price,
+        ..
+    } = &mut call
+    else {
+        panic!("call fixture")
+    };
+    *caller = payer().public_key();
+    *contract = ae_state::contracts::contract_id(
+        payer().public_key(),
+        ae_state::contracts::Nonce::Number(&2.into()),
+    )
+    .0;
+    *gas_price = 1_000_000_000u64.into();
+    (create, call)
+}
+
+// Build a valid round-three force from a separate copy of the channel.
+// The funding owner has only the pending create and has never seen round two.
+pub(super) async fn initial_force(
+    handle: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    peer: &opening::Accepted,
+    channel: [u8; 32],
+    create: &Signed,
+) -> Arc<Signed> {
+    use ae_node::channels::{
+        force_progress as force,
+        updates::{Action, Input, Outcome},
+    };
+    let (contract, call) = force_updates();
+    let genesis = *peer.negotiation().chain_hash();
+    let mut input = Input {
+        state: peer.negotiation().ledger_snapshot(),
+        updates: Arc::from([]),
+        channel,
+        reserve: peer.negotiation().parameters().channel_reserve.clone(),
+        block: Block::Hash(Hash256::ZERO),
+    };
+    let execute = |input, action| {
+        handle.execute_channel_update(genesis, input, action, Default::default(), deadline())
+    };
+    let Outcome::Applied(initial) = execute(input.clone(), Action::Apply(Arc::new(create.clone())))
+        .await
+        .unwrap()
+        .outcome
+    else {
+        panic!("apply create")
+    };
+    input.state = Arc::from(initial);
+    input.updates = vec![contract].into();
+    let Outcome::Prepared { signed, .. } = execute(input.clone(), Action::Prepare)
+        .await
+        .unwrap()
+        .outcome
+    else {
+        panic!("prepare contract")
+    };
+    let mut bytes = network.signing_prefix(false);
+    bytes.extend(signed.transaction().encode());
+    let offchain = Arc::new(SignedTransaction::new(
+        signed.transaction().clone(),
+        vec![payer().sign(&bytes), responder().sign(&bytes)],
+    ));
+    let Outcome::Applied(state) = execute(input.clone(), Action::Apply(offchain.clone()))
+        .await
+        .unwrap()
+        .outcome
+    else {
+        panic!("apply contract")
+    };
+    let request = handle
+        .prepare_channel_force_progress(
+            genesis,
+            force::Input {
+                channel,
+                account: payer().public_key(),
+                state: Arc::from(state),
+                reserve: input.reserve,
+                update: call,
+                options: force::Options {
+                    fee: Some(1_000_000_000_000_000u64.into()),
+                    ..Default::default()
+                },
+                block: input.block,
+            },
+            Default::default(),
+            deadline(),
+        )
+        .await
+        .unwrap();
+    let forced = Arc::new(sign(&request, network, false));
+    assert!(
+        matches!(forced.transaction().leaf(),TransactionLeaf::Channel(tx)
+        if matches!(tx.operation(),Operation::ForceProgress {payload,round,..} if *payload == offchain.encode() && *round == 3.into()))
+    );
+    forced
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn force(
+    handle: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    pin: Hash256,
+    a: service::Running,
+    b: service::Running,
+    a_client: &mut Receiver,
+    b_client: &mut Receiver,
+    closing: bool,
+) {
+    let (create, call) = force_updates();
     let signed = cosign(
         network,
         &a.handle,
@@ -1861,23 +1965,6 @@ async fn force(
         phase(&b.handle, Phase::Closing).await;
         mine(handle, Kind::Key).await;
     }
-    let mut call = decode(1);
-    let Update::CallContract {
-        caller,
-        contract,
-        gas_price,
-        ..
-    } = &mut call
-    else {
-        panic!("call fixture")
-    };
-    *caller = payer().public_key();
-    *contract = ae_state::contracts::contract_id(
-        payer().public_key(),
-        ae_state::contracts::Nonce::Number(&2.into()),
-    )
-    .0;
-    *gas_price = 1_000_000_000u64.into();
     let mut wrong = call.clone();
     let Update::CallContract { caller, .. } = &mut wrong else {
         panic!()

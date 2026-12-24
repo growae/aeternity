@@ -21,6 +21,61 @@ pub(super) enum Options {
     Early(Early, bool),
     Change { after_depth: bool, report: bool },
     Snapshot(Role, Snapshot),
+    Force(Role, Force),
+    FeeDepth { role: Role, factor: u64 },
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Force {
+    BeforeDepth,
+    AfterDepth,
+    PeerFirst,
+}
+
+#[tokio::test]
+async fn funding_force_before_depth_replays_in_signed() {
+    for role in [Role::Initiator, Role::Responder] {
+        super::run(Case::SignedLock(Options::Force(role, Force::BeforeDepth))).await;
+    }
+}
+
+#[tokio::test]
+async fn funding_force_after_depth_keeps_the_pending_create() {
+    for role in [Role::Initiator, Role::Responder] {
+        super::run(Case::SignedLock(Options::Force(role, Force::AfterDepth))).await;
+    }
+}
+
+#[tokio::test]
+async fn funding_force_after_early_peer_lock_replays_in_open() {
+    for role in [Role::Initiator, Role::Responder] {
+        super::run(Case::SignedLock(Options::Force(role, Force::PeerFirst))).await;
+    }
+}
+
+#[tokio::test]
+async fn funding_snapshot_txfee_uses_new_price_and_fee_before_peer_lock() {
+    super::run(Case::SignedLock(Options::FeeDepth {
+        role: Role::Initiator,
+        factor: 10,
+    }))
+    .await;
+}
+
+#[tokio::test]
+async fn funding_snapshot_txfee_keeps_its_registered_depth_through_handoff() {
+    super::run(Case::SignedLock(Options::FeeDepth {
+        role: Role::Responder,
+        factor: 10,
+    }))
+    .await;
+}
+
+#[tokio::test]
+async fn funding_snapshot_txfee_zero_factor_still_requires_one_key() {
+    for role in [Role::Initiator, Role::Responder] {
+        super::run(Case::SignedLock(Options::FeeDepth { role, factor: 0 })).await;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -190,8 +245,13 @@ pub(super) async fn run(
     mut config: Config,
 ) {
     let (role, report, info, debug) = match options {
+        Options::FeeDepth { role, .. } => {
+            miner_price(node, 1_000_000_000).await;
+            config.create.fee = Some(CREATE_FEE.into());
+            (role, true, true, true)
+        }
         Options::Change { report, .. } => (Role::Initiator, report, true, true),
-        Options::Snapshot(role, _) => (role, true, true, true),
+        Options::Snapshot(role, _) | Options::Force(role, _) => (role, true, true, true),
         Options::Reject(o) => (o.role, !o.queued, !(o.temporary && o.final_id), true),
         Options::Early(case, info) => {
             let role = match case {
@@ -285,7 +345,14 @@ pub(super) async fn run(
                 .prepare_channel_create(
                     &peer,
                     &ae_channels::funding::Options {
-                        fee: Some(100_000_000_000_000u64.into()),
+                        fee: Some(
+                            if matches!(options, Options::FeeDepth { .. }) {
+                                CREATE_FEE
+                            } else {
+                                100_000_000_000_000u64
+                            }
+                            .into(),
+                        ),
                         ..Default::default()
                     },
                     &Default::default(),
@@ -355,7 +422,22 @@ pub(super) async fn run(
     let options = match options {
         Options::Reject(options) => options,
         Options::Early(..) => unreachable!(),
-        Options::Change { .. } | Options::Snapshot(..) => {
+        Options::FeeDepth { role, factor } => {
+            boxed_case(|| {
+                fee_depth(
+                    node,
+                    network,
+                    (peer, owner, client),
+                    channel,
+                    signed,
+                    role,
+                    factor,
+                )
+            })
+            .await;
+            return;
+        }
+        Options::Change { .. } | Options::Snapshot(..) | Options::Force(..) => {
             boxed_case(|| {
                 funding_change(
                     node,
@@ -391,26 +473,7 @@ pub(super) async fn run(
     };
     if options.queued {
         initial_funding::send(&sender, &bad).await;
-        // An ordered marker proves that the peer lock was postponed before
-        // the local minimum-depth command. No wall-clock delay is needed.
-        let (from, to) = match role {
-            Role::Initiator => (responder().public_key(), payer().public_key()),
-            Role::Responder => (payer().public_key(), responder().public_key()),
-        };
-        initial_funding::send(
-            &sender,
-            &Message::Inband {
-                channel_id: &channel,
-                from: &from.0,
-                to: &to.0,
-                info: b"pending",
-            },
-        )
-        .await;
-        let marker = client.recv(deadline()).await.unwrap().message;
-        assert!(
-            matches!(&marker.info, Payload::Message { info, .. } if info.as_ref() == b"pending")
-        );
+        pending_marker(&peer, &mut client, role, channel).await;
     }
     let Reply::History(before) = commands
         .history(HistoryQuery::new(64, None, None).unwrap(), deadline())
@@ -536,6 +599,7 @@ async fn funding_change(
             report,
         } => (Role::Initiator, after_depth, report),
         Options::Snapshot(role, stage) => (role, !matches!(stage, Snapshot::Conflict), true),
+        Options::Force(role, stage) => (role, matches!(stage, Force::AfterDepth), true),
         _ => unreachable!(),
     };
     if role == Role::Responder {
@@ -561,6 +625,21 @@ async fn funding_change(
             within(peer.receive()).await.unwrap().message().unwrap(),
             lock
         );
+    }
+    if let Options::Force(_, stage) = options {
+        boxed_case(|| {
+            forced_progress(
+                node,
+                network,
+                (peer, owner, client),
+                channel,
+                signed,
+                role,
+                stage,
+            )
+        })
+        .await;
+        return;
     }
     if let Options::Snapshot(_, stage) = options
         && after_depth
@@ -982,6 +1061,16 @@ fn snapshot(
     origin: Role,
     round: u64,
 ) -> Arc<Signed> {
+    snapshot_with_fee(network, channel, origin, round, 100_000_000_000_000u64)
+}
+
+fn snapshot_with_fee(
+    network: &ae_protocol::NetworkProfile,
+    channel: [u8; 32],
+    origin: Role,
+    round: u64,
+    fee: u64,
+) -> Arc<Signed> {
     let payload = chain_events::onchain(
         network,
         round,
@@ -1003,7 +1092,7 @@ fn snapshot(
             payload: payload.encode(),
         },
         nonce.into(),
-        100_000_000_000_000u64.into(),
+        fee.into(),
         0.into(),
         Default::default(),
     )
@@ -1012,6 +1101,138 @@ fn snapshot(
     let mut bytes = network.signing_prefix(false);
     bytes.extend(tx.encode());
     Arc::new(SignedTransaction::new(tx, vec![account.sign(&bytes)]))
+}
+
+// Fence a queued lock with a later peer message instead of a wall-clock delay.
+async fn pending_marker(
+    peer: &opening::Accepted,
+    client: &mut Receiver,
+    role: Role,
+    channel: [u8; 32],
+) {
+    let sender = peer.sender();
+    let (from, to) = match role {
+        Role::Initiator => (responder().public_key(), payer().public_key()),
+        Role::Responder => (payer().public_key(), responder().public_key()),
+    };
+    initial_funding::send(
+        &sender,
+        &Message::Inband {
+            channel_id: &channel,
+            from: &from.0,
+            to: &to.0,
+            info: b"pending",
+        },
+    )
+    .await;
+    let marker = client.recv(deadline()).await.unwrap().message;
+    assert!(matches!(&marker.info, Payload::Message { info, .. } if info.as_ref() == b"pending"));
+}
+
+async fn force_history(
+    commands: &ae_node::channels::update_service::Commands,
+    force: &Signed,
+    expected: usize,
+) {
+    within(async {
+        loop {
+            let Reply::History(history) = commands
+                .history(HistoryQuery::new(64, None, None).unwrap(), deadline())
+                .unwrap()
+                .wait(deadline())
+                .await
+                .unwrap()
+            else {
+                panic!("missing force history")
+            };
+            let mut count = 0;
+            for row in history.entries() {
+                if let HistoryValue::ChannelChanged {
+                    transaction_hash,
+                    transaction,
+                    ..
+                } = row.entry.value.as_ref()
+                    && *transaction_hash == force.hash()
+                {
+                    assert_eq!(
+                        (row.entry.operation.as_str(), row.entry.tag.as_str()),
+                        ("rcv", "channel_changed")
+                    );
+                    assert_eq!(transaction.as_ref(), force.encode());
+                    count += 1;
+                }
+            }
+            assert!(count <= expected);
+            if count == expected {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+async fn forced_progress(
+    node: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    (mut peer, mut owner, mut client): (opening::Accepted, Running, Receiver),
+    channel: [u8; 32],
+    create: Signed,
+    role: Role,
+    stage: Force,
+) {
+    let commands = node
+        .channel_by_role(channel, role)
+        .unwrap()
+        .unwrap()
+        .commands;
+    let peer_first = matches!(stage, Force::PeerFirst);
+    let lock = Message::FundingLocked {
+        temporary_channel_id: &TEMPORARY,
+        channel_id: &channel,
+    };
+    if peer_first {
+        initial_funding::send(&peer.sender(), &lock).await;
+        pending_marker(&peer, &mut client, role, channel).await;
+    }
+    let force = chain_events::initial_force(node, network, &peer, channel, &create).await;
+    admit(node, force.clone()).await;
+    mine(node, Kind::Micro).await;
+    force_history(&commands, &force, 1).await;
+    if !matches!(stage, Force::AfterDepth) {
+        mine(node, Kind::Key).await;
+        let own = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(own.channel, Some(channel));
+        assert_eq!(own.info, Payload::Info("own_funding_locked".into()));
+        assert_eq!(
+            within(peer.receive()).await.unwrap().message().unwrap(),
+            lock
+        );
+    }
+    if matches!(stage, Force::BeforeDepth) {
+        // The original watcher message is dispatched again in signed.
+        force_history(&commands, &force, 2).await;
+    }
+    if !peer_first {
+        initial_funding::send(&peer.sender(), &lock).await;
+    }
+    let established = finish_lock(&mut owner, &mut client, channel, &create, force.hash()).await;
+    assert_eq!(established.pending_inputs(), usize::from(peer_first));
+    if peer_first {
+        // The earlier peer lock opened at round one. The deferred force
+        // now refers to an unknown round-two payload and can be disputed.
+        let running = node
+            .start_channel_updates(established, Default::default())
+            .unwrap();
+        chain_events::report(&mut client, "can_snapshot", &force).await;
+        update_service::open(&running.handle, 1).await;
+        force_history(&running.handle, &force, 2).await;
+        chain_events::take(running).await.session.shutdown().await;
+    } else {
+        established.shutdown().await;
+    }
+    assert!(within(peer.receive()).await.is_none());
+    peer.shutdown().await;
 }
 
 async fn lock_after_snapshot(
@@ -1030,6 +1251,16 @@ async fn lock_after_snapshot(
         },
     )
     .await;
+    finish_lock(owner, client, channel, create, last).await
+}
+
+async fn finish_lock(
+    owner: &mut Running,
+    client: &mut Receiver,
+    channel: [u8; 32],
+    create: &Signed,
+    last: Hash256,
+) -> Established {
     let established = owner.finish(deadline()).await.unwrap();
     assert_eq!(established.channel.id(), channel);
     for name in ["funding_locked", "open"] {
@@ -1146,6 +1377,168 @@ async fn snapshots(
         chain_events::take(updates).await.session.shutdown().await;
     } else {
         lock_after_snapshot(&peer, &mut owner, &mut client, channel, &create, last)
+            .await
+            .shutdown()
+            .await;
+    }
+    assert!(within(peer.receive()).await.is_none());
+    peer.shutdown().await;
+}
+
+// Inputs from the original aesc_fsm:min_depth/3 vectors. At factor ten,
+// (create fee, initial price) gives four, (snapshot fee, new price) ten.
+// A stale fee alone would give eight and a stale price alone five.
+const CREATE_FEE: u64 = 1_000_000_000_000_000;
+const SNAPSHOT_FEE: u64 = 1 << 53;
+
+async fn miner_price(node: &node::Handle, price: u64) {
+    node.pow()
+        .unwrap()
+        .workers()
+        .unwrap()
+        .bindings()
+        .admission
+        .current()
+        .unwrap()
+        .client
+        .set_minimum_miner_gas_price(price.into())
+        .unwrap()
+        .await
+        .unwrap();
+}
+
+async fn depth_report(
+    node: &node::Handle,
+    commands: &ae_node::channels::update_service::Commands,
+    client: &mut Receiver,
+    channel: [u8; 32],
+    depth: u64,
+    expected: Payload,
+) {
+    // Fence each publication before asking for the owner's history. An
+    // early receipt would otherwise also be queued at the expected height.
+    let observer = node.watch_channels(deadline()).await.unwrap();
+    for height in 0..depth {
+        observer.barrier(deadline()).await.unwrap();
+        let Reply::History(history) = commands
+            .history(HistoryQuery::new(64, None, None).unwrap(), deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap()
+        else {
+            panic!("missing depth history")
+        };
+        assert!(
+            !history.entries().iter().any(|row| row
+                .entry
+                .value
+                .as_report()
+                .is_some_and(|r| r.info == expected)),
+            "early depth report at {height} of {depth}"
+        );
+        mine(node, Kind::Key).await;
+    }
+    let receipt = client.recv(deadline()).await.unwrap().message;
+    assert_eq!(receipt.channel, Some(channel));
+    assert_eq!(receipt.tag, "info");
+    assert_eq!(receipt.notice, None);
+    assert_eq!(receipt.info, expected);
+}
+
+async fn fee_depth(
+    node: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    (mut peer, mut owner, mut client): (opening::Accepted, Running, Receiver),
+    channel: [u8; 32],
+    create: Signed,
+    role: Role,
+    factor: u64,
+) {
+    let (funding_depth, snapshot_depth) = match factor {
+        0 => (1, 1),
+        10 => (4, 10),
+        _ => unreachable!(),
+    };
+    assert_eq!(create.transaction().view().fee(), &CREATE_FEE.into());
+    if role == Role::Responder {
+        admit(node, Arc::new(create.clone())).await;
+    }
+    mine(node, Kind::Micro).await;
+    chain_events::report(&mut client, "channel_changed", &create).await;
+    let commands = node
+        .channel_by_role(channel, role)
+        .unwrap()
+        .unwrap()
+        .commands;
+    depth_report(
+        node,
+        &commands,
+        &mut client,
+        channel,
+        funding_depth,
+        Payload::Info("own_funding_locked".into()),
+    )
+    .await;
+    assert_eq!(
+        within(peer.receive()).await.unwrap().message().unwrap(),
+        Message::FundingLocked {
+            temporary_channel_id: &TEMPORARY,
+            channel_id: &channel,
+        }
+    );
+    miner_price(node, 1_000_000).await;
+    let tx = snapshot_with_fee(network, channel, role, 2, SNAPSHOT_FEE);
+    admit(node, tx.clone()).await;
+    mine(node, Kind::Micro).await;
+    chain_events::report(&mut client, "channel_changed", &tx).await;
+    // The public report precedes request installation. A subsequent
+    // history reply confirms installation before the miner price changes.
+    let Reply::History(history) = commands
+        .history(HistoryQuery::new(64, None, None).unwrap(), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("missing snapshot history")
+    };
+    assert!(matches!(history.entries()[1].entry.value.as_ref(),
+        HistoryValue::ChannelChanged{transaction_hash,..} if *transaction_hash==tx.hash()));
+    miner_price(node, 1_000_000_000).await;
+    let expected = Payload::MinimumDepth {
+        event: "min_depth_achieved".into(),
+        transaction_type: "channel_snapshot_solo_tx".into(),
+        transaction: tx.hash(),
+    };
+    if role == Role::Responder {
+        let established =
+            lock_after_snapshot(&peer, &mut owner, &mut client, channel, &create, tx.hash()).await;
+        let updates = node
+            .start_channel_updates(established, Default::default())
+            .unwrap();
+        update_service::open(&updates.handle, 1).await;
+        depth_report(
+            node,
+            &updates.handle,
+            &mut client,
+            channel,
+            snapshot_depth,
+            expected,
+        )
+        .await;
+        chain_events::take(updates).await.session.shutdown().await;
+    } else {
+        depth_report(
+            node,
+            &commands,
+            &mut client,
+            channel,
+            snapshot_depth,
+            expected,
+        )
+        .await;
+        lock_after_snapshot(&peer, &mut owner, &mut client, channel, &create, tx.hash())
             .await
             .shutdown()
             .await;
