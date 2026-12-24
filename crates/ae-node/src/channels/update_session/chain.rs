@@ -821,6 +821,7 @@ impl Session {
                 .map_err(|e| Error::Client(Box::new(e)))?;
             self.channel_closing = closing;
         }
+        self.rejected_transfer = false;
         self.leave = None;
         self.lifecycle = if closing {
             Lifecycle::Closing

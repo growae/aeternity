@@ -134,6 +134,7 @@ enum Case {
     FundingTimer(timers::Case),
     Opening(opening_service::Case),
     UpdateTimeout,
+    TransferRejection(update_service::Rejection),
     ChainEvents,
     ForceProgress,
     ForceProgressClosing,
@@ -865,6 +866,9 @@ async fn run_inner(case: Case) {
                 )]))
                 .unwrap();
         }
+        if let Case::TransferRejection(which) = case {
+            which.configure(&mut initiator_config, &mut responder_config);
+        }
         if let Case::FundingTimer(which) = case {
             which.configure(&mut initiator_config, &mut responder_config);
         }
@@ -884,6 +888,14 @@ async fn run_inner(case: Case) {
         let (mut responder, mut b_client) = handle
             .start_channel_funding(responder, responder_config)
             .unwrap();
+        let returned_client = if matches!(
+            case,
+            Case::TransferRejection(update_service::Rejection::Continuation)
+        ) {
+            Some(opening_service::up(&mut a_client).await)
+        } else {
+            None
+        };
         let request = signing(&mut a_client, Tag::Create).await;
         match case {
             Case::SignatureZero => {
@@ -1012,6 +1024,7 @@ async fn run_inner(case: Case) {
             | Case::SignedFundingErrors(_)
             | Case::FundingHistoryBackpressure
             | Case::UpdateTimeout
+            | Case::TransferRejection(_)
             | Case::ChainEvents
             | Case::ForceProgress
             | Case::ForceProgressClosing
@@ -1397,6 +1410,21 @@ async fn run_inner(case: Case) {
                 ) {
                     with_established(pair, |a, b| {
                         mutual::run(&handle, &network, a, b, a_client, b_client, case)
+                    })
+                    .await;
+                } else if let Some(token) = returned_client {
+                    with_established(pair, |a, b| {
+                        update_service::continuation(
+                            &handle,
+                            &network,
+                            (a, b, a_client, b_client),
+                            token,
+                        )
+                    })
+                    .await;
+                } else if let Case::TransferRejection(which) = case {
+                    with_established(pair, |a, b| {
+                        update_service::rejection(which, &handle, a, b, a_client, b_client)
                     })
                     .await;
                 } else if matches!(case, Case::UpdateTimeout) {

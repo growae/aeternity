@@ -794,6 +794,7 @@ impl Session {
                         .open(self.established.channel.cache(), deadline)
                         .await
                         .map_err(|e| Error::Client(Box::new(e)))?;
+                    self.rejected_transfer = false;
                     self.adjustment = None;
                     return Ok(());
                 }

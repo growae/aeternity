@@ -106,7 +106,7 @@ async fn rejected(kind: Rejection) {
     }
 }
 
-async fn up(client: &mut Receiver) -> ae_channels::cache::Token {
+pub(super) async fn up(client: &mut Receiver) -> ae_channels::cache::Token {
     let report = client.recv(deadline()).await.unwrap();
     assert_eq!(report.message.tag, "info");
     let Payload::FsmUp(token) = &report.message.info else {

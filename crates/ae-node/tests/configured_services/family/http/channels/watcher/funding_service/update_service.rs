@@ -454,3 +454,377 @@ async fn native_recovery_history(handle: &service::Handle, kind: &str, event: &s
     // Error codes have separate payload assertions; this checks native ordering.
     assert_eq!(actual, expected);
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Rejection {
+    OverBalance,
+    Silent,
+    InvalidPair,
+    Retry,
+    Leave,
+    KeepResponder,
+    Continuation,
+}
+impl Rejection {
+    pub(super) fn configure(self, initiator: &mut Config, responder: &mut Config) {
+        use ae_channels::timers::{Policy, Value};
+        let keep = self == Self::KeepResponder;
+        let config = if keep { responder } else { initiator };
+        config.reports.keep_running = Some(keep);
+        config
+            .reports
+            .flags
+            .set("conflict", self != Self::Silent)
+            .unwrap();
+        config.reports.flags.set("debug", true).unwrap();
+        config.reports.log_keep = 64;
+        let mut timers =
+            std::collections::BTreeMap::from([("open".into(), Value::Milliseconds(400.into()))]);
+        match self {
+            Self::Leave => {
+                timers.insert("awaiting_leave_ack".into(), Value::Milliseconds(400.into()));
+            }
+            Self::Retry => {
+                timers.insert("awaiting_signature".into(), Value::Milliseconds(400.into()));
+            }
+            _ => (),
+        }
+        config.timeouts = Policy::normalize(timers).unwrap();
+    }
+}
+#[tokio::test]
+async fn transfer_rejection_recovers_once_then_closes_in_open() {
+    for case in [
+        Rejection::OverBalance,
+        Rejection::Silent,
+        Rejection::InvalidPair,
+    ] {
+        super::run(super::Case::TransferRejection(case)).await;
+    }
+}
+#[tokio::test]
+async fn transfer_rejection_precedes_responder_keep_running() {
+    super::run(super::Case::TransferRejection(Rejection::KeepResponder)).await;
+}
+#[tokio::test]
+async fn transfer_rejection_survives_leave_and_allows_valid_retry() {
+    for case in [Rejection::Leave, Rejection::Retry] {
+        super::run(super::Case::TransferRejection(case)).await;
+    }
+}
+pub(super) async fn rejection(
+    case: Rejection,
+    handle: &ae_node::runtime::Handle,
+    a: Established,
+    b: Established,
+    a_client: Receiver,
+    b_client: Receiver,
+) {
+    use ae_channels::codec::Message;
+    use ae_node::channels::{
+        client::{self, HistoryValue},
+        execution,
+        funding::Event,
+        update_session, updates,
+    };
+    let keep = case == Rejection::KeepResponder;
+    let (local, remote, mut receiver, _peer_receiver, from, to) = if keep {
+        (
+            b,
+            a,
+            b_client,
+            a_client,
+            responder().public_key(),
+            payer().public_key(),
+        )
+    } else {
+        (
+            a,
+            b,
+            a_client,
+            b_client,
+            payer().public_key(),
+            responder().public_key(),
+        )
+    };
+    let channel = local.channel.id();
+    let mut peer = remote.updates(handle, Default::default()).unwrap();
+    let mut owner = handle
+        .start_channel_updates(local, Default::default())
+        .unwrap();
+    let request = |to, amount: u64| {
+        owner
+            .handle
+            .update(
+                vec![Update::Transfer {
+                    from,
+                    to,
+                    amount: amount.into(),
+                }]
+                .into(),
+                Block::Hash(Hash256::ZERO),
+                deadline(),
+            )
+            .unwrap()
+    };
+    if case != Rejection::InvalidPair {
+        let result = request(to, 3_000_000_000_000_000).wait(deadline()).await;
+        assert!(
+            matches!(result, Err(service::CommandError::Round(ref err))
+            if matches!(err.as_ref(),update_session::Error::Execution(err)
+                if matches!(err.as_ref(),updates::Error::Execution(execution::Error::Execution(
+                    ae_chain::channel::execution::Error::Rejected(Some(reason))
+                )) if reason.tag=="insufficient_balance" && !reason.tuple))),
+            "{case:?} {result:?}"
+        );
+    }
+    // A bad pair does not start a recovery or erase an existing one.
+    if matches!(case, Rejection::InvalidPair | Rejection::OverBalance) {
+        assert!(
+            matches!(request(from,1).wait(deadline()).await,Err(service::CommandError::Round(e)) if matches!(*e,update_session::Error::InvalidPubkeys))
+        );
+    }
+    match case {
+        Rejection::Leave => {
+            owner
+                .handle
+                .leave(deadline())
+                .unwrap()
+                .wait(deadline())
+                .await
+                .unwrap();
+            let Event::Peer(frame) = peer.next_event(deadline()).await.unwrap() else {
+                panic!("leave frame")
+            };
+            assert!(
+                matches!(frame.message().unwrap(),Message::Leave{channel_id} if channel_id==channel)
+            );
+        }
+        Rejection::Retry => {
+            request(to, 1).wait(deadline()).await.unwrap();
+            let report = receiver.recv(deadline()).await.unwrap().message;
+            assert!(matches!(&report.info, Payload::Sign(request) if request.tag==Tag::Update));
+        }
+        _ => (),
+    }
+    if !matches!(case, Rejection::Silent | Rejection::InvalidPair) {
+        let message = receiver.recv(deadline()).await.unwrap().message;
+        assert_eq!(message.tag, "conflict", "{case:?}");
+        assert_eq!(
+            message.info,
+            Payload::Conflict {
+                channel,
+                round: 1.into(),
+                code: 3
+            }
+        );
+        open(&owner.handle, 1).await;
+    }
+    if keep {
+        // The next timer silently retains the responder in open.
+        assert!(matches!(
+            receiver
+                .recv(Instant::now() + Duration::from_millis(650))
+                .await,
+            Err(client::Error::Timeout)
+        ));
+        open(&owner.handle, 1).await;
+        owner
+            .handle
+            .handoff(deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap();
+        let recovered = owner
+            .finish(deadline())
+            .await
+            .unwrap()
+            .into_handoff()
+            .unwrap();
+        assert_eq!(recovered.session.state().hash(), peer.state().hash());
+        recovered.session.shutdown().await;
+    } else {
+        assert_eq!(
+            receiver.recv(deadline()).await.unwrap().message.info,
+            Payload::Info("timeout".into()),
+            "{case:?}"
+        );
+        assert!(
+            matches!(owner.finish(deadline()).await,Err(service::Error::EventTimeout(state)) if state=="open")
+        );
+        assert_eq!(
+            receiver.recv(deadline()).await.unwrap().message.info,
+            Payload::Died(client::ExitReason::Atom("normal".into()))
+        );
+        let debug = receiver.recv(deadline()).await.unwrap();
+        let Payload::Log(entries) = &debug.message.info else {
+            panic!("terminal debug history")
+        };
+        let mut expected = vec![("rpt", "info"), ("evt", "close")];
+        if case != Rejection::InvalidPair {
+            expected.push(("snd", "undefined"));
+            let HistoryValue::Peer(msg) = entries[2].entry.value.as_ref() else {
+                panic!("timeout history")
+            };
+            assert!(
+                matches!(msg.message().unwrap(),Message::UpdateError(e) if e.channel_id==channel && e.round==1.into() && e.error_code==3.into())
+            );
+            if case != Rejection::Silent {
+                expected.push(("rpt", "conflict"));
+            }
+        }
+        match case {
+            Rejection::Leave => expected.push(("snd", "leave")),
+            Rejection::Retry => expected.push(("req", "sign")),
+            _ => (),
+        }
+        let observed: Vec<_> = entries
+            .iter()
+            .take(expected.len())
+            .map(|l| (l.entry.operation.as_str(), l.entry.tag.as_str()))
+            .collect();
+        assert_eq!(observed, expected, "{case:?}");
+        assert!(
+            !entries[expected.len()..]
+                .iter()
+                .any(|l| l.entry.tag == "undefined")
+        );
+    }
+    // A native timeout records snd/undefined but posts no update_error.
+    assert!(peer.next_event(deadline()).await.is_err(), "{case:?}");
+    peer.shutdown().await;
+}
+
+#[tokio::test]
+async fn transfer_rejection_survives_client_return_and_late_peer_error_but_not_a_commit() {
+    super::run(super::Case::TransferRejection(Rejection::Continuation)).await;
+}
+
+pub(super) async fn continuation(
+    handle: &ae_node::runtime::Handle,
+    network: &ae_protocol::NetworkProfile,
+    (a, b, old, mut bc): (Established, Established, Receiver, Receiver),
+    token: ae_channels::cache::Token,
+) {
+    use ae_channels::codec::{Message, Rejected};
+    use ae_node::channels::client::{Attachment, HistoryQuery};
+
+    let channel = a.channel.id();
+    let sender = b.channel.sender().unwrap().clone();
+    let mut a = handle.start_channel_updates(a, Default::default()).unwrap();
+    let mut b = handle.start_channel_updates(b, Default::default()).unwrap();
+    let over = || {
+        a.handle
+            .update(
+                vec![Update::Transfer {
+                    from: payer().public_key(),
+                    to: responder().public_key(),
+                    amount: 3_000_000_000_000_000u64.into(),
+                }]
+                .into(),
+                Block::Hash(Hash256::ZERO),
+                deadline(),
+            )
+            .unwrap()
+    };
+    assert!(matches!(
+        over().wait(deadline()).await,
+        Err(service::CommandError::Round(_))
+    ));
+    drop(old);
+    within(async {
+        while a.handle.status().connected {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let (attachment, mut ac) = Attachment::new().unwrap();
+    a.handle
+        .reconnect_client(attachment, token, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    assert!(matches!(
+        &ac.recv(deadline()).await.unwrap().message.info,
+        Payload::FsmUp(_)
+    ));
+    sender
+        .try_send(
+            &Message::UpdateError(Rejected {
+                channel_id: &channel,
+                round: 1.into(),
+                error_code: 42.into(),
+            }),
+            deadline(),
+        )
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    assert_eq!(
+        ac.recv(deadline()).await.unwrap().message.info,
+        Payload::Conflict {
+            channel,
+            round: 1.into(),
+            code: 3
+        }
+    );
+    open(&a.handle, 1).await;
+    let service::Reply::History(log) = a
+        .handle
+        .history(HistoryQuery::new(6, None, None).unwrap(), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("history")
+    };
+    let rows: Vec<_> = log
+        .entries()
+        .iter()
+        .map(|l| (l.entry.operation.as_str(), l.entry.tag.as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("snd", "undefined"),
+            ("rpt", "conflict"),
+            ("drop", "update_error"),
+            ("rpt", "info"),
+            ("rcv", "unknown"),
+            ("disconnect", "error")
+        ]
+    );
+
+    // Repeat the rejection, then commit a valid transfer before the timer.
+    assert!(matches!(
+        over().wait(deadline()).await,
+        Err(service::CommandError::Round(_))
+    ));
+    a.handle
+        .update(transfer(), Block::Hash(Hash256::ZERO), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let request = signing(&mut ac, Tag::Update).await;
+    inbox::transfer(network, &a.handle, &b.handle, &mut ac, &mut bc, request).await;
+    b.handle
+        .handoff(deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let peer = b.finish(deadline()).await.unwrap().into_handoff().unwrap();
+    assert_eq!(
+        ac.recv(deadline()).await.unwrap().message.info,
+        Payload::Info("timeout".into())
+    );
+    assert!(
+        matches!(a.finish(deadline()).await, Err(service::Error::EventTimeout(s)) if s=="open")
+    );
+    peer.session.shutdown().await;
+}

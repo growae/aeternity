@@ -118,7 +118,7 @@ async fn dropped(owner: &service::Handle) -> ae_node::channels::client::HistoryS
     assert_eq!(history.json(4096).unwrap(), b"[]");
     history
 }
-async fn transfer(
+pub(super) async fn transfer(
     network: &ae_protocol::NetworkProfile,
     a: &service::Handle,
     b: &service::Handle,

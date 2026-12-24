@@ -1083,11 +1083,20 @@ async fn snapshot_close(
     let mut b = handle
         .resume_channel_updates(b, Default::default())
         .unwrap();
-    a.stop();
-    assert!(matches!(
-        a.finish(deadline()).await,
-        Err(service::Error::Stopped)
-    ));
+    async fn stop_closing(owner: &mut service::Running) {
+        owner.stop();
+        assert!(matches!(
+            owner.finish(deadline()).await,
+            Err(service::Error::Stopped)
+        ));
+    }
+    // RejectedUnlock mines one extra key. A close watch started here could
+    // remember the pre-slash lock and legitimately purge both cache entries
+    // at the final key. Start that watch after the slash extends the lock.
+    let wait_for_slash = matches!(case, Case::RejectedUnlock);
+    if !wait_for_slash {
+        stop_closing(&mut a).await;
+    }
     // Native watcher history orders equal-height microblocks by block hash.
     // A new generation makes the slash the unambiguous latest transaction.
     mine(handle, Kind::Key).await;
@@ -1098,6 +1107,27 @@ async fn snapshot_close(
     signed_history(&b.handle, Tag::Slash, &slash, true).await;
     mine(handle, Kind::Micro).await;
     report(b_client, "solo_closing", &slash).await;
+    if wait_for_slash {
+        report(a_client, "solo_closing", &slash).await;
+        stop_closing(&mut a).await;
+        // Keep the independent cache watcher active throughout settlement.
+        within(async {
+            loop {
+                let status = handle
+                    .channel_cache_status(channel, deadline())
+                    .await
+                    .unwrap();
+                assert!(status.last_failure.is_none(), "{status:?}");
+                if status.close_watch_registered {
+                    assert_eq!(status.state.in_ram.len(), 1);
+                    assert_eq!(status.state.on_disk.len(), 1);
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
     let slash_block = database.view().unwrap().status().tip.unwrap();
     // No repeated closing entry report; a disconnected peer cannot interrupt
     // the remaining participant's on-chain closing sequence.

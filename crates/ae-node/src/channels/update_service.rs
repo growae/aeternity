@@ -1182,11 +1182,10 @@ impl Driver {
             }
             match input {
                 Input::Down => self.client_disconnected()?,
-                Input::Timeout(name) => match update_policy.timeout_with_closing(
-                    self.role,
-                    self.keep_running,
-                    self.session.closing_status(),
-                ) {
+                Input::Timeout(name) => match self
+                    .session
+                    .timeout_policy(update_policy, self.keep_running)
+                {
                     flow::Timeout::ReturnClosing { clear } => self
                         .session
                         .mutual_timeout_closing(clear, self.deadline())

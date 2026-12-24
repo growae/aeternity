@@ -155,6 +155,9 @@ pub struct Session {
     me: AccountPublicKey,
     other: AccountPublicKey,
     reserve: Unsigned,
+    // A rejected upd_transfer can leave ongoing_update set without
+    // creating a pending operation or changing the signed state.
+    rejected_transfer: bool,
     pending: Option<Pending>,
     solo: Option<solo::Pending>,
     mutual: Option<mutual::Pending>,
@@ -237,6 +240,7 @@ impl Established {
             me: AccountPublicKey(me),
             other: AccountPublicKey(other),
             reserve,
+            rejected_transfer: false,
             pending: None,
             solo: None,
             mutual: None,
@@ -376,6 +380,7 @@ impl Session {
         ) {
             return Err(Error::AlreadyAccepted);
         }
+        self.rejected_transfer = false;
         self.pending = None;
         self.solo = None;
         self.mutual = None;
@@ -397,8 +402,19 @@ impl Session {
             .sender()
             .is_some_and(|sender| frame.generation() == sender.generation())
     }
-    pub(super) fn closing_status(&self) -> bool {
-        self.channel_closing
+    pub(super) fn timeout_policy(
+        &self,
+        state: ae_channels::updates::flow::State,
+        keep_running: bool,
+    ) -> ae_channels::updates::flow::Timeout {
+        use ae_channels::updates::flow::{State, Timeout};
+        // Native handle_common_event_ checks ongoing_update before the
+        // responder's keep_running option. A leave request preserves it.
+        if self.rejected_transfer && matches!(state, State::Open | State::AwaitingLeaveAck) {
+            Timeout::Recover { respond: false }
+        } else {
+            state.timeout_with_closing(self.role(), keep_running, self.channel_closing)
+        }
     }
     pub(super) fn timeouts(&self) -> &ae_channels::timers::Policy {
         self.established.channel.timeouts()
@@ -643,7 +659,22 @@ impl Session {
                 deadline,
             )
             .await
-            .map_err(|e| Error::Execution(Box::new(e)))?;
+            .map_err(|e| {
+                // aesc_fsm sets ongoing_update after validating the pair.
+                // process_update_error keeps this data on insufficient_balance.
+                // Pin, resource and runtime errors are outside that callback.
+                if let [Update::Transfer { .. }, meta @ ..] = input.updates.as_ref()
+                    && meta.iter().all(|u| matches!(u, Update::Meta { .. }))
+                    && let updates::Error::Execution(execution::Error::Execution(
+                        ae_chain::channel::execution::Error::Rejected(Some(reason)),
+                    )) = &e
+                    && !reason.tuple
+                    && reason.tag == "insufficient_balance"
+                {
+                    self.rejected_transfer = true;
+                }
+                Error::Execution(Box::new(e))
+            })?;
         let updates::Outcome::Prepared { signed, calls } = result.outcome else {
             return Err(Error::Phase);
         };
@@ -708,6 +739,7 @@ impl Session {
         input.block = updates::Block::Hash(hash);
         let request = signing::Request::new(signing::Tag::Update, &signed, &input.updates, hash.0)
             .map_err(|_| Error::Capacity)?;
+        self.rejected_transfer = false;
         self.pending = Some(Pending {
             request,
             input,
@@ -1087,6 +1119,7 @@ impl Session {
             client::Direction::Received,
             &codec::Message::Update(message.clone()),
         )?;
+        self.rejected_transfer = false;
         self.pending = Some(Pending {
             request,
             input,
@@ -1302,6 +1335,7 @@ impl Session {
             let closing = (self.mutual.as_ref().is_some_and(|p| p.active)
                 || self.solo.as_ref().is_some_and(|p| p.active))
             .then_some(false);
+            self.rejected_transfer = false;
             self.pending = None;
             self.solo = None;
             self.mutual = None;
