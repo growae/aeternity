@@ -3,6 +3,7 @@ use super::super::super::continuation::{
 };
 use super::*;
 use ae_types::AccountPublicKey;
+mod carry;
 mod channels;
 mod continuation;
 mod interleaved;
@@ -48,6 +49,7 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
         10000 => 3742,
         10235 => 3765,
         10243 => 3789,
+        10380 => 3823,
         _ => panic!("unexpected opening height {start}"),
     };
     assert_eq!(balances.len(), expected);
@@ -151,6 +153,7 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
                 (10380, 342, 527),
                 (1024, 562, 3823),
             ),
+            10380 => ((0, 0), 0, 467, (10381, 82, 82), (165, 84, 3823)),
             _ => unreachable!(),
         };
         assert_eq!((same, split), payouts);
@@ -381,6 +384,7 @@ fn reopen(directory: &Temp, height: u64) {
         10235 => settlement::TEST_NAME,
         10243 => interleaved::TEST_NAME,
         10380 => ordered::TEST_NAME,
+        10381 => carry::TEST_NAME,
         _ => panic!("unexpected reader height"),
     };
     let reader = std::process::Command::new(std::env::current_exe().unwrap())

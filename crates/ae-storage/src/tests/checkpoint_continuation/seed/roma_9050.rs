@@ -162,9 +162,14 @@ impl Checked {
         )
     }
 
-    pub(in super::super) fn fixture_10243() -> (Self, J) {
+    fn through_10243() -> (Vec<J>, J) {
         let (mut rows, trees) = Self::through_10235();
         rows.append(Self::payments_10243()["rows"].as_array_mut().unwrap());
+        (rows, trees)
+    }
+
+    pub(in super::super) fn fixture_10243() -> (Self, J) {
+        let (rows, trees) = Self::through_10243();
         let opening = rows.last().unwrap().clone();
         let checked = Self::from_6998(
             Layout {
@@ -176,6 +181,31 @@ impl Checked {
             trees,
             rows,
             (9121, 957, 28_495),
+        );
+        (checked, opening)
+    }
+
+    pub(in super::super) fn payments_10380() -> J {
+        checked_json(
+            "tests/fixtures/mainnet_checkpoint_10380.json",
+            "0bb1f258003b90d05b1a6a63ac5e57ee8603fc04baf079dc29ddda998d84edda",
+        )
+    }
+
+    pub(in super::super) fn fixture_10380() -> (Self, J) {
+        let (mut rows, trees) = Self::through_10243();
+        rows.append(Self::payments_10380()["rows"].as_array_mut().unwrap());
+        let opening = rows.last().unwrap().clone();
+        let checked = Self::from_6998(
+            Layout {
+                height: 10380,
+                hash: "66dad307d030ffb2368a201c28b18db203dcc0d333d9de90bf2331e22f71b6ed",
+                counts: [3823, 0, 8, 34, 9, 0, 18, 0],
+                microblocks: 1073,
+            },
+            trees,
+            rows,
+            (9463, 1473, 29_519),
         );
         (checked, opening)
     }

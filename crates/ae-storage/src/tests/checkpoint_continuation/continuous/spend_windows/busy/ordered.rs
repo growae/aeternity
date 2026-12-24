@@ -161,10 +161,7 @@ fn check(db: &Database, blocks: &[Block], revision: u64) {
 #[test]
 fn roma_10243_to_10380_preserves_ordered_batches_and_self_payments() {
     let (checked, anchor) = seed::Checked::fixture_10243();
-    let fixture = checked_json(
-        "tests/fixtures/mainnet_checkpoint_10380.json",
-        "0bb1f258003b90d05b1a6a63ac5e57ee8603fc04baf079dc29ddda998d84edda",
-    );
+    let fixture = seed::Checked::payments_10380();
     let window = replay::Window::new(
         anchor,
         fixture,
