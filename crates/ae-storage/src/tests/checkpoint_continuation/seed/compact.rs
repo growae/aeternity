@@ -5,20 +5,47 @@ use serde_json::json;
 // Compact Roma windows share all unchanged roots, account preimages and
 // the last key's cumulative work. A block's hash also appears in the next
 // block's parent field. The test supplies the final key hash independently.
-// End height, tip hash and file digest. Each capture starts immediately
-// after the previous key. The first supplies history for all later tests.
-const CAPTURES: &[(u64, &str, &str)] = &[
-    (
-        11285,
-        "f731fb6762b759c26dda81c539545f785e4ea42c805b52bf6922959e75616a81",
-        "2853648c48e022fa0a7a1915af217f128ac3b655976c84bf6c99bb66ea8b4f29",
-    ),
-    (
-        12164,
-        "77b89ff4bbb1a9d257b5c75f185daca77f91c1958361768de4bd0fa8727a96c3",
-        "1b71b3526ffda1c75aec5e34f9fda122cb6d206e07be48c91fd130687202f012",
-    ),
-];
+// The first compact fixture supplies history for the registered windows.
+macro_rules! capture_pins {
+    ($(($height:literal, $test:ident, $tip:literal, $digest:literal),)+) => {
+        const CAPTURES:&[(u64,&str,&str)]=&[
+            (11285,
+             "f731fb6762b759c26dda81c539545f785e4ea42c805b52bf6922959e75616a81",
+             "2853648c48e022fa0a7a1915af217f128ac3b655976c84bf6c99bb66ea8b4f29"),
+            $(($height,$tip,$digest),)+
+        ];
+    };
+}
+super::compact_windows!(capture_pins);
+
+// Later captures store a single original account leaf in place of
+// three copies of its fields. Unpack the Roma v1 tuple independently
+// of the account decoder used to read the recovered state.
+fn account_image(value: J) -> J {
+    use ae_codec::rlp::{self, Rlp};
+    use num_bigint::BigUint;
+    if !value.is_string() {
+        assert!(value.is_null() || value.is_object());
+        return value;
+    }
+    let raw = bytes(&value);
+    let Rlp::List(fields) = rlp::decode(&raw).unwrap() else {
+        panic!("account tuple")
+    };
+    let [
+        Rlp::Bytes(tag),
+        Rlp::Bytes(version),
+        Rlp::Bytes(nonce),
+        Rlp::Bytes(balance),
+    ] = fields.as_slice()
+    else {
+        panic!("Roma account leaf")
+    };
+    assert_eq!((*tag, *version), (&[10u8][..], &[1u8][..]));
+    json!({"bytes":value,
+           "nonce":BigUint::from_bytes_be(nonce).to_string(),
+           "balance":BigUint::from_bytes_be(balance).to_string()})
+}
 
 impl Checked {
     pub(in super::super) fn compact_cases() -> impl Iterator<Item = (u64, &'static str)> {
@@ -109,6 +136,10 @@ impl Checked {
             digest,
         );
         let mut accounts = fixture["initial"].take();
+        for entry in accounts.as_array_mut().unwrap() {
+            let raw = entry[1].take();
+            entry[1] = account_image(raw);
+        }
         let mut roots = opening["roots"].clone();
         let mut work = opening["cumulative_work"].clone();
         let mut rows = Vec::<J>::new();
@@ -139,7 +170,7 @@ impl Checked {
             for delta in row["changes"].as_array_mut().unwrap() {
                 let index = usize::try_from(delta[0].as_u64().unwrap()).unwrap();
                 let entry = &mut accounts[index];
-                let before = std::mem::replace(&mut entry[1], delta[1].take());
+                let before = std::mem::replace(&mut entry[1], account_image(delta[1].take()));
                 changes.push(json!({"key":entry[0],"before":before,"after_state":entry[1]}));
             }
             rows.push(json!({

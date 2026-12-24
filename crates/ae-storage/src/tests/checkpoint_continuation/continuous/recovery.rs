@@ -220,6 +220,7 @@ pub(super) fn scheduled_subsidy(height: u64) -> Unsigned {
         9829..=10744 => 467u64,
         10745..=11623 => 466u64,
         11624..=12472 => 465u64,
+        12473..=13296 => 464u64,
         h => panic!("uncovered Roma subsidy at {h}"),
     };
     Unsigned::from(coins).mul_u64(1_000_000_000_000_000_000)
@@ -1426,6 +1427,13 @@ pub(super) fn rollback(
         // The 245th microblock keeps the key and 245 micros. Only the last
         // microblock and the next key need to be detached.
         assert_eq!((suffix.len(), kept_depth, ancestry), (2, 246, 246));
+    } else if matches!(target, Target::Micro(_)) && keep.last().unwrap()["height"] == 12658 {
+        // The two adjacent cuts retain 256 or 257 micros and the key.
+        // Both predecessor walks exceed the detached suffix.
+        assert!(matches!(
+            (suffix.len(), kept_depth, ancestry),
+            (44, 257, 257) | (43, 258, 258)
+        ));
     } else {
         assert_eq!(ancestry, suffix.len());
     }

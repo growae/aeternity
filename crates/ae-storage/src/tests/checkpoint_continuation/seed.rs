@@ -1,6 +1,22 @@
 use super::*;
 use ae_trie::scan;
 
+// One entry supplies both the pinned checkpoint reader and the separately
+// filterable test that reopens it in another process.
+macro_rules! compact_windows {
+    ($register:ident) => {
+        $register! {
+            (12164, roma_compact_windows_preserve_transactions_rewards_and_recovery,
+             "77b89ff4bbb1a9d257b5c75f185daca77f91c1958361768de4bd0fa8727a96c3",
+             "1b71b3526ffda1c75aec5e34f9fda122cb6d206e07be48c91fd130687202f012"),
+            (13117, roma_12164_to_13117_preserves_transactions_rewards_and_recovery,
+             "50ee48800348f20fd3333677e5ca23b1a8754f029fe6d307ce179f8bec9e686c",
+             "c4618d132ec748ddfaf788fa170d78f1c34229862c93904529b27d0ca6458264"),
+        }
+    };
+}
+pub(super) use compact_windows;
+
 mod compact;
 mod roma_9050;
 

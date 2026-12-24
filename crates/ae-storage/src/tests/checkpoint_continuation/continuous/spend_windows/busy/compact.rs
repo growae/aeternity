@@ -2,8 +2,6 @@ use super::*;
 use ae_execution::{Context, transactions::batch};
 use ae_tx::{TransactionKind, TransactionLeaf};
 
-pub(super) const TEST_NAME: &str = "tests::checkpoint_continuation::continuous::spend_windows::busy::compact::roma_compact_windows_preserve_transactions_rewards_and_recovery";
-
 fn index(v: &J) -> usize {
     usize::try_from(v.as_u64().unwrap()).unwrap()
 }
@@ -150,6 +148,28 @@ fn journal(
             entries(before.channels.tree()),
             entries(after.channels.tree()),
         );
+        if let Some(payments) = event.get("payments") {
+            let mut senders = BTreeSet::new();
+            let mut recipients = BTreeSet::new();
+            let mut nonces = Vec::new();
+            let mut ttls = Vec::new();
+            for pos in 0..m.transactions.len() {
+                let tx = consecutive::spend(&blocks[i], pos);
+                senders.insert(tx.sender().0);
+                recipients.insert(tx.recipient().value);
+                nonces.push(tx.nonce().to_u64().unwrap());
+                ttls.push(tx.ttl().to_u64().unwrap());
+            }
+            assert_eq!(payments["senders"], senders.len());
+            assert_eq!(payments["recipients"], recipients.len());
+            assert_eq!(payments["nonces"], json!(nonces));
+            assert_eq!(payments["ttls"], json!(ttls));
+            // Replaying every prefix takes quadratic work. Run these
+            // batches at the restored tip and again in its cold reader.
+            if canonical != rows.len() {
+                continue;
+            }
+        }
         prefixes(&view, m, event, &rows[i - 1], &rows[i]);
     }
 }
@@ -198,17 +218,21 @@ fn run(end: u64, tip: &str) {
     );
 }
 
-#[test]
-fn roma_compact_windows_preserve_transactions_rewards_and_recovery() {
-    let reader = std::env::var(READER)
-        .ok()
-        .map(|v| v.parse::<u64>().unwrap());
-    let mut matched = false;
-    for (end, tip) in seed::Checked::compact_cases() {
-        if reader.is_none_or(|h| h == end) {
-            run(end, tip);
-            matched = true;
+macro_rules! register_cases {
+    ($(($height:literal, $test:ident, $tip:literal, $digest:literal),)+) => {
+        pub(super) fn test_name(height:u64) -> &'static str {
+            match height {
+                $($height => concat!("tests::checkpoint_continuation::continuous::spend_windows::busy::compact::", stringify!($test)),)+
+                _=>panic!("unexpected reader height {height}"),
+            }
         }
-    }
-    assert!(matched);
+
+        $(
+            #[test]
+            fn $test() {
+                run($height,$tip);
+            }
+        )+
+    };
 }
+seed::compact_windows!(register_cases);

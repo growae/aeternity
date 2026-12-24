@@ -490,8 +490,7 @@ fn reopen(directory: &Temp, height: u64) {
         10650 => lifecycle::TEST_NAME,
         10774 => deposit::TEST_NAME,
         11285 => ordered_channels::TEST_NAME,
-        h if seed::Checked::compact_cases().any(|(end, _)| h == end) => compact::TEST_NAME,
-        _ => panic!("unexpected reader height"),
+        h => compact::test_name(h),
     };
     let reader = std::process::Command::new(std::env::current_exe().unwrap())
         .current_dir(&directory.0)
