@@ -381,6 +381,73 @@ async fn missing_on_demand_beneficiary_rejects_autostart_and_returns_prepared_ch
 }
 
 #[tokio::test]
+async fn shutdown_waits_for_cancelled_preparation_after_key_commit() {
+    let lab = Lab::new();
+    let p = prepared(&lab, true);
+    let db = p.configured().chain().database().clone();
+    let snapshots = p.snapshots().clone();
+    let (gate, entered, mut release) = shared_gate(db.clone(), 2);
+    let mut config = root_config_with_beneficiary(&lab);
+    config.production.producer.enabled = false;
+    let running = root::launch_on_demand(
+        p,
+        config,
+        Arc::new(SharedClocks {
+            epoch: std::time::Instant::now(),
+            preparation: gate,
+            commands: Arc::new(generator::SystemClock),
+        }),
+        || Ok(Default::default()),
+    )
+    .unwrap();
+    let h = running.handle();
+    root_ready(&h, 1).await;
+    let workers = h.workers().unwrap();
+    let commands = h.commands().unwrap();
+    let ticket = commands.client.submit(Command::Key).unwrap();
+    let receipt = shared_result(&h, &ticket).await;
+    assert!(receipt.result.as_ref().unwrap().command.result.is_ok());
+    within(async {
+        while entered.try_recv().is_err() {
+            while h.try_output().is_some() {}
+            assert!(h.status().failure.is_none(), "{:?}", h.status());
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    let revision = db.view().unwrap().status().revision;
+    h.request_shutdown();
+    within(async {
+        while !workers.status().joined {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    // Joining the worker group doesn't imply the cancelled preparation task
+    // has returned. Keep the original shutdown future alive across the gate.
+    let exit = running.wait();
+    tokio::pin!(exit);
+    let early = tokio::time::timeout(Duration::from_millis(100), &mut exit).await;
+    // Release before inspecting an early exit. Dropping the exit may join the
+    // preparation thread, which is still waiting for this signal.
+    release.open();
+    if let Ok(result) = early {
+        let exit = result.unwrap();
+        panic!(
+            "shutdown returned before preparation finished: joined={}, failure={:?}",
+            exit.status.joined, exit.status.failure
+        );
+    }
+    let exit = within(exit).await.unwrap();
+    assert_root_joined(&exit);
+    assert!(exit.status.failure.is_none(), "{:?}", exit.status);
+    assert!(!exit.status.production.as_ref().unwrap().retiring);
+    assert_eq!(exit.status.commands.as_ref().unwrap().completed, 1);
+    assert_eq!(db.view().unwrap().status().revision, revision);
+    assert_eq!(snapshots.live_snapshots(), 0);
+}
+
+#[tokio::test]
 async fn shared_on_demand_commands_commit_while_automatic_preparation_is_inflight() {
     use ae_sync::chain::pow::producer::mining;
     let lab = Lab::new();

@@ -1048,17 +1048,23 @@ impl Owner {
             if let Some(e) = r.value.failure() {
                 self.status.failure.get_or_insert(e);
             }
-            match r.value.poll() {
-                Ok(true) => (),
-                Ok(false) => {
-                    joined = false;
-                    self.status.failure.get_or_insert(Error::Unsettled);
-                }
-                Err(e) => {
-                    joined = false;
-                    self.status.failure.get_or_insert(e);
-                }
+            // A cancelled preparation may outlive its producer and the worker
+            // group. Only wait on an otherwise healthy automatic group. A
+            // missing receipt or a terminal child failure cannot be repaired
+            // by waiting or by running the command again.
+            let budget = if joined
+                && self.status.failure.is_none()
+                && matches!(&r.value, Retired::Automatic(_))
+            {
+                self.config.startup_timeout
+            } else {
+                Duration::ZERO
+            };
+            if let Err(e) = settle_retirement(budget, self.config.poll, || r.value.poll()).await {
+                joined = false;
+                self.status.failure.get_or_insert(e);
             }
+            r.value.update(&mut self.status);
         }
         let mut production = production_failure.map(Err);
         let mut commands = command_failure.map(Err);
@@ -1113,5 +1119,66 @@ impl Drop for Owner {
         if let Some(s) = &self.services {
             s.importer().stop();
         }
+    }
+}
+
+// Keep polling the same owned report through the deadline. The shutdown
+// notification is already set, so it must not be used as the wakeup here.
+async fn settle_retirement(
+    budget: Duration,
+    interval: Duration,
+    mut poll: impl FnMut() -> Result<bool, Error>,
+) -> Result<(), Error> {
+    let end = Instant::now() + budget;
+    while !poll()? {
+        let now = Instant::now();
+        if now >= end {
+            return Err(Error::Unsettled);
+        }
+        tokio::time::sleep_until(end.min(now + interval)).await;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod retirement_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn retirement_keeps_deadline_and_reports_real_failures() {
+        let start = Instant::now();
+        let tick = Duration::from_millis(10);
+        let mut attempts = 0;
+        let result = settle_retirement(Duration::from_millis(15), tick, || {
+            attempts += 1;
+            Ok(false)
+        })
+        .await;
+        assert!(matches!(result, Err(Error::Unsettled)));
+        assert_eq!(attempts, 3);
+        assert_eq!(start.elapsed(), Duration::from_millis(15));
+
+        let mut attempts = 0;
+        let result = settle_retirement(Duration::from_secs(1), tick, || {
+            attempts += 1;
+            if attempts == 1 {
+                Ok(false)
+            } else {
+                Err(Error::Closed)
+            }
+        })
+        .await;
+        assert!(matches!(result, Err(Error::Closed)));
+        assert_eq!(attempts, 2);
+        assert_eq!(start.elapsed(), Duration::from_millis(25));
+
+        let mut attempts = 0;
+        let result = settle_retirement(Duration::ZERO, tick, || {
+            attempts += 1;
+            Ok(false)
+        })
+        .await;
+        assert!(matches!(result, Err(Error::Unsettled)));
+        assert_eq!(attempts, 1);
     }
 }
