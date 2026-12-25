@@ -258,6 +258,7 @@ pub(super) async fn run(
             shutdown_pair(a, b).await;
         }
         Case::ChainEvents
+        | Case::WatcherHistory { .. }
         | Case::ImmediateSettlement
         | Case::CancelledSettlement
         | Case::RejectedUnlock => {
@@ -955,6 +956,77 @@ async fn solo_rejections(
     assert_ne!(channel, [0xff; 32]);
     shutdown_pair(a, b).await;
 }
+async fn pressured_change(
+    handle: &node::Handle,
+    owner: service::Running,
+    receiver: &mut Receiver,
+    change: &Signed,
+    slash: Option<&Signed>,
+) -> service::Running {
+    use ae_node::channels::client::{HistoryQuery, HistoryValue};
+    let mut handoff = take(owner).await;
+    // Fill the snapshot history completely. For the stale close leave room
+    // for the receipt (including this fixture's channel), but no report.
+    let room = if slash.is_some() {
+        512 + change.encode().len() + 256
+    } else {
+        0
+    };
+    let prior = super::leave::terminal_history(handoff.session.reports(), receiver, room).await;
+    let mut owner = handle
+        .resume_channel_updates(handoff, Default::default())
+        .unwrap();
+    mine(handle, Kind::Micro).await;
+    let (tag, info, signed) = match slash {
+        None => ("channel_changed", "channel_changed", change),
+        Some(latest) => ("channel_closing", "can_slash", latest),
+    };
+    tokio::select! {
+        _ = async {
+            report(receiver, info, signed).await;
+            if slash.is_some() {
+                assert_eq!(receiver.recv(deadline()).await.unwrap().message.info, Payload::Info("closing".into()));
+            }
+        } => (),
+        result = owner.finish(deadline()) => {
+            if let Ok(service::Outcome::Handoff(h)) = result
+                && let service::Reason::Operational { error, .. } = h.reason
+            {
+                panic!("{tag} handed off before reporting: {error:?}");
+            }
+            panic!("{tag} owner stopped before reporting");
+        }
+    }
+    let history = read_history(&owner.handle, HistoryQuery::new(64, None, None).unwrap()).await;
+    let rows = history.entries();
+    let i = usize::from(slash.is_some());
+    if i == 1 {
+        assert_eq!(
+            rows[0].entry.value.as_report().unwrap().info,
+            Payload::Info("closing".into())
+        );
+    }
+    assert_eq!(rows[i].entry.tag, "on_chain_tx");
+    assert!(matches!(&rows[i].entry.value.as_report().unwrap().info,
+        Payload::OnChain { transaction, info: action, .. } if transaction.as_ref() == signed.encode() && action == info));
+    let received = &rows[i + 1].entry;
+    assert_eq!(received.operation, "rcv");
+    assert_eq!(received.tag, tag);
+    let HistoryValue::ChannelChanged {
+        transaction,
+        channel,
+        ..
+    } = received.value.as_ref()
+    else {
+        panic!("missing watcher receipt")
+    };
+    assert_eq!(transaction.as_ref(), change.encode());
+    if slash.is_some() {
+        assert!(512 + transaction.len() + channel.len() <= room);
+    }
+    assert!(&rows[i + 2..] == prior.as_slice());
+    owner
+}
 #[allow(clippy::too_many_arguments)]
 async fn snapshot_close(
     handle: &node::Handle,
@@ -981,7 +1053,7 @@ async fn snapshot_close(
     .await;
     let handoff = take(a).await;
     let state = handoff.session.state();
-    let a = start(handle, handoff);
+    let mut a = start(handle, handoff);
     let snapshot =
         owned_unilateral(&a.handle, a_client, network, Solo::SnapshotSolo, false, 2).await;
     open(&a.handle, 2).await;
@@ -997,8 +1069,12 @@ async fn snapshot_close(
         matches!(snapshot.transaction().leaf(), TransactionLeaf::Channel(tx)
         if matches!(tx.operation(), Operation::SnapshotSolo { payload, .. } if payload == &signed.encode()))
     );
-    mine(handle, Kind::Micro).await;
-    report(a_client, "channel_changed", &snapshot).await;
+    if matches!(case, Case::WatcherHistory { closing: false }) {
+        a = pressured_change(handle, a, a_client, &snapshot, None).await;
+    } else {
+        mine(handle, Kind::Micro).await;
+        report(a_client, "channel_changed", &snapshot).await;
+    }
     report(b_client, "channel_changed", &snapshot).await;
     // This command is processed after the accepted chain stage has installed
     // its watch, even though the client's signature request remains pending.
@@ -1046,14 +1122,21 @@ async fn snapshot_close(
     // state to exercise the peer's actual slash path through its own command.
     command_signature(&a.handle, Solo::CloseSolo, &close).await;
     signed_history(&a.handle, Tag::CloseSolo, &close, true).await;
-    mine(handle, Kind::Micro).await;
-    for client in [&mut *a_client, &mut *b_client] {
-        report(client, "can_slash", &latest).await;
+    if matches!(case, Case::WatcherHistory { closing: true }) {
+        a = pressured_change(handle, a, a_client, &close, Some(&latest)).await;
+    } else {
+        mine(handle, Kind::Micro).await;
+        report(a_client, "can_slash", &latest).await;
         assert_eq!(
-            client.recv(deadline()).await.unwrap().message.info,
+            a_client.recv(deadline()).await.unwrap().message.info,
             Payload::Info("closing".into())
         );
     }
+    report(b_client, "can_slash", &latest).await;
+    assert_eq!(
+        b_client.recv(deadline()).await.unwrap().message.info,
+        Payload::Info("closing".into())
+    );
     phase(&a.handle, Phase::Closing).await;
     phase(&b.handle, Phase::Closing).await;
     assert!(matches!(

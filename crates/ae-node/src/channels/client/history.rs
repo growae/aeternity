@@ -357,7 +357,16 @@ impl Session {
         &mut self,
         report: &ae_chain::channel::report::Closed<()>,
     ) -> Result<(), Error> {
-        let Payload::Signed(transaction) = signed_payload(&report.transaction)? else {
+        self.check_owner()?;
+        // The minimum-depth watch is already installed. Reserve the matching
+        // on-chain report with the receipt, including its projected type.
+        let payload = onchain_payload(&report.transaction, "channel_closed")?;
+        let delivery = if self.policy.flags.enabled("on_chain_tx") {
+            256 + "on_chain_tx".len() + payload.bytes()
+        } else {
+            0
+        };
+        let Payload::OnChain { transaction, .. } = payload else {
             unreachable!()
         };
         let bytes = transaction.len()
@@ -370,7 +379,10 @@ impl Session {
         if bytes > MESSAGE {
             return Err(Error::Capacity);
         }
-        let prepared = self.prepare_history(
+        let mut next = self.history_checkpoint();
+        Self::reserve_space_in(&mut next.0, bytes + delivery)?;
+        let prepared = self.prepare_history_after(
+            Some(next),
             "rcv",
             "channel_closed",
             HistoryValue::ChannelClosed {
@@ -590,6 +602,36 @@ impl Session {
         &mut self,
         change: &ae_chain::channel::report::Change,
     ) -> Result<(), Error> {
+        self.log_change(change, 0)
+    }
+
+    pub(in crate::channels) fn log_reported_change(
+        &mut self,
+        change: &ae_chain::channel::report::Change,
+        signed: &SignedTransaction<Transaction>,
+        info: &str,
+        entry: Option<&str>,
+    ) -> Result<(), Error> {
+        // can_slash reports our latest off-chain state, not the stale close
+        // in the receipt. Only the first transition adds a closing report.
+        let mut delivery = 0;
+        if self.policy.flags.enabled("on_chain_tx") {
+            delivery = 256 + "on_chain_tx".len() + onchain_payload(signed, info)?.bytes();
+            if delivery > MESSAGE {
+                return Err(Error::Capacity);
+            }
+        }
+        if let Some(entry) = entry.filter(|_| self.policy.flags.enabled("info")) {
+            delivery += 256 + "info".len() + entry.len();
+        }
+        self.log_change(change, delivery)
+    }
+
+    fn log_change(
+        &mut self,
+        change: &ae_chain::channel::report::Change,
+        delivery: usize,
+    ) -> Result<(), Error> {
         use ae_chain::channel::report::ChangeKind;
         self.check_owner()?;
         let (value, bytes) = Self::watcher_change(change)?;
@@ -597,7 +639,11 @@ impl Session {
             ChangeKind::Changed => "channel_changed",
             ChangeKind::Closing => "channel_closing",
         };
-        let row = self.prepare_history("rcv", tag, value, bytes)?;
+        let mut next = self.history_checkpoint();
+        if delivery > 0 {
+            Self::reserve_space_in(&mut next.0, bytes + delivery)?;
+        }
+        let row = self.prepare_history_after(Some(next), "rcv", tag, value, bytes)?;
         self.commit_history(row);
         Ok(())
     }

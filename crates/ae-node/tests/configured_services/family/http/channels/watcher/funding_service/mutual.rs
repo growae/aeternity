@@ -1088,9 +1088,40 @@ pub(super) async fn run(
         )
         .await;
     }
-    mine(handle, Kind::Micro).await;
-    for c in [&mut ac, &mut bc] {
-        onchain(c, "channel_closed", &signed).await;
+    if let Case::MutualHistory { receipt_only } = case {
+        let mut handoff = super::chain_events::take(a).await;
+        // A direct mutual close has one height and no closed_at row.
+        // Leave room either for its receive row alone or for neither row.
+        let room = if receipt_only {
+            signed.encode().len() + 512 + 1
+        } else {
+            0
+        };
+        let prior = super::leave::terminal_history(handoff.session.reports(), &mut ac, room).await;
+        a = handle
+            .resume_channel_updates(handoff, Default::default())
+            .unwrap();
+        mine(handle, Kind::Micro).await;
+        tokio::select! {
+            _ = onchain(&mut ac, "channel_closed", &signed) => (),
+            result = a.finish(deadline()) => {
+                if let Ok(service::Outcome::Handoff(h)) = result
+                    && let service::Reason::Operational { error, .. } = h.reason
+                {
+                    panic!("close watch handed off before reporting: {error:?}");
+                }
+                panic!("close owner stopped before reporting");
+            }
+        }
+        onchain(&mut bc, "channel_closed", &signed).await;
+        let query = ae_node::channels::client::HistoryQuery::new(17, None, None).unwrap();
+        let history = read_close_history(&a.handle, query).await;
+        assert_eq!(&history.entries()[2..], prior.as_slice());
+    } else {
+        mine(handle, Kind::Micro).await;
+        for c in [&mut ac, &mut bc] {
+            onchain(c, "channel_closed", &signed).await;
+        }
     }
     phase(&b.handle, Phase::Closed).await;
     watched_close(&b.handle, &signed).await;

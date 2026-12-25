@@ -139,6 +139,9 @@ enum Case {
     DetachedPeer(Option<ae_channels::adjustment::Kind>),
     TransferRejection(update_service::Rejection),
     ChainEvents,
+    WatcherHistory {
+        closing: bool,
+    },
     ForceProgress,
     ForceProgressClosing,
     Closed,
@@ -169,6 +172,9 @@ enum Case {
     RejectedUnlock,
     SoloRejections,
     MutualClose,
+    MutualHistory {
+        receipt_only: bool,
+    },
     MutualClosing,
     MutualLate(mutual::Late),
     MutualTimeout,
@@ -371,6 +377,17 @@ async fn mutual_close_owns_signing_rejection_peer_errors_pool_and_confirmation()
     run(Case::MutualClose).await;
 }
 #[tokio::test]
+async fn mutual_close_full_history_preserves_watch_and_confirmation() {
+    run(Case::MutualHistory {
+        receipt_only: false,
+    })
+    .await;
+}
+#[tokio::test]
+async fn mutual_close_reserves_report_when_only_watcher_receipt_fits() {
+    run(Case::MutualHistory { receipt_only: true }).await;
+}
+#[tokio::test]
 async fn mutual_close_completes_after_unilateral_closing() {
     run(Case::MutualClosing).await;
 }
@@ -405,6 +422,14 @@ async fn update_service_recovers_ack_timeout_without_a_native_peer_error() {
 #[tokio::test]
 async fn update_service_handles_snapshot_during_signing_and_solo_close() {
     run(Case::ChainEvents).await;
+}
+#[tokio::test]
+async fn update_service_watcher_history_keeps_snapshot_report_and_depth() {
+    run(Case::WatcherHistory { closing: false }).await;
+}
+#[tokio::test]
+async fn update_service_watcher_history_keeps_slash_report_and_closing() {
+    run(Case::WatcherHistory { closing: true }).await;
 }
 #[tokio::test]
 async fn update_service_consumes_real_force_progress_and_preserves_native_cache_timing() {
@@ -692,6 +717,7 @@ async fn run_inner(case: Case) {
             | Case::DetachedClosing(_)
             | Case::ClosedZombie
             | Case::MutualClose
+            | Case::MutualHistory { .. }
             | Case::MutualClosing
             | Case::MutualLate(_)
             | Case::MutualTimeout
@@ -1063,6 +1089,7 @@ async fn run_inner(case: Case) {
             | Case::DetachedPeer(_)
             | Case::TransferRejection(_)
             | Case::ChainEvents
+            | Case::WatcherHistory { .. }
             | Case::ForceProgress
             | Case::ForceProgressClosing
             | Case::Closed
@@ -1089,6 +1116,7 @@ async fn run_inner(case: Case) {
             | Case::RejectedUnlock
             | Case::SoloRejections
             | Case::MutualClose
+            | Case::MutualHistory { .. }
             | Case::MutualClosing
             | Case::MutualLate(_)
             | Case::MutualTimeout
@@ -1452,6 +1480,7 @@ async fn run_inner(case: Case) {
                 } else if matches!(
                     case,
                     Case::MutualClose
+                        | Case::MutualHistory { .. }
                         | Case::MutualClosing
                         | Case::MutualLate(_)
                         | Case::MutualTimeout

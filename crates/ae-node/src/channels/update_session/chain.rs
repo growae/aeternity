@@ -536,10 +536,20 @@ impl Session {
                                 }
                         )
                     {
-                        self.established
-                            .reports
-                            .log_channel_change(c)
-                            .map_err(|e| Error::Client(Box::new(e)))?;
+                        let reports = &mut self.established.reports;
+                        match &plan {
+                            Plan::Change { signed, .. } => {
+                                reports.log_reported_change(c, signed, "channel_changed", None)
+                            }
+                            Plan::Closing { signed, info } => reports.log_reported_change(
+                                c,
+                                signed,
+                                info,
+                                lifecycle::entry_report(self.channel_closing, true),
+                            ),
+                            _ => reports.log_channel_change(c),
+                        }
+                        .map_err(|e| Error::Client(Box::new(e)))?;
                     }
                     Some(c.transaction_hash().0)
                 }

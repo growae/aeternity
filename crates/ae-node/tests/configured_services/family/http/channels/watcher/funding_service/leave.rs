@@ -188,7 +188,7 @@ pub(super) async fn fill_history(reports: &mut client::Session, receiver: &mut R
     panic!("expected history pressure");
 }
 
-async fn terminal_history(
+pub(super) async fn terminal_history(
     reports: &mut client::Session,
     receiver: &mut Receiver,
     remaining: usize,
@@ -213,8 +213,8 @@ async fn terminal_history(
         bytes -= weight;
     }
     assert_eq!(bytes, 0);
-    // Both terminal paths must evict the two short markers and the oldest
-    // large row, retaining the other fifteen in their original order.
+    // Capture the fifteen newest reports. The oldest large row and the
+    // two short markers can be evicted to make room for later events.
     let history = reports.history(64, None, None);
     assert_eq!(history.len(), 18);
     history.into_iter().take(15).cloned().collect()
