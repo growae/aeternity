@@ -157,8 +157,6 @@ async fn open_stage() {
             );
             naming::verify(&db, &names);
             super::super::super::verify(&db, &maps);
-            std::fs::write(marker, view.status().encode()).unwrap();
-            return;
         }
     }
 
@@ -172,6 +170,25 @@ async fn open_stage() {
         }
     } else {
         state.observe(&db);
+        // Query before accepting any new blocks, including after the final
+        // interruption. A block import could mask an incomplete pool restore.
+        assert_eq!(db.events().info().records, 0);
+        live::check(&handle, &db, &state).await;
+        if step > stages.len() {
+            let exit = within(running.shutdown()).await.unwrap();
+            let terminal = exit.status();
+            assert!(
+                terminal.joined && terminal.failure.is_none(),
+                "{terminal:?}"
+            );
+            let status = db.view().unwrap().status();
+            assert_eq!(status.tip, Some(state.tip()));
+            assert_eq!(status.revision, revision);
+            assert_eq!(db.events().info().records, 0);
+            state.observe(&db);
+            std::fs::write(marker, status.encode()).unwrap();
+            return;
+        }
         let (side, last, switch) = stages[step - 1];
         for i in state.last[side] + 1..=last {
             revision += 1;

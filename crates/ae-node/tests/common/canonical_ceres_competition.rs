@@ -195,6 +195,9 @@ async fn replay(profile: usize, first: usize) {
                     assert!(!old.is_canonical(*h).unwrap());
                 }
                 changes.push(actual);
+                if index == last || switch == Some(index) {
+                    live::check(&handle, &db, &state).await;
+                }
                 if side == NAMES || index <= 260 || index == 438 {
                     state.observe(&db);
                 }
@@ -279,5 +282,7 @@ fn stages(first: usize) -> &'static [Stage] {
     }
 }
 
+#[path = "canonical_ceres_live.rs"]
+mod live;
 #[path = "canonical_ceres_restart.rs"]
 mod restart;
