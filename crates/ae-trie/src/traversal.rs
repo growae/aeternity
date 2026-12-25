@@ -263,19 +263,61 @@ impl<S: NodeReader> Iterator for TrieIterator<'_, S> {
     }
 }
 
+// Only the root is retained. Building each final subtree once avoids
+// serializing and reading a new set of ancestors for every insertion.
 pub fn transaction_root<'a>(
     signed_transactions: impl IntoIterator<Item = &'a [u8]>,
 ) -> Result<Hash256, Error> {
-    let mut tree = Trie::default();
+    let mut entries = Vec::new();
     for (position, transaction) in signed_transactions.into_iter().enumerate() {
-        let position = u64::try_from(position).map_err(|_| Error::InvalidNode)?;
-        let key = ae_types::Unsigned::from(position);
-        tree.put(
-            &Nibbles::from_bytes(key.as_bytes()),
-            Value::Bytes(transaction.to_vec()),
-        )?;
+        // put(key, empty) deletes the key. Positions are unique, so gaps
+        // can be skipped as long as later transactions keep their indices.
+        if !transaction.is_empty() {
+            let position = u64::try_from(position).map_err(|_| Error::InvalidNode)?;
+            let key = ae_types::Unsigned::from(position);
+            entries.push((Nibbles::from_bytes(key.as_bytes()), transaction));
+        }
     }
-    Ok(tree.root_hash().unwrap_or(Hash256::ZERO))
+    if entries.is_empty() {
+        return Ok(Hash256::ZERO);
+    }
+    // aec_txs_trees uses minimal unsigned big-endian keys. Numeric order
+    // stops being lexicographic at 256 (01 00), a descendant of 1 (01).
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let mut store = MemoryStore::default();
+    let root = transaction_subtree(&entries, 0, &mut store)?;
+    force_hash(root, &mut store)
+}
+
+// The first and last sorted keys determine the shared prefix. Each
+// recursive call consumes at least one of the at most 16 key nibbles.
+fn transaction_subtree(
+    entries: &[(Nibbles, &[u8])],
+    depth: usize,
+    store: &mut MemoryStore,
+) -> Result<Reference, Error> {
+    let (key, tx) = &entries[0];
+    let path = &key.as_slice()[depth..];
+    if entries.len() == 1 {
+        return leaf(path, Value::Bytes(tx.to_vec()), store);
+    }
+    let last = &entries[entries.len() - 1].0.as_slice()[depth..];
+    let shared = common(path, last);
+    if shared != 0 {
+        let child = transaction_subtree(entries, depth + shared, store)?;
+        return extension(&path[..shared], child, store);
+    }
+    let (value, rest) = if path.is_empty() {
+        (Value::Bytes(tx.to_vec()), &entries[1..])
+    } else {
+        (Value::empty(), entries)
+    };
+    let mut children = Box::new(std::array::from_fn(|_| Reference::Empty));
+    for group in rest.chunk_by(|a, b| a.0.as_slice()[depth] == b.0.as_slice()[depth]) {
+        let slot = group[0].0.as_slice()[depth] as usize;
+        children[slot] = transaction_subtree(group, depth + 1, store)?;
+    }
+    store_node(Node::Branch { children, value }, store)
 }
 
 #[cfg(test)]
@@ -422,5 +464,46 @@ mod tests {
             transaction_root([&b"a"[..], &b"b"[..]]).unwrap(),
             transaction_root([&b"b"[..], &b"a"[..]]).unwrap()
         );
+    }
+
+    fn incremental(txs: &[Vec<u8>]) -> Hash256 {
+        let mut tree = Trie::default();
+        for (position, tx) in txs.iter().enumerate() {
+            let key = ae_types::Unsigned::from(position as u64);
+            tree.put(
+                &Nibbles::from_bytes(key.as_bytes()),
+                Value::Bytes(tx.clone()),
+            )
+            .unwrap();
+        }
+        tree.root_hash().unwrap_or(Hash256::ZERO)
+    }
+
+    #[test]
+    fn transaction_prefixes_match_incremental_insertions() {
+        let mut txs: Vec<Vec<u8>> = (0..=513usize)
+            .map(|i| vec![(i % 251) as u8; [1, 27, 28, 29, 30, 31, 32, 33, 164][i % 9]])
+            .collect();
+        let check = |rows: &[Vec<u8>]| {
+            assert_eq!(
+                transaction_root(rows.iter().map(Vec::as_slice)).unwrap(),
+                incremental(rows)
+            );
+        };
+        for n in [
+            0, 1, 2, 15, 16, 17, 255, 256, 257, 258, 271, 272, 273, 302, 512, 513, 514,
+        ] {
+            check(&txs[..n]);
+        }
+        for tx in &mut txs {
+            tx.clear();
+        }
+        check(&txs);
+        // Isolate two prefix keys and their children while retaining
+        // the original transaction indices across empty values.
+        for i in [256, 257, 1, 512, 2, 511] {
+            txs[i] = vec![i as u8, 42];
+            check(&txs);
+        }
     }
 }
