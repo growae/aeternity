@@ -1,69 +1,12 @@
+use super::super::reward_cases::{amount, check, check_root, hash, key_history, owner, seed};
 use super::*;
-use ae_consensus::target::{Target, WorkSample, retarget};
-use ae_state::accounts::Account;
-
 const FIRST: u64 = 164403;
-
-fn amount(s: &str) -> Unsigned {
-    Unsigned::from_decimal(s).unwrap()
-}
-fn owner(row: &Value) -> AccountPublicKey {
-    AccountPublicKey(bytes(&row["key"]).try_into().unwrap())
-}
-fn account(row: &Value, at: &str) -> Account {
-    let mut a = Account::new(owner(row), amount(row[at]["balance"].as_str().unwrap()));
-    a.set_nonce(row[at]["nonce"].as_u64().unwrap().into());
-    a
-}
-fn seed(state: &mut Trees, rows: &Value) {
-    for r in rows.as_array().unwrap() {
-        state.accounts.enter(&account(r, "before")).unwrap();
-    }
-}
-fn check(state: &Trees, rows: &Value) {
-    for r in rows.as_array().unwrap() {
-        assert_eq!(
-            state.accounts.lookup(owner(r)).unwrap(),
-            Some(account(r, "after"))
-        );
-    }
-}
-fn check_root(state: &Trees, expected: &Value) {
-    assert_eq!(
-        hex::encode(state.accounts.root_hash().unwrap().0),
-        expected.as_str().unwrap()
-    );
-}
-fn hash(k: &KeyHeader) -> Hash256 {
-    Header::Key(k.clone()).hash().unwrap()
-}
 
 // Only the fee generation needs transaction bodies. The following two
 // generations supply all the signed headers in the fraud-report window.
 fn history(data: &Value, keys: &[KeyHeader], network: &NetworkProfile) -> rewards::History {
-    let mut history = rewards::History::new();
-    let mut samples = Vec::new();
-    for (i, k) in keys.iter().enumerate() {
-        assert_eq!((k.common.height, k.common.version), (FIRST + i as u64, 4));
-        headers::validate_standalone(&Header::Key(k.clone()), network, k.time).unwrap();
-        if i >= 18 {
-            assert_eq!(retarget(&samples[i - 18..]).unwrap(), Target(k.target));
-        }
-        samples.push(WorkSample {
-            height: k.common.height,
-            target: Target(k.target),
-            timestamp: k.time,
-        });
-        if i > 0 {
-            assert_eq!(k.common.previous_key_hash, hash(&keys[i - 1]).0);
-            let record = rewards::Record {
-                header: keys[i - 1].clone(),
-                fees: None,
-                reported_fraud: None,
-            };
-            assert!(history.insert(hash(&keys[i - 1]), record).is_none());
-        }
-    }
+    assert!(keys.iter().all(|k| k.common.version == 4));
+    let mut history = key_history(FIRST, keys, network);
     let mut state = Trees::from_roots_lazy(&Default::default(), None, None, MemoryStore::default());
     let accounts = &data["accounts"];
     assert_eq!(accounts.as_array().unwrap().len(), 4);

@@ -226,3 +226,8 @@ fn mainnet_body_mutations_preserve_original_admission_errors_and_gas_edges() {
 
 #[path = "mainnet_segments/lima.rs"]
 mod lima;
+
+#[path = "mainnet_segments/ceres.rs"]
+mod ceres;
+#[path = "mainnet_segments/rewards.rs"]
+mod reward_cases;
