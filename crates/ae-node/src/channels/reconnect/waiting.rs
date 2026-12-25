@@ -85,7 +85,7 @@ impl Session {
         let reports = &mut self.recovered.as_mut().unwrap().restored.reports;
         if !self.timeout_logged {
             reports
-                .log_close_timeout(state)
+                .log_closed_timeout(Some(state))
                 .map_err(|e| Error::Client(Box::new(e)))?;
             self.timeout_logged = true;
         }

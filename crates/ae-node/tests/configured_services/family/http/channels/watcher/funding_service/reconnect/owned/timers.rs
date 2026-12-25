@@ -17,6 +17,7 @@ pub enum Case {
     Rearm,
     Resume,
     Backpressure,
+    HistoryPressure,
     Ack,
     AckDisconnect(bool),
     Connect,
@@ -39,12 +40,15 @@ impl Case {
         } else {
             b
         };
+        if matches!(self, Self::HistoryPressure) {
+            config.reports.log_keep = 512;
+        }
         let value = match self {
             Self::Infinity | Self::AckDisconnect(_) => Value::Infinity,
             Self::ZeroKeep => Value::Milliseconds(0.into()),
             Self::Invalid(false) => Value::Invalid,
             Self::Invalid(true) => Value::Milliseconds((-1).into()),
-            Self::Rearm | Self::Resume => Value::Milliseconds(1000.into()),
+            Self::Rearm | Self::Resume | Self::HistoryPressure => Value::Milliseconds(1000.into()),
             Self::Keep | Self::Backpressure => Value::Milliseconds(30.into()),
             _ => Value::Milliseconds(100.into()),
         };
@@ -84,6 +88,10 @@ async fn restored_retained_resume_preserves_the_absolute_idle_deadline() {
 #[tokio::test]
 async fn restored_timeout_report_survives_repeated_operational_backpressure() {
     test(Case::Backpressure).await;
+}
+#[tokio::test]
+async fn restored_inband_history_pressure_preserves_idle_timeout_and_join() {
+    test(Case::HistoryPressure).await;
 }
 #[tokio::test]
 async fn restored_ack_wait_uses_the_reestablish_init_event_timer() {
@@ -350,6 +358,14 @@ pub(super) async fn run(
     if !matches!(case, Case::Invalid(false)) {
         up(&mut bc, &bt).await;
     }
+    if matches!(case, Case::HistoryPressure) {
+        drop(a);
+        boxed_case(|| full_history_timeout(&bh, &mut br, &mut bc)).await;
+        manager.shutdown().await;
+        assert_eq!(admission.admitted().unwrap(), 0);
+        cache_retired(handle, binding.channel).await;
+        return;
+    }
     if let Case::Invalid(negative) = case {
         drop(a);
         terminal(&mut br).await;
@@ -525,6 +541,76 @@ async fn disconnect_before_ack(
         );
         assert_eq!(*down.value, HistoryValue::Event(Event::PeerDisconnected));
         assert_eq!(&log[2..], before.entries());
+    }
+    assert!(matches!(
+        client.recv(deadline()).await,
+        Err(ae_node::channels::client::Error::Closed)
+    ));
+}
+
+// A restored responder records outbound messages while waiting for a peer.
+// Fit 256 distinct casts and the initial fsm_up report into exactly 16 MiB,
+// well below the configured count. Each command rearms the idle timer.
+async fn full_history_timeout(
+    service: &service::Handle,
+    resident: &mut Resident,
+    client: &mut Receiver,
+) {
+    use ae_channels::codec;
+    let to: Arc<[u8]> = Arc::from(payer().public_key().as_ref());
+    let message = codec::Message::Inband {
+        channel_id: &[0; 32],
+        from: &[0; 32],
+        to: &to,
+        info: &[],
+    };
+    let overhead = codec::OwnedMessage::capture(&message, Default::default(), 1 << 20)
+        .unwrap()
+        .retained_bytes();
+    let up = 256 + "info".len() + 32;
+    for id in 0..=u8::MAX {
+        let len = (1 << 16) - overhead - if id == 0 { up } else { 0 };
+        assert!(len <= codec::MAX_INBAND_MESSAGE);
+        service
+            .commands()
+            .message(None, to.clone(), vec![id; len].into(), deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap();
+    }
+    terminal(resident).await;
+    timeout_status(resident, "awaiting_reestablish");
+    assert_eq!(
+        client.recv(deadline()).await.unwrap().message.info,
+        Payload::Info("timeout".into())
+    );
+    assert_eq!(
+        client.recv(deadline()).await.unwrap().message.info,
+        Payload::Died(ExitReason::Atom("normal".into()))
+    );
+    let report = client.recv(deadline()).await.unwrap().message;
+    let Payload::Log(entries) = &report.info else {
+        panic!("missing timeout history")
+    };
+    // Only fsm_up and the first cast need to be evicted. The snapshot
+    // precedes death and contains exactly one timeout report and close.
+    assert_eq!(entries.len(), 257);
+    assert_eq!(
+        entries[0].entry.value.as_report().unwrap().info,
+        Payload::Info("timeout".into())
+    );
+    assert!(
+        matches!(entries[1].entry.value.as_ref(), HistoryValue::Event(Event::CloseTimeout(s)) if s == "awaiting_reestablish")
+    );
+    for (id, entry) in (1..=u8::MAX).rev().zip(&entries[2..]) {
+        let HistoryValue::Peer(peer) = entry.entry.value.as_ref() else {
+            panic!("expected retained message")
+        };
+        assert_eq!(entry.entry.operation, "snd");
+        assert!(
+            matches!(peer.message().unwrap(), codec::Message::Inband { info, .. } if info.first() == Some(&id))
+        );
     }
     assert!(matches!(
         client.recv(deadline()).await,
