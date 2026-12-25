@@ -134,6 +134,12 @@ impl Competition<'_> {
     }
 }
 
+// The original observer sampled every competing naming row, the first
+// eleven shared-map rows and the final key in the long shared-map tail.
+fn sampled(side: usize, index: usize) -> bool {
+    side == NAMES || index <= 260 || index == 438
+}
+
 async fn replay(profile: usize, first: usize) {
     let (maps, names) = histories();
     let lab = lab_for(&maps, Protocol::Ceres);
@@ -150,7 +156,9 @@ async fn replay(profile: usize, first: usize) {
     let stages = stages(first);
     let mut changes: Vec<repo::Change> = vec![];
     let mut previous = None;
-    for &(side, last, switch) in stages {
+    let mut samples = 0;
+    // The final launch checks restoration after the last clean shutdown.
+    for stage in stages.iter().copied().map(Some).chain([None]) {
         let (owner, settings) = prepared(&lab, Protocol::Ceres, &spec);
         let db = owner.configured().chain().database().clone();
         let weak = Arc::downgrade(&db);
@@ -164,12 +172,20 @@ async fn replay(profile: usize, first: usize) {
         let result = AssertUnwindSafe(async {
             ready(&mut handle).await;
             assert!(handle.connections().is_none());
-            if previous.is_none() {
+            if let Some(status) = previous {
+                assert_eq!(db.view().unwrap().status(), status);
+                assert_eq!(db.events().info().records, 0);
+            } else {
                 for row in &branches[first][1..=CUT] {
                     import(&handle, &db, row).await;
                 }
             }
             state.observe(&db);
+            // A new import could reconcile an incompletely restored worker.
+            live::check(&handle, &db, &state).await;
+            let Some((side, last, switch)) = stage else {
+                return;
+            };
             for index in state.last[side] + 1..=last {
                 let old = db.view().unwrap();
                 let expected = state.expect(
@@ -195,11 +211,10 @@ async fn replay(profile: usize, first: usize) {
                     assert!(!old.is_canonical(*h).unwrap());
                 }
                 changes.push(actual);
-                if index == last || switch == Some(index) {
-                    live::check(&handle, &db, &state).await;
-                }
-                if side == NAMES || index <= 260 || index == 438 {
+                if sampled(side, index) {
                     state.observe(&db);
+                    live::check(&handle, &db, &state).await;
+                    samples += 1;
                 }
             }
             db.view().unwrap().verify_tip().unwrap();
@@ -208,7 +223,12 @@ async fn replay(profile: usize, first: usize) {
         .await;
         let exit = within(running.shutdown()).await.unwrap();
         let terminal = exit.status();
-        previous = Some(db.view().unwrap().status());
+        let status = db.view().unwrap().status();
+        if stage.is_none() {
+            assert_eq!(Some(status), previous);
+            assert_eq!(db.events().info().records, 0);
+        }
+        previous = Some(status);
         drop((exit, handle, db));
         assert!(
             terminal.joined && terminal.failure.is_none(),
@@ -227,6 +247,7 @@ async fn replay(profile: usize, first: usize) {
     state.observe(db);
     assert_eq!(state.last, [438, 265]);
     assert_eq!(changes.len(), 205);
+    assert_eq!(samples, 28);
     for c in &changes {
         assert_eq!(view.event(c.revision).unwrap().as_ref(), Some(c));
     }

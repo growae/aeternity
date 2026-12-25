@@ -200,6 +200,12 @@ async fn open_stage() {
             row["observed_top"] = json!(hex::encode(expected.new_tip.0));
             row["canonical"] = json!(side == state.leader);
             assert_eq!(import(&handle, &db, &row).await, expected);
+            // Preserve the immediate post-commit exit at each cut. Its live
+            // sample runs on the next launch, before another import.
+            if i != last && sampled(side, i) {
+                state.observe(&db);
+                live::check(&handle, &db, &state).await;
+            }
         }
     }
     let status = db.view().unwrap().status();

@@ -6,43 +6,86 @@ use ae_mempool::pool::accounts::Limits;
 use ae_sync::chain::query::transactions::{Reply, Request};
 use std::collections::BTreeMap;
 
-// Per-branch counts in signed transaction order from the original node's
-// find_tx_with_location observations. Each branch starts with confirmed or
-// detached transactions. A never-selected suffix is still stored by block.
-#[derive(Clone, Copy)]
-struct Counts {
-    confirmed: usize,
-    pending: usize,
-    stored: usize,
-}
+// Original find_tx_with_location samples in arrival order, maps first then
+// naming first. Each pair gives the two last imported rows and the locations
+// in signed transaction order on each branch. C is confirmed in its own
+// microblock, P is pending and S is stored only. Both recorded pool reads
+// (before and after top_change) contain exactly the P entries.
+type Sample = ([usize; 2], [&'static str; 2]);
+const SAMPLES: [[Sample; 28]; 2] = [
+    [
+        ([250, 249], ["C", ""]),
+        ([251, 249], ["CC", ""]),
+        ([252, 249], ["CCC", ""]),
+        ([253, 249], ["CCCC", ""]),
+        ([254, 249], ["CCCCC", ""]),
+        ([255, 249], ["CCCCC", ""]),
+        ([255, 250], ["CCCCC", "S"]),
+        ([255, 251], ["CCCCC", "SS"]),
+        ([255, 252], ["CCCCC", "SS"]),
+        ([255, 253], ["CCCCC", "SSS"]),
+        ([255, 254], ["CCCCC", "SSSS"]),
+        ([255, 255], ["CCCCC", "SSSSS"]),
+        ([255, 256], ["CCCCC", "SSSSSS"]),
+        ([255, 257], ["CCCCC", "SSSSSSS"]),
+        ([255, 258], ["CCCCC", "SSSSSSSS"]),
+        ([255, 259], ["CCCCC", "SSSSSSSSS"]),
+        ([255, 260], ["CCCCC", "SSSSSSSSSS"]),
+        ([255, 261], ["CCCCC", "SSSSSSSSSSS"]),
+        ([255, 262], ["CCCCC", "SSSSSSSSSSSS"]),
+        ([255, 263], ["PPPPP", "CCCCCCCCCCCC"]),
+        ([256, 263], ["PPPPP", "CCCCCCCCCCCC"]),
+        ([257, 263], ["PPPPPS", "CCCCCCCCCCCC"]),
+        ([258, 263], ["CCCCCC", "PPPPPPPPPPPP"]),
+        ([258, 264], ["CCCCCC", "PPPPPPPPPPPPS"]),
+        ([258, 265], ["CCCCCC", "PPPPPPPPPPPPS"]),
+        ([259, 265], ["CCCCCC", "PPPPPPPPPPPPS"]),
+        ([260, 265], ["CCCCCC", "PPPPPPPPPPPPS"]),
+        ([438, 265], ["CCCCCC", "PPPPPPPPPPPPS"]),
+    ],
+    [
+        ([249, 250], ["", "C"]),
+        ([249, 251], ["", "CC"]),
+        ([249, 252], ["", "CC"]),
+        ([250, 252], ["S", "CC"]),
+        ([251, 252], ["SS", "CC"]),
+        ([252, 252], ["SSS", "CC"]),
+        ([253, 252], ["SSSS", "CC"]),
+        ([254, 252], ["SSSSS", "CC"]),
+        ([255, 252], ["SSSSS", "CC"]),
+        ([256, 252], ["CCCCC", "PP"]),
+        ([256, 253], ["CCCCC", "PPS"]),
+        ([256, 254], ["CCCCC", "PPSS"]),
+        ([256, 255], ["CCCCC", "PPSSS"]),
+        ([256, 256], ["CCCCC", "PPSSSS"]),
+        ([256, 257], ["CCCCC", "PPSSSSS"]),
+        ([256, 258], ["CCCCC", "PPSSSSSS"]),
+        ([256, 259], ["CCCCC", "PPSSSSSSS"]),
+        ([256, 260], ["CCCCC", "PPSSSSSSSS"]),
+        ([256, 261], ["CCCCC", "PPSSSSSSSSS"]),
+        ([256, 262], ["CCCCC", "PPSSSSSSSSSS"]),
+        ([256, 263], ["CCCCC", "PPSSSSSSSSSS"]),
+        ([256, 264], ["CCCCC", "PPSSSSSSSSSSS"]),
+        ([256, 265], ["PPPPP", "CCCCCCCCCCCCC"]),
+        ([257, 265], ["PPPPPS", "CCCCCCCCCCCCC"]),
+        ([258, 265], ["PPPPPS", "CCCCCCCCCCCCC"]),
+        ([259, 265], ["CCCCCC", "PPPPPPPPPPPPP"]),
+        ([260, 265], ["CCCCCC", "PPPPPPPPPPPPP"]),
+        ([438, 265], ["CCCCCC", "PPPPPPPPPPPPP"]),
+    ],
+];
 
-const fn counts(confirmed: usize, pending: usize, stored: usize) -> Counts {
-    Counts {
-        confirmed,
-        pending,
-        stored,
-    }
-}
-
-fn observed(state: &Competition<'_>) -> [Counts; 2] {
-    let empty = counts(0, 0, 0);
-    match (state.first, state.last) {
-        (_, [CUT, CUT]) => [empty, empty],
-        (MAPS, [255, CUT]) => [counts(5, 0, 0), empty],
-        (MAPS, [255, 262]) => [counts(5, 0, 0), counts(0, 0, 12)],
-        (MAPS, [255, 263]) => [counts(0, 5, 0), counts(12, 0, 0)],
-        (MAPS, [257, 263]) => [counts(0, 5, 1), counts(12, 0, 0)],
-        (MAPS, [258, 263]) => [counts(6, 0, 0), counts(0, 12, 0)],
-        (MAPS, [258 | 438, 265]) => [counts(6, 0, 0), counts(0, 12, 1)],
-        (NAMES, [CUT, 252]) => [empty, counts(2, 0, 0)],
-        (NAMES, [255, 252]) => [counts(0, 0, 5), counts(2, 0, 0)],
-        (NAMES, [256, 252]) => [counts(5, 0, 0), counts(0, 2, 0)],
-        (NAMES, [256, 264]) => [counts(5, 0, 0), counts(0, 2, 11)],
-        (NAMES, [256, 265]) => [counts(0, 5, 0), counts(13, 0, 0)],
-        (NAMES, [258, 265]) => [counts(0, 5, 1), counts(13, 0, 0)],
-        (NAMES, [259 | 438, 265]) => [counts(6, 0, 0), counts(0, 13, 0)],
-        stage => panic!("unrecorded competing tips {stage:?}"),
-    }
+fn observed(state: &Competition<'_>) -> [&'static str; 2] {
+    let step = state.last[MAPS] + state.last[NAMES] - 2 * CUT;
+    let sample = match step {
+        0 => return ["", ""],
+        1..=27 => step - 1,
+        205 => 27,
+        _ => panic!("no competing transaction capture at step {step}"),
+    };
+    let (last, locations) = SAMPLES[state.first][sample];
+    assert_eq!(state.last, last, "competing transaction sample {step}");
+    locations
 }
 
 async fn query(handle: &node::Handle, request: Request) -> (Reply, Option<Location>) {
@@ -137,7 +180,10 @@ fn listing(txs: &[Arc<SignedTransaction<Transaction>>]) -> Pending {
 pub(super) async fn check(handle: &node::Handle, db: &Database, state: &Competition<'_>) {
     let status = db.view().unwrap().status();
     assert_eq!(status.tip, Some(state.tip()));
+    let revision = state.last[MAPS] + state.last[NAMES] - CUT + 1;
+    assert_eq!(status.revision, revision as u64);
     let cursor = db.events().cursor();
+    let committed = db.pool_view().unwrap();
     let pool = handle
         .pow()
         .unwrap()
@@ -163,8 +209,8 @@ pub(super) async fn check(handle: &node::Handle, db: &Database, state: &Competit
     .await;
     let mut expected = Pending::new();
     let mut owners = BTreeMap::<AccountPublicKey, Pending>::new();
-    for (side, counts) in observed(state).into_iter().enumerate() {
-        let mut seen = 0;
+    for (side, locations) in observed(state).into_iter().enumerate() {
+        let mut captured = locations.bytes();
         for row in state.branches[side][..=state.last[side]].iter().skip(START) {
             let Block::Micro(micro) = block(row) else {
                 continue;
@@ -174,20 +220,27 @@ pub(super) async fn check(handle: &node::Handle, db: &Database, state: &Competit
             };
             let owner = tx.transaction().view().origin().unwrap();
             let by_account = owners.entry(owner).or_default();
-            let location = if seen < counts.confirmed {
-                Some(Location::Block(id(row)))
-            } else if seen < counts.confirmed + counts.pending {
-                assert!(expected.insert(tx.hash(), tx.encode()).is_none());
-                assert!(by_account.insert(tx.hash(), tx.encode()).is_none());
-                Some(Location::Pool)
-            } else {
-                None
+            let location = match captured.next() {
+                Some(b'C') => Some(Location::Block(id(row))),
+                Some(b'P') => {
+                    assert!(expected.insert(tx.hash(), tx.encode()).is_none());
+                    assert!(by_account.insert(tx.hash(), tx.encode()).is_none());
+                    Some(Location::Pool)
+                }
+                Some(b'S') => None,
+                other => panic!("missing or invalid location {other:?} for {:?}", tx.hash()),
             };
+            let durable = location.unwrap_or(Location::Deleted);
+            assert_eq!(committed.location(tx.hash()).unwrap(), durable);
+            assert_eq!(committed.client_location(tx.hash()).unwrap(), durable);
             lookup(handle, row, tx, location).await;
-            seen += 1;
         }
-        assert_eq!(seen, counts.confirmed + counts.pending + counts.stored);
+        assert_eq!(captured.next(), None, "unused locations on branch {side}");
     }
+    assert_eq!(
+        committed.members(32).unwrap(),
+        expected.keys().copied().collect::<Vec<_>>()
+    );
     assert_eq!(worker.active + worker.visited, expected.len());
     let limits = Limits {
         items: 32,
