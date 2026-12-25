@@ -3,6 +3,7 @@ use ae_execution::{Context, transactions::batch};
 use ae_tx::{TransactionKind, TransactionLeaf};
 
 mod distribution;
+mod subsidy;
 
 fn index(v: &J) -> usize {
     usize::try_from(v.as_u64().unwrap()).unwrap()
@@ -127,7 +128,16 @@ fn prefixes(
                 receipt.fees,
                 num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Plus, fees.as_bytes())
             );
-            assert_eq!(Roots::of(&state), roots(expected));
+            // A spend changes only the account root. Preserve the other
+            // seven original roots, including both independent expiry tries.
+            let expected_roots = if let Some(accounts) = expected.get("spend_root") {
+                let mut parent = roots(before);
+                parent.state.accounts = Some(hash(accounts));
+                parent
+            } else {
+                roots(expected)
+            };
+            assert_eq!(Roots::of(&state), expected_roots);
             assert_eq!(state.roots().hash(), hash(&expected["state"]));
             if let Some(steps) = changes {
                 check_images(&state.accounts, &steps[i], "after");
@@ -160,7 +170,7 @@ fn prefixes(
                     )
                 };
                 let receipt = apply(ttl, &mut exact).unwrap();
-                assert_eq!(Roots::of(&exact), roots(expected));
+                assert_eq!(Roots::of(&exact), expected_roots);
                 assert_eq!(
                     receipt.fees,
                     num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Plus, tx.fee().as_bytes())
@@ -320,6 +330,9 @@ fn journal(
     let view = db.view().unwrap();
     let rows = &window.rows;
     assert_eq!(view.status().tip, Some(hash(&rows[canonical - 1]["hash"])));
+    if window.payments["end"] == 18103 {
+        subsidy::check(&view, rows, &blocks[..canonical]);
+    }
     if let Some(sample) = window.payments.get("distribution") {
         distribution::check(&view, rows, &blocks[..canonical], sample);
     }
