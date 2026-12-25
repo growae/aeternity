@@ -520,7 +520,12 @@ impl Session {
     ) -> Result<(), Error> {
         self.check_owner()?;
         let (value, bytes) = Self::watcher_unlock(unlocked)?;
-        let row = self.prepare_history("rcv", "channel_unlocked", value, bytes)?;
+        // The watcher completes this request once. A full history would
+        // otherwise hand off the same unlock before submitting settlement.
+        let mut next = self.history_checkpoint();
+        Self::reserve_space_in(&mut next.0, bytes)?;
+        let row =
+            self.prepare_history_after(Some(next), "rcv", "channel_unlocked", value, bytes)?;
         self.commit_history(row);
         Ok(())
     }

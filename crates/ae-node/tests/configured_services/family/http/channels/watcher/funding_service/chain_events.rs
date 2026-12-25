@@ -261,6 +261,7 @@ pub(super) async fn run(
         | Case::WatcherHistory { .. }
         | Case::ImmediateSettlement
         | Case::CancelledSettlement
+        | Case::UnlockHistory
         | Case::RejectedUnlock => {
             boxed_case(|| {
                 snapshot_close(
@@ -1224,12 +1225,37 @@ async fn snapshot_close(
     }
     // Observe only this owner's settlement window. A missing pool entry
     // alone cannot distinguish rejection from a missing unlock callback.
-    let observed = matches!(case, Case::RejectedUnlock).then(|| {
+    let pressure = matches!(case, Case::UnlockHistory);
+    let observed = (pressure || matches!(case, Case::RejectedUnlock)).then(|| {
         let pushes = Arc::new(SettlementPushes::default());
         let binding = database.instrumentation().bind(pushes.clone()).unwrap();
         (pushes, binding)
     });
-    let mut settle = if observed.is_some() {
+    let mut prior = None;
+    let mut settle = if pressure {
+        let request = command_request(&b.handle, b_client, Solo::Settle).await;
+        let tx = request.signed().transaction().clone();
+        assert_eq!(tx.view().nonce(), 2.into());
+        let mut bytes = network.signing_prefix(false);
+        bytes.extend(tx.encode());
+        let signed = Arc::new(Signed::new(tx, vec![responder().sign(&bytes)]));
+        let mut handoff = take(b).await;
+        // Reserve exactly one signature receipt. The waiting owner will
+        // have no history space when the watcher completes the request.
+        prior = Some(
+            super::leave::terminal_history(
+                handoff.session.reports(),
+                b_client,
+                signed.encode().len() + 256,
+            )
+            .await,
+        );
+        b = handle
+            .resume_channel_updates(handoff, Default::default())
+            .unwrap();
+        command_signature(&b.handle, Solo::Settle, &signed).await;
+        signed
+    } else if observed.is_some() {
         submit_zero_nonce(&b.handle, b_client, network, Solo::Settle).await
     } else if matches!(case, Case::CancelledSettlement) {
         let (resumed, signed) = cancelled_settlement(handle, network, b, b_client).await;
@@ -1259,7 +1285,7 @@ async fn snapshot_close(
             assert_eq!(pushes.counts(), [0, 0, 0], "still locked at equality");
         }
         mine(handle, Kind::Key).await;
-        tokio::time::timeout_at(deadline(), async {
+        let pushed = tokio::time::timeout_at(deadline(), async {
             if let Some((pushes, _)) = &observed {
                 while pushes.counts() == [0, 0, 0] {
                     tokio::task::yield_now().await;
@@ -1269,14 +1295,26 @@ async fn snapshot_close(
                     tokio::task::yield_now().await;
                 }
             }
-        })
-        .await
-        .unwrap();
+        });
+        tokio::select! {
+            result = pushed => result.unwrap(),
+            result = b.finish(deadline()), if pressure => {
+                let handoff = result.unwrap().into_handoff().expect("early unlock stop");
+                let pushes = &observed.as_ref().unwrap().0;
+                unexpected_unlock_handoff(handle, handoff, pushes).await;
+            }
+        }
         signed_history(&b.handle, Tag::Settle, &settle, true).await;
         let log = solo_history(&b.handle, 10, &["rcv"], &["signed", "channel_unlocked"]).await;
         assert_unlock_history(&log, database, channel, slash_block, &slash);
         drop(log);
-        if let Some((pushes, _)) = &observed {
+        if let Some(prior) = prior {
+            use ae_node::channels::client::HistoryQuery;
+            assert_eq!(observed.as_ref().unwrap().0.counts(), [1, 0, 0]);
+            assert!(pooled(handle, settle.hash()).await);
+            let log = read_history(&b.handle, HistoryQuery::new(64, None, None).unwrap()).await;
+            assert!(&log.entries()[2..] == prior.as_slice());
+        } else if let Some((pushes, _)) = &observed {
             let rejected = settle.hash();
             assert_rejected_unlock(&b.handle, b_client, database, pushes, rejected).await;
             // A further key must not cause another push or emit a conflict.
@@ -1308,8 +1346,47 @@ async fn snapshot_close(
     assert_eq!(stopped.round, 3.into());
     assert_eq!(stopped.state_hash, state.hash());
     if let Some((pushes, _)) = observed {
-        assert_eq!(pushes.counts(), [1, 0, 1], "no replay before confirmation");
+        assert_eq!(
+            pushes.counts(),
+            [1, 0, u64::from(!pressure)],
+            "no replay before confirmation"
+        );
     }
+}
+
+async fn unexpected_unlock_handoff(
+    handle: &node::Handle,
+    handoff: service::Handoff,
+    pushes: &SettlementPushes,
+) -> ! {
+    use ae_node::channels::{client, funding, update_session, watcher};
+    fn blocked(handoff: &service::Handoff) -> Hash256 {
+        let service::Reason::Operational {
+            error: update_session::Error::Client(error),
+            event: Some(funding::Event::Chain(watcher::Notification::Unlocked(unlock))),
+        } = &handoff.reason
+        else {
+            panic!("unexpected unlock handoff")
+        };
+        assert!(matches!(error.as_ref(), client::Error::Capacity));
+        unlock.block
+    }
+    // A retained notification alone is insufficient. Verify that a plain
+    // owner resume cannot clear this failure on the unmodified service.
+    let block = blocked(&handoff);
+    assert_eq!(pushes.counts(), [0, 0, 0]);
+    let mut retry = handle
+        .resume_channel_updates(handoff, Default::default())
+        .unwrap();
+    let again = retry
+        .finish(deadline())
+        .await
+        .unwrap()
+        .into_handoff()
+        .unwrap();
+    assert_eq!(blocked(&again), block);
+    assert_eq!(pushes.counts(), [0, 0, 0]);
+    panic!("full history blocked the same unlock before settlement on initial delivery and resume");
 }
 
 // Pool admission observations exclude reads, worker maintenance and

@@ -170,6 +170,7 @@ enum Case {
     ImmediateSettlement,
     CancelledSettlement,
     RejectedUnlock,
+    UnlockHistory,
     SoloRejections,
     MutualClose,
     MutualHistory {
@@ -488,6 +489,10 @@ async fn unilateral_commands_submit_immediate_settlement_after_unlock_height() {
 #[tokio::test]
 async fn delayed_settlement_rejection_records_one_unlock_and_allows_a_fresh_settlement() {
     run(Case::RejectedUnlock).await;
+}
+#[tokio::test]
+async fn delayed_settlement_full_history_submits_once_at_unlock_and_confirms() {
+    run(Case::UnlockHistory).await;
 }
 #[tokio::test]
 async fn unilateral_settlement_retains_accepted_pool_and_watch_work_after_cancellation() {
@@ -1114,6 +1119,7 @@ async fn run_inner(case: Case) {
             | Case::ImmediateSettlement
             | Case::CancelledSettlement
             | Case::RejectedUnlock
+            | Case::UnlockHistory
             | Case::SoloRejections
             | Case::MutualClose
             | Case::MutualHistory { .. }

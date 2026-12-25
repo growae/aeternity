@@ -629,7 +629,7 @@ fn channel_unlocked_counts_the_latest_transaction_and_fails_atomically() {
     let weight = 512 + channel.len() + latest.len();
     let (mut session, _receiver) = Session::new(Policy::default(), None).unwrap();
     session.change_log_keep(4).unwrap();
-    session.log.add(Logged {
+    let mut prior = Logged {
         entry: Entry {
             operation: "evt".into(),
             tag: "prior".into(),
@@ -637,14 +637,14 @@ fn channel_unlocked_counts_the_latest_transaction_and_fails_atomically() {
             value: Arc::new(HistoryValue::Event(Event::PeerDisconnected)),
         },
         bytes: BYTES - weight + 1,
-    });
-    assert!(matches!(
-        session.log_channel_unlocked(&callback),
-        Err(Error::Capacity)
-    ));
-    assert_eq!(session.log.len(), 1);
-    let mut prior = session.log.pop().unwrap();
-    assert_eq!(prior.entry.tag, "prior");
+    };
+    // One byte short evicts the oldest row. An exact fit retains both.
+    session.log.add(prior.clone());
+    session.log_channel_unlocked(&callback).unwrap();
+    let receipt = session.log.pop().unwrap();
+    assert_eq!(receipt.entry.tag, "channel_unlocked");
+    assert_eq!(receipt.bytes, weight);
+    assert!(session.log.is_empty());
     prior.bytes -= 1;
     session.log.add(prior);
     session.log_channel_unlocked(&callback).unwrap();
