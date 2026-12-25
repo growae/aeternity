@@ -231,3 +231,6 @@ mod lima;
 mod ceres;
 #[path = "mainnet_segments/rewards.rs"]
 mod reward_cases;
+
+#[path = "mainnet_segments/roma.rs"]
+mod roma;
