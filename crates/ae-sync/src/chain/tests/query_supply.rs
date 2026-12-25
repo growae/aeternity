@@ -341,3 +341,127 @@ async fn token_supply_cancels_queued_work_and_discards_results_after_owner_retir
     within(importer.join()).await;
     assert_eq!(importer.available(), capacity);
 }
+
+#[tokio::test]
+async fn download_supply_reads_committed_rewards_and_keeps_gc_errors_in_both_stores() {
+    for persistent in [false, true] {
+        let config = Config {
+            jobs: 1,
+            ..Default::default()
+        };
+        let (_temp, importer) = if persistent {
+            let (t, i) = setup(config);
+            (Some(t), i)
+        } else {
+            (None, memory(config))
+        };
+        let importer = importer.with_download_reads().unwrap();
+        importer
+            .import_block(
+                fixtures::blocks(&NetworkProfile::mainnet())[0]
+                    .encode()
+                    .unwrap(),
+                NOW,
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let genesis = read(&importer, 0).await;
+        let expected = read(&importer, 1).await;
+        let full = importer.available();
+        let status = importer.database().view().unwrap().status();
+        let regular = importer.reserve().unwrap();
+        assert!(matches!(importer.token_supply_query(0), Err(Error::Busy)));
+        drop(regular);
+        let download = importer.reserve_generation().unwrap();
+        let occupied = importer.available();
+        let reader = importer.borrowed();
+        let permit = || reader.token_supply_query(1 << 20);
+        let timeout = Duration::from_secs(10);
+        let held = permit()
+            .expect("committed supply during download")
+            .submit(1, false, timeout, |r| r)
+            .unwrap()
+            .wait_retained()
+            .await
+            .unwrap();
+        assert_eq!(held.value.as_ref().unwrap(), &expected);
+        assert_eq!(reader.available(), occupied);
+        assert!(matches!(reader.name_query(0), Err(Error::Busy)));
+        assert!(matches!(permit(), Err(Error::Busy)));
+        drop(held);
+        assert_eq!(read(&reader, 0).await, genesis);
+        assert_eq!(
+            permit()
+                .unwrap()
+                .submit(2, false, timeout, |r| r)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            Err(supply::Error::HeightNotAvailable)
+        );
+        assert_eq!(reader.database().view().unwrap().status(), status);
+        assert!(reader.database().begin_gc(Default::default()).unwrap());
+        assert_eq!(
+            permit()
+                .unwrap()
+                .submit(0, true, timeout, |r| r)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            Err(supply::Error::GarbageCollected)
+        );
+        let pending = permit().unwrap();
+        drop(download);
+        assert_eq!(importer.available(), full);
+        let local = importer.reserve().unwrap();
+        drop(pending);
+        assert!(matches!(permit(), Err(Error::Busy)));
+        drop(local);
+        importer.stop();
+        within(importer.join()).await;
+    }
+}
+
+#[tokio::test]
+async fn download_supply_respects_weight_and_shutdown_while_rendering() {
+    let importer = memory(Config {
+        jobs: 1,
+        ..Default::default()
+    })
+    .with_download_reads()
+    .unwrap();
+    let full = importer.available();
+    let download = importer.reserve_generation().unwrap();
+    for size in [usize::MAX, full.1] {
+        assert!(matches!(
+            importer.token_supply_query(size),
+            Err(Error::Busy)
+        ));
+    }
+    let (entered_tx, entered) = tokio::sync::oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let ticket = importer
+        .token_supply_query(0)
+        .expect("supply snapshot reservation")
+        .submit(0, false, Duration::from_secs(15), move |reply| {
+            entered_tx.send(reply.is_ok()).unwrap();
+            blocked.recv_timeout(Duration::from_secs(15)).unwrap();
+        })
+        .unwrap();
+    assert!(within(entered).await.unwrap());
+    drop(ticket);
+    assert!(matches!(importer.name_query(0), Err(Error::Busy)));
+    drop(download);
+    importer.stop();
+    assert!(matches!(importer.token_supply_query(0), Err(Error::Closed)));
+    release.send(()).unwrap();
+    within(importer.join()).await;
+    let reads = importer.download_reads.as_ref().unwrap();
+    assert_eq!(*reads.active.borrow(), 0);
+    assert!(reads.jobs.stopped());
+    assert_eq!(importer.available(), full);
+}

@@ -264,3 +264,72 @@ async fn token_supply_http_shares_update_capacity_cancels_disconnects_and_fences
         within(running.shutdown()).await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn token_supply_http_enforces_ordinary_byte_limit_and_returns_credit_after_write() {
+    for persist in [false, true] {
+        let lab = Lab::new();
+        let p = internal::prepared(&lab, persist, true);
+        let db = p.configured().chain().database().clone();
+        let mut running = p.launch(commands(&lab), || Ok(Default::default())).unwrap();
+        let mut h = running.handle();
+        ready(&mut h).await;
+        let before = db.view().unwrap().status();
+        let mut config = listener();
+        config.submissions.updates = 1;
+        #[cfg(feature = "test-support")]
+        let output = config.output_probe.clone();
+        let server = running.listen_http(config).await.unwrap();
+        let address = server.status().address;
+        let importer = h.importer().unwrap();
+        let (slots, bytes) = importer.available();
+        // The HTTP renderer reserves an extra MiB beyond the chain traversal.
+        let charge = ae_chain::supply::Limits::default()
+            .retained_weight(db.read_config())
+            .unwrap()
+            + (1 << 20);
+        assert!(slots > 2 && bytes > charge);
+        let held = importer.service_work(bytes - charge).unwrap();
+        for path in [
+            "/v2/debug/token-supply/height/0",
+            "/v3/debug/token-supply/height/0",
+        ] {
+            // There is no download. Ordinary byte pressure must not spill
+            // over to the download reader, even with spare job slots.
+            let one_byte = importer.service_work(1).unwrap();
+            assert_eq!(importer.available(), (slots - 2, charge - 1));
+            let (status, headers, body) = get(address, path).await;
+            assert_eq!(
+                (status, body),
+                (503, json!({"reason":"Temporary overload"}))
+            );
+            assert_eq!(headers["retry-after"], "3");
+            assert_eq!(importer.available(), (slots - 2, charge - 1));
+            drop(one_byte);
+            assert_eq!(importer.available(), (slots - 1, charge));
+
+            #[cfg(feature = "test-support")]
+            let mut writing = output.hold_next();
+            let reply = tokio::spawn(async move { get(address, path).await });
+            #[cfg(feature = "test-support")]
+            {
+                assert_eq!(within(writing.entered()).await.unwrap(), 200);
+                assert_eq!(importer.available(), (slots - 2, 0));
+                assert!(writing.release());
+            }
+            let (status, headers, body) = within(reply).await.unwrap();
+            assert_eq!((status, body), (200, genesis()));
+            assert_eq!(headers["x-ae-height"], "0");
+            within(async {
+                while importer.available() != (slots - 1, charge) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+        }
+        drop(held);
+        assert_eq!(importer.available(), (slots, bytes));
+        assert_eq!(db.view().unwrap().status(), before);
+        within(running.shutdown()).await.unwrap();
+    }
+}

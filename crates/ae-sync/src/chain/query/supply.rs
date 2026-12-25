@@ -19,7 +19,9 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             .ok_or(Error::Busy)?;
         Ok(Permit {
             importer: self,
-            reservation: self.jobs.reserve(weight)?,
+            // The traversal only sees committed trees. Keep its full traversal
+            // and rendering charge on the shared snapshot slot during a download.
+            reservation: self.reserve_snapshot(weight)?,
             limits,
         })
     }
