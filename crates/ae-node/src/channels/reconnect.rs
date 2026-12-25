@@ -492,6 +492,26 @@ impl Session {
                 Err(error @ Error::Timer(_)) if self.stage == Stage::Initial => {
                     Outcome::Failed(error)
                 }
+                // A peer that received our reestablish request can disconnect
+                // without acknowledging it. This is aesc_fsm:reestablish_init's
+                // disconnect cast. Listener and connection setup failures still
+                // follow their own recovery paths.
+                Err(error @ Error::Opening(opening::Error::Closed))
+                    if self.role == Role::Initiator && self.stage == Stage::Receive =>
+                {
+                    self.recovered
+                        .as_mut()
+                        .expect("acknowledgement wait owns the recovered channel")
+                        .restored
+                        .reports
+                        .observe_peer_down(ae_channels::lifecycle::Disconnect::Stop);
+                    self.terminate(
+                        client::ExitReason::Atom("disconnect".into()),
+                        limit.deadline(),
+                    )
+                    .await;
+                    Outcome::Failed(error)
+                }
                 Err(error) if Self::fatal_reason(&error).is_some() => {
                     let reason = Self::fatal_reason(&error).unwrap();
                     self.terminate(reason, limit.deadline()).await;

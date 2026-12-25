@@ -18,6 +18,7 @@ pub enum Case {
     Resume,
     Backpressure,
     Ack,
+    AckDisconnect(bool),
     Connect,
     ZeroKeep,
     Invalid(bool),
@@ -29,17 +30,17 @@ impl Case {
             config.reports.log_keep = 64;
         }
         let state = match self {
-            Self::Ack => "reestablish_init",
+            Self::Ack | Self::AckDisconnect(_) => "reestablish_init",
             Self::Connect => "awaiting_connect",
             _ => "awaiting_reestablish",
         };
-        let config = if matches!(self, Self::Ack | Self::Connect) {
+        let config = if matches!(self, Self::Ack | Self::AckDisconnect(_) | Self::Connect) {
             a
         } else {
             b
         };
         let value = match self {
-            Self::Infinity => Value::Infinity,
+            Self::Infinity | Self::AckDisconnect(_) => Value::Infinity,
             Self::ZeroKeep => Value::Milliseconds(0.into()),
             Self::Invalid(false) => Value::Invalid,
             Self::Invalid(true) => Value::Milliseconds((-1).into()),
@@ -48,7 +49,13 @@ impl Case {
             _ => Value::Milliseconds(100.into()),
         };
         config.timeouts = Policy::normalize(BTreeMap::from([(state.into(), value)])).unwrap();
-        config.reports.keep_running = Some(matches!(self, Self::Keep | Self::ZeroKeep));
+        if let Self::AckDisconnect(debug) = self {
+            config.reports.flags.set("debug", debug).unwrap();
+        }
+        config.reports.keep_running = Some(matches!(
+            self,
+            Self::Keep | Self::ZeroKeep | Self::AckDisconnect(_)
+        ));
     }
 }
 async fn test(case: Case) {
@@ -81,6 +88,12 @@ async fn restored_timeout_report_survives_repeated_operational_backpressure() {
 #[tokio::test]
 async fn restored_ack_wait_uses_the_reestablish_init_event_timer() {
     test(Case::Ack).await;
+}
+#[tokio::test]
+async fn restored_initiator_peer_disconnect_before_ack_reports_native_close_and_retires() {
+    for debug in [true, false] {
+        test(Case::AckDisconnect(debug)).await;
+    }
 }
 #[tokio::test]
 async fn restored_noise_connect_is_interrupted_by_its_native_accept_timer() {
@@ -183,6 +196,14 @@ pub(super) async fn run(
         budget: budget.clone(),
         config: Default::default(),
     };
+    if let Case::AckDisconnect(debug) = case {
+        drop(b);
+        boxed_case(|| disconnect_before_ack(handle, listener, a, peer, at, &mut ac, debug)).await;
+        manager.shutdown().await;
+        assert_eq!(admission.admitted().unwrap(), 0);
+        cache_retired(handle, binding.channel).await;
+        return;
+    }
     if matches!(case, Case::Ack | Case::Connect) {
         drop(b);
         let stalled = if matches!(case, Case::Connect) {
@@ -416,4 +437,97 @@ pub(super) async fn run(
     terminal(&mut br).await;
     manager.shutdown().await;
     cache_retired(handle, binding.channel).await;
+}
+
+async fn disconnect_before_ack(
+    handle: &node::Handle,
+    listener: Listener,
+    restored: Restored,
+    peer: Peer,
+    token: Token,
+    client: &mut Receiver,
+    debug: bool,
+) {
+    let binding = listener.binding();
+    let raw = restored.state.latest_signed().unwrap().1.encode();
+    let (service, mut resident) = super::start(
+        handle,
+        service::restored::Request {
+            restored,
+            peer,
+            token: token.clone(),
+        },
+    );
+    up(client, &token).await;
+    let (transport, frame) = listener.wait(deadline()).await.unwrap();
+    let request = frame.message().unwrap();
+    assert!(matches!(&request, codec::Message::ChannelReestablish(body)
+        if body.chain_hash == binding.chain && body.channel_id == binding.channel && body.tx == raw));
+
+    // Wait for the owner to finish the write and service a command in
+    // reestablish_init before closing the peer. Its event timer is infinite.
+    let updates::Reply::History(before) = service
+        .commands()
+        .history(
+            ae_node::channels::client::HistoryQuery::new(64, None, None).unwrap(),
+            deadline(),
+        )
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("missing reconnect history");
+    };
+    let sent = &before.entries()[0].entry;
+    assert_eq!(
+        (sent.operation.as_str(), sent.tag.as_str()),
+        ("snd", "channel_reestablish")
+    );
+    let HistoryValue::Peer(message) = sent.value.as_ref() else {
+        panic!("missing reestablishment request");
+    };
+    assert_eq!(message.message().unwrap(), request);
+    drop(frame);
+    transport.shutdown().await;
+    terminal(&mut resident).await;
+    let Status::Failed(error) = resident.status() else {
+        panic!("waiting initiator survived peer disconnect")
+    };
+    assert!(
+        matches!(error.as_ref(), service::Error::Reconnect(e)
+        if matches!(e.as_ref(), owner::Error::Opening(ae_channels::opening::Error::Closed))),
+        "{error:?}"
+    );
+    assert_eq!(
+        client.recv(deadline()).await.unwrap().message.info,
+        Payload::Died(ExitReason::Atom("disconnect".into()))
+    );
+    if debug {
+        let report = client.recv(deadline()).await.unwrap().message;
+        let Payload::Log(log) = &report.info else {
+            panic!("missing disconnect history");
+        };
+        assert_eq!(log.len(), before.entries().len() + 2);
+        let close = &log[0].entry;
+        let down = &log[1].entry;
+        assert_eq!(
+            (close.operation.as_str(), close.tag.as_str()),
+            ("evt", "close")
+        );
+        assert_eq!(
+            *close.value,
+            HistoryValue::Event(Event::CloseAtom("disconnect".into()))
+        );
+        assert_eq!(
+            (down.operation.as_str(), down.tag.as_str()),
+            ("rcv", "disconnect")
+        );
+        assert_eq!(*down.value, HistoryValue::Event(Event::PeerDisconnected));
+        assert_eq!(&log[2..], before.entries());
+    }
+    assert!(matches!(
+        client.recv(deadline()).await,
+        Err(ae_node::channels::client::Error::Closed)
+    ));
 }
