@@ -237,3 +237,9 @@ mod roma;
 
 #[path = "mainnet_segments/third_owner.rs"]
 mod third_owner;
+
+#[path = "mainnet_segments/oracle_expiry.rs"]
+mod oracle_expiry;
+
+#[path = "mainnet_segments/incoming.rs"]
+mod incoming;
