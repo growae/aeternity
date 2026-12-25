@@ -1231,7 +1231,7 @@ async fn respond(
         Ok((Operation::PeerPublicKey, _)) => super::key::query(parent, config).await,
         Ok((Operation::Status { .. }, _)) => super::status::query(parent, config).await,
         Ok((Operation::Blocks { operation, v3 }, _)) => {
-            super::blocks::query(
+            match super::blocks::query(
                 parent,
                 config,
                 captured.as_ref(),
@@ -1240,6 +1240,15 @@ async fn respond(
                 &mut validators,
             )
             .await
+            {
+                Ok(reply) => {
+                    // Keep the reader credits through hash encoding and output,
+                    // independently of the dispatcher's HTTP queue lease.
+                    retained = Some(reply.credits);
+                    super::blocks::body(operation, reply.value)
+                }
+                Err(response) => Err(response),
+            }
         }
         Ok((Operation::Specification, _)) => Err(Response::internal()),
         Err(_) => Err(Response::unavailable(false)),

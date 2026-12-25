@@ -673,3 +673,151 @@ async fn cache_validators_follow_a_transaction_mined_after_metadata() {
     assert!(within(running.shutdown()).await.unwrap().status().joined);
     assert!(http.status().joined);
 }
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn block_bodies_retain_reader_credits_through_output_and_shutdown() {
+    let lab = Lab::new();
+    let prepared = prepared(&lab, true, 8);
+    let db = prepared.configured().chain().database().clone();
+    let tx = transfer(prepared.configured());
+    let mut running = prepared
+        .launch(commands(&lab), || Ok(Default::default()))
+        .unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let cfg = config();
+    let output = cfg.output_probe.clone();
+    let reads = cfg.read_probe.clone();
+    let http = running.listen_http(cfg).await.unwrap();
+    let address = http.status().address;
+    let importer = h.importer().unwrap();
+    let initial = importer.available();
+    let pool = h
+        .pow()
+        .unwrap()
+        .workers()
+        .unwrap()
+        .bindings()
+        .admission
+        .current()
+        .unwrap()
+        .client;
+    pool.push(tx.clone(), ae_mempool::pool::Event::Created, false)
+        .unwrap()
+        .await
+        .unwrap();
+    produce(
+        &h,
+        Command::Blocks {
+            count: 2,
+            kind: Kind::Any,
+        },
+    )
+    .await;
+    let before = db.view().unwrap().status();
+    let micro = db.view().unwrap().location(tx.hash()).unwrap().unwrap();
+    let encoded = api::encode(ApiType::MicroBlockHash, micro.as_ref());
+    within(async {
+        while importer.available() != initial {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+
+    // Leave one slot for metadata followed by the body. Read the two
+    // reservation sizes from the real importer without submitting work.
+    let other: Vec<_> = (1..initial.0)
+        .map(|_| importer.service_work(1).unwrap())
+        .collect();
+    let available = importer.available();
+    assert_eq!(available.0, 1);
+    let header = {
+        let _permit = importer.block_header_query().unwrap();
+        importer.available()
+    };
+    let block = {
+        let _permit = importer.block_query().unwrap();
+        importer.available()
+    };
+    assert!(header.1 < available.1 && block.1 < available.1);
+
+    for (path, charge, status, field, expected) in [
+        (
+            "/v2/generations/height/1".to_owned(),
+            block,
+            200,
+            "micro_blocks",
+            json!([encoded]),
+        ),
+        (
+            "/v3/key-blocks/height/1".to_owned(),
+            header,
+            200,
+            "height",
+            json!(1),
+        ),
+        (
+            format!("/v3/micro-blocks/hash/{encoded}/transactions/count"),
+            block,
+            200,
+            "count",
+            json!(1),
+        ),
+        (
+            "/v3/generations/height/9".to_owned(),
+            block,
+            404,
+            "reason",
+            json!("Chain too short"),
+        ),
+    ] {
+        let mut gate = output.hold_next();
+        let client = tokio::spawn(async move { get(address, &path, "").await });
+        assert_eq!(within(gate.entered()).await.unwrap(), status);
+        // The HTTP dispatcher has finished. The socket still owns the
+        // importer's job and bytes until the response writer returns.
+        let jobs = reads.status().unwrap();
+        assert_eq!((jobs.active, jobs.waiting), (0, 0));
+        assert_eq!(importer.available(), charge);
+        assert!(matches!(
+            importer.current(),
+            Err(ae_sync::chain::Error::Busy)
+        ));
+        assert!(gate.release());
+        let (code, headers, body) = within(client).await.unwrap();
+        assert_eq!(code, status);
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value[field], expected);
+        if field == "micro_blocks" {
+            assert_eq!(
+                headers["etag"],
+                format!("\"{}\"", hex::encode_upper(micro.0))
+            );
+        }
+        within(async {
+            while importer.available() != available {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
+
+    // Cancel a body (not a terminal cache reply) at the same boundary.
+    let mut gate = output.hold_next();
+    let writer = tokio::spawn(async move {
+        let mut socket = TcpStream::connect(address).await.unwrap();
+        socket.write_all(b"GET /v3/generations/height/1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut bytes = vec![];
+        let _ = socket.read_to_end(&mut bytes).await;
+    });
+    assert_eq!(within(gate.entered()).await.unwrap(), 200);
+    assert_eq!(importer.available(), block);
+    drop(other);
+    assert_eq!(db.view().unwrap().status(), before);
+    let exit = within(running.shutdown()).await.unwrap();
+    within(gate.cancelled()).await;
+    within(writer).await.unwrap();
+    assert!(exit.status().joined && http.status().joined);
+    assert_eq!(importer.available(), initial);
+}

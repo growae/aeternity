@@ -247,7 +247,7 @@ pub(super) async fn query(
     operation: &Operation,
     v3: bool,
     validators: &mut super::cache::Validators,
-) -> Result<Value, Response> {
+) -> Result<chain::query::Retained<Reply>, Response> {
     // Schema parameter handling runs before the stability/queue wrapper;
     // dispatcher hash decoding runs after it.
     operation.validate_path(v3)?;
@@ -273,7 +273,7 @@ pub(super) async fn query(
         let result = permit
             .submit(request)
             .map_err(super::transport::failure)?
-            .wait()
+            .wait_retained()
             .await
             .map_err(super::transport::failure)?;
         if !parent.status().ready
@@ -283,8 +283,8 @@ pub(super) async fn query(
         {
             return Err(Response::unavailable(false));
         }
-        validators.block(operation, &result);
-        body(operation, result)
+        validators.block(operation, &result.value);
+        Ok(result)
     };
     tokio::time::timeout(remaining, read)
         .await
