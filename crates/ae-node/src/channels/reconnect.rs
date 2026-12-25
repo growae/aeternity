@@ -160,7 +160,6 @@ pub struct Session {
     sending: Option<Sending>,
     failure: Option<Box<reestablish::Error>>,
     close: Option<client::PeerClose>,
-    close_delivery: Option<Box<client::Error>>,
     retiring: Option<Retiring>,
     token: cache::Token,
     config: Config,
@@ -347,7 +346,6 @@ impl runtime::Handle {
             sending: None,
             failure: None,
             close: None,
-            close_delivery: None,
             retiring: None,
             token,
             config,
@@ -510,6 +508,17 @@ impl Session {
                         limit.deadline(),
                     )
                     .await;
+                    Outcome::Failed(error)
+                }
+                // A structured rejection runs close({error, Reason}, D) and
+                // then terminate/3. Only commit to termination after the
+                // resumable client report and peer send have settled.
+                Err(error @ (Error::Validation(_) | Error::CloseDelivery { .. }))
+                    if self.stage == Stage::Close =>
+                {
+                    let reason = self.close.as_ref().expect("rejection in progress").reason();
+                    self.terminate(client::ExitReason::Error(reason.into()), limit.deadline())
+                        .await;
                     Outcome::Failed(error)
                 }
                 Err(error) if Self::fatal_reason(&error).is_some() => {
@@ -908,14 +917,17 @@ impl Session {
                             deadline,
                         )
                         .await;
-                    match result {
-                        Err(client::Error::Timeout) => {
-                            return Err(Error::Client(Box::new(client::Error::Timeout)));
-                        }
-                        Err(error) => self.close_delivery = Some(Box::new(error)),
-                        Ok(()) => (),
+                    if matches!(result, Err(client::Error::Timeout)) {
+                        return Err(Error::Client(Box::new(client::Error::Timeout)));
                     }
-                    self.stage = Stage::Retire;
+                    let validation = self.failure.take().expect("native rejection");
+                    return Err(match result {
+                        Ok(()) => Error::Validation(validation),
+                        Err(delivery) => Error::CloseDelivery {
+                            validation,
+                            delivery: Box::new(delivery),
+                        },
+                    });
                 }
                 Stage::Retire => {
                     if self.retiring.is_none() {
@@ -927,7 +939,6 @@ impl Session {
                             .restored
                             .inbox
                             .retire_peers();
-                        self.close = None;
                         self.retiring = Some(
                             self.parent
                                 .retire_channel_transport(transport.begin_shutdown()),
@@ -939,14 +950,7 @@ impl Session {
                     self.retiring = None;
                     self.recovered = None;
                     self.stage = Stage::Failed;
-                    let validation = self.failure.take().unwrap();
-                    return Err(match self.close_delivery.take() {
-                        Some(delivery) => Error::CloseDelivery {
-                            validation,
-                            delivery,
-                        },
-                        None => Error::Validation(validation),
-                    });
+                    return Err(Error::Validation(self.failure.take().unwrap()));
                 }
                 Stage::TimeoutReport => self.timeout_report(deadline).await?,
                 Stage::Failed => return Err(Error::Terminal),

@@ -35,12 +35,18 @@ pub(super) enum Case {
     Stopped,
     Gap,
     BadAck,
+    BadAckMutedError,
     BadAckSlow,
     BadAckFullHistory,
     BadAckNoClient,
     DecodeAck,
     BadRequest,
     Rollback,
+}
+
+#[tokio::test]
+async fn reconnect_rejected_ack_muted_error_still_reports_death_and_closes_peer() {
+    super::run(super::Case::Reconnect(Case::BadAckMutedError)).await;
 }
 
 #[tokio::test]
@@ -115,6 +121,13 @@ pub(super) async fn run(
             .change_token(old.clone(), deadline())
             .await
             .unwrap();
+    }
+    match case {
+        Case::BadAck | Case::BadAckMutedError => {
+            failure::debug_on_restart(a.channel.cache(), matches!(case, Case::BadAck)).await;
+        }
+        Case::BadRequest => failure::debug_on_restart(b.channel.cache(), true).await,
+        _ => (),
     }
     let source_binding = if matches!(case, Case::CachedBinding | Case::CachedDefaultBinding) {
         Some(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap())
@@ -405,6 +418,7 @@ pub(super) async fn run(
             failure::reported(&mut bc, "invalid_reestablish").await;
             failure::peer_error(&mut transport, binding.channel, "invalid_reestablish").await;
             failure::failed(&mut running, Some("invalid_reestablish")).await;
+            failure::terminal(&mut bc, binding.channel, case).await;
             failure::retired(&mut transport, &mut bc).await;
             let (restored, _) = handle
                 .restore_channel_session(ids[1], bt, deadline())
@@ -422,6 +436,7 @@ pub(super) async fn run(
     } else if matches!(
         case,
         Case::BadAck
+            | Case::BadAckMutedError
             | Case::BadAckSlow
             | Case::BadAckFullHistory
             | Case::BadAckNoClient
@@ -501,7 +516,7 @@ pub(super) async fn run(
                 up(&mut ac, &at).await;
             }
             if !matches!(case, Case::DecodeAck | Case::BadAckFullHistory) {
-                if !matches!(case, Case::BadAckNoClient) {
+                if !matches!(case, Case::BadAckNoClient | Case::BadAckMutedError) {
                     failure::reported(&mut ac, "chain_hash_mismatch").await;
                 }
                 failure::peer_error(&mut transport, binding.channel, "chain_hash_mismatch").await;
@@ -518,6 +533,12 @@ pub(super) async fn run(
                     },
                 )
                 .await;
+            }
+            if matches!(
+                case,
+                Case::BadAck | Case::BadAckSlow | Case::BadAckMutedError
+            ) {
+                failure::terminal(&mut ac, binding.channel, case).await;
             }
             failure::retired(&mut transport, &mut ac).await;
             let (restored, _) = handle

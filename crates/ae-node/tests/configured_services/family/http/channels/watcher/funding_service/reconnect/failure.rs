@@ -21,6 +21,84 @@ fn native(reason: Option<&str>) -> serde_json::Value {
     }]
     .clone()
 }
+pub(super) async fn debug_on_restart(lease: &ae_node::channels::cache::Lease, error: bool) {
+    let mut saved = lease.fetch(deadline()).await.unwrap();
+    let mut policy = ae_channels::options::Cached::from_cache(&saved.options)
+        .unwrap()
+        .report;
+    policy.flags.set("debug", true).unwrap();
+    policy.flags.set("error", error).unwrap();
+    policy.log_keep = 64;
+    policy.write_cache(&mut saved.options).unwrap();
+    lease
+        .update_options_if_current(saved.state, saved.options, deadline())
+        .await
+        .unwrap();
+}
+
+pub(super) async fn terminal(receiver: &mut Receiver, channel: [u8; 32], case: Case) {
+    use ae_node::channels::client::ExitReason;
+    let responder = matches!(case, Case::BadRequest);
+    let reason = if responder {
+        "invalid_reestablish"
+    } else {
+        "chain_hash_mismatch"
+    };
+    let expected = native(Some(reason));
+    let stop = &expected["reason"]["tuple"];
+    assert_eq!(stop[0]["atom"], "error");
+    let died = receiver
+        .recv(deadline())
+        .await
+        .expect("termination follows the peer error")
+        .message;
+    assert_eq!(died.channel, Some(channel));
+    assert_eq!(died.tag, "info");
+    assert_eq!(
+        died.info,
+        Payload::Died(ExitReason::Error(stop[1]["atom"].as_str().unwrap().into()))
+    );
+    if matches!(case, Case::BadAckSlow) {
+        // Default flags omit the snapshot. retired() checks the queue is empty.
+        return;
+    }
+    let snapshot = receiver.recv(deadline()).await.unwrap().message;
+    assert_eq!(snapshot.channel, Some(channel));
+    assert_eq!(snapshot.tag, "debug");
+    let Payload::Log(rows) = &snapshot.info else {
+        panic!("missing terminal snapshot")
+    };
+    let tags = rows
+        .iter()
+        .map(|r| (r.entry.operation.as_str(), r.entry.tag.as_str()))
+        .collect::<Vec<_>>();
+    let mut entries = vec![];
+    if !matches!(case, Case::BadAckMutedError) {
+        entries.push(("rpt", "error"));
+        assert_eq!(
+            rows[0].entry.value.as_report().unwrap().info,
+            Payload::Info(reason.into())
+        );
+    }
+    let close = entries.len();
+    entries.push(("evt", "close"));
+    if !responder {
+        entries.push(("snd", "channel_reestablish"));
+    }
+    entries.push(("rpt", "info"));
+    // terminate/3 snapshots the state before reporting death. The failed
+    // request and generic peer error are not appended as peer history.
+    assert_eq!(tags, entries);
+    assert_eq!(
+        *rows[close].entry.value,
+        HistoryValue::Event(Event::CloseError(reason.into()))
+    );
+    assert!(matches!(
+        rows.last().unwrap().entry.value.as_report().unwrap().info,
+        Payload::FsmUp(_)
+    ));
+}
+
 pub(super) async fn reported(receiver: &mut Receiver, reason: &str) {
     let expected = native(Some(reason));
     let report = &expected["events"][0]["report"];
