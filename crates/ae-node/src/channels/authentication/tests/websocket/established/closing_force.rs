@@ -88,19 +88,7 @@ pub(super) async fn finish_unlocked(
     let closing_block = world.world.fixture.top();
     key(world).await;
     let channel = ae_execution::channels::channel_key(settle).unwrap();
-    let observation = world
-        .world
-        .fixture
-        .node
-        .handle
-        .channel_change_observation(
-            channel,
-            ae_chain::channel::report::Previous::Unknown,
-            Default::default(),
-            deadline(),
-        )
-        .await
-        .unwrap();
+    let observation = force_progress::observation(world, channel).await;
     assert!(observation.status.is_none());
     let closing_report = observation.closed.unwrap();
     assert_eq!(

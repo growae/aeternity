@@ -85,6 +85,8 @@ async fn retired(world: &mut Established, responder: bool) {
                 && state.websockets == 0
                 && state.jobs.active == 0
                 && state.jobs.waiting == 0
+                // Socket retirement can precede the last watch permit drop.
+                && parent.channel_watch_count() == 0
             {
                 break;
             }

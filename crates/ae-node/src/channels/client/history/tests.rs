@@ -514,3 +514,155 @@ fn terminal_peer_loss_does_not_publish_only_half_of_the_transition() {
     session.observe_peer_down(ae_channels::lifecycle::Disconnect::Stop);
     assert_eq!(session.history(10, None, None), vec![&previous]);
 }
+
+#[tokio::test]
+async fn terminal_peer_close_at_history_capacity_retains_error_and_single_reply() {
+    use ae_channels::noise::{Role, connection::Connection, session};
+    use tokio::net::{TcpListener, TcpStream};
+
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (a, b) = tokio::join!(
+        TcpStream::connect(listener.local_addr().unwrap()),
+        listener.accept()
+    );
+    let (a, b) = tokio::join!(
+        Connection::handshake(
+            a.unwrap(),
+            Role::Initiator,
+            b"",
+            Default::default(),
+            deadline
+        ),
+        Connection::handshake(
+            b.unwrap().0,
+            Role::Responder,
+            b"",
+            Default::default(),
+            deadline
+        )
+    );
+    let transport = session::Session::spawn(
+        a.unwrap(),
+        session::Budget::new(MESSAGE, MESSAGE).unwrap(),
+        Default::default(),
+    )
+    .unwrap();
+    let sender = transport.sender();
+    let mut peer = b.unwrap();
+    let channel = [3; 32];
+    let reason = "chain_id_mismatch";
+    let expected = codec::Message::Error(codec::Data {
+        channel_id: &channel,
+        data: reason.as_bytes(),
+    });
+    let marker = codec::Message::Leave {
+        channel_id: &channel,
+    };
+    // Exercise a full log and enough space for the event alone or for the
+    // event and report, without draining the terminal mailbox in between.
+    for (room, error, info, debug) in [
+        (0, true, true, true),
+        (256 + reason.len(), true, false, false),
+        (1024, true, true, true),
+        (0, false, true, true),
+        (0, false, false, false),
+    ] {
+        let mut policy = Policy {
+            log_keep: 300,
+            ..Default::default()
+        };
+        for (tag, enabled) in [("error", error), ("info", info), ("debug", debug)] {
+            policy.flags.set(tag, enabled).unwrap();
+        }
+        let (mut reports, mut receiver) = Session::new(policy, None).unwrap();
+        reports.set_channel(channel).unwrap();
+        // Reuse one actual, encodable history entry to fill the logical
+        // byte budget without allocating a second 16 MiB payload.
+        let weight = 1 << 16;
+        let overhead = PeerMessage::new(&expected)
+            .unwrap()
+            .logical
+            .retained_bytes()
+            - reason.len();
+        let data = vec![1; weight - overhead];
+        let dropped = |len| {
+            codec::Message::Error(codec::Data {
+                channel_id: &channel,
+                data: &data[..len],
+            })
+        };
+        reports.log_dropped_peer(&dropped(data.len())).unwrap();
+        let mut row = reports.log.iter().next().unwrap().clone();
+        assert_eq!(row.bytes, weight);
+        for i in 1..(BYTES / weight - 1) {
+            row.entry.timestamp = (0, 0, i as u32);
+            reports.log.add(row.clone());
+        }
+        reports
+            .log_dropped_peer(&dropped(data.len() - room))
+            .unwrap();
+        assert_eq!(
+            reports.log.iter().map(|r| r.bytes).sum::<usize>(),
+            BYTES - room
+        );
+
+        let mut close = PeerClose::new(reason);
+        close
+            .resume(&mut reports, &sender, &channel, deadline)
+            .await
+            .unwrap();
+        close
+            .resume(&mut reports, &sender, &channel, deadline)
+            .await
+            .unwrap();
+        sender
+            .try_send(&marker, deadline)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert_eq!(
+            peer.receive(deadline).await.unwrap().message().unwrap(),
+            expected
+        );
+        assert_eq!(
+            peer.receive(deadline).await.unwrap().message().unwrap(),
+            marker
+        );
+
+        let saved: Vec<_> = reports.log.iter().cloned().collect();
+        assert_eq!(saved.len(), BYTES / weight + usize::from(error));
+        assert_eq!(saved.last().unwrap().entry.timestamp, (0, 0, 1));
+        assert_eq!(
+            saved[usize::from(error)].entry.value.as_ref(),
+            &HistoryValue::Event(Event::CloseError(reason.into()))
+        );
+        let exit = ExitReason::Error(reason.into());
+        reports.terminate(exit.clone(), deadline).await.unwrap();
+        if error {
+            let report = receiver.recv(deadline).await.unwrap().message;
+            assert_eq!(report.tag, "error");
+            assert_eq!(report.info, Payload::Info(reason.into()));
+            assert!(Arc::ptr_eq(
+                saved[0].entry.value.as_report().unwrap(),
+                &report
+            ));
+        }
+        if info {
+            assert_eq!(
+                receiver.recv(deadline).await.unwrap().message.info,
+                Payload::Died(exit)
+            );
+        }
+        if debug {
+            let report = receiver.recv(deadline).await.unwrap().message;
+            let Payload::Log(rows) = &report.info else {
+                panic!("missing close history")
+            };
+            assert_eq!(rows.as_ref(), saved.as_slice());
+        }
+        assert!(matches!(receiver.recv(deadline).await, Err(Error::Closed)));
+    }
+    transport.shutdown_until(deadline).await;
+}

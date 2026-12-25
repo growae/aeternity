@@ -28,6 +28,13 @@ impl PeerClose {
             sending: None,
         }
     }
+    pub(in crate::channels) fn begin(&mut self, reports: &mut Session) -> Result<(), Error> {
+        if matches!(self.stage, Stage::Log) {
+            reports.begin_close_error(self.reason)?;
+            self.stage = Stage::Report;
+        }
+        Ok(())
+    }
     pub(in crate::channels) async fn resume(
         &mut self,
         reports: &mut Session,
@@ -40,10 +47,7 @@ impl PeerClose {
                 return Err(Error::Timeout);
             }
             match self.stage {
-                Stage::Log => {
-                    reports.log_close_error(self.reason)?;
-                    self.stage = Stage::Report;
-                }
+                Stage::Log => self.begin(reports)?,
                 Stage::Report => {
                     reports
                         .report("error", Payload::Info(self.reason.into()), None, deadline)

@@ -614,7 +614,7 @@ impl Session {
                         // and generic peer error. Neither retry repeats the close.
                         self.established
                             .reports
-                            .log_close_error("not_found")
+                            .begin_close_error("not_found")
                             .map_err(|e| Error::Client(Box::new(e)))?;
                         self.solo.as_mut().unwrap().stage = Stage::Missing;
                         continue;

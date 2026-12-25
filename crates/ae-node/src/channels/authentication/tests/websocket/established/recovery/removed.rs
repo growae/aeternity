@@ -72,6 +72,29 @@ async fn cached(parent: &crate::runtime::Handle, channel: &str, count: usize, wa
     .unwrap();
 }
 
+// The close watcher can still own a read when the resident retires.
+// Sampling spare slots at that instant can mistake a temporary reservation
+// for the pool size and then time out when every slot has been returned.
+// Node::launch_in prepares both the initial and reopened fixtures with
+// the default importer limits.
+async fn wait_for_importer(parent: &crate::runtime::Handle) {
+    let importer = parent.importer().unwrap();
+    let limits = crate::runtime::Preparation::default().pow.importer;
+    let full = (limits.jobs, limits.bytes);
+    timeout_at(deadline(), async {
+        while importer.available() != full {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "importer capacity {:?}, expected {full:?}",
+            importer.available()
+        )
+    });
+}
+
 async fn refused(
     parent: &crate::runtime::Handle,
     address: std::net::SocketAddr,
@@ -80,7 +103,7 @@ async fn refused(
 ) {
     retired(parent, channel).await;
     let before = persisted(parent, channel);
-    let capacity = parent.importer().unwrap().available();
+    wait_for_importer(parent).await;
     for (role, token) in ["initiator", "responder"].into_iter().zip(tokens) {
         let mut client = connect_returning(address, channel, role, token).await;
         let reports = closed(&mut client).await;
@@ -89,13 +112,7 @@ async fn refused(
         assert!(reports.is_empty(), "removed channel {role}: {reports:?}");
     }
     retired(parent, channel).await;
-    timeout_at(deadline(), async {
-        while parent.importer().unwrap().available() != capacity {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    wait_for_importer(parent).await;
     assert_eq!(persisted(parent, channel), before);
 }
 

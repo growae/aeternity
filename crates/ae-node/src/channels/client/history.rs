@@ -410,7 +410,13 @@ impl Session {
         died + snapshot
     }
 
-    pub(in crate::channels) fn reserve_close_error(&mut self, reason: &str) -> Result<(), Error> {
+    // Native close({error, Reason}, D) records the event before reporting
+    // or sending to the peer. Reserve all terminal rows before that first
+    // write so a full diagnostic log cannot interrupt the close sequence.
+    pub(in crate::channels) fn begin_close_error(
+        &mut self,
+        reason: &'static str,
+    ) -> Result<(), Error> {
         self.check_owner()?;
         let error = if self.policy.flags.enabled("error") {
             256 + "error".len() + reason.len()
@@ -418,7 +424,8 @@ impl Session {
             0
         };
         let event = 256 + reason.len();
-        self.reserve_log_space(event + error + self.close_delivery_bytes(error, reason))
+        self.reserve_log_space(event + error + self.close_delivery_bytes(error, reason))?;
+        self.log_close_error(reason)
     }
 
     // Step zero, before awaiting the client report. Reserve space for the
@@ -444,10 +451,7 @@ impl Session {
                 self.reserve_log_space(event + info + delivery)?;
                 self.log_close_atom(reason)
             }
-            Stop::UnexpectedTransaction => {
-                self.reserve_close_error(reason)?;
-                self.log_close_error(reason)
-            }
+            Stop::UnexpectedTransaction => self.begin_close_error(reason),
             _ => unreachable!("only terminal watch outcomes"),
         }
     }

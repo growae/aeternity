@@ -289,7 +289,7 @@ impl Driver {
     }
     async fn rejected_opening(&mut self, pending: &core::Pending, error: core::Error) -> Error {
         if matches!(error, core::Error::ChainHashMismatch) {
-            if let Err(e) = self.reports.log_close_error("chain_hash_mismatch") {
+            if let Err(e) = self.reports.begin_close_error("chain_hash_mismatch") {
                 return Error::Client(Box::new(e));
             }
             if let Some(channel) = pending.temporary_id() {

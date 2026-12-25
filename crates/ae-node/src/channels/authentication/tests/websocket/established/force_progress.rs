@@ -8,6 +8,32 @@ use ae_types::Unsigned;
 
 pub(super) mod same_height;
 
+// The watcher can still be reading the block just included. Only retry
+// this read-only audit on importer contention, within the original deadline.
+pub(super) async fn observation(
+    world: &Established,
+    channel: [u8; 32],
+) -> crate::channels::report::Observation {
+    use crate::channels::{report, watch};
+    let end = deadline();
+    loop {
+        match world
+            .world
+            .fixture
+            .node
+            .handle
+            .channel_change_observation(channel, report::Previous::Unknown, Default::default(), end)
+            .await
+        {
+            Ok(value) => return value,
+            Err(report::Error::Runtime(watch::Error::Importer(ae_sync::chain::Error::Busy))) => {
+                tokio::task::yield_now().await;
+            }
+            Err(error) => panic!("channel history audit failed: {error:?}"),
+        }
+    }
+}
+
 fn socket(world: &mut Established, owner: u64) -> &mut Socket {
     if owner == 1 {
         &mut world.world.a
@@ -241,19 +267,8 @@ pub(super) async fn force(world: &mut Established, step: &J, closing: bool) {
     let previous = world.world.fixture.top();
     included(world, &signed).await;
     check_ledger(world, &before, &signed, step, closing);
-    let audit = world
-        .world
-        .fixture
-        .node
-        .handle
-        .channel_change_observation(
-            tx.operation().channel().unwrap(),
-            ae_chain::channel::report::Previous::Unknown,
-            Default::default(),
-            deadline(),
-        )
+    let audit = observation(world, tx.operation().channel().unwrap())
         .await
-        .unwrap()
         .status
         .unwrap()
         .latest

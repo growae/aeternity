@@ -195,7 +195,7 @@ impl Session {
                 Stage::Reject => {
                     self.established
                         .reports
-                        .log_close_error("channel_id_mismatch")
+                        .begin_close_error("channel_id_mismatch")
                         .map_err(|e| Error::Client(Box::new(e)))?;
                     self.leave.as_mut().unwrap().stage = Stage::Fail;
                 }

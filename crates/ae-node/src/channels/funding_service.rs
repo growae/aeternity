@@ -1121,10 +1121,11 @@ impl Driver {
                         let channel = exchange.channel().ok_or(Error::Configuration)?;
                         let sender = exchange.opening().sender();
                         let deadline = self.deadline();
-                        self.reports
-                            .reserve_close_error(stop.report())
+                        let mut close = client::PeerClose::new(stop.report());
+                        close
+                            .begin(&mut self.reports)
                             .map_err(|e| Error::Client(Box::new(e)))?;
-                        let _ = client::PeerClose::new(stop.report())
+                        let _ = close
                             .resume(&mut self.reports, &sender, &channel, deadline)
                             .await;
                         return Err(Error::UnexpectedChainChange);

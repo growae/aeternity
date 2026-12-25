@@ -554,7 +554,7 @@ impl Session {
         // Native close/2 logs once before the resumable error report and peer send.
         self.established
             .reports
-            .log_close_error(reason)
+            .begin_close_error(reason)
             .map_err(|e| Error::Client(Box::new(e)))?;
         let p = self.adjustment.as_mut().unwrap();
         p.failure = Some(reason);
