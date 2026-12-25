@@ -60,6 +60,15 @@ macro_rules! compact_windows {
             (17720, roma_17650_to_17720_preserves_bulk_payments_drains_and_stale_expiry,
              "f4a8eeef5ce67b55e9cf227cb3ac21b03275dc31daf0292c3d5ee889026a927a",
              "f9c3aa115c6b3e3f5ef1de2eb34685964607ceb6516f21872744cb187ad988b1"),
+            (17774, roma_17720_to_17774_preserves_prior_credits_bulk_payments_and_expiry,
+             "32ed85d25fc08679c9c94998f118f439f8a84b736e6df483b928be22da0a7694",
+             "24848177ba882aa995201c965589ee2724679b575b26b3cf826510b41c7cc7c4"),
+            (17837, roma_17774_to_17837_preserves_twenty_aettos_nonce_order_and_expiry,
+             "35db424f0dcb0f9a4a6098331437c06130e10dca38c8e148888fc79eb69a46ec",
+             "43302a56863974f369d72f6f8885221a328ff05b2d71c9d3404625b78eab65d3"),
+            (17879, roma_17837_to_17879_retains_oracle_escrow_expiries_and_mixed_response,
+             "88cc2ef5bc83091af336f0093c39014069c6fd281fec8d19183f1225192e31ba",
+             "462f08faa8a1a039207ace8d65f509bbc62b9fcb0695f99f854fc05abc86159b"),
         }
     };
 }

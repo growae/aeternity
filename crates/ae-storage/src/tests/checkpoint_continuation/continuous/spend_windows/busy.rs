@@ -13,6 +13,7 @@ mod deposit;
 mod force_progress;
 mod interleaved;
 mod lifecycle;
+mod oracles;
 mod ordered;
 mod ordered_channels;
 mod replay;
@@ -126,6 +127,9 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
                     let kind = match payment.leaf() {
                         ae_tx::TransactionLeaf::Name(name) if naming.is_some() => {
                             name.operation().kind()
+                        }
+                        ae_tx::TransactionLeaf::Oracle(op) => {
+                            oracles::kind(&payments["oracle"], i, position, tx.hash(), op)
                         }
                         ae_tx::TransactionLeaf::Contract(_) => {
                             let event = contract.expect("missing contract action");
@@ -256,11 +260,17 @@ fn verify(db: &Database, rows: &[J], blocks: &[Block], payments: &J, revision: u
                 .iter()
                 .eq(entries(state.contracts.tree()).iter().map(|(k, v)| (k, v)))
         );
-        for (a, b) in [
-            (previous.oracles.tree(), state.oracles.tree()),
-            (previous.oracles.cache(), state.oracles.cache()),
-        ] {
-            assert_eq!(entries(a), entries(b));
+        if let Some(history) = payments.get("oracle") {
+            oracles::check(history, i, &state.oracles);
+        } else {
+            assert_eq!(
+                entries(previous.oracles.tree()),
+                entries(state.oracles.tree())
+            );
+            assert_eq!(
+                entries(previous.oracles.cache()),
+                entries(state.oracles.cache())
+            );
         }
         previous = state;
         if start == FLOOR && i == BUSY_KEY {

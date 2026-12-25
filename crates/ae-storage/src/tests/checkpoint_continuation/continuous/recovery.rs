@@ -227,6 +227,7 @@ pub(super) fn scheduled_subsidy(height: u64) -> Unsigned {
         15651..=16403 => 460u64,
         16404..=17143 => 459u64,
         17144..=17873 => 458u64,
+        17874..=18591 => 457u64,
         h => panic!("uncovered Roma subsidy at {h}"),
     };
     Unsigned::from(coins).mul_u64(1_000_000_000_000_000_000)
@@ -564,6 +565,37 @@ fn check_spend_balances(
                 ae_tx::TransactionLeaf::Contract(_)
                     if window.is_some_and(|w| w.get("contracts").is_some()) =>
                 {
+                    continue;
+                }
+                ae_tx::TransactionLeaf::Oracle(p)
+                    if window.is_some_and(|w| w.get("oracle").is_some()) =>
+                {
+                    use ae_tx::OracleOperation;
+                    let owner = p.account();
+                    let (balance, nonce) = expected.entry(owner).or_insert_with(|| initial(owner));
+                    *nonce = nonce.add(&1u64.into());
+                    assert_eq!(&*nonce, p.nonce());
+                    *balance = balance.checked_sub(p.fee()).unwrap();
+                    match p.operation() {
+                        OracleOperation::Query { query_fee, .. } => {
+                            *balance = balance.checked_sub(query_fee).unwrap();
+                        }
+                        OracleOperation::Response { query_id, .. } => {
+                            // In 17875-0 the answered query is already present
+                            // in the parent. The three following spends have
+                            // no effect on this oracle's recovered escrow.
+                            assert_eq!(tx_index, 0);
+                            let original = view.trees(prior, Default::default()).unwrap();
+                            let query = original
+                                .oracles
+                                .query(owner.0, query_id.as_slice().try_into().unwrap())
+                                .unwrap()
+                                .unwrap();
+                            assert!(query.is_open());
+                            *balance = balance.add(&query.fee);
+                        }
+                        OracleOperation::Register { .. } | OracleOperation::Extend { .. } => {}
+                    }
                     continue;
                 }
                 ae_tx::TransactionLeaf::Name(p)

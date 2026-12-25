@@ -2,6 +2,8 @@ use super::*;
 use ae_codec::api::{ApiType, decode_as};
 use serde_json::json;
 
+mod payment_history;
+
 // Compact Roma windows share all unchanged roots, account preimages and
 // the last key's cumulative work. A block's hash also appears in the next
 // block's parent field. The test supplies the final key hash independently.
@@ -47,6 +49,71 @@ fn account_image(value: J) -> J {
            "balance":BigUint::from_bytes_be(balance).to_string()})
 }
 
+// The first debit of an account can depend on a payment from an earlier
+// checkpoint. Join the two signed spends across the intervening account
+// deltas, including the opening key of the new window.
+fn check_prior_credit(previous: &[J], rows: &[J], sample: &J) {
+    use ae_tx::TransactionLeaf::Spend;
+    let field = |key: &str| usize::try_from(sample[key].as_u64().unwrap()).unwrap();
+    let debit = field("debit_row") - 1;
+    let credit = previous.len() + debit - field("unchanged") - 1;
+    let Block::Micro(incoming) = block(&previous[credit]) else {
+        panic!()
+    };
+    let Block::Micro(outgoing) = block(&rows[debit]) else {
+        panic!()
+    };
+    let signed = &incoming.transactions[field("credit_position")];
+    assert_eq!(signed.hash(), hash(&sample["credit_hash"]));
+    let Spend(funding) = signed.transaction().leaf() else {
+        panic!()
+    };
+    let [payment] = outgoing.transactions.as_slice() else {
+        panic!()
+    };
+    let Spend(spend) = payment.transaction().leaf() else {
+        panic!()
+    };
+    assert_eq!(funding.recipient().value, spend.sender().0);
+    let key = hex::encode(spend.sender().0);
+    let intervening = previous[credit + 1..].iter().chain(&rows[..debit]);
+    for row in intervening {
+        assert!(
+            row["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|a| a["key"] != key)
+        );
+    }
+    let deposit = previous[credit]["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["key"] == key)
+        .unwrap();
+    let withdrawal = rows[debit]["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["key"] == key)
+        .unwrap();
+    assert_eq!(deposit["after_state"], withdrawal["before"]);
+    let before = number(&deposit["before"]["balance"]);
+    let funded = number(&deposit["after_state"]["balance"]);
+    let cost = spend.amount().add(spend.fee());
+    assert_eq!(before.add(funding.amount()), funded);
+    assert!(before < cost);
+    assert_eq!(
+        funded.checked_sub(&cost).unwrap(),
+        number(&withdrawal["after_state"]["balance"])
+    );
+    assert_eq!(deposit["before"]["nonce"], "0");
+    assert_eq!(withdrawal["before"]["nonce"], "0");
+    assert_eq!(spend.nonce(), &1u64.into());
+    assert_eq!(withdrawal["after_state"]["nonce"], "1");
+}
+
 impl Checked {
     pub(in super::super) fn compact_cases() -> impl Iterator<Item = (u64, &'static str)> {
         CAPTURES.iter().skip(1).map(|&(end, tip, _)| (end, tip))
@@ -77,6 +144,12 @@ impl Checked {
                 }
             }
             if h == end {
+                if let Some(sample) = fixture["payments"].get("account_trace") {
+                    payment_history::check(&rows, fixture["rows"].as_array().unwrap(), sample);
+                }
+                if let Some(sample) = fixture["payments"].get("prior_credit") {
+                    check_prior_credit(&rows, fixture["rows"].as_array().unwrap(), sample);
+                }
                 let opening = opening.clone();
                 let layout = &mut fixture["layout"];
                 for (tree, leaves) in [
@@ -116,6 +189,12 @@ impl Checked {
                 for update in updates {
                     Self::apply_revocation(&mut names, &mut expiry, update);
                 }
+            }
+            if let Some(history) = fixture["payments"].get("oracle") {
+                // Keep both raw tries as input for the next checkpoint.
+                let last = history["steps"].as_array().unwrap().last().unwrap();
+                trees["oracles"] = last["tree"].clone();
+                trees["oracle_expiry"] = last["cache"].clone();
             }
             if let Some(history) = fixture["payments"].get("naming") {
                 // Rebuild both tries from the signed operations. The expiry
@@ -244,6 +323,10 @@ impl Checked {
             if let Some(names) = row.get("names_root") {
                 roots[4] = names.clone();
                 roots[6] = row["name_expiry_root"].clone();
+            }
+            if let Some(oracles) = row.get("oracles_root") {
+                roots[5] = oracles.clone();
+                roots[7] = row["oracle_expiry_root"].clone();
             }
             let mut changes = Vec::new();
             for delta in row["changes"].as_array_mut().unwrap() {

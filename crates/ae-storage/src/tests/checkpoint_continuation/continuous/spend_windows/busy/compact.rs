@@ -318,6 +318,27 @@ fn journal(
     let view = db.view().unwrap();
     let rows = &window.rows;
     assert_eq!(view.status().tip, Some(hash(&rows[canonical - 1]["hash"])));
+    if let Some(history) = window.payments.get("oracle") {
+        // A height rollback can keep the response block off chain while
+        // the new canonical tip still exposes the open query.
+        let tip = canonical - 1;
+        let trees = view
+            .trees(hash(&rows[tip]["hash"]), Default::default())
+            .unwrap();
+        oracles::check(history, tip, &trees.oracles);
+        let key = &history["operator"];
+        let steps = history["steps"].as_array().unwrap();
+        let latest = steps
+            .iter()
+            .rev()
+            .find(|step| index(&step["row"]) < canonical);
+        let expected = if let Some(step) = latest {
+            &account_change(&rows[index(&step["row"])], key)["after_state"]
+        } else {
+            &account_change(&rows[index(&steps[0]["row"])], key)["before"]
+        };
+        account(&trees.accounts, key, expected);
+    }
     // A key rollback crossing name expiry must restore the claimed name
     // and the original expiry entry, with no new deadline left behind.
     if let Some(changes) = window.payments["revocations"].as_array() {
@@ -482,6 +503,9 @@ fn journal(
             .unwrap();
         let after = view.trees(id, Default::default()).unwrap();
         assert_eq!(Roots::of(&after), roots(&rows[i]));
+        if let Some(history) = window.payments.get("oracle") {
+            oracles::check(history, i, &after.oracles);
+        }
         if let Some(receipt) = event.get("contract") {
             let signed = &m.transactions[index(&receipt["index"])];
             contracts::receipt(&before, &after, signed, receipt, m.header.common.height);
