@@ -147,29 +147,7 @@ async fn replay(profile: usize, first: usize) {
         last: [CUT; 2],
         confirmed_through: [CUT; 2],
     };
-    // Last index to import before each reopen and the index at which the
-    // original node changed branches. Stop on ties as well as lead changes.
-    let stages: &[(usize, usize, Option<usize>)] = if first == MAPS {
-        &[
-            (MAPS, 255, None),
-            (NAMES, 262, None),
-            (NAMES, 263, Some(263)),
-            (MAPS, 257, None),
-            (MAPS, 258, Some(258)),
-            (NAMES, 265, None),
-            (MAPS, 438, None),
-        ]
-    } else {
-        &[
-            (NAMES, 252, None),
-            (MAPS, 255, None),
-            (MAPS, 256, Some(256)),
-            (NAMES, 264, None),
-            (NAMES, 265, Some(265)),
-            (MAPS, 258, None),
-            (MAPS, 438, Some(259)),
-        ]
-    };
+    let stages = stages(first);
     let mut changes: Vec<repo::Change> = vec![];
     let mut previous = None;
     for &(side, last, switch) in stages {
@@ -273,3 +251,33 @@ async fn names_first_switches_three_times_profile_0() {
 async fn names_first_switches_three_times_profile_1() {
     replay(1, NAMES).await;
 }
+
+type Stage = (usize, usize, Option<usize>);
+fn stages(first: usize) -> &'static [Stage] {
+    // Last index to import before each reopen and the index at which the
+    // original node changed branches. Stop on ties as well as lead changes.
+    if first == MAPS {
+        &[
+            (MAPS, 255, None),
+            (NAMES, 262, None),
+            (NAMES, 263, Some(263)),
+            (MAPS, 257, None),
+            (MAPS, 258, Some(258)),
+            (NAMES, 265, None),
+            (MAPS, 438, None),
+        ]
+    } else {
+        &[
+            (NAMES, 252, None),
+            (MAPS, 255, None),
+            (MAPS, 256, Some(256)),
+            (NAMES, 264, None),
+            (NAMES, 265, Some(265)),
+            (MAPS, 258, None),
+            (MAPS, 438, Some(259)),
+        ]
+    }
+}
+
+#[path = "canonical_ceres_restart.rs"]
+mod restart;
