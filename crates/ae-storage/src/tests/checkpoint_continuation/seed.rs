@@ -69,6 +69,9 @@ macro_rules! compact_windows {
             (17879, roma_17837_to_17879_retains_oracle_escrow_expiries_and_mixed_response,
              "88cc2ef5bc83091af336f0093c39014069c6fd281fec8d19183f1225192e31ba",
              "462f08faa8a1a039207ace8d65f509bbc62b9fcb0695f99f854fc05abc86159b"),
+            (17941, roma_17879_to_17941_tracks_beneficiary_payouts_and_retains_answered_query,
+             "1961ff2e1893e6dbc6d47a42be43254eb510cb53e6102265731b794beacd5e1a",
+             "9d3d1f3348bd0900a097d83954ced2cf539bc77476c758e708460aaf2519767c"),
         }
     };
 }

@@ -2,6 +2,8 @@ use super::*;
 use ae_execution::{Context, transactions::batch};
 use ae_tx::{TransactionKind, TransactionLeaf};
 
+mod distribution;
+
 fn index(v: &J) -> usize {
     usize::try_from(v.as_u64().unwrap()).unwrap()
 }
@@ -318,6 +320,9 @@ fn journal(
     let view = db.view().unwrap();
     let rows = &window.rows;
     assert_eq!(view.status().tip, Some(hash(&rows[canonical - 1]["hash"])));
+    if let Some(sample) = window.payments.get("distribution") {
+        distribution::check(&view, rows, &blocks[..canonical], sample);
+    }
     if let Some(history) = window.payments.get("oracle") {
         // A height rollback can keep the response block off chain while
         // the new canonical tip still exposes the open query.
