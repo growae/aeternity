@@ -15,6 +15,9 @@ impl Listener {
     pub fn path(&self) -> &Path {
         unreachable!("unsupported listener")
     }
+    pub fn with_rollbacks(self) -> Self {
+        self
+    }
     pub fn with_mode_changes(self) -> Self {
         self
     }
@@ -49,8 +52,30 @@ impl ModeChange {
         unreachable!("unsupported listener")
     }
 }
+pub enum TransitionRequest {
+    Switch(ModeChange),
+    Rollback(RollbackRequest),
+}
+pub struct RollbackRequest {
+    _private: (),
+}
+impl RollbackRequest {
+    pub fn arguments(&self) -> &RollbackArguments {
+        unreachable!("unsupported listener")
+    }
+    pub fn is_open(&self) -> bool {
+        false
+    }
+    pub fn finish(self, _: std::result::Result<String, String>) {
+        unreachable!("unsupported listener")
+    }
+}
+
 pub struct Server;
 impl Server {
+    pub async fn next_transition(&mut self) -> Option<TransitionRequest> {
+        None
+    }
     pub async fn next_mode_change(&mut self) -> Option<ModeChange> {
         None
     }

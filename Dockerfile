@@ -81,6 +81,12 @@ case ${1-} in
         fi
         exec "$node" admin --socket "$admin_socket" "$action" "$@"
         ;;
+    db_rollback)
+        shift
+        # -h selects a height. Only a leading --socket overrides the default.
+        case ${1-} in --socket|--help) exec "$node" db_rollback "$@" ;; esac
+        exec "$node" db_rollback --socket "$admin_socket" "$@"
+        ;;
     admin|cli|db_safe_access_scan|create_whitelist)
         action=$1
         shift

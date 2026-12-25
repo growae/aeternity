@@ -2,6 +2,9 @@ use super::*;
 use ae_node::{admin, runtime};
 use tokio::task::JoinHandle;
 
+#[path = "rollback.rs"]
+mod rollback;
+
 pub(super) struct Active {
     pub running: Option<application::Running>,
     pub admin: Option<admin::Server>,
@@ -19,6 +22,13 @@ impl Active {
             runtime_joined: false,
         }
     }
+    pub async fn next_transition(&mut self) -> Option<admin::TransitionRequest> {
+        match self.admin.as_mut() {
+            Some(server) => server.next_transition().await,
+            None => std::future::pending().await,
+        }
+    }
+    #[cfg(all(test, unix))]
     pub async fn next_mode_change(&mut self) -> Option<admin::ModeChange> {
         match self.admin.as_mut() {
             Some(server) => server.next_mode_change().await,
@@ -480,7 +490,7 @@ mod tests {
     #[tokio::test]
     async fn stop_and_signal_acknowledge_while_blocking_preparation_remains_owned_until_join() {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        for signal in [false, true] {
+        for (signal, admitted) in [(false, false), (true, false), (false, true), (true, true)] {
             let dir = PathBuf::from("/tmp").join(format!(
                 "ae-reload-job-{}-{}",
                 std::process::id(),
@@ -512,6 +522,9 @@ mod tests {
                 let _ = interrupted.await;
             };
             tokio::pin!(shutdown);
+            if admitted {
+                assert!(owner.begin_rollback().unwrap().admit());
+            }
             let (entered, started) = tokio::sync::oneshot::channel();
             let (release, wait) = std::sync::mpsc::channel();
             let completed = Arc::new(AtomicBool::new(false));
@@ -533,7 +546,11 @@ mod tests {
                 shutdown: shutdown.as_mut(),
             };
             let job = async {
-                let result = transition.work(task, None).await.unwrap();
+                let result = if admitted {
+                    Some(transition.join_rollback(task).await.unwrap())
+                } else {
+                    transition.work(task, None).await.unwrap()
+                };
                 returned_job.store(true, Ordering::Release);
                 result
             };
@@ -555,7 +572,7 @@ mod tests {
                 release.send(()).unwrap();
             };
             let (result, ()) = tokio::join!(job, action);
-            assert!(result.is_none());
+            assert_eq!(result, admitted.then_some(41));
             assert!(completed.load(Ordering::Acquire));
             owner.close();
             server.join().await.unwrap();

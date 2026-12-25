@@ -10,6 +10,7 @@ pub(super) fn start_admin(
 ) -> ae_node::admin::Server {
     listener
         .with_mode_changes()
+        .with_rollbacks()
         .with_logging(launch.logging.get().cloned())
         .start_with_plugins(
             running.handle(),

@@ -126,7 +126,19 @@ fn check(epoch: &Epoch, entry: &Arc<Entry>) -> Result<(), Error> {
     }
     Ok(())
 }
+// The transition identity survives a new binding within one replacement,
+// but cannot keep a finished transition alive or issue publication permits.
+pub(crate) struct EpochId(Weak<Mutex<Epoch>>);
+impl EpochId {
+    pub(crate) fn matches(&self, issuer: &Issuer) -> bool {
+        self.0.ptr_eq(&Arc::downgrade(&issuer.0))
+    }
+}
 impl Issuer {
+    pub(crate) fn identity(&self) -> EpochId {
+        EpochId(Arc::downgrade(&self.0))
+    }
+
     pub(crate) fn bind(&self) -> Result<Permit, Error> {
         let mut epoch = self.0.lock().map_err(|_| Error::Closed)?;
         if epoch.terminal {

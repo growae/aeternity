@@ -2,6 +2,8 @@ use super::*;
 
 #[cfg(test)]
 mod regulators;
+mod rollback;
+pub use rollback::{Rollback, RollbackError, RollbackReceipt};
 
 // A staged assembly retains actual decoded genesis and execution resources.
 // Opening it never rereads the profile, allocation or historical override files.

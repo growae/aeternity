@@ -14,6 +14,12 @@ fn delivered(delivery: resilience::Delivery) -> Result<(), Error> {
     }
 }
 impl Transition {
+    pub(crate) fn epoch(&self) -> super::super::publication::EpochId {
+        self.publication.identity()
+    }
+    pub(crate) fn owns_epoch(&self, id: &super::super::publication::EpochId) -> bool {
+        id.matches(&self.publication)
+    }
     pub(crate) fn bind_publication(
         &self,
         client: &Client,

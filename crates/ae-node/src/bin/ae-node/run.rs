@@ -282,9 +282,9 @@ async fn generation<F: Future<Output = ()>>(
                                 }
                             } else { requested=action; break; }
                         },
-                        Some(change) = active.next_mode_change() => {
+                        Some(change) = active.next_transition() => {
                             let mut transition = Transition { launch, owner, control, progress, shutdown: shutdown.as_mut() };
-                            match transition.switch(&mut active, &mut plan, change).await {
+                            match transition.admin(&mut active, &mut plan, change).await {
                                 Ok(true)=>handle=active.running.as_ref().unwrap().handle(),
                                 Ok(false)=>{requested=Some(control::Action::Stop);break;},
                                 Err(error)=>{failure=Some(error);break;},

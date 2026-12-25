@@ -17,7 +17,7 @@ mod plan;
 mod production;
 pub mod repair;
 mod storage;
-pub use plan::{Plan, Rebind};
+pub use plan::{Plan, Rebind, Rollback, RollbackError, RollbackReceipt};
 pub use storage::Storage;
 
 // aecore.app.src selects aehttp for active, nosync and dev, never basic alone.

@@ -176,6 +176,7 @@ async fn console_client_reports_lost_response_without_repeating_the_change() {
 #[tokio::test]
 async fn client_never_retries_a_mutation_after_missing_or_invalid_acknowledgement() {
     for (args, outcome) in [
+        (vec!["db_rollback", "-h", "0"], "rollback"),
         (vec!["tx_pool", "push", "TX"], "transaction"),
         (vec!["peers", "block", "ADDRESS"], "peer command"),
         (

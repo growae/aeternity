@@ -15,8 +15,8 @@ use tokio::{
 
 mod modes;
 mod state_scan;
-pub use modes::ModeChange;
 use modes::Modes;
+pub use modes::{ModeChange, RollbackRequest, TransitionRequest};
 
 // Keep the socket and mode selection for the application lifetime. Other
 // commands must be bound to the generation that accepted their connection.
@@ -48,10 +48,12 @@ struct Services {
     scans: blocking::Pool,
     logging: Option<crate::operational_log::Handle>,
     modes: Option<Modes>,
+    rollbacks: bool,
     generation: Arc<Mutex<Option<Arc<Generation>>>>,
 }
 pub struct Listener {
     mode_changes: bool,
+    rollbacks: bool,
     listener: UnixListener,
     path: SocketPath,
     cpu: blocking::Pool,
@@ -74,6 +76,7 @@ impl Listener {
             scans,
             logging: None,
             mode_changes: false,
+            rollbacks: false,
         })
     }
     /// Bind the application-owned logger without transferring its shutdown owner.
@@ -81,9 +84,14 @@ impl Listener {
         self.logging = logging;
         self
     }
-    /// Only enable when the process owner polls Server::next_mode_change.
+    /// Enable when the process owner polls next_mode_change or next_transition.
     pub fn with_mode_changes(mut self) -> Self {
         self.mode_changes = true;
+        self
+    }
+    /// Also requires with_mode_changes and an owner polling next_transition.
+    pub fn with_rollbacks(mut self) -> Self {
+        self.rollbacks = true;
         self
     }
     pub fn path(&self) -> &Path {
@@ -118,6 +126,7 @@ impl Listener {
             scans: self.scans.clone(),
             logging: self.logging.clone(),
             modes: self.mode_changes.then(|| Modes::new(parent.mode())),
+            rollbacks: self.mode_changes && self.rollbacks,
             generation: Arc::new(Mutex::new(Some(Generation::new(
                 parent,
                 configuration,
@@ -179,6 +188,9 @@ pub struct Server {
     task: JoinHandle<io::Result<()>>,
 }
 impl Server {
+    pub async fn next_transition(&mut self) -> Option<TransitionRequest> {
+        self.services.modes.as_ref()?.next_transition().await
+    }
     pub async fn next_mode_change(&mut self) -> Option<ModeChange> {
         self.services.modes.as_ref()?.next().await
     }
@@ -186,6 +198,9 @@ impl Server {
     // and cannot submit an old request against the replacement.
     pub fn suspend(&mut self) {
         if let Some(generation) = self.services.generation.lock().unwrap().take() {
+            if let Some(modes) = &self.services.modes {
+                modes.suspend();
+            }
             generation.retire.send_replace(true);
             self.draining = Some(generation.retire.clone());
         }
@@ -204,6 +219,9 @@ impl Server {
             Some(running.storage().configuration()),
             Some(running.plugins()),
         ));
+        if let Some(modes) = &self.services.modes {
+            modes.resume();
+        }
     }
     pub fn stop_accepting(&self) {
         if let Some(modes) = &self.services.modes {
@@ -228,17 +246,25 @@ async fn read_frame(socket: &mut UnixStream, maximum: usize) -> io::Result<Vec<u
     socket.read_exact(&mut bytes).await?;
     Ok(bytes)
 }
-async fn write_frame(socket: &mut UnixStream, bytes: &[u8], maximum: usize) -> io::Result<()> {
+async fn write_frame(
+    socket: &mut (impl tokio::io::AsyncWrite + Unpin),
+    bytes: &[u8],
+    maximum: usize,
+) -> io::Result<()> {
     if bytes.len() > maximum {
         return Err(invalid("admin frame too large"));
     }
     socket.write_u32(bytes.len() as u32).await?;
     socket.write_all(bytes).await
 }
-async fn write_response(socket: &mut UnixStream, response: Response) {
+async fn write_response(socket: &mut (impl tokio::io::AsyncWrite + Unpin), response: Response) {
     write_bounded_response(socket, response, RESPONSE_BYTES).await;
 }
-async fn write_bounded_response(socket: &mut UnixStream, response: Response, maximum: usize) {
+async fn write_bounded_response(
+    socket: &mut (impl tokio::io::AsyncWrite + Unpin),
+    response: Response,
+    maximum: usize,
+) {
     let _ = tokio::time::timeout(IO_TIMEOUT, async {
         socket.write_u8(u8::from(!response.success)).await?;
         write_frame(socket, response.text.as_bytes(), maximum).await
@@ -266,7 +292,9 @@ async fn serve(
     };
     // The reservation covers JSON, API/RLP/state decoding, storage-record
     // preflight and retained output. Client capacity also retains raw frames.
+    let received = tokio::time::Instant::now();
     let Services {
+        rollbacks,
         logging,
         modes,
         scans,
@@ -297,6 +325,8 @@ async fn serve(
                     Operation::ModeStatus(_) | Operation::Switch(_)
                 ) {
                     "Application mode unavailable"
+                } else if matches!(request.operation, Operation::Rollback(_)) {
+                    "Rollback owner unavailable"
                 } else if matches!(request.operation, Operation::Status) {
                     "Status not available {error,unavailable}"
                 } else if matches!(request.operation, Operation::SplitCheck(_)) {
@@ -377,6 +407,14 @@ async fn serve(
                 }
                 if *stopped.borrow() || !parent.status().ready || cancel.cancelled() {
                     return Err(Response::error(unavailable));
+                }
+                if let Operation::Rollback(arguments) = request.operation {
+                    return Ok((
+                        Pending::Rollback(arguments),
+                        request.timeout,
+                        mutates,
+                        outcome,
+                    ));
                 }
                 if let Operation::Switch(target) = request.operation {
                     return Ok((Pending::Switch(target), request.timeout, mutates, outcome));
@@ -543,6 +581,25 @@ async fn serve(
             return;
         }
     };
+    if let Pending::Rollback(arguments) = pending {
+        let (reader, mut writer) = socket.into_split();
+        let ticket = match (&modes, &lease) {
+            (Some(owner), Some(generation)) if rollbacks => {
+                owner.submit_rollback(arguments, &generation.stopped, reader, received + timeout)
+            }
+            _ => Err(Response::error("Rollback owner unavailable")),
+        };
+        // A process-owner command can drain this very generation. The
+        // waiter must not keep a lease, retire receiver or preparation credit.
+        drop(lease);
+        drop(_credits);
+        let response = match ticket {
+            Ok(waiter) => waiter.wait().await,
+            Err(response) => response,
+        };
+        write_response(&mut writer, response).await;
+        return;
+    }
     if let Pending::Switch(target) = pending {
         // A mode waiter owns neither runtime work nor CPU preparation credit.
         drop(lease);

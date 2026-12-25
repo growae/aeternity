@@ -3,6 +3,14 @@ use crate::configuration::resolution::ApplicationMode;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
+mod rollback;
+pub use rollback::RollbackRequest;
+
+pub enum TransitionRequest {
+    Switch(ModeChange),
+    Rollback(RollbackRequest),
+}
+
 // app_ctrl selects a mode before waiting for stability. A selection belongs
 // to the application, not the connection which first requested it.
 #[derive(Clone)]
@@ -16,6 +24,8 @@ struct State {
     selected: ApplicationMode,
     pending: Option<watch::Sender<Option<bool>>>,
     claimed: bool,
+    rollback: Option<rollback::Slot>,
+    suspended: bool,
     closed: bool,
 }
 impl State {
@@ -83,40 +93,64 @@ impl Modes {
                 selected: current,
                 pending: None,
                 claimed: false,
+                rollback: None,
+                suspended: false,
                 closed: false,
             }),
             changed: Notify::new(),
         }))
     }
     pub(super) fn selected(&self) -> ApplicationMode {
-        self.0.state.lock().unwrap().selected
+        let state = self.0.state.lock().unwrap();
+        if state.suspended && state.rollback.as_ref().is_some_and(|s| s.claimed) {
+            ApplicationMode::Maintenance
+        } else {
+            state.selected
+        }
     }
     pub(super) fn close(&self) {
         let mut state = self.0.state.lock().unwrap();
         state.closed = true;
+        state.retire_rollback(true);
         state.settle(false);
         self.0.changed.notify_one();
     }
     pub(super) async fn next(&self) -> Option<ModeChange> {
         loop {
+            match self.next_transition().await? {
+                TransitionRequest::Switch(change) => return Some(change),
+                TransitionRequest::Rollback(ticket) => {
+                    ticket.finish(Err("Rollback owner unavailable".into()))
+                }
+            }
+        }
+    }
+    pub(super) async fn next_transition(&self) -> Option<TransitionRequest> {
+        loop {
+            {
+                let mut state = self.0.state.lock().unwrap();
+                if state.closed {
+                    return None;
+                }
+                if let Some(ticket) = self.claim_rollback(&mut state) {
+                    return Some(TransitionRequest::Rollback(ticket));
+                }
+                if state.pending.is_some() && !state.claimed && state.selected != state.current {
+                    state.claimed = true;
+                    return Some(TransitionRequest::Switch(ModeChange {
+                        target: state.selected,
+                        modes: Some(self.clone()),
+                    }));
+                }
+            }
             self.0.changed.notified().await;
-            let mut state = self.0.state.lock().unwrap();
-            if state.closed {
-                return None;
-            }
-            if state.pending.is_some() && !state.claimed && state.selected != state.current {
-                state.claimed = true;
-                return Some(ModeChange {
-                    target: state.selected,
-                    modes: Some(self.clone()),
-                });
-            }
         }
     }
     fn select(&self, target: ApplicationMode) -> Result<Option<watch::Receiver<Option<bool>>>, ()> {
         let mut state = self.0.state.lock().unwrap();
         // Leave capacity for a status query and a further control command.
         if state.closed
+            || state.rollback.is_some()
             || state
                 .pending
                 .as_ref()

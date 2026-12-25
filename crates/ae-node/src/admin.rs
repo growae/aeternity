@@ -11,23 +11,29 @@ mod logging;
 mod peers;
 mod plugins;
 mod recording;
+mod rollback;
 mod scan;
 mod split_check;
 mod status;
 pub mod whitelist;
+use crate::application::command::rollback::Arguments as RollbackArguments;
 use ae_types::{Hash256, Unsigned};
 use std::{ffi::OsString, io, path::PathBuf, time::Duration};
 
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-pub use unix::{Listener, ModeChange, Server, execute, execute_with_progress};
+pub use unix::{
+    Listener, ModeChange, RollbackRequest, Server, TransitionRequest, execute,
+    execute_with_progress,
+};
 #[cfg(not(unix))]
 mod unsupported;
 #[cfg(not(unix))]
-pub use unsupported::{Listener, ModeChange, Server, execute};
+pub use unsupported::{Listener, ModeChange, RollbackRequest, Server, TransitionRequest, execute};
 
 pub const USAGE: &str = concat!(
+    "ae-node db_rollback --socket PATH [-h|--height HEIGHT] [-b|--blockhash kh_...|mh_...] [-w|--whitelist [true|false]]\n       ae-node admin --socket PATH db_rollback OPTIONS\nRoll back the chain under exclusive maintenance. Specify a height, a block hash or the loaded whitelist. Whitelist takes precedence. Height with a matching hash selects the key at that height. A lost response can follow a completed change. Check the chain before issuing another command. The wait limit is one hour. Encoded options are limited to 64 KiB.\n       ",
     "ae-node db_safe_access_scan --socket PATH [-t|--tree all|accounts|calls|contracts|oracles|channels|ns]\n       ae-node admin --socket PATH db_safe_access_scan [--tree TREE]\nCheck the selected key's stored tree nodes with garbage collection off. Defaults to all six trees. The scan has a one-hour deadline.\n       ",
     "ae-node admin --socket PATH offline on|off|status [-t MILLISECONDS]\n       ae-node admin --socket PATH maintenance on|off|status [-t MILLISECONDS]\nOn selects the requested mode. Off selects normal. Status prints on or off. Changes restart services over retained storage and keep live settings. The timeout defaults to 10000 ms and applies only to waiting for changes. A change can finish after timeout.\n       ",
     "ae-node admin --socket PATH split-check rewards|balance-mainnet|balance-testnet|run-mainnet|run-testnet HEIGHT [-t MILLISECONDS]\n       ae-node admin --socket PATH split-check balance HEIGHT IDENTIFIER [-t MILLISECONDS]\nHistorical reward diagnostic: uses one selected snapshot, recorded fees and the fixed 109/1000 split, not the current developer reward policy. Named operations choose an account, not another network. The range is Fortuna+1 through HEIGHT-reward_delay; every current/previous fraud flag must be false. Limits: 2,000,000 rows, 20,000,000 point reads, 64 GiB cumulative input, 1 MiB per node/record and 4096-byte integers. Unavailable/pruned state, reported fraud, exhausted budgets or cancellation fail without a partial sum. Default timeout 10000 ms, maximum 60000 ms; no chain mutation.\n       ",
@@ -63,6 +69,7 @@ enum Operation {
     Interactive(crate::cli::Plan),
     ModeStatus(crate::configuration::resolution::ApplicationMode),
     Switch(crate::configuration::resolution::ApplicationMode),
+    Rollback(RollbackArguments),
     Status,
     Forks(ae_chain::repository::forks::Request),
     Whitelist(ae_sync::chain::query::whitelist::Request),
@@ -83,6 +90,7 @@ impl Operation {
         matches!(
             self,
             Self::Switch(_)
+                | Self::Rollback(_)
                 | Self::Console(_)
                 | Self::Delete(_)
                 | Self::Push { .. }
@@ -97,6 +105,8 @@ impl Operation {
     fn outcome(&self) -> &'static str {
         if matches!(self, Self::Switch(_)) {
             "mode change"
+        } else if matches!(self, Self::Rollback(_)) {
+            "rollback"
         } else if matches!(self, Self::Recording(_)) {
             "channel trace command"
         } else if matches!(self, Self::Console(_)) {
@@ -172,6 +182,7 @@ impl Request {
     fn parse(arguments: Vec<String>) -> io::Result<Self> {
         use crate::configuration::resolution::ApplicationMode;
         match arguments.first().map(String::as_str) {
+            Some("db_rollback") => return rollback::parse(arguments),
             Some("offline") => return status::mode(arguments, ApplicationMode::Offline),
             Some("maintenance") => return status::mode(arguments, ApplicationMode::Maintenance),
             _ => {}
@@ -383,6 +394,7 @@ impl Response {
 #[cfg(unix)]
 enum Pending {
     Switch(crate::configuration::resolution::ApplicationMode),
+    Rollback(RollbackArguments),
     Reply(Response),
     Interactive(interactive::Pending),
     Status(Box<status::Pending>),
@@ -430,7 +442,9 @@ impl Pending {
     }
     async fn finish(self, cpu: &ae_sync::blocking::Pool) -> Completed {
         let result = match self {
-            Self::Switch(_) => unreachable!("mode changes belong to the release owner"),
+            Self::Switch(_) | Self::Rollback(_) => {
+                unreachable!("transitions belong to the release owner")
+            }
             Self::Reply(response) => return response.into(),
             Self::Plugin(ticket) => return plugins::finish(ticket).await,
             Self::Interactive(pending) => return pending.finish(cpu).await,

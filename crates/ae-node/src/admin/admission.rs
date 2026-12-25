@@ -24,6 +24,7 @@ pub(super) fn decode(operation: Operation) -> Result<Decoded, Response> {
         | Operation::Configuration(_)
         | Operation::ModeStatus(_)
         | Operation::Switch(_)
+        | Operation::Rollback(_)
         | Operation::Status
         | Operation::Forks(_)
         | Operation::Whitelist(_)
