@@ -97,14 +97,17 @@ fn prefixes(
         assert_eq!(steps.len(), micro.transactions.len());
         check_images(&original.accounts, &steps[0], "before");
     }
-    let ttl_probe = event.get("ttl");
-    if let Some(probe) = ttl_probe {
-        assert!(index(&probe["position"]) < micro.transactions.len());
-    }
     let intermediate = event["intermediate"].as_array().unwrap();
     assert_eq!(intermediate.len() + 1, micro.transactions.len());
     execution::configured(|config| {
         let mut fees = Unsigned::from(0u64);
+        // Some microblocks contain several adjacent payments with deadlines.
+        // Preserve the preceding state only when the following step needs it.
+        let mut deadlines = event
+            .get("ttl")
+            .into_iter()
+            .chain(event["deadlines"].as_array().into_iter().flatten())
+            .peekable();
         let mut previous = None;
         for (i, expected) in intermediate.iter().chain([after]).enumerate() {
             fees = fees.add(micro.transactions[i].transaction().view().fee());
@@ -133,9 +136,8 @@ fn prefixes(
             // Vary only the height, keeping the payment's actual input.
             // Index zero starts from the canonical parent, including when
             // this is the only transaction in the microblock.
-            if let Some(probe) = ttl_probe
-                && i == index(&probe["position"])
-            {
+            if let Some(probe) = deadlines.next_if(|p| i == index(&p["position"])) {
+                assert_eq!(previous.is_some(), i > 0);
                 let payment = &micro.transactions[i];
                 let TransactionLeaf::Spend(tx) = payment.transaction().leaf() else {
                     panic!()
@@ -172,10 +174,17 @@ fn prefixes(
                     account(&state.accounts, &image["key"], image);
                 }
             }
-            if ttl_probe.is_some_and(|p| i + 1 == index(&p["position"])) {
+            if deadlines
+                .peek()
+                .is_some_and(|p| i + 1 == index(&p["position"]))
+            {
                 previous = Some(state);
             }
         }
+        assert!(
+            deadlines.next().is_none(),
+            "missing or unordered deadline position"
+        );
     });
 }
 
@@ -234,6 +243,53 @@ fn ordered_generation(view: &repo::View<Snapshot<'_>>, rows: &[J], canonical: us
     }
 }
 
+fn account_change<'a>(row: &'a J, key: &J) -> &'a J {
+    row["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["key"] == *key)
+        .unwrap()
+}
+
+// In 22 microblocks at 17486 and 17488, 99 distinct senders credit
+// the same account. Other recipients and name operations are interleaved.
+fn shared_credits(blocks: &[Block], rows: &[J], sample: &J) {
+    let key = &sample["key"];
+    let recipient = hash(key).0;
+    let mut senders = BTreeSet::new();
+    let mut total = Unsigned::from(0u64);
+    let mut fees = Unsigned::from(0u64);
+    for i in sample["rows"].as_array().unwrap().iter().map(index) {
+        let Block::Micro(m) = &blocks[i] else {
+            panic!()
+        };
+        let mut credited = Unsigned::from(0u64);
+        for signed in &m.transactions {
+            if let TransactionLeaf::Spend(tx) = signed.transaction().leaf()
+                && tx.recipient().value == recipient
+            {
+                assert!(senders.insert(tx.sender().0));
+                assert!(matches!(tx.ttl().to_u64().unwrap(), 17496 | 17497));
+                credited = credited.add(tx.amount());
+                fees = fees.add(tx.fee());
+            }
+        }
+        assert_ne!(credited, Unsigned::from(0u64));
+        let change = account_change(&rows[i], key);
+        assert_eq!(change["before"]["nonce"], sample["nonce"]);
+        assert_eq!(change["after_state"]["nonce"], sample["nonce"]);
+        assert_eq!(
+            number(&change["before"]["balance"]).add(&credited),
+            number(&change["after_state"]["balance"])
+        );
+        total = total.add(&credited);
+    }
+    assert_eq!(senders.len(), index(&sample["senders"]));
+    assert_eq!(total, number(&sample["amount"]));
+    assert_eq!(fees, number(&sample["fees"]));
+}
+
 // A height rollback retains the generation's micros off chain, whereas
 // rolling back to its key removes them. Inspect the journal and both
 // location indexes even for events with no channel effects.
@@ -274,33 +330,49 @@ fn journal(
             .unwrap();
         assert_eq!(Roots::of(&trees), roots(&rows[canonical - 1]));
         seed::naming::check_replacements(&trees.names, canonical - 1, history);
-        // These accounts change exactly once. New recipients are absent
-        // before the credit. A fully spent account keeps its nonce at zero
-        // balance, even after the database is reopened.
-        for (group, created) in [("new_recipients", true), ("drained", false)] {
+        if canonical == rows.len()
+            && let Some(sample) = window.payments.get("shared_credit")
+        {
+            shared_credits(blocks, rows, sample);
+        }
+        // Follow each credit or debit up to the current canonical tip.
+        // A drained account keeps its nonce at zero balance. Rolling back
+        // past an earlier credit must restore the original pre-credit image.
+        for group in ["new_recipients", "drained", "account_paths"] {
             let Some(samples) = window.payments[group].as_array() else {
                 continue;
             };
             for item in samples {
-                let i = index(&item["row"]);
-                let change = rows[i]["accounts"]
+                let key = &item["key"];
+                let indices = item["rows"]
                     .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|a| a["key"] == item["key"])
-                    .unwrap();
-                assert_eq!(change["before"].is_null(), created);
-                if !created {
-                    assert_ne!(change["before"]["balance"], "0");
-                    assert_eq!(change["after_state"]["balance"], "0");
-                    assert_ne!(change["after_state"]["nonce"], change["before"]["nonce"]);
+                    .map(Vec::as_slice)
+                    .unwrap_or_else(|| std::slice::from_ref(&item["row"]));
+                let mut previous = None;
+                let mut expected = None;
+                for i in indices.iter().map(index) {
+                    let change = account_change(&rows[i], key);
+                    if let Some((last, image)) = previous {
+                        assert!(last < i);
+                        assert_eq!(image, &change["before"]);
+                    } else {
+                        assert_eq!(change["before"].is_null(), group == "new_recipients");
+                        expected = Some(&change["before"]);
+                    }
+                    previous = Some((i, &change["after_state"]));
+                    if i < canonical {
+                        expected = Some(&change["after_state"]);
+                    }
                 }
-                let side = if i < canonical {
-                    "after_state"
-                } else {
-                    "before"
-                };
-                account(&trees.accounts, &item["key"], &change[side]);
+                if group == "drained" {
+                    let (i, final_image) = previous.unwrap();
+                    assert_eq!(i, index(&item["row"]));
+                    let before = &account_change(&rows[i], key)["before"];
+                    assert_ne!(before["balance"], "0");
+                    assert_eq!(final_image["balance"], "0");
+                    assert_ne!(final_image["nonce"], before["nonce"]);
+                }
+                account(&trees.accounts, key, expected.unwrap());
             }
         }
         // A claim consumes its commitment but keeps the old expiry entry.
