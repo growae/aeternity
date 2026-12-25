@@ -1480,7 +1480,8 @@ impl Driver {
                             options,
                             block,
                         } => {
-                            let result = self
+                            use ae_channels::unilateral::Kind::{Settle, Slash};
+                            let result = match self
                                 .session
                                 .prepare_unilateral_raw(
                                     *kind,
@@ -1489,8 +1490,24 @@ impl Driver {
                                     deadline,
                                 )
                                 .await
-                                .map(Reply::Prepared)
-                                .map_err(|e| CommandError::Round(Box::new(e)));
+                            {
+                                Ok(prepared) => Ok(Reply::Prepared(prepared)),
+                                // aesc_fsm acknowledges slash and settle after building
+                                // the transaction, before requesting a local signature.
+                                // A missing signer leaves the closing state unchanged.
+                                Err(round::Error::Client(error))
+                                    if matches!(kind, Slash | Settle)
+                                        && matches!(
+                                            error.as_ref(),
+                                            client::Error::Signing(
+                                                signing::Error::ClientDisconnected
+                                            )
+                                        ) =>
+                                {
+                                    Ok(Reply::Done)
+                                }
+                                Err(error) => Err(CommandError::Round(Box::new(error))),
+                            };
                             Self::answer(command, result);
                         }
                         Kind::Update { .. } | Kind::Contract { .. } => match update_policy

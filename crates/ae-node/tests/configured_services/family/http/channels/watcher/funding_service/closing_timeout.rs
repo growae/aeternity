@@ -11,6 +11,122 @@ async fn closing_timeout_retains_the_watcher_receipt_and_precedes_the_death_repo
     super::run(Case::ClosingTimeout).await;
 }
 
+#[tokio::test]
+async fn detached_closing_acknowledges_slash_and_settle_but_preserves_preparation_errors() {
+    use ae_channels::unilateral::Kind::{Settle, Slash};
+    for kind in [Slash, Settle] {
+        super::run(Case::DetachedClosing(kind)).await;
+    }
+}
+
+pub(super) async fn detached(
+    handle: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    (a, b, _ac, mut bc): (Established, Established, Receiver, Receiver),
+    kind: ae_channels::unilateral::Kind,
+    token: ae_channels::cache::Token,
+) {
+    use ae_node::channels::{
+        unilateral,
+        update_session::{self, Phase},
+        updates::Block,
+    };
+    let binding = Binding {
+        chain: *b.channel.negotiation().chain_hash(),
+        channel: b.channel.id(),
+    };
+    let initial = b.channel.cache().fetch(deadline()).await.unwrap().state;
+    let a = a.updates(handle, Default::default()).unwrap();
+    let mut b = handle.start_channel_updates(b, Default::default()).unwrap();
+    retirement_overlap::close_responder(handle, network, binding, initial, &b.handle, &mut bc)
+        .await;
+    drop(bc);
+    within(async {
+        while b.handle.status().connected {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+
+    let request = |fee: u64| {
+        b.handle
+            .unilateral(
+                kind,
+                unilateral::Options {
+                    pricing: ae_channels::funding::Options {
+                        fee: Some(fee.into()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                Block::Hash(Hash256::ZERO),
+                deadline(),
+            )
+            .unwrap()
+    };
+    let result = request(0).wait(deadline()).await;
+    assert!(
+        matches!(&result,Err(service::CommandError::Round(e))
+        if matches!(e.as_ref(),update_session::Error::Unilateral(error)
+            if matches!(error.as_ref(),unilateral::Error::Prepare(ae_channels::unilateral::Error::Funding(
+              ae_channels::funding::Error::TooLowFee))))),
+        "{result:?}"
+    );
+    const FEE: u64 = 100_000_000_000_000;
+    assert!(matches!(
+        request(FEE).wait(deadline()).await,
+        Ok(service::Reply::Done)
+    ));
+    assert_eq!(b.handle.status().phase, Phase::Closing);
+    assert!(!b.handle.status().connected);
+
+    let (attachment, mut returned) = client::Attachment::new().unwrap();
+    b.handle
+        .reconnect_client(attachment, token, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    assert!(matches!(
+        &returned.recv(deadline()).await.unwrap().message.info,
+        Payload::FsmUp(_)
+    ));
+    let service::Reply::History(log) = b
+        .handle
+        .history(HistoryQuery::new(3, None, None).unwrap(), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("history")
+    };
+    let rows: Vec<_> = log
+        .entries()
+        .iter()
+        .map(|l| (l.entry.operation.as_str(), l.entry.tag.as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [("rpt", "info"), ("rcv", "unknown"), ("disconnect", "error")]
+    );
+
+    // Only an explicit retry asks the reattached client to sign.
+    let service::Reply::Prepared(retry) = request(FEE).wait(deadline()).await.unwrap() else {
+        panic!("prepared retry")
+    };
+    let report = returned.recv(deadline()).await.unwrap();
+    assert!(
+        matches!(&report.message.info,Payload::Sign(sign) if sign.tag==kind.tag() && sign.signed()==retry.request.signed())
+    );
+    b.stop();
+    assert!(matches!(
+        b.finish(deadline()).await,
+        Err(service::Error::Stopped)
+    ));
+    a.shutdown().await;
+}
+
 pub(super) async fn run(
     handle: &node::Handle,
     network: &ae_protocol::NetworkProfile,

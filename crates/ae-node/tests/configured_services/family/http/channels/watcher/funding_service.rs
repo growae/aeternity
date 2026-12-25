@@ -140,6 +140,7 @@ enum Case {
     ForceProgressClosing,
     Closed,
     ClosingTimeout,
+    DetachedClosing(ae_channels::unilateral::Kind),
     ClosedAdjustmentDepth {
         sequences: [&'static [LateDepth]; 2],
         info: bool,
@@ -668,6 +669,7 @@ async fn run_inner(case: Case) {
             | Case::Timeout
             | Case::Closed
             | Case::ClosingTimeout
+            | Case::DetachedClosing(_)
             | Case::ClosedZombie
             | Case::MutualClose
             | Case::MutualClosing
@@ -889,6 +891,11 @@ async fn run_inner(case: Case) {
         let (mut responder, mut b_client) = handle
             .start_channel_funding(responder, responder_config)
             .unwrap();
+        let closing_client = if let Case::DetachedClosing(kind) = case {
+            Some((kind, opening_service::up(&mut b_client).await))
+        } else {
+            None
+        };
         let returned_client = if let Case::TransferRejection(
             which @ (update_service::Rejection::Continuation
             | update_service::Rejection::Detached { .. }
@@ -1033,6 +1040,7 @@ async fn run_inner(case: Case) {
             | Case::ForceProgressClosing
             | Case::Closed
             | Case::ClosingTimeout
+            | Case::DetachedClosing(_)
             | Case::ClosedAdjustmentDepth { .. }
             | Case::ClosedZombie
             | Case::MissingAtSignature(_)
@@ -1383,6 +1391,17 @@ async fn run_inner(case: Case) {
                             b,
                             (a_client, b_client),
                             funding_error,
+                        )
+                    })
+                    .await;
+                } else if let Some((kind, token)) = closing_client {
+                    with_established(pair, |a, b| {
+                        closing_timeout::detached(
+                            &handle,
+                            &network,
+                            (a, b, a_client, b_client),
+                            kind,
+                            token,
                         )
                     })
                     .await;
