@@ -510,9 +510,20 @@ fn terminal_peer_loss_does_not_publish_only_half_of_the_transition() {
         },
         bytes: BYTES - 256,
     };
-    session.log.add(previous.clone());
+    session.log.add(previous);
     session.observe_peer_down(ae_channels::lifecycle::Disconnect::Stop);
-    assert_eq!(session.history(10, None, None), vec![&previous]);
+    // Keeping only the prior row also leaves too little room for died.
+    // Retire it and publish the entire terminal transition together.
+    let rows = session.history(10, None, None);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0].entry.value.as_ref(),
+        &HistoryValue::Event(Event::CloseAtom("disconnect".into()))
+    );
+    assert_eq!(
+        rows[1].entry.value.as_ref(),
+        &HistoryValue::Event(Event::PeerDisconnected)
+    );
 }
 
 #[tokio::test]

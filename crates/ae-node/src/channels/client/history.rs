@@ -724,36 +724,48 @@ impl Session {
             self.disconnect();
         }
     }
-    fn prepare_peer_down(&self) -> Result<Prepared, Error> {
-        self.prepare_history(
-            "rcv",
-            "disconnect",
-            HistoryValue::Event(Event::PeerDisconnected),
-            256,
-        )
-    }
     pub(in crate::channels) fn observe_peer_down(
         &mut self,
         action: ae_channels::lifecycle::Disconnect,
     ) {
-        // aesc_fsm records the cast before reporting peer_disconnected. Only
-        // the terminal path appends evt/close. Loss is irreversible even if a
-        // full log cannot retain the entire transition.
-        let mut prepared = self.prepare_peer_down();
-        if action == ae_channels::lifecycle::Disconnect::Stop {
-            prepared = prepared.and_then(|down| {
-                self.prepare_history_after(
-                    Some(down),
-                    "evt",
-                    "close",
-                    HistoryValue::Event(Event::CloseAtom("disconnect".into())),
-                    320,
-                )
-            });
-        }
-        if let Ok(log) = prepared {
-            self.commit_history(log);
-        }
+        // Peer loss is irreversible even if ownership has already expired.
+        let _ = self.log_peer_down(action);
+    }
+    fn log_peer_down(&mut self, action: ae_channels::lifecycle::Disconnect) -> Result<(), Error> {
+        use ae_channels::lifecycle::Disconnect;
+        self.check_owner()?;
+        // aesc_fsm logs the cast before choosing the callback. A retained
+        // responder needs space for the notice that precedes reestablishment.
+        // A terminating owner instead records close and sends died and debug.
+        let extra = match action {
+            Disconnect::Stop => 320 + self.close_delivery_bytes(0, "disconnect"),
+            Disconnect::Reestablish if self.policy.flags.enabled("info") => {
+                256 + "info".len() + "peer_disconnected".len()
+            }
+            _ => 0,
+        };
+        let mut next = self.history_checkpoint();
+        Self::reserve_space_in(&mut next.0, 256 + extra)?;
+        let down = self.prepare_history_after(
+            Some(next),
+            "rcv",
+            "disconnect",
+            HistoryValue::Event(Event::PeerDisconnected),
+            256,
+        )?;
+        let log = if action == Disconnect::Stop {
+            self.prepare_history_after(
+                Some(down),
+                "evt",
+                "close",
+                HistoryValue::Event(Event::CloseAtom("disconnect".into())),
+                320,
+            )?
+        } else {
+            down
+        };
+        self.commit_history(log);
+        Ok(())
     }
     pub(in crate::channels) fn log_opening_stop(
         &mut self,
@@ -768,23 +780,7 @@ impl Session {
                 self.observe_client_down(false);
                 Ok(())
             }
-            Stop::PeerDisconnected => {
-                // Opening is terminal on peer loss. Keep both the received
-                // disconnect and the close ahead of the final client reports.
-                self.check_owner()?;
-                let exit = "disconnect";
-                self.reserve_log_space(256 + 320 + self.close_delivery_bytes(0, exit))?;
-                let down = self.prepare_peer_down()?;
-                let prepared = self.prepare_history_after(
-                    Some(down),
-                    "evt",
-                    "close",
-                    HistoryValue::Event(Event::CloseAtom(exit.into())),
-                    320,
-                )?;
-                self.commit_history(prepared);
-                Ok(())
-            }
+            Stop::PeerDisconnected => self.log_peer_down(ae_channels::lifecycle::Disconnect::Stop),
         }
     }
     fn prepare_history(

@@ -11,6 +11,8 @@ use ae_node::channels::{
 #[derive(Clone, Copy)]
 pub(super) enum Case {
     Pair,
+    History,
+    TerminalHistory,
     Slow,
     Closing,
     Watch,
@@ -115,6 +117,17 @@ pub(super) async fn run(
                 .unwrap();
         }
     }
+    let prior = if matches!(case, Case::History | Case::TerminalHistory) {
+        leave::fill_history(&mut b.reports, &mut bc).await;
+        b.reports.change_log_keep(64).unwrap();
+        b.reports
+            .history(64, None, None)
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let mut b = handle.start_channel_updates(b, Default::default()).unwrap();
     if matches!(case, Case::Closing) {
         use ae_node::channels::unilateral::{Input, Kind, Options};
@@ -161,6 +174,40 @@ pub(super) async fn run(
         .await;
     }
     a.shutdown().await;
+    if matches!(case, Case::TerminalHistory) {
+        use ae_node::channels::client::{Error, Event, ExitReason, HistoryValue};
+        assert!(matches!(
+            b.finish(deadline()).await,
+            Err(service::Error::PeerClosed)
+        ));
+        let died = bc.recv(deadline()).await.unwrap().message;
+        assert_eq!(died.tag, "info");
+        assert_eq!(
+            died.info,
+            Payload::Died(ExitReason::Atom("disconnect".into()))
+        );
+        let debug = bc.recv(deadline()).await.unwrap().message;
+        assert_eq!(debug.tag, "debug");
+        let Payload::Log(log) = &debug.info else {
+            panic!("missing terminal disconnect history")
+        };
+        assert_eq!(
+            *log[0].entry.value,
+            HistoryValue::Event(Event::CloseAtom("disconnect".into()))
+        );
+        assert_eq!(
+            *log[1].entry.value,
+            HistoryValue::Event(Event::PeerDisconnected)
+        );
+        // The short marker and oldest large report leave the window.
+        // Every other row survives unchanged, with no died entry.
+        assert_eq!(&log[2..], &prior[..prior.len() - 2]);
+        assert!(matches!(bc.recv(deadline()).await, Err(Error::Closed)));
+        return;
+    }
+    if matches!(case, Case::History) {
+        info(&mut bc, "peer_disconnected").await;
+    }
     disconnected(&b.handle).await;
     {
         use ae_node::channels::client::{Event, HistoryFormatError, HistoryQuery, HistoryValue};
@@ -201,7 +248,10 @@ pub(super) async fn run(
             Err(HistoryFormatError::NativeCase)
         ));
     }
-    if !matches!(case, Case::Closing | Case::Slow | Case::InvalidSlow) {
+    if !matches!(
+        case,
+        Case::Closing | Case::Slow | Case::InvalidSlow | Case::History
+    ) {
         info(&mut bc, "peer_disconnected").await;
     }
     let marker = if matches!(case, Case::Watch) {
@@ -228,7 +278,7 @@ pub(super) async fn run(
         &router,
     )
     .unwrap();
-    if matches!(case, Case::Pair | Case::Slow) {
+    if matches!(case, Case::Pair | Case::Slow | Case::History) {
         let (recovered, mut ac) = reconnect::recovered(handle, aid, at).await;
         let new = Token::from_bytes([45; 32]);
         let mut ar = handle

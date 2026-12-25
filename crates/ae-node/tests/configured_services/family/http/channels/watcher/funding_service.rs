@@ -238,6 +238,14 @@ async fn retained_reconnect_reuses_live_owner_and_resumes_signed_updates() {
     run(Case::Retained(retained::Case::Pair)).await;
 }
 #[tokio::test]
+async fn retained_reconnect_full_history_preserves_peer_notice_and_resumes_updates() {
+    run(Case::Retained(retained::Case::History)).await;
+}
+#[tokio::test]
+async fn terminal_disconnect_full_history_reports_died_and_debug_in_order() {
+    run(Case::Retained(retained::Case::TerminalHistory)).await;
+}
+#[tokio::test]
 async fn retained_reconnect_keeps_accepted_attachment_under_client_backpressure() {
     run(Case::Retained(retained::Case::Slow)).await;
 }
@@ -677,6 +685,7 @@ async fn run_inner(case: Case) {
             | Case::AdjustmentFailure(adjustment_flow::Failure::Record(..))
             | Case::AdjustmentFailure(adjustment_flow::Failure::Fatal { .. })
             | Case::FundingTermination(_)
+            | Case::Retained(retained::Case::TerminalHistory)
             | Case::Timeout
             | Case::Closed
             | Case::ClosingTimeout
@@ -801,6 +810,7 @@ async fn run_inner(case: Case) {
             | Case::Reconnect(reconnect::Case::Owned(reconnect::owned::Case::PeerLossOpen))
             | Case::Retained(
                 retained::Case::Pair
+                    | retained::Case::History
                     | retained::Case::Slow
                     | retained::Case::Watch
                     | retained::Case::Invalid
