@@ -4,6 +4,8 @@ use ae_node::release::{self, Binary};
 use ae_trie::{NodeReader, Trie, Value as Leaf};
 use std::path::Path;
 
+#[path = "rollback.rs"]
+mod rollback;
 #[path = "whitelist.rs"]
 mod whitelist;
 
