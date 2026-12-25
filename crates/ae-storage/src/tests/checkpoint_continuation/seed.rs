@@ -54,6 +54,12 @@ macro_rules! compact_windows {
             (17600, roma_17563_to_17600_preserves_zero_self_payments_and_large_deadlines,
              "857a002acc64440a05f530d22a71974ec85e5d1862b1ccccbfe323c9c39bec1b",
              "e3c3ca7567f328c200ca8f0edc8f65bb3681e68b7e92d501453b1d04f9e9f7ae"),
+            (17650, roma_17600_to_17650_preserves_drain_forwarding_and_adjacent_self_payments,
+             "b7efa6f817bfa83bf8a9722f764ee1c0b01b371b4ddb3b0c1f324f98c8d97768",
+             "df321a1b38b983842aed64b2b2616bc55400b3fb1804b68ee2ab999b7beebd45"),
+            (17720, roma_17650_to_17720_preserves_bulk_payments_drains_and_stale_expiry,
+             "f4a8eeef5ce67b55e9cf227cb3ac21b03275dc31daf0292c3d5ee889026a927a",
+             "f9c3aa115c6b3e3f5ef1de2eb34685964607ceb6516f21872744cb187ad988b1"),
         }
     };
 }
