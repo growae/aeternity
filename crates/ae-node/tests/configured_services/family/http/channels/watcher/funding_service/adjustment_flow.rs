@@ -771,6 +771,66 @@ async fn pool_rejection_history(owner: &service::Handle, other: &service::Handle
     log.json(1 << 20).unwrap();
 }
 
+async fn late_depth_after_rejection(
+    handle: &ae_node::runtime::Handle,
+    owner: service::Running,
+    client: &mut Receiver,
+    channel: [u8; 32],
+    kind: Change,
+    signed: &SignedTransaction<ae_tx::Transaction>,
+) -> service::Running {
+    use ae_node::channels::{
+        client::{HistoryQuery, HistoryValue},
+        funding::Event,
+        watcher::Notification,
+    };
+    // The local pool already accepted the signed adjustment. A peer's
+    // rejection rolled back the pending update but left the watcher running.
+    mine(handle, Kind::Micro).await;
+    onchain(client, "channel_changed", signed).await;
+    let query = HistoryQuery::new(128, None, None).unwrap();
+    let before = read_history(&owner.handle, query.clone()).await;
+    let mut handoff = super::chain_events::take(owner).await;
+    mine(handle, Kind::Key).await;
+    // Take the actual callback and resume with it first in the inbox, so the
+    // subsequent history command cannot race the watcher.
+    let event = handoff.session.next_event(deadline()).await.unwrap();
+    assert!(matches!(&event, Event::Chain(Notification::MinimumDepth {
+        channel: id, transaction: Some(hash), tag
+    }) if *id == channel && *hash == signed.hash() && tag == kind.name()));
+    handoff.reason = service::Reason::Event(event);
+    let owner = handle
+        .resume_channel_updates(handoff, Default::default())
+        .unwrap();
+    let after = read_history(&owner.handle, query).await;
+    assert_eq!(
+        after.entries().len(),
+        before.entries().len() + 1,
+        "missing late {} depth",
+        kind.name()
+    );
+    let (first, previous) = after.entries().split_first().unwrap();
+    assert_eq!(first.entry.operation, "drop");
+    assert_eq!(first.entry.tag, "minimum_depth_achieved");
+    assert_eq!(
+        first.entry.value.as_ref(),
+        &HistoryValue::DroppedDepth {
+            channel_id: channel,
+            transaction: Some(signed.hash()),
+            tag: kind.name().into(),
+        }
+    );
+    assert_eq!(previous, before.entries());
+    let latest = read_history(&owner.handle, HistoryQuery::new(1, None, None).unwrap()).await;
+    assert_eq!(latest.json(4096).unwrap(), b"[]");
+    update_service::open(&owner.handle, 1).await;
+    assert!(matches!(
+        client.recv(Instant::now()).await,
+        Err(ae_node::channels::client::Error::Timeout)
+    ));
+    owner
+}
+
 async fn matching_rejection(handle: &service::Handle, channel: &[u8; 32], kind: Change) {
     use ae_channels::codec::{Message, Rejected};
     use ae_node::channels::client::HistoryValue;
@@ -1411,6 +1471,8 @@ pub(super) async fn failure(
                 }
                 if matches!(case, Failure::LateErrors(_)) {
                     matching_rejection(&a.handle, &channel, kind).await;
+                    a = late_depth_after_rejection(handle, a, &mut ac, channel, kind, &signed)
+                        .await;
                 }
                 let reply = a
                     .handle

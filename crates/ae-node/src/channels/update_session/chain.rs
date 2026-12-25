@@ -185,10 +185,11 @@ impl Session {
             return Ok(true);
         }
         let assumed = self.assumed_event(&event);
-        // channel_closing discards stragglers, including callbacks for a
-        // different channel. The snapshot and assumed-depth paths report.
+        // Both open and channel_closing log discarded depth callbacks.
+        // Rejection can reopen a channel before the watcher confirms the
+        // adjustment. Snapshot and assumed-depth callbacks still report.
         if !assumed
-            && self.phase() == Phase::Closing
+            && matches!(self.phase(), Phase::Open | Phase::Closing)
             && let watcher::Notification::MinimumDepth {
                 channel,
                 transaction,
