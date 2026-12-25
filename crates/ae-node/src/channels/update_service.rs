@@ -984,26 +984,44 @@ impl Driver {
                     let action = if let Some(action) = self.session.signing_action() {
                         action
                     } else {
-                        let shutdown_ack = self
-                            .session
-                            .request()
-                            .is_some_and(|r| r.tag == signing::Tag::ShutdownAck);
+                        let pending_tag = self.session.request().map(|r| r.tag);
                         match self.session.resume_preparation(self.deadline()).await {
                             Ok(p) => p.action,
                             Err(e) if retryable(&e) => {
                                 tokio::time::sleep(Duration::from_millis(1)).await;
                                 continue;
                             }
-                            // A retried shutdown acknowledgment or local
-                            // update can lose its client during preparation.
-                            // Keep serving after the operation was rolled back.
                             Err(round::Error::Client(e))
-                                if (shutdown_ack || self.session.phase() == Phase::Open)
-                                    && matches!(
-                                        e.as_ref(),
-                                        client::Error::Signing(signing::Error::ClientDisconnected)
-                                    ) =>
+                                if matches!(
+                                    e.as_ref(),
+                                    client::Error::Signing(signing::Error::ClientDisconnected)
+                                ) =>
                             {
+                                use signing::Tag;
+                                match pending_tag {
+                                    // The peer proposal was already received. If the client
+                                    // left while its info report was waiting for space,
+                                    // respond exactly as on the first preparation attempt.
+                                    Some(
+                                        tag @ (Tag::UpdateAck
+                                        | Tag::DepositCreated
+                                        | Tag::WithdrawCreated),
+                                    ) => {
+                                        self.session
+                                            .stage_recovery(
+                                                2,
+                                                true,
+                                                signing_kind(tag),
+                                                self.deadline(),
+                                            )
+                                            .map_err(|e| Error::Round(Box::new(e)))?;
+                                    }
+                                    // A shutdown acknowledgement or a local request
+                                    // may already have rolled back during preparation.
+                                    Some(Tag::ShutdownAck) => (),
+                                    _ if self.session.phase() == Phase::Open => (),
+                                    _ => return Ok(Some(round::Error::Client(e))),
+                                }
                                 continue;
                             }
                             Err(e) => return Ok(Some(e)),

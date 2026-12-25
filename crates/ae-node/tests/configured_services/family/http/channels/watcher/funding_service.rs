@@ -9,6 +9,8 @@ mod adjustment_flow;
 mod chain_events;
 #[path = "funding_service/closing_timeout.rs"]
 mod closing_timeout;
+#[path = "funding_service/detached_peer.rs"]
+mod detached_peer;
 #[path = "funding_service/funding_termination.rs"]
 mod funding_termination;
 #[path = "funding_service/history.rs"]
@@ -134,6 +136,7 @@ enum Case {
     FundingTimer(timers::Case),
     Opening(opening_service::Case),
     UpdateTimeout,
+    DetachedPeer(Option<ae_channels::adjustment::Kind>),
     TransferRejection(update_service::Rejection),
     ChainEvents,
     ForceProgress,
@@ -1034,6 +1037,7 @@ async fn run_inner(case: Case) {
             | Case::SignedFundingErrors(_)
             | Case::FundingHistoryBackpressure
             | Case::UpdateTimeout
+            | Case::DetachedPeer(_)
             | Case::TransferRejection(_)
             | Case::ChainEvents
             | Case::ForceProgress
@@ -1448,6 +1452,11 @@ async fn run_inner(case: Case) {
                 } else if let Case::TransferRejection(which) = case {
                     with_established(pair, |a, b| {
                         update_service::rejection(which, &handle, a, b, a_client, b_client)
+                    })
+                    .await;
+                } else if let Case::DetachedPeer(change) = case {
+                    with_established(pair, |a, b| {
+                        detached_peer::run(change, &handle, &network, (a, b, a_client, b_client))
                     })
                     .await;
                 } else if matches!(case, Case::UpdateTimeout) {
