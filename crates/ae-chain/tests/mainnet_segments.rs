@@ -243,3 +243,9 @@ mod oracle_expiry;
 
 #[path = "mainnet_segments/incoming.rs"]
 mod incoming;
+
+#[path = "mainnet_segments/reuse.rs"]
+mod reuse;
+
+#[path = "mainnet_segments/forwarding.rs"]
+mod forwarding;
