@@ -121,15 +121,37 @@ fn registration(owner: &Ed25519SecretKey, ttl: u64) -> Value {
 }
 
 async fn mine(h: &node::Handle, kind: Kind) {
-    let client = h.commands().unwrap().client;
+    let commands = h.commands().unwrap();
+    let client = commands.client;
     let ticket = client.submit(Command::Blocks { count: 1, kind }).unwrap();
+    let accepted = ticket.accepted().clone();
     let done = within(ticket.wait()).await.unwrap();
+    assert!(Arc::ptr_eq(&done.accepted, &accepted));
+    drop(accepted);
     assert!(
         done.result.as_ref().unwrap().command.result.is_ok(),
         "{done:?}"
     );
-    // Completion receipts retain request capacity until explicitly consumed.
-    assert!(client.acknowledge(&done));
+    // The root may already have acknowledged this exact child receipt.
+    // It holds the output lock while checking the child and publishing.
+    if !client.acknowledge(&done) {
+        let Some(node::Output::OnDemand(root::Output::Command {
+            generation,
+            completion,
+        })) = h.try_output()
+        else {
+            panic!(
+                "missing or unexpected root output for command {}",
+                done.accepted.id
+            );
+        };
+        assert_eq!(generation, commands.number);
+        assert!(Arc::ptr_eq(&completion, &done));
+    }
+    // Taking the output lock also lets a losing collector release its clone.
+    assert!(h.try_output().is_none());
+    assert!(client.front().is_none());
+    assert_eq!(client.status().retained_requests, 1);
     drop(done);
     assert_eq!(client.status().retained_requests, 0);
 }

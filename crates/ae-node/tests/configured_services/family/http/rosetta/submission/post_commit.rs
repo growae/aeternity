@@ -80,11 +80,18 @@ async fn exercise(completion: Completion) {
             post(address, "/construction/submit", &json!({})).await.0,
             503
         );
-        // The concurrent capacity check has delivered its response. Let the
-        // listener reap that completed connection before measuring which
-        // single remaining writer its shutdown actually cancels.
+        // One active connection is also the initial state, before the
+        // competing request is accepted. Observe both acceptances and the
+        // completed 503 before cancelling the one held response.
         within(async {
-            while server.status().active != 1 {
+            loop {
+                let status = server.status();
+                assert!(status.failure.is_none(), "{status:?}");
+                assert_eq!(status.cancelled, 0);
+                if status.accepted == 2 && status.completed == 1 {
+                    assert_eq!(status.active, 1);
+                    break;
+                }
                 tokio::task::yield_now().await;
             }
         })
@@ -126,6 +133,8 @@ async fn exercise(completion: Completion) {
                 let mut bytes = Vec::new();
                 within(socket.read_to_end(&mut bytes)).await.unwrap();
                 assert!(bytes.is_empty());
+                assert_eq!(server.status().accepted, 2);
+                assert_eq!(server.status().completed, 1);
                 assert_eq!(server.status().active, 0);
                 assert_eq!(server.status().cancelled, 1);
             }
