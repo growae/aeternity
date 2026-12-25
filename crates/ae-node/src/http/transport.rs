@@ -1494,9 +1494,9 @@ async fn write(
         header.push_str(&format!("{name}: {value}\r\n"));
     }
     header.push_str("\r\n");
-    stream.write_all(header.as_bytes()).await?;
-    stream.write_all(&response.body).await?;
-    Ok(())
+    stream
+        .write_response(header.as_bytes(), &response.body)
+        .await
 }
 
 #[cfg(test)]
