@@ -1,5 +1,7 @@
 // Original GA oracle registration, named queries, responses and expiry refunds.
 use super::*;
+#[path = "canonical_ga_oracle_order.rs"]
+mod order;
 #[path = "canonical_ga_oracle_recovery.rs"]
 mod recovery;
 #[path = "canonical_ga_oracle_http.rs"]
@@ -664,4 +666,5 @@ pub(super) async fn replay(lab: &Lab, specification: &Specification, fixture: &J
         assert_eq!(db.view().unwrap().event(revision).unwrap(), Some(change));
     }
     observations(db, fixture);
+    order::check(db, opened.configured().execution().execution(), fixture);
 }
