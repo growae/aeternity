@@ -12,6 +12,8 @@ mod contracts;
 mod database;
 #[path = "returning/delayed.rs"]
 mod delayed;
+#[path = "returning/detached_adjustment.rs"]
+mod detached_adjustment;
 #[path = "returning/diagnostics.rs"]
 mod diagnostics;
 #[path = "returning/force_progress.rs"]
