@@ -162,9 +162,23 @@ pub(super) async fn run(
                     .unwrap();
             }
             let respond = row["option"] == "true";
+            // Give the real peer its normal send deadline. Cancel only once
+            // the full client queue has blocked reporting the conflict.
+            tokio::select! {
+                biased;
+                _ = session.recover(code, respond, deadline()) => {
+                    panic!("recovery must wait on the full report queue")
+                }
+                _ = std::future::ready(()) => {}
+            }
+            assert_eq!(session.phase(), Phase::Recovering);
+            // Only the blocked report should expire. Resuming must not
+            // post another message or repeat the state transition.
+            tokio::time::pause();
             let error = session
-                .recover(code, respond, Instant::now() + Duration::from_millis(5))
+                .resume_recovery(Instant::now() + Duration::from_millis(5))
                 .await;
+            tokio::time::resume();
             assert!(
                 matches!(error, Err(RoundError::Client(e)) if matches!(e.as_ref(),ae_node::channels::client::Error::Timeout))
             );
