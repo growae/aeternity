@@ -4,6 +4,8 @@ use super::*;
 use ae_codec::headers::Header;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod selection;
+
 #[derive(Debug, Clone, Copy)]
 pub enum Target {
     Height(u64),
