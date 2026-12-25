@@ -85,6 +85,7 @@ pub(super) struct Input {
     remaining: Option<u64>,
     complete: bool,
     valid: bool,
+    pub(super) wait_for_data: bool,
 }
 impl Input {
     pub fn new(headers: &Headers, bytes: Vec<u8>) -> Self {
@@ -104,6 +105,7 @@ impl Input {
             complete: remaining == Some(0),
             remaining,
             valid: true,
+            wait_for_data: false,
         }
     }
     pub fn leftover(mut self) -> Vec<u8> {
@@ -162,6 +164,9 @@ impl Input {
                 }
             }
             self.complete = true;
+            // The stream has already replied. When the final discard read
+            // also contains a follower, Cowboy retains it until fresh input.
+            self.wait_for_data = self.at < self.bytes.len();
             true
         } else {
             // Cowboy cannot skip an unknown-length body after its handler

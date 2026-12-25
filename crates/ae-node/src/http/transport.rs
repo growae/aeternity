@@ -26,110 +26,175 @@ struct Read {
     prefetched: Vec<u8>,
     http11: bool,
 }
-async fn read(
-    stream: &mut Socket,
-    config: &Config,
-    mut bytes: Vec<u8>,
-) -> Result<Option<Read>, u16> {
-    let deadline = tokio::time::Instant::now() + config.protocol.request_timeout;
-    loop {
-        // Cowboy rejects these methods in its request-line parser, before
-        // routing, CORS, height reads, or handler initialization.
-        let line = bytes
-            .split_inclusive(|byte| *byte == b'\n')
-            .find(|line| *line != b"\r\n");
-        if line.is_some_and(|line| {
-            line.ends_with(b"\n") && (line.starts_with(b"CONNECT ") || line.starts_with(b"TRACE "))
-        }) {
-            return Err(501);
-        }
-        let mut headers = [httparse::EMPTY_HEADER; 64];
-        let mut request = httparse::Request::new(&mut headers);
-        match request.parse(&bytes) {
-            Ok(httparse::Status::Complete(end)) => {
-                if end > config.header_bytes {
-                    return Err(431);
-                }
-                let method = request.method.ok_or(400u16)?.to_owned();
-                if matches!(method.as_str(), "CONNECT" | "TRACE") {
-                    return Err(501);
-                }
-                let uri = request.path.ok_or(400u16)?;
-                let mut fields = Headers::new();
-                for header in request.headers {
-                    let key = header.name.to_ascii_lowercase();
-                    let value = std::str::from_utf8(header.value)
-                        .map_err(|_| 400u16)?
-                        .to_owned();
-                    if let Some(previous) = fields.get_mut(&key) {
-                        if matches!(
-                            key.as_str(),
-                            "host" | "content-length" | "transfer-encoding"
-                        ) {
-                            return Err(400);
-                        }
-                        previous.push_str(", ");
-                        previous.push_str(&value);
-                    } else {
-                        fields.insert(key, value);
+struct Head {
+    request: Request,
+    http11: bool,
+    end: usize,
+    // Relative to this header. A chunked body must go through the body reader.
+    next: Option<usize>,
+}
+fn parse_head(bytes: &[u8], config: &Config) -> Result<Option<Head>, u16> {
+    // Cowboy rejects these methods in its request-line parser, before
+    // routing, CORS, height reads, or handler initialization.
+    let line = bytes
+        .split_inclusive(|byte| *byte == b'\n')
+        .find(|line| *line != b"\r\n");
+    if line.is_some_and(|line| {
+        line.ends_with(b"\n") && (line.starts_with(b"CONNECT ") || line.starts_with(b"TRACE "))
+    }) {
+        return Err(501);
+    }
+    let mut headers = [httparse::EMPTY_HEADER; 64];
+    let mut request = httparse::Request::new(&mut headers);
+    match request.parse(bytes) {
+        Ok(httparse::Status::Complete(end)) => {
+            if end > config.header_bytes {
+                return Err(431);
+            }
+            let method = request.method.ok_or(400u16)?.to_owned();
+            if matches!(method.as_str(), "CONNECT" | "TRACE") {
+                return Err(501);
+            }
+            let uri = request.path.ok_or(400u16)?;
+            let mut fields = Headers::new();
+            for header in request.headers {
+                let key = header.name.to_ascii_lowercase();
+                let value = std::str::from_utf8(header.value)
+                    .map_err(|_| 400u16)?
+                    .to_owned();
+                if let Some(previous) = fields.get_mut(&key) {
+                    if matches!(
+                        key.as_str(),
+                        "host" | "content-length" | "transfer-encoding"
+                    ) {
+                        return Err(400);
                     }
+                    previous.push_str(", ");
+                    previous.push_str(&value);
+                } else {
+                    fields.insert(key, value);
                 }
-                if request.version == Some(1) && fields.get("host").is_none_or(String::is_empty) {
+            }
+            if request.version == Some(1) && fields.get("host").is_none_or(String::is_empty) {
+                return Err(400);
+            }
+            let (path, query) =
+                target::split(&method, uri, fields.get("host").map(String::as_str))?;
+            if fields.contains_key("transfer-encoding") {
+                if fields.contains_key("content-length") {
                     return Err(400);
                 }
-                let (path, query) =
-                    target::split(&method, uri, fields.get("host").map(String::as_str))?;
-                if fields.contains_key("transfer-encoding") {
-                    if fields.contains_key("content-length") {
-                        return Err(400);
-                    }
-                    if !fields["transfer-encoding"].eq_ignore_ascii_case("chunked") {
-                        return Err(400);
-                    }
+                if !fields["transfer-encoding"].eq_ignore_ascii_case("chunked") {
+                    return Err(400);
                 }
-                if let Some(length) = fields.get("content-length") {
-                    if length.is_empty() || !length.bytes().all(|b| b.is_ascii_digit()) {
-                        return Err(400);
-                    }
-                    let length = length.parse::<u64>().map_err(|_| 413u16)?;
-                    if length > config.body_bytes as u64 {
-                        return Err(413);
-                    }
+            }
+            let length = if let Some(length) = fields.get("content-length") {
+                if length.is_empty() || !length.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(400);
                 }
-                persistent(&fields, request.version == Some(1))?;
-                return Ok(Some(Read {
-                    request: Request {
-                        method,
-                        path: path.into(),
-                        query: query.into(),
-                        headers: fields,
-                    },
-                    prefetched: bytes[end..].to_vec(),
-                    http11: request.version == Some(1),
-                }));
-            }
-            Ok(httparse::Status::Partial) => (),
-            Err(httparse::Error::TooManyHeaders) => return Err(431),
-            Err(_) => return Err(400),
+                let length = length.parse::<u64>().map_err(|_| 413u16)?;
+                if length > config.body_bytes as u64 {
+                    return Err(413);
+                }
+                length as usize
+            } else {
+                0
+            };
+            let http11 = request.version == Some(1);
+            let next = if persistent(&fields, http11)? && !fields.contains_key("transfer-encoding")
+            {
+                end.checked_add(length)
+            } else {
+                None
+            };
+            Ok(Some(Head {
+                request: Request {
+                    method,
+                    path: path.into(),
+                    query: query.into(),
+                    headers: fields,
+                },
+                end,
+                http11,
+                next,
+            }))
         }
-        if bytes.len() >= config.header_bytes {
-            return Err(431);
+        Ok(httparse::Status::Partial) if bytes.len() >= config.header_bytes => Err(431),
+        Ok(httparse::Status::Partial) => Ok(None),
+        Err(httparse::Error::TooManyHeaders) => Err(431),
+        Err(_) => Err(400),
+    }
+}
+
+#[derive(Default)]
+struct Pipeline {
+    ready: std::collections::VecDeque<Head>,
+    pending: Vec<u8>,
+    wait_for_data: bool,
+}
+impl Pipeline {
+    // Cowboy parses a receive buffer before processing stream replies. Keep
+    // the parsed heads in order, but leave all bodies with their own handlers.
+    fn parse_buffer(&mut self, mut bytes: &[u8], config: &Config, limit: usize) -> Result<(), u16> {
+        while !bytes.is_empty() && self.ready.len() < limit {
+            let Some(head) = parse_head(bytes, config)? else {
+                break;
+            };
+            let rest = head.next.and_then(|offset| bytes.get(offset..));
+            self.ready.push_back(head);
+            let Some(rest) = rest else { break };
+            bytes = rest;
         }
-        let mut chunk = [0; 2048];
-        let count = (config.header_bytes - bytes.len()).min(chunk.len());
-        let n = match tokio::time::timeout_at(deadline, stream.read(&mut chunk[..count])).await {
-            Ok(Ok(0)) => return if bytes.is_empty() { Ok(None) } else { Err(400) },
-            Ok(Ok(n)) => n,
-            Ok(Err(_)) => return Ok(None),
-            Err(_) => {
-                return if bytes.windows(2).any(|w| w == b"\r\n") {
-                    Err(408)
-                } else {
-                    Ok(None)
-                };
+        Ok(())
+    }
+    async fn read(
+        &mut self,
+        stream: &mut Socket,
+        config: &Config,
+        limit: usize,
+    ) -> Result<Option<Read>, u16> {
+        let deadline = tokio::time::Instant::now() + config.protocol.request_timeout;
+        let mut bytes = std::mem::take(&mut self.pending);
+        let mut waiting = std::mem::take(&mut self.wait_for_data);
+        loop {
+            if !waiting {
+                if self.ready.is_empty() {
+                    self.parse_buffer(&bytes, config, limit)?;
+                }
+                if let Some(head) = self.ready.pop_front() {
+                    bytes.drain(..head.end);
+                    return Ok(Some(Read {
+                        request: head.request,
+                        http11: head.http11,
+                        prefetched: bytes,
+                    }));
+                }
             }
-        };
-        bytes.extend_from_slice(&chunk[..n]);
+            if !waiting && bytes.len() >= config.header_bytes {
+                return Err(431);
+            }
+            let mut chunk = [0; 2048];
+            let count = config
+                .header_bytes
+                .saturating_sub(bytes.len())
+                .clamp(1, chunk.len());
+            let n = match tokio::time::timeout_at(deadline, stream.read(&mut chunk[..count])).await
+            {
+                Ok(Ok(0)) | Err(_) if waiting => return Ok(None),
+                Ok(Ok(0)) => return if bytes.is_empty() { Ok(None) } else { Err(400) },
+                Ok(Ok(n)) => n,
+                Ok(Err(_)) => return Ok(None),
+                Err(_) => {
+                    return if bytes.windows(2).any(|w| w == b"\r\n") {
+                        Err(408)
+                    } else {
+                        Ok(None)
+                    };
+                }
+            };
+            waiting = false;
+            bytes.extend_from_slice(&chunk[..n]);
+        }
     }
 }
 fn persistent(headers: &Headers, http11: bool) -> Result<bool, u16> {
@@ -586,9 +651,16 @@ impl Handler for Services<'_> {
 }
 async fn connection(stream: TcpStream, config: &Config, handler: &impl Handler) {
     let mut stream = Socket::new(stream);
-    let mut pending = vec![];
+    let mut pipeline = Pipeline::default();
     for number in 1..=config.protocol.max_keepalive {
-        let mut request = match read(&mut stream, config, pending).await {
+        let mut request = match pipeline
+            .read(
+                &mut stream,
+                config,
+                config.protocol.max_keepalive - number + 1,
+            )
+            .await
+        {
             Ok(Some(request)) => Ok(request),
             Ok(None) => break,
             Err(status) => {
@@ -617,7 +689,8 @@ async fn connection(stream: TcpStream, config: &Config, handler: &impl Handler) 
         if !again {
             break;
         }
-        pending = input.leftover();
+        pipeline.wait_for_data = input.wait_for_data;
+        pipeline.pending = input.leftover();
     }
     // Half-close before bounded draining so an unread request does not reset
     // a response already written. This never extends the reusable-body limit.

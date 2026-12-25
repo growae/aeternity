@@ -63,8 +63,21 @@ async fn persistent_http_matches_native_connection_body_and_timer_cases() {
         "../../../tests/fixtures/erlang_http_persistence.json"
     ))
     .unwrap();
-    assert_eq!(fixture["rows"].as_array().unwrap().len(), 33);
-    let mut compared = 0;
+    compare_connections(fixture, 33).await;
+}
+
+#[tokio::test]
+async fn buffered_requests_resume_like_native_after_body_skip() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/erlang_http_body_resume.json"
+    ))
+    .unwrap();
+    compare_connections(fixture, 9).await;
+}
+
+async fn compare_connections(fixture: Value, count: usize) {
+    assert_eq!(fixture["inputs"].as_array().unwrap().len(), count);
+    assert_eq!(fixture["rows"].as_array().unwrap().len(), count);
     let mut different = vec![];
     for (input, expected) in fixture["inputs"]
         .as_array()
@@ -111,32 +124,14 @@ async fn persistent_http_matches_native_connection_body_and_timer_cases() {
         server.await.unwrap();
         let actual = responses(&received);
         let expected: Vec<_> = expected["responses"].as_array().unwrap().iter().map(|r|json!({"status":r["status"],"connection":r["headers"]["connection"],"body":r["body"]})).collect();
-        if matches!(name, "fixed_unread_8" | "invalid_next") {
-            // Native eagerly parses pipelined headers but does not immediately
-            // parse buffered next headers after discarding an unread body. Our
-            // bounded sequential dispatcher preserves the prior response and
-            // immediately processes the remaining valid input. Exact native
-            // scheduling equivalence for these two cases remains unimplemented.
-            assert_ne!(actual, expected, "{name}");
-            assert_eq!(
-                actual
-                    .iter()
-                    .map(|r| r["status"].as_u64().unwrap())
-                    .collect::<Vec<_>>(),
-                if name == "fixed_unread_8" {
-                    vec![200, 200]
-                } else {
-                    vec![200, 400]
-                }
-            );
-            different.push(name);
-        } else {
-            assert_eq!(actual, expected, "{name}");
-            compared += 1;
+        if actual != expected {
+            different.push((name.to_owned(), actual, expected));
         }
     }
-    assert_eq!(compared, 31);
-    assert_eq!(different, ["fixed_unread_8", "invalid_next"]);
+    assert!(
+        different.is_empty(),
+        "connection mismatches (case, actual, expected) {different:?}"
+    );
 }
 
 #[tokio::test]

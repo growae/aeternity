@@ -1,0 +1,373 @@
+{
+  "inputs": [
+    {
+      "name": "retired_body_with_follower",
+      "options": {
+        "request_timeout": 275,
+        "idle_timeout": 630,
+        "max_keepalive": 6,
+        "max_skip_body_length": 8
+      },
+      "stages": [
+        {
+          "raw": "OPTIONS /ignore HTTP/1.1\r\nHost: localhost\r\nContent-Length: 6\r\n\r\n",
+          "delay": 75
+        },
+        {
+          "raw": "abcdefGET /ignore HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+          "delay": 0
+        }
+      ]
+    },
+    {
+      "name": "retired_body_woken_by_third_request",
+      "options": {
+        "request_timeout": 275,
+        "idle_timeout": 630,
+        "max_keepalive": 6,
+        "max_skip_body_length": 8
+      },
+      "stages": [
+        {
+          "raw": "OPTIONS /ignore HTTP/1.1\r\nHost: localhost\r\nContent-Length: 6\r\n\r\n",
+          "delay": 75
+        },
+        {
+          "raw": "abcdefOPTIONS /ignore HTTP/1.1\r\nHost: localhost\r\n\r\n",
+          "delay": 75
+        },
+        {
+          "raw": "GET /ignore HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+          "delay": 0
+        }
+      ]
+    },
+    {
+      "name": "retired_body_split_header",
+      "options": {
+        "request_timeout": 275,
+        "idle_timeout": 630,
+        "max_keepalive": 6,
+        "max_skip_body_length": 8
+      },
+      "stages": [
+        {
+          "raw": "OPTIONS /ignore HTTP/1.1\r\nHost: localhost\r\nContent-Length: 6\r\n\r\n",
+          "delay": 75
+        },
+        {
+          "raw": "abcdefGET /ignore HTTP/1.1\r\nHo",
+          "delay": 75
+        },
+        {
+          "raw": "st: localhost\r\nConnection: close\r\n\r\n",
+          "delay": 0
+        }
+      ]
+    },
+    {
+      "name": "retired_body_exact_read",
+      "options": {
+        "request_timeout": 275,
+        "idle_timeout": 630,
+        "max_keepalive": 6,
+        "max_skip_body_length": 8
+      },
+      "stages": [
+        {
+          "raw": "OPTIONS /ignore HTTP/1.1\r\nHost: localhost\r\nContent-Length: 6\r\n\r\n",
+          "delay": 75
+        },
+        {
+          "raw": "abcdef",
+          "delay": 75
+        },
+        {
+          "raw": "GET /ignore HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+          "delay": 0
+        }
+      ]
+    },
+    {
+      "name": "retired_body_split_trailer",
+      "options": {
+        "request_timeout": 275,
+        "idle_timeout": 630,
+        "max_keepalive": 6,
+        "max_skip_body_length": 8
+      },
+      "stages": [
+        {
+          "raw": "OPTIONS /ignore HTTP/1.1\r\nHost: localhost\r\nContent-Length: 6\r\n\r\nabc",
+          "delay": 75
+        },
+        {
+          "raw": "defGET /ignore HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+          "delay": 0
+        }
+      ]
+    },
+    {
+      "name": "retired_body_two_reads",
+      "options": {
+        "request_timeout": 275,
+        "idle_timeout": 630,
+        "max_keepalive": 6,
+        "max_skip_body_length": 8
+      },
+      "stages": [
+        {
+          "raw": "OPTIONS /ignore HTTP/1.1\r\nHost: localhost\r\nContent-Length: 6\r\n\r\n",
+          "delay": 75
+        },
+        {
+          "raw": "abc",
+          "delay": 75
+        },
+        {
+          "raw": "defGET /ignore HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+          "delay": 0
+        }
+      ]
+    },
+    {
+      "name": "live_body_multiple_followers",
+      "options": {
+        "request_timeout": 275,
+        "idle_timeout": 630,
+        "max_keepalive": 6,
+        "max_skip_body_length": 8
+      },
+      "stages": [
+        {
+          "raw": "OPTIONS /ignore HTTP/1.1\r\nHost: localhost\r\nContent-Length: 6\r\n\r\nabcdefOPTIONS /ignore HTTP/1.1\r\nHost: localhost\r\n\r\nGET /ignore HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+          "delay": 0
+        }
+      ]
+    },
+    {
+      "name": "body_consumed_in_handler",
+      "options": {
+        "request_timeout": 275,
+        "idle_timeout": 630,
+        "max_keepalive": 6,
+        "max_skip_body_length": 8
+      },
+      "stages": [
+        {
+          "raw": "OPTIONS /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 6\r\n\r\n",
+          "delay": 75
+        },
+        {
+          "raw": "abcdefGET /ignore HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+          "delay": 0
+        }
+      ]
+    },
+    {
+      "name": "request_count_precedence",
+      "options": {
+        "request_timeout": 275,
+        "idle_timeout": 630,
+        "max_keepalive": 6,
+        "max_skip_body_length": 8
+      },
+      "stages": [
+        {
+          "raw": "GET /ignore HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\nOPTIONS /ignore HTTP/1.1\r\nHost: localhost\r\n\r\n",
+          "delay": 0
+        }
+      ]
+    }
+  ],
+  "rows": [
+    {
+      "name": "retired_body_with_follower",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-length": "0",
+            "server": "Cowboy"
+          },
+          "body": ""
+        }
+      ],
+      "ending": "closed"
+    },
+    {
+      "name": "retired_body_woken_by_third_request",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-length": "0",
+            "server": "Cowboy"
+          },
+          "body": ""
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-length": "0",
+            "server": "Cowboy"
+          },
+          "body": ""
+        },
+        {
+          "status": 200,
+          "headers": {
+            "connection": "close",
+            "content-length": "0",
+            "server": "Cowboy"
+          },
+          "body": ""
+        }
+      ],
+      "ending": "closed"
+    },
+    {
+      "name": "retired_body_split_header",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-length": "0",
+            "server": "Cowboy"
+          },
+          "body": ""
+        },
+        {
+          "status": 200,
+          "headers": {
+            "connection": "close",
+            "content-length": "0",
+            "server": "Cowboy"
+          },
+          "body": ""
+        }
+      ],
+      "ending": "closed"
+    },
+    {
+      "name": "retired_body_exact_read",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-length": "0",
+            "server": "Cowboy"
+          },
+          "body": ""
+        },
+        {
+          "status": 200,
+          "headers": {
+            "connection": "close",
+            "content-length": "0",
+            "server": "Cowboy"
+          },
+          "body": ""
+        }
+      ],
+      "ending": "closed"
+    },
+    {
+      "name": "retired_body_split_trailer",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-length": "0",
+            "server": "Cowboy"
+          },
+          "body": ""
+        }
+      ],
+      "ending": "closed"
+    },
+    {
+      "name": "retired_body_two_reads",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-length": "0",
+            "server": "Cowboy"
+          },
+          "body": ""
+        }
+      ],
+      "ending": "closed"
+    },
+    {
+      "name": "live_body_multiple_followers",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-length": "0",
+            "server": "Cowboy"
+          },
+          "body": ""
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-length": "0",
+            "server": "Cowboy"
+          },
+          "body": ""
+        },
+        {
+          "status": 200,
+          "headers": {
+            "connection": "close",
+            "content-length": "0",
+            "server": "Cowboy"
+          },
+          "body": ""
+        }
+      ],
+      "ending": "closed"
+    },
+    {
+      "name": "body_consumed_in_handler",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-length": "0",
+            "server": "Cowboy"
+          },
+          "body": ""
+        },
+        {
+          "status": 200,
+          "headers": {
+            "connection": "close",
+            "content-length": "0",
+            "server": "Cowboy"
+          },
+          "body": ""
+        }
+      ],
+      "ending": "closed"
+    },
+    {
+      "name": "request_count_precedence",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "connection": "close",
+            "content-length": "0",
+            "server": "Cowboy"
+          },
+          "body": ""
+        }
+      ],
+      "ending": "closed"
+    }
+  ]
+}

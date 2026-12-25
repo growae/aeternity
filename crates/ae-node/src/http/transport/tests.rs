@@ -150,7 +150,8 @@ async fn original_debug_gate_wire_responses_preserve_configuration_and_preflight
         let gates = Cell::new(0);
         let logic = Cell::new(false);
         let outcome = async {
-            let read = read(&mut socket, &config, vec![])
+            let read = Pipeline::default()
+                .read(&mut socket, &config, 1)
                 .await
                 .map_err(Response::empty)?
                 .unwrap();
@@ -269,7 +270,8 @@ async fn original_post_wire_cases_match_request_parsing_and_validation_order() {
             ..Default::default()
         };
         let outcome = async {
-            let read = read(&mut socket, &config, vec![])
+            let read = Pipeline::default()
+                .read(&mut socket, &config, 1)
                 .await
                 .map_err(Response::empty)?
                 .unwrap();
