@@ -1,3 +1,4 @@
+mod bootstrap;
 use super::*;
 use crate::runtime;
 use ae_chain::publication::Effect;
@@ -706,6 +707,15 @@ impl Engine {
             .as_ref()
             .is_ok_and(|report| report.command.result.is_ok())
         {
+            return Ok(());
+        }
+        if completion.result.as_ref().is_ok_and(|report| {
+            bootstrap::producer_retired(
+                &completion.accepted.command,
+                report,
+                self.state.closing.load(Ordering::Acquire),
+            )
+        }) {
             return Ok(());
         }
         let admission_error = completion.result.as_ref().ok().and_then(|report| {
