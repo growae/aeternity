@@ -123,6 +123,7 @@ impl Arguments {
 }
 
 struct State {
+    admission: Option<Arc<()>>,
     phase: &'static str,
     generation: u64,
     busy: bool,
@@ -197,6 +198,30 @@ impl ReloadResult {
         }
     }
 }
+/// A single admission decision for a joined rollback. A stop submitted on
+/// the control socket and the decision to write share the same lock.
+pub struct RollbackAdmission {
+    id: Arc<()>,
+    state: Arc<Mutex<State>>,
+}
+impl RollbackAdmission {
+    pub fn admit(self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.stopping
+            || !state.busy
+            || !state
+                .admission
+                .as_ref()
+                .is_some_and(|id| Arc::ptr_eq(id, &self.id))
+        {
+            return false;
+        }
+        state.admission = None;
+        state.phase = "rolling_back";
+        true
+    }
+}
+
 pub struct Owner {
     handle: Handle,
     requests: mpsc::Receiver<Request>,
@@ -216,6 +241,7 @@ impl Owner {
         Self {
             handle: Handle {
                 state: Arc::new(Mutex::new(State {
+                    admission: None,
                     phase: "starting",
                     generation: 0,
                     busy: false,
@@ -311,6 +337,23 @@ impl Owner {
         state.phase = "validating";
         true
     }
+    /// Hold the normal replacement slot through restoration. Stop still
+    /// has its dedicated channel while the database task is running.
+    pub fn begin_rollback(&mut self) -> Option<RollbackAdmission> {
+        let mut state = self.handle.state.lock().unwrap();
+        if state.stopping || state.busy || state.phase != "ready" {
+            return None;
+        }
+        self.changing_mode = true;
+        state.busy = true;
+        state.phase = "preparing_rollback";
+        let id = Arc::new(());
+        state.admission = Some(id.clone());
+        Some(RollbackAdmission {
+            id,
+            state: self.handle.state.clone(),
+        })
+    }
     pub fn reloading(&mut self, recovering: bool) {
         let mut state = self.handle.state.lock().unwrap();
         if !state.stopping {
@@ -324,6 +367,7 @@ impl Owner {
     pub fn finish_reload(&mut self, result: ReloadResult) {
         self.changing_mode = false;
         let mut state = self.handle.state.lock().unwrap();
+        state.admission = None;
         let result = if state.stopping {
             ReloadResult::Stopped
         } else {

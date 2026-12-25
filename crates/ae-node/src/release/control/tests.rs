@@ -31,6 +31,39 @@ fn release_arguments_require_explicit_socket_and_bounded_timeout() {
 }
 
 #[tokio::test]
+async fn rollback_write_admission_orders_stop_without_holding_the_lock_during_io() {
+    for write_first in [false, true] {
+        let mut owner = Owner::new();
+        assert!(owner.begin_rollback().is_none());
+        owner.ready().unwrap();
+        let handle = owner.handle();
+        let stale = owner.begin_rollback().unwrap();
+        owner.finish_reload(ReloadResult::Rejected);
+        let mut admission = owner.begin_rollback();
+        assert!(!stale.admit());
+        assert!(!owner.begin_mode_change() && owner.begin_rollback().is_none());
+        assert_eq!(handle.request(Action::Reload).await["ok"], false);
+        if write_first {
+            assert!(admission.take().unwrap().admit());
+            assert_eq!(handle.request(Action::Ping).await["phase"], "rolling_back");
+        }
+        let stop = handle.request(Action::Stop);
+        tokio::pin!(stop);
+        tokio::select! { biased;
+            _=&mut stop=>panic!("owner has not acknowledged stop"),
+            _=std::future::ready(())=>()
+        }
+        assert!(owner.is_stopping());
+        if let Some(late) = admission {
+            assert!(!late.admit());
+        }
+        owner.receive_stop().await;
+        assert_eq!(stop.await["ok"], true);
+        assert!(owner.begin_rollback().is_none());
+    }
+}
+
+#[tokio::test]
 async fn only_one_transition_is_accepted_and_disconnect_does_not_cancel_it() {
     let mut owner = Owner::new();
     owner.ready().unwrap();

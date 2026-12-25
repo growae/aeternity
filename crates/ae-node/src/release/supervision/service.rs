@@ -190,6 +190,28 @@ fn event(name: &str, pid: u32, detail: &str) -> io::Result<()> {
     writeln!(out)?;
     out.flush()
 }
+// A child can be busy with a rollback even if the supervisor is ready.
+// Stop new admissions while asking it, keeping active callers connected
+// until the child actually accepts a replacement. Never replay a request.
+async fn replace(
+    action: Action,
+    path: &Path,
+    proxy: Option<&proxy::Proxy>,
+    target: &watch::Sender<Option<std::path::PathBuf>>,
+) -> io::Result<serde_json::Value> {
+    if let Some(proxy) = proxy {
+        proxy.pause(true);
+    }
+    let result = control::exchange(path, action).await;
+    if result.as_ref().is_ok_and(|reply| reply["ok"] == true) {
+        target.send_replace(None);
+    }
+    if let Some(proxy) = proxy {
+        proxy.pause(false);
+    }
+    result
+}
+
 type ForwardTask =
     std::pin::Pin<Box<dyn std::future::Future<Output = io::Result<serde_json::Value>> + Send>>;
 struct Forward {
@@ -306,15 +328,33 @@ pub async fn run(arguments: Arguments, mut notification: Option<Notification>) -
                         }
                     },
                     Some(request)=owner.requests.recv(), if forward.is_none()=>{
-                        if request.action==Action::Reboot {
-                            owner.phase("rebooting",None);owner.reply(request,true,false);break End::Reboot;
-                        }
                         let action=request.action;
-                        owner.phase(if action==Action::Reload {"reloading"} else {"restarting"},None);
-                        if action!=Action::Reload {target.send_replace(None);}
-                        transition_deadline=Some(Instant::now()+arguments.policy.startup);
                         let path=current.control();
-                        forward=Some(Forward {request:Some(request),ready,response:None,task:Some(Box::pin(async move {control::exchange(&path,action).await}))});
+                        if action == Action::Reload {
+                            owner.phase("reloading",None);
+                            transition_deadline=Some(Instant::now()+arguments.policy.startup);
+                            forward=Some(Forward {request:Some(request),ready,response:None,task:Some(Box::pin(async move {control::exchange(&path,action).await}))});
+                            continue;
+                        }
+                        owner.phase(if action == Action::Reboot {"rebooting"} else {"restarting"},None);
+                        let response=tokio::select! {
+                            biased;
+                            _=terminate.recv()=>{owner.stop(None);break End::Stop;},
+                            _=interrupt.recv()=>{owner.stop(None);break End::Stop;},
+                            stop=owner.stops.recv()=>{owner.stop(stop);break End::Stop;},
+                            result=replace(action,&path,proxy.as_ref(),&target)=>result,
+                        };
+                        if response.as_ref().is_ok_and(|r|r["ok"] == true) {
+                            owner.reply(request,true,false);
+                            if action == Action::Reboot {break End::Reboot;}
+                            transition_deadline=Some(Instant::now()+arguments.policy.startup);
+                        } else {
+                            // Missing acknowledgement is not authority to kill a
+                            // child that could still own a database operation.
+                            owner.phase("ready",None);
+                            owner.handle.state.lock().unwrap().busy=false;
+                            owner.reply(request,response.is_err(),response.is_err());
+                        }
                     },
                     _=tokio::time::sleep(Duration::from_millis(10))=>(),
                 }
@@ -443,4 +483,65 @@ fn repeated_readiness_preserves_pending_admin_replies_until_withdrawal() {
     assert_eq!(*client.borrow_and_update(), active);
     publish_admin(&target, Some("replacement/admin".into()));
     assert!(client.has_changed().unwrap());
+}
+
+#[cfg(test)]
+#[path = "../../../tests/common/admin_socket.rs"]
+mod admin_socket;
+
+#[tokio::test]
+async fn refused_replacement_preserves_a_claimed_rollback_reply() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{UnixListener, UnixStream},
+    };
+    let directory = admin_socket::Directory::new();
+    let path = directory.path();
+    let private = path.with_file_name("child");
+    let public = path.with_file_name("admin");
+    let listener = UnixListener::bind(&private).unwrap();
+    let (target, rx) = watch::channel(Some(private.clone()));
+    let proxy = proxy::Proxy::bind(&public, rx).unwrap();
+    let mut child = control::Owner::new();
+    child.ready().unwrap();
+    let server = control::Server::bind(&path, child.handle()).unwrap();
+    let mut caller = UnixStream::connect(&public).await.unwrap();
+    let data = br#"["db_rollback","-h","0"]"#;
+    caller.write_u32(data.len() as u32).await.unwrap();
+    caller.write_all(data).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut pending, _) = listener.accept().await.unwrap();
+        assert_eq!(pending.read_u32().await.unwrap(), data.len() as u32);
+        let mut bytes = vec![0; data.len()];
+        pending.read_exact(&mut bytes).await.unwrap();
+        assert_eq!(bytes, data);
+        let permit = child.begin_rollback().unwrap();
+        for action in [Action::Restart, Action::Reboot] {
+            assert_eq!(
+                replace(action, &path, Some(&proxy), &target).await.unwrap()["ok"],
+                false
+            );
+        }
+        assert!(permit.admit());
+        child.ready().unwrap();
+        publish_admin(&target, Some(private.clone()));
+        child.finish_reload(control::ReloadResult::Applied);
+        pending.write_all(b"done").await.unwrap();
+        let mut result = [0; 4];
+        caller.read_exact(&mut result).await.unwrap();
+        assert_eq!(&result, b"done");
+        let (response, received) = tokio::join!(
+            replace(Action::Restart, &path, Some(&proxy), &target),
+            child.next()
+        );
+        assert_eq!(received, Some(Action::Restart));
+        assert_eq!(response.unwrap()["ok"], true);
+        assert!(target.borrow().is_none());
+        assert_eq!(caller.read(&mut result).await.unwrap(), 0);
+    })
+    .await
+    .unwrap();
+    child.close();
+    server.join().await.unwrap();
+    proxy.join().await.unwrap();
 }
