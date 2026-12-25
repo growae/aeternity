@@ -268,14 +268,32 @@ pub fn history<'a, T>(
     operations: Option<&[String]>,
     tags: Option<&[String]>,
 ) -> Vec<&'a Entry<T>> {
+    history_by(log, n, operations, tags, |entry| entry)
+}
+
+/// Apply the same history query to direct entries and to the node's retained
+/// entries, which also carry their memory charge.
+pub fn history_by<'a, T, U>(
+    log: &'a window::Window<T>,
+    n: i64,
+    operations: Option<&[String]>,
+    tags: Option<&[String]>,
+    entry: impl Fn(&T) -> &Entry<U>,
+) -> Vec<&'a T> {
+    use std::ops::ControlFlow;
     let maximum = usize::try_from(n).unwrap_or(1).max(1);
-    log.iter()
-        .filter(|entry| {
-            operations.is_none_or(|list| list.contains(&entry.operation))
-                && tags.is_none_or(|list| list.contains(&entry.tag))
-        })
-        .take(maximum)
-        .collect()
+    log.fold_until(Vec::new(), |mut found, item| {
+        let e = entry(item);
+        if operations.is_none_or(|v| v.contains(&e.operation))
+            && tags.is_none_or(|v| v.contains(&e.tag))
+        {
+            found.push(item);
+            if found.len() == maximum {
+                return ControlFlow::Break(found);
+            }
+        }
+        ControlFlow::Continue(found)
+    })
 }
 
 #[cfg(test)]

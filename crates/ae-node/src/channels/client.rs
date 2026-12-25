@@ -428,14 +428,7 @@ impl Session {
         operations: Option<&[String]>,
         tags: Option<&[String]>,
     ) -> Vec<&Logged> {
-        self.log
-            .iter()
-            .filter(|logged| {
-                operations.is_none_or(|v| v.contains(&logged.entry.operation))
-                    && tags.is_none_or(|v| v.contains(&logged.entry.tag))
-            })
-            .take(usize::try_from(n).unwrap_or(1).max(1))
-            .collect()
+        core::history_by(&self.log, n, operations, tags, |row| &row.entry)
     }
     pub fn restore_last_change(&mut self, options: &cache::Options) -> Result<(), Error> {
         self.last_change = match options.get("last_channel_change").map(Vec::as_slice) {
