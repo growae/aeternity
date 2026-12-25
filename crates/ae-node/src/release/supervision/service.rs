@@ -10,6 +10,22 @@ use std::{
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
+// The proxy closes in-flight calls on a new target. The same child can
+// report readiness again while returning an admin mode-change reply.
+// Explicit restarts and child exits still withdraw the target first.
+fn publish_admin(
+    target: &watch::Sender<Option<std::path::PathBuf>>,
+    next: Option<std::path::PathBuf>,
+) {
+    target.send_if_modified(|current| {
+        if *current == next {
+            return false;
+        }
+        *current = next;
+        true
+    });
+}
+
 struct State {
     pid: u32,
     phase: &'static str,
@@ -246,7 +262,7 @@ pub async fn run(arguments: Arguments, mut notification: Option<Notification>) -
                     if !owner.ready()? {continue;}
                     ready=observed.ready;transition_deadline=None;
                     if forward.is_some() {owner.handle.state.lock().unwrap().busy=true;}
-                    target.send_replace(arguments.runtime.admin_socket.as_ref().map(|_|current.admin()));
+                    publish_admin(&target,arguments.runtime.admin_socket.as_ref().map(|_|current.admin()));
                     event("supervised_ready",pid,"")?;
                     if let Some(handoff)=notification.take(){
                         tokio::select! {
@@ -267,7 +283,7 @@ pub async fn run(arguments: Arguments, mut notification: Option<Notification>) -
                     if response["ok"] == false || ready > f.ready {
                         owner.phase("ready",None);owner.handle.state.lock().unwrap().busy=false;
                         transition_deadline=None;
-                        target.send_replace(arguments.runtime.admin_socket.as_ref().map(|_|current.admin()));
+                        publish_admin(&target,arguments.runtime.admin_socket.as_ref().map(|_|current.admin()));
                     }
                     owner.forward_reply(f.request.take().unwrap(),response);
                 }
@@ -409,4 +425,22 @@ mod tests {
         owner.ready().unwrap();
         assert!(owner.requests.is_empty());
     }
+}
+
+#[test]
+fn repeated_readiness_preserves_pending_admin_replies_until_withdrawal() {
+    let (target, mut client) = watch::channel(None);
+    let active = Some(std::path::PathBuf::from("child/admin"));
+    publish_admin(&target, active.clone());
+    assert_eq!(*client.borrow_and_update(), active);
+    publish_admin(&target, active.clone());
+    assert!(!client.has_changed().unwrap());
+
+    // Even a restart that reuses the socket path retires the earlier calls.
+    target.send_replace(None);
+    publish_admin(&target, active.clone());
+    assert!(client.has_changed().unwrap());
+    assert_eq!(*client.borrow_and_update(), active);
+    publish_admin(&target, Some("replacement/admin".into()));
+    assert!(client.has_changed().unwrap());
 }
