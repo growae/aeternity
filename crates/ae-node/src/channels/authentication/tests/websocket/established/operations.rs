@@ -128,6 +128,84 @@ async fn sign(world: &mut Established, initiator: bool, kind: &str) -> Signed {
     complete
 }
 
+async fn operation_reports(
+    world: &mut Established,
+    initiator: bool,
+    kind: &str,
+    signed: &Signed,
+    mined: bool,
+) {
+    let (leaf, sender, ack, final_info) = match kind {
+        "deposit" => (
+            "channel_deposit_tx",
+            "deposit_signed",
+            "deposit_created",
+            "channel_changed",
+        ),
+        "withdraw" => (
+            "channel_withdraw_tx",
+            "withdraw_signed",
+            "withdraw_created",
+            "channel_changed",
+        ),
+        "shutdown" => (
+            "channel_close_mutual_tx",
+            "close_mutual",
+            "close_mutual",
+            "channel_closed",
+        ),
+        _ => unreachable!(),
+    };
+    let channel = world.channel.clone();
+    let outer_first = if initiator {
+        [world.responder, world.initiator]
+    } else {
+        [world.initiator, world.responder]
+    };
+    for (role, initial) in [(initiator, sender), (!initiator, ack)] {
+        let client = socket(world, role);
+        let report = event(client, "channels.on_chain_tx").await;
+        assert_eq!(report["params"]["channel_id"], channel);
+        let data = &report["params"]["data"];
+        assert_eq!(data["info"], if mined { final_info } else { initial });
+        assert_eq!(data["type"], leaf);
+        let wire = data["tx"].as_str().unwrap();
+        let raw = api::decode_as(ApiType::Transaction, wire).unwrap();
+        assert_eq!(raw, signed.encode());
+        assert_eq!(wire, api::encode(ApiType::Transaction, &raw));
+        let decoded = Signed::decode(&raw).unwrap();
+        let mut view = decoded.transaction().view();
+        for account in outer_first {
+            assert_eq!(view.kind(), ae_tx::TransactionKind::GaMeta);
+            assert_eq!(view.origin().unwrap(), account);
+            view = view.inner().unwrap();
+        }
+        assert!(view.layer().is_none());
+        assert_eq!(view.kind().native_name(), leaf);
+        if mined {
+            let history = request(
+                client,
+                "channels.history.fetch",
+                json!({"type":["rpt"], "tag":["on_chain_tx"], "n":2}),
+            )
+            .await;
+            let rows = history["result"].as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            // Native fold_history encodes the live tx_ text a second time.
+            for (row, info) in rows.iter().zip([final_info, initial]) {
+                assert_eq!(row["type"], "report");
+                assert_eq!(row["tag"], "on_chain_tx");
+                assert_eq!(
+                    row["info"],
+                    json!({
+                        "type":leaf, "info":info, "tx":api::encode(ApiType::Transaction, wire.as_bytes()),
+                    })
+                );
+            }
+        }
+    }
+}
+
 async fn balances(world: &mut Established, expected: [u64; 2]) {
     let accounts =
         [world.initiator, world.responder].map(|a| api::encode(ApiType::AccountPubkey, &a.0));
@@ -199,20 +277,9 @@ async fn adjust(
             world.responder
         }
     );
-    for socket in [&mut world.world.a, &mut world.world.b] {
-        let report = event(socket, "channels.on_chain_tx").await;
-        assert_eq!(
-            report["params"]["data"]["tx"],
-            api::encode(ApiType::Transaction, &signed.encode())
-        );
-    }
+    operation_reports(world, initiator, kind, &signed, false).await;
     mine(world, Kind::Micro).await;
-    for socket in [&mut world.world.a, &mut world.world.b] {
-        assert_eq!(
-            event(socket, "channels.on_chain_tx").await["params"]["data"]["info"],
-            "channel_changed"
-        );
-    }
+    operation_reports(world, initiator, kind, &signed, true).await;
     let after = ledger(world, Some(&signed));
     assert_ne!(after.root, before.root);
     assert_eq!(after.nonces, before.nonces);
@@ -282,18 +349,12 @@ async fn run(abi: u64, responder_abi: u64) {
         payouts,
         expected.map(|balance| u128::from(balance - FEE / 2))
     );
+    operation_reports(&mut world, true, "shutdown", &signed, false).await;
     for socket in [&mut world.world.a, &mut world.world.b] {
-        let report = event(socket, "channels.on_chain_tx").await;
-        assert_eq!(report["params"]["data"]["info"], "close_mutual");
         notice(socket, "closing").await;
     }
     mine(&world, Kind::Micro).await;
-    for socket in [&mut world.world.a, &mut world.world.b] {
-        assert_eq!(
-            event(socket, "channels.on_chain_tx").await["params"]["data"]["info"],
-            "channel_closed"
-        );
-    }
+    operation_reports(&mut world, true, "shutdown", &signed, true).await;
     let after = ledger(&world, Some(&signed));
     assert!(after.channel.is_none());
     assert_eq!(after.nonces, before.nonces);
