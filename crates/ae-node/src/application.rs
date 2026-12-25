@@ -42,12 +42,18 @@ impl Error {
     fn database(error: bootstrap::configured::Error) -> Self {
         let mut failure = Self::at("database", &error);
         if let bootstrap::configured::Error::Genesis(bootstrap::genesis::Error::Database(
-            bootstrap::Error::Repository(ae_chain::repository::Error::IncompleteImport),
+            bootstrap::Error::Repository(cause),
         )) = error
         {
-            failure.hint = Some(
-                "Archive import is incomplete. Resume with `import --archive <directory>` using the same archive, database and configuration.",
-            );
+            failure.hint = match cause {
+                ae_chain::repository::Error::IncompleteImport => Some(
+                    "Archive import is incomplete. Resume with `import --archive <directory>` using the same archive, database and configuration.",
+                ),
+                ae_chain::repository::Error::Identity => Some(
+                    "Database identity check failed. Check the database path, network, genesis and execution profile. Use a separate data directory for a different chain or profile.",
+                ),
+                _ => None,
+            };
         }
         failure
     }
@@ -442,4 +448,28 @@ impl Running {
         plugins.map_err(|e| Error::at("plugin shutdown", e))?;
         Ok(exit)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn database_startup_guidance_distinguishes_identity_and_incomplete_import() {
+    use ae_chain::repository::Error as Cause;
+    let startup = |cause| {
+        Error::database(bootstrap::configured::Error::Genesis(
+            bootstrap::genesis::Error::Database(bootstrap::Error::Repository(cause)),
+        ))
+    };
+    let identity = startup(Cause::Identity);
+    assert!(identity.detail().contains("Identity"));
+    let message = identity.to_string();
+    assert!(message.contains("Database identity check failed"));
+    assert!(message.contains("execution profile"));
+    assert!(!message.contains("--archive"));
+    let incomplete = startup(Cause::IncompleteImport).to_string();
+    assert!(incomplete.contains("Archive import is incomplete."));
+    assert!(incomplete.contains("import --archive <directory>"));
+    assert!(!incomplete.contains("identity"));
+    let other = startup(Cause::Corrupt("private detail"));
+    assert_eq!(other.to_string(), "node startup failed during database");
+    assert!(other.detail().contains("private detail"));
 }
