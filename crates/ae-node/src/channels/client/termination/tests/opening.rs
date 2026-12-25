@@ -92,3 +92,81 @@ async fn original_opening_callbacks_then_termination_preserve_reports_and_histor
     }
     assert_eq!(compared, 23);
 }
+
+#[tokio::test]
+async fn opening_close_callbacks_survive_history_pressure() {
+    for stop in [Stop::Timeout, Stop::Protocol, Stop::PeerDisconnected] {
+        for (info, debug) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (mut session, mut client) = Session::new(Policy::default(), None).unwrap();
+            session.policy.flags.set("info", info).unwrap();
+            session.policy.flags.set("debug", debug).unwrap();
+            // Only the older entry must be evicted to admit this whole
+            // transition. Weight the rows directly to keep the test small.
+            for (name, bytes) in [("old", BYTES - 512), ("recent", 512)] {
+                session.log.add(Logged {
+                    entry: Entry {
+                        operation: "evt".into(),
+                        tag: "close".into(),
+                        timestamp: (1, 0, 0),
+                        value: Arc::new(HistoryValue::Event(Event::CloseAtom(name.into()))),
+                    },
+                    bytes,
+                });
+            }
+            session.log_opening_stop(State::AwaitingOpen, stop).unwrap();
+            if stop == Stop::Timeout {
+                assert_eq!(
+                    session
+                        .report("info", Payload::Info("timeout".into()), None, deadline())
+                        .await
+                        .unwrap(),
+                    info
+                );
+            }
+            let reason = ExitReason::Atom(stop.atom().unwrap_or("normal").into());
+            session.terminate(reason.clone(), deadline()).await.unwrap();
+            if info {
+                if stop == Stop::Timeout {
+                    assert_eq!(
+                        client.recv(deadline()).await.unwrap().message.info,
+                        Payload::Info("timeout".into())
+                    );
+                }
+                assert_eq!(
+                    client.recv(deadline()).await.unwrap().message.info,
+                    Payload::Died(reason)
+                );
+            }
+            if debug {
+                let report = client.recv(deadline()).await.unwrap().message;
+                let Payload::Log(entries) = &report.info else {
+                    panic!("missing opening history")
+                };
+                let mut rows = entries.iter().map(|e| e.entry.value.as_ref());
+                if stop == Stop::Timeout && info {
+                    assert_eq!(
+                        rows.next().unwrap().as_report().unwrap().info,
+                        Payload::Info("timeout".into())
+                    );
+                }
+                let event = match stop.atom() {
+                    Some(value) => Event::CloseAtom(value.into()),
+                    None => Event::CloseTimeout("awaiting_open".into()),
+                };
+                assert_eq!(rows.next(), Some(&HistoryValue::Event(event)));
+                if stop == Stop::PeerDisconnected {
+                    assert_eq!(
+                        rows.next(),
+                        Some(&HistoryValue::Event(Event::PeerDisconnected))
+                    );
+                }
+                assert_eq!(
+                    rows.next(),
+                    Some(&HistoryValue::Event(Event::CloseAtom("recent".into())))
+                );
+                assert!(rows.next().is_none());
+            }
+            assert!(matches!(client.recv(deadline()).await, Err(Error::Closed)));
+        }
+    }
+}

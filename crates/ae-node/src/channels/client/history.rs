@@ -714,23 +714,32 @@ impl Session {
         state: ae_channels::opening::events::State,
         reason: ae_channels::opening::events::Stop,
     ) -> Result<(), Error> {
-        if reason == ae_channels::opening::events::Stop::ClientDisconnected {
-            self.observe_client_down(false);
-            return Ok(());
+        use ae_channels::opening::events::Stop;
+        match reason {
+            Stop::Timeout => self.log_closed_timeout(Some(state.name())),
+            Stop::Protocol => self.log_protocol_error(),
+            Stop::ClientDisconnected => {
+                self.observe_client_down(false);
+                Ok(())
+            }
+            Stop::PeerDisconnected => {
+                // Opening is terminal on peer loss. Keep both the received
+                // disconnect and the close ahead of the final client reports.
+                self.check_owner()?;
+                let exit = "disconnect";
+                self.reserve_log_space(256 + 320 + self.close_delivery_bytes(0, exit))?;
+                let down = self.prepare_peer_down()?;
+                let prepared = self.prepare_history_after(
+                    Some(down),
+                    "evt",
+                    "close",
+                    HistoryValue::Event(Event::CloseAtom(exit.into())),
+                    320,
+                )?;
+                self.commit_history(prepared);
+                Ok(())
+            }
         }
-        let previous = if reason == ae_channels::opening::events::Stop::PeerDisconnected {
-            Some(self.prepare_peer_down()?)
-        } else {
-            None
-        };
-        let event = match reason.atom() {
-            Some(atom) => Event::CloseAtom(atom.into()),
-            None => Event::CloseTimeout(state.name().into()),
-        };
-        let prepared =
-            self.prepare_history_after(previous, "evt", "close", HistoryValue::Event(event), 320)?;
-        self.commit_history(prepared);
-        Ok(())
     }
     fn prepare_history(
         &self,
