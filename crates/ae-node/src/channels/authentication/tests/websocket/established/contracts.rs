@@ -67,19 +67,34 @@ pub(super) async fn state_matches(world: &mut Established, expected: &J) {
     }
 }
 
-pub(super) async fn receipt_matches(world: &mut Established, step: &J) {
+async fn receipt_visibility(world: &mut Established, step: &J, visible: [bool; 2]) {
     let call = &step["call_client"];
-    let params = json!({"contract_id":call["contract_id"],"caller_id":call["caller_id"],
-        "round":step["round"]});
-    for owner in [1, 2] {
-        let reply = request(
-            socket(world, owner),
-            "channels.get.contract_call",
-            params.clone(),
-        )
-        .await;
-        assert_eq!(reply["result"], *call);
+    let method = "channels.get.contract_call";
+    let query = json!({"jsonrpc":"2.0","id":method,"method":method,"params":{
+        "contract_id":call["contract_id"],"caller_id":call["caller_id"],"round":step["round"]
+    }});
+    for (owner, present) in [1, 2].into_iter().zip(visible) {
+        let mut expected =
+            json!({"jsonrpc":"2.0","version":1,"id":method,"channel_id":world.channel});
+        if present {
+            expected["result"] = call.clone();
+        } else {
+            expected["error"] = json!({"code":3,"message":"Rejected","request":query,
+                "data":[{"code":1004,"message":"Call not found"}]});
+        }
+        let client = socket(world, owner);
+        send(client, query.clone()).await;
+        assert_eq!(next(client).await, expected, "owner {owner}, {query}");
     }
+}
+
+pub(super) async fn receipt_matches(world: &mut Established, step: &J) {
+    receipt_visibility(world, step, [true, true]).await;
+}
+
+async fn prune(socket: &mut Socket) {
+    let reply = request(socket, "channels.clean_contract_calls", json!({})).await;
+    assert_eq!(reply["result"], json!({"action":"calls_pruned"}));
 }
 
 pub(super) async fn update(world: &mut Established, step: &J) {
@@ -100,6 +115,7 @@ pub(super) async fn update(world: &mut Established, step: &J) {
             )
             .await;
             assert_eq!(dry["result"], step["call_client"]);
+            receipt_visibility(world, step, [false, false]).await;
             for participant in [1, 2] {
                 assert_eq!(
                     request(
@@ -179,24 +195,23 @@ async fn sequence(row: &J) {
     for step in &steps[..3] {
         receipt_matches(&mut world, step).await;
     }
-    // Receipt cleanup is local; the peer keeps its history until it opts in.
-    request(
-        &mut world.world.a,
-        "channels.clean_contract_calls",
-        json!({}),
-    )
-    .await;
+    receipt_visibility(&mut world, &steps[3], [false, false]).await;
+    // Receipt cleanup is local to each participant.
+    prune(&mut world.world.a).await;
+    for step in &steps[..3] {
+        receipt_visibility(&mut world, step, [false, true]).await;
+    }
+    receipt_visibility(&mut world, &steps[3], [false, false]).await;
     assert_eq!(world.state().await, row["pruned"]["client"]);
     assert_eq!(
         request(&mut world.world.b, "channels.get.offchain_state", json!({})).await["result"],
         steps[2]["state"]["client"]
     );
-    request(
-        &mut world.world.b,
-        "channels.clean_contract_calls",
-        json!({}),
-    )
-    .await;
+    prune(&mut world.world.b).await;
+    for step in &steps[..3] {
+        receipt_visibility(&mut world, step, [false, false]).await;
+    }
+    receipt_visibility(&mut world, &steps[3], [false, false]).await;
     state_matches(&mut world, &row["pruned"]).await;
     for participant in [1, 2] {
         assert_eq!(
@@ -210,6 +225,9 @@ async fn sequence(row: &J) {
         );
     }
     update(&mut world, &steps[3]).await;
+    for step in &steps[..3] {
+        receipt_visibility(&mut world, step, [false, false]).await;
+    }
     assert_eq!(world.world.fixture.record(), record);
     world.stop().await;
 }
