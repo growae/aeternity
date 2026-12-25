@@ -346,4 +346,107 @@ mod batches {
         assert_eq!(trees.accounts.lookup(sender).unwrap(), Some(from));
         assert_eq!(trees.accounts.lookup(recipient).unwrap(), Some(to));
     }
+
+    #[test]
+    fn roma_forwarded_spend_preserves_large_amount_and_rolls_back_at_second_expiry() {
+        // The only transactions in micros 18,629/0 and 18,639/0.
+        let decode = |encoded: &str| {
+            let raw = hex::decode(encoded).unwrap();
+            let tx = SignedTransaction::<Transaction>::decode(&raw).unwrap();
+            assert_eq!(tx.encode(), raw);
+            tx
+        };
+        let pair = [
+            decode(concat!(
+                "f8a70b01f842b84060ef45308f4d3ea8f5c0ab95e622dba4549f08d9fbe6fc79",
+                "13d044d91099df29e0e58e7e2f6a1dd63c92eb7a247a0a69fede9696d1d4b8cd",
+                "1e90e1d341c1b50cb85ff85d0c01a10158bc43a3c82c1585e3843b25f2d9ee7c",
+                "0ec736387e8fba5a57492523f444b990a1019b26f11352fc6532021839477449",
+                "f5cce8305148a571507337122e78c01279988903342d60dff196000082c29687",
+                "1fffffffffffff0380"
+            )),
+            decode(concat!(
+                "f8a90b01f842b84007805a70c8836ef690e65ff01f75ca023dc4eac6ae727588",
+                "0e845bc1808d80efc1f05650233b4eb7371bebfea0881e5160637b798e244685",
+                "fd559e42c7688e0bb861f85f0c01a1019b26f11352fc6532021839477449f5cc",
+                "e8305148a571507337122e78c0127998a1010fc77520de829dc79dae2ecb3637",
+                "48a5167d5f4d279e6db96c3899495d997c738903342d60dff195bd9882426882",
+                "490103877472616e666572"
+            )),
+        ];
+        let [
+            TransactionLeaf::Spend(first),
+            TransactionLeaf::Spend(second),
+        ] = pair.each_ref().map(|tx| tx.transaction().leaf())
+        else {
+            panic!("expected spends")
+        };
+        let source = first.sender();
+        let middle = second.sender();
+        let target = AccountPublicKey(second.recipient().value);
+        assert_eq!(middle, AccountPublicKey(first.recipient().value));
+        assert_eq!(first.ttl(), &9_007_199_254_740_991u64.into());
+        assert_eq!(second.ttl(), &18_689.into());
+        assert_eq!(first.amount(), &second.amount().add(second.fee()));
+        assert!(first.amount().to_u64().is_err());
+
+        let mut initial =
+            Trees::from_roots_lazy(&Default::default(), None, None, MemoryStore::default());
+        for (key, encoded) in [
+            (source, "cd0a0102890334e11804db59c6b4"),
+            (middle, "c80a0102843b9a8798"),
+            (target, "ce0a010a8a01cb62adb4d91f661e50"),
+        ] {
+            let account = Account::deserialize(key, &hex::decode(encoded).unwrap()).unwrap();
+            initial.accounts.enter(&account).unwrap();
+        }
+        let network = NetworkProfile::mainnet();
+        let config = Config::primitives(&network);
+        let apply = |height, txs: &[SignedTransaction<Transaction>], trees: &mut Trees| {
+            batch::apply_micro(
+                txs,
+                trees,
+                &Context::transaction(height, Protocol::Roma),
+                &config,
+                6_000_000.into(),
+                0.into(),
+            )
+        };
+        let image = |trees: &Trees, key| {
+            hex::encode(
+                trees
+                    .accounts
+                    .lookup(key)
+                    .unwrap()
+                    .unwrap()
+                    .serialize()
+                    .unwrap(),
+            )
+        };
+        let mut actual = initial.clone();
+        let credit = apply(18_629, &pair[..1], &mut actual).unwrap();
+        assert_eq!(credit.fees, BigInt::from(49_814));
+        assert_eq!(image(&actual, source), "cb0a010387b3b724e9c3041e");
+        assert_eq!(image(&actual, middle), "cd0a01028903342d60e02d308798");
+        let forward = apply(18_639, &pair[1..], &mut actual).unwrap();
+        assert_eq!(forward.fees, BigInt::from(17_000));
+        assert_eq!(image(&actual, middle), "c80a0103843b9a8798");
+        assert_eq!(image(&actual, target), "ce0a010a8a01ce96db15b910fbdbe8");
+
+        // Isolated strict batches at the second transaction's expiry boundary.
+        let mut exact = initial.clone();
+        let valid = apply(18_689, &pair, &mut exact).unwrap();
+        assert_eq!(valid.fees, BigInt::from(66_814));
+        assert_eq!(exact.roots(), actual.roots());
+        let mut expired = initial.clone();
+        let error = apply(18_690, &pair, &mut expired).unwrap_err();
+        assert_eq!(error.index, 1);
+        assert!(matches!(error.failure,
+            batch::Failure::Transaction(cause) if matches!(*cause,transactions::Error::Primitive(Error::TtlExpired))
+        ));
+        assert_eq!(expired.roots(), initial.roots());
+        for key in [source, middle, target] {
+            assert_eq!(image(&expired, key), image(&initial, key));
+        }
+    }
 }
