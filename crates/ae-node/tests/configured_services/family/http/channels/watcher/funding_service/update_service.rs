@@ -464,6 +464,8 @@ pub(super) enum Rejection {
     Leave,
     KeepResponder,
     Continuation,
+    Detached { metadata: bool },
+    DetachedContract { call: bool, prior: bool },
 }
 impl Rejection {
     pub(super) fn configure(self, initiator: &mut Config, responder: &mut Config) {
@@ -701,10 +703,172 @@ async fn transfer_rejection_survives_client_return_and_late_peer_error_but_not_a
     super::run(super::Case::TransferRejection(Rejection::Continuation)).await;
 }
 
+#[tokio::test]
+async fn detached_transfer_stays_open_for_client_return_conflict_and_retry() {
+    for metadata in [false, true] {
+        super::run(super::Case::TransferRejection(Rejection::Detached {
+            metadata,
+        }))
+        .await;
+    }
+}
+
+async fn detached_transfer(handle: &service::Handle, metadata: bool) {
+    use ae_node::channels::update_session;
+    let request = |updates| {
+        handle
+            .update(updates, Block::Hash(Hash256::ZERO), deadline())
+            .unwrap()
+    };
+    // Pair validation still takes precedence over the missing client.
+    let invalid = vec![Update::Transfer {
+        from: payer().public_key(),
+        to: payer().public_key(),
+        amount: 1.into(),
+    }];
+    assert!(matches!(request(invalid.into()).wait(deadline()).await,
+        Err(service::CommandError::Round(e)) if matches!(*e, update_session::Error::InvalidPubkeys)));
+    let mut updates = transfer().to_vec();
+    if metadata {
+        updates.push(Update::Meta {
+            data: b"note".to_vec(),
+        });
+    }
+    let result = request(updates.into()).wait(deadline()).await;
+    assert_detached(handle, result, 1);
+}
+
+fn assert_detached(
+    handle: &service::Handle,
+    result: Result<service::Reply, service::CommandError>,
+    round: u64,
+) {
+    use ae_node::channels::{client, update_session};
+    assert!(
+        matches!(&result, Err(service::CommandError::Round(e))
+        if matches!(e.as_ref(), update_session::Error::Client(err)
+            if matches!(err.as_ref(), client::Error::Signing(ae_channels::signing::Error::ClientDisconnected)))),
+        "{result:?}"
+    );
+    let status = handle.status();
+    assert_eq!(status.phase, Phase::Open);
+    assert_eq!(status.round, round.into());
+    assert!(!status.connected);
+}
+
+#[tokio::test]
+async fn detached_contract_preserves_open_and_only_inherits_prior_transfer_conflict() {
+    for call in [false, true] {
+        for prior in [false, true] {
+            super::run(super::Case::TransferRejection(
+                Rejection::DetachedContract { call, prior },
+            ))
+            .await;
+        }
+    }
+}
+
+async fn contract_request(
+    call: bool,
+    network: &ae_protocol::NetworkProfile,
+    a: &service::Handle,
+    b: &service::Handle,
+    ac: &mut Receiver,
+    bc: &mut Receiver,
+) -> ae_node::channels::updates::Contract {
+    use ae_node::channels::updates::Contract;
+    let (create, invoke) = chain_events::force_updates();
+    if call {
+        // Commit the fixture contract at round two before losing the client.
+        a.update(vec![create].into(), Block::Hash(Hash256::ZERO), deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap();
+        let request = signing(ac, Tag::Update).await;
+        inbox::transfer(network, a, b, ac, bc, request).await;
+        let Update::CallContract {
+            contract,
+            abi_version,
+            amount,
+            call_data,
+            ..
+        } = invoke
+        else {
+            panic!("call fixture")
+        };
+        Contract::Call {
+            contract,
+            abi_version: abi_version.to_u64().unwrap().into(),
+            amount,
+            call_data,
+        }
+    } else {
+        let Update::CreateContract {
+            version,
+            code,
+            deposit,
+            call_data,
+            ..
+        } = create
+        else {
+            panic!("create fixture")
+        };
+        Contract::Create {
+            vm_version: version.vm.into(),
+            abi_version: version.abi.into(),
+            code,
+            deposit,
+            call_data,
+        }
+    }
+}
+
+async fn detached_contract(
+    handle: &service::Handle,
+    request: ae_node::channels::updates::Contract,
+    metadata: bool,
+) {
+    let call = matches!(request, ae_node::channels::updates::Contract::Call { .. });
+    let request = Arc::new(request);
+    let meta: Arc<[Update]> = if metadata {
+        vec![Update::Meta {
+            data: b"note".to_vec(),
+        }]
+        .into()
+    } else {
+        Arc::from([])
+    };
+    let submit = |dry_run| {
+        handle
+            .contract(
+                request.clone(),
+                meta.clone(),
+                Block::Hash(Hash256::ZERO),
+                dry_run,
+                deadline(),
+            )
+            .unwrap()
+    };
+    if call {
+        let service::Reply::DryRun(result) = submit(true).wait(deadline()).await.unwrap() else {
+            panic!("dry run")
+        };
+        assert_eq!(result.return_type, ae_state::calls::ReturnType::Ok);
+        assert_eq!(result.return_value, [14]);
+    }
+    assert_detached(
+        handle,
+        submit(false).wait(deadline()).await,
+        if call { 2 } else { 1 },
+    );
+}
+
 pub(super) async fn continuation(
+    case: Rejection,
     handle: &ae_node::runtime::Handle,
     network: &ae_protocol::NetworkProfile,
-    (a, b, old, mut bc): (Established, Established, Receiver, Receiver),
+    (a, b, mut old, mut bc): (Established, Established, Receiver, Receiver),
     token: ae_channels::cache::Token,
 ) {
     use ae_channels::codec::{Message, Rejected};
@@ -712,8 +876,8 @@ pub(super) async fn continuation(
 
     let channel = a.channel.id();
     let sender = b.channel.sender().unwrap().clone();
-    let mut a = handle.start_channel_updates(a, Default::default()).unwrap();
-    let mut b = handle.start_channel_updates(b, Default::default()).unwrap();
+    let a = handle.start_channel_updates(a, Default::default()).unwrap();
+    let b = handle.start_channel_updates(b, Default::default()).unwrap();
     let over = || {
         a.handle
             .update(
@@ -728,10 +892,23 @@ pub(super) async fn continuation(
             )
             .unwrap()
     };
-    assert!(matches!(
-        over().wait(deadline()).await,
-        Err(service::CommandError::Round(_))
-    ));
+    let contract = if let Rejection::DetachedContract { call, prior } = case {
+        Some((
+            contract_request(call, network, &a.handle, &b.handle, &mut old, &mut bc).await,
+            prior,
+        ))
+    } else {
+        None
+    };
+    if matches!(
+        case,
+        Rejection::Continuation | Rejection::DetachedContract { prior: true, .. }
+    ) {
+        assert!(matches!(
+            over().wait(deadline()).await,
+            Err(service::CommandError::Round(_))
+        ));
+    }
     drop(old);
     within(async {
         while a.handle.status().connected {
@@ -739,6 +916,11 @@ pub(super) async fn continuation(
         }
     })
     .await;
+    if let Rejection::Detached { metadata } = case {
+        detached_transfer(&a.handle, metadata).await;
+    } else if let Some((request, metadata)) = contract {
+        detached_contract(&a.handle, request, metadata).await;
+    }
     let (attachment, mut ac) = Attachment::new().unwrap();
     a.handle
         .reconnect_client(attachment, token, deadline())
@@ -750,6 +932,41 @@ pub(super) async fn continuation(
         &ac.recv(deadline()).await.unwrap().message.info,
         Payload::FsmUp(_)
     ));
+    if let Rejection::DetachedContract { call, prior } = case {
+        let round = if call { 2u64 } else { 1 };
+        let service::Reply::History(log) = a
+            .handle
+            .history(HistoryQuery::new(3, None, None).unwrap(), deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap()
+        else {
+            panic!("history")
+        };
+        let history: Vec<_> = log
+            .entries()
+            .iter()
+            .map(|l| (l.entry.operation.as_str(), l.entry.tag.as_str()))
+            .collect();
+        assert_eq!(
+            history,
+            [("rpt", "info"), ("rcv", "unknown"), ("disconnect", "error")]
+        );
+        open(&a.handle, round).await;
+        if prior {
+            assert_eq!(
+                ac.recv(deadline()).await.unwrap().message.info,
+                Payload::Conflict {
+                    channel,
+                    round: round.into(),
+                    code: 3
+                }
+            );
+            open(&a.handle, round).await;
+        }
+        return continuation_timeout(a, b, ac).await;
+    }
     sender
         .try_send(
             &Message::UpdateError(Rejected {
@@ -812,6 +1029,10 @@ pub(super) async fn continuation(
         .unwrap();
     let request = signing(&mut ac, Tag::Update).await;
     inbox::transfer(network, &a.handle, &b.handle, &mut ac, &mut bc, request).await;
+    continuation_timeout(a, b, ac).await;
+}
+
+async fn continuation_timeout(mut a: service::Running, mut b: service::Running, mut ac: Receiver) {
     b.handle
         .handoff(deadline())
         .unwrap()

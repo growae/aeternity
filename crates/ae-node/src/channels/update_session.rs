@@ -626,6 +626,14 @@ impl Session {
             reserve: self.reserve.clone(),
         }
     }
+    fn single_update(updates: &[Update]) -> Option<&Update> {
+        let [first, meta @ ..] = updates else {
+            return None;
+        };
+        meta.iter()
+            .all(|u| matches!(u, Update::Meta { .. }))
+            .then_some(first)
+    }
     // Preparation does not deliver the signing message. The transport can send
     // its API reply first, then call deliver_signature_request, just as native.
     pub async fn prepare(
@@ -663,11 +671,12 @@ impl Session {
                 // aesc_fsm sets ongoing_update after validating the pair.
                 // process_update_error keeps this data on insufficient_balance.
                 // Pin, resource and runtime errors are outside that callback.
-                if let [Update::Transfer { .. }, meta @ ..] = input.updates.as_ref()
-                    && meta.iter().all(|u| matches!(u, Update::Meta { .. }))
-                    && let updates::Error::Execution(execution::Error::Execution(
-                        ae_chain::channel::execution::Error::Rejected(Some(reason)),
-                    )) = &e
+                if matches!(
+                    Self::single_update(&input.updates),
+                    Some(Update::Transfer { .. })
+                ) && let updates::Error::Execution(execution::Error::Execution(
+                    ae_chain::channel::execution::Error::Rejected(Some(reason)),
+                )) = &e
                     && !reason.tuple
                     && reason.tag == "insufficient_balance"
                 {
@@ -739,7 +748,6 @@ impl Session {
         input.block = updates::Block::Hash(hash);
         let request = signing::Request::new(signing::Tag::Update, &signed, &input.updates, hash.0)
             .map_err(|_| Error::Capacity)?;
-        self.rejected_transfer = false;
         self.pending = Some(Pending {
             request,
             input,
@@ -811,7 +819,30 @@ impl Session {
                 deadline,
             )
             .await
-            .map_err(|e| Error::Client(Box::new(e)))?;
+            .map_err(|e| {
+                // A failed local signature request keeps the open state.
+                // Transfer sets ongoing_update before requesting the signature.
+                // Contract create and call preserve the flag they inherited.
+                if source == signing::Source::Unsigned
+                    && matches!(
+                        &e,
+                        client::Error::Signing(signing::Error::ClientDisconnected)
+                    )
+                {
+                    match Self::single_update(request.updates()) {
+                        Some(Update::Transfer { .. }) => {
+                            self.pending = None;
+                            self.rejected_transfer = true;
+                        }
+                        Some(Update::CreateContract { .. } | Update::CallContract { .. }) => {
+                            self.pending = None;
+                        }
+                        _ => (),
+                    }
+                }
+                Error::Client(Box::new(e))
+            })?;
+        self.rejected_transfer = false;
         let p = self.pending.as_mut().unwrap();
         p.action = Some(action);
         Ok(Prepared {

@@ -994,10 +994,11 @@ impl Driver {
                                 tokio::time::sleep(Duration::from_millis(1)).await;
                                 continue;
                             }
-                            // A retried shutdown proposal can also lose its
-                            // client. Preparation restored the previous state.
+                            // A retried shutdown acknowledgment or local
+                            // update can lose its client during preparation.
+                            // Keep serving after the operation was rolled back.
                             Err(round::Error::Client(e))
-                                if shutdown_ack
+                                if (shutdown_ack || self.session.phase() == Phase::Open)
                                     && matches!(
                                         e.as_ref(),
                                         client::Error::Signing(signing::Error::ClientDisconnected)

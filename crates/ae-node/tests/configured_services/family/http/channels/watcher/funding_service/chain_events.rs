@@ -1830,7 +1830,7 @@ async fn closed(
         assert_eq!(stopped.state_hash, state.hash());
     }
 }
-fn force_updates() -> (Update, Update) {
+pub(super) fn force_updates() -> (Update, Update) {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../ae-execution/tests/fixtures/erlang_channel_session_state.json"

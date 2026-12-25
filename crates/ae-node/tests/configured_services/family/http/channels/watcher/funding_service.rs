@@ -889,11 +889,13 @@ async fn run_inner(case: Case) {
         let (mut responder, mut b_client) = handle
             .start_channel_funding(responder, responder_config)
             .unwrap();
-        let returned_client = if matches!(
-            case,
-            Case::TransferRejection(update_service::Rejection::Continuation)
-        ) {
-            Some(opening_service::up(&mut a_client).await)
+        let returned_client = if let Case::TransferRejection(
+            which @ (update_service::Rejection::Continuation
+            | update_service::Rejection::Detached { .. }
+            | update_service::Rejection::DetachedContract { .. }),
+        ) = case
+        {
+            Some((which, opening_service::up(&mut a_client).await))
         } else {
             None
         };
@@ -1413,9 +1415,10 @@ async fn run_inner(case: Case) {
                         mutual::run(&handle, &network, a, b, a_client, b_client, case)
                     })
                     .await;
-                } else if let Some(token) = returned_client {
+                } else if let Some((which, token)) = returned_client {
                     with_established(pair, |a, b| {
                         update_service::continuation(
+                            which,
                             &handle,
                             &network,
                             (a, b, a_client, b_client),
