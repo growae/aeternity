@@ -75,6 +75,9 @@ macro_rules! compact_windows {
             (18103, roma_17941_to_18103_replays_321_spends_and_switches_the_matured_subsidy,
              "87e6d5885af6ca907ba85fec834632bb2c805c7c4a771142b910370cf75e207f",
              "8b81297737c76194216b183ce7d14245009e1e6d323fbc88d9b3541077469f0d"),
+            (18252, roma_18103_to_18252_claims_names_prunes_protected_records_and_pays_delayed_fees,
+             "eac6b9d3c8b4ca42e40362c80aa23f71dc4ef087d9685b6399548dc67676993a",
+             "c2fc5936bca53fdb3b3e66ace6998d334d5b5e3d3070f9872de89f227c1cb1ab"),
         }
     };
 }

@@ -2,6 +2,7 @@ use super::*;
 use ae_execution::{Context, transactions::batch};
 use ae_tx::{TransactionKind, TransactionLeaf};
 
+mod claims;
 mod distribution;
 mod subsidy;
 
@@ -133,6 +134,17 @@ fn prefixes(
             let expected_roots = if let Some(accounts) = expected.get("spend_root") {
                 let mut parent = roots(before);
                 parent.state.accounts = Some(hash(accounts));
+                parent
+            } else if let Some(step) = expected.get("name_step") {
+                // A claim changes the accounts, names and name expiry
+                // tries. Subsequent payments inherit the two new name roots.
+                let [accounts, names, expiry] = step.as_array().unwrap().as_slice() else {
+                    panic!("expected three name-prefix roots")
+                };
+                let mut parent = roots(before);
+                parent.state.accounts = Some(hash(accounts));
+                parent.state.names = Some(hash(names));
+                parent.names = Some(hash(expiry));
                 parent
             } else {
                 roots(expected)
@@ -330,6 +342,14 @@ fn journal(
     let view = db.view().unwrap();
     let rows = &window.rows;
     assert_eq!(view.status().tip, Some(hash(&rows[canonical - 1]["hash"])));
+    if window.payments["end"] == 18252 {
+        claims::check(
+            &view,
+            rows,
+            &blocks[..canonical],
+            &window.payments["naming"],
+        );
+    }
     if window.payments["end"] == 18103 {
         subsidy::check(&view, rows, &blocks[..canonical]);
     }
