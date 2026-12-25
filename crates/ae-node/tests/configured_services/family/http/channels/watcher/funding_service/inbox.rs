@@ -17,6 +17,7 @@ pub(super) enum Case {
     RetainedCapacity,
     LatePeer,
     DiscardCapacity,
+    Ack(ack::Pressure),
 }
 #[tokio::test]
 async fn late_peer_casts_keep_original_owners_and_replay_once_after_update() {
@@ -46,6 +47,8 @@ async fn rejected_resume_returns_exact_event_owner_and_keeps_original_receipts()
 async fn full_handoff_inbox_rejects_resume_without_losing_event_or_postponed_signatures() {
     super::run(super::Case::Inbox(Case::RetainedCapacity)).await;
 }
+#[path = "inbox/ack.rs"]
+mod ack;
 #[path = "inbox/resume.rs"]
 mod resume;
 
@@ -197,6 +200,10 @@ pub(super) async fn run(
         return;
     }
     let b = node.start_channel_updates(b, Default::default()).unwrap();
+    if let Case::Ack(pressure) = case {
+        boxed_case(|| ack::check(pressure, node, network, (a, b, ac, bc))).await;
+        return;
+    }
     if matches!(case, Case::RetainedCapacity) {
         resume::capacity(node, network, (a, b, ac, bc)).await;
         return;

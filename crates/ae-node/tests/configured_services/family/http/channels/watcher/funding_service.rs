@@ -160,6 +160,7 @@ enum Case {
     ReestablishChecks,
     RecoveryReplay,
     RecoveryHalf(bool),
+    RecoveryPressure(recovery_half::Pressure),
     Reconnect(reconnect::Case),
     Retained(retained::Case),
     RetirementOverlap(bool),
@@ -1105,6 +1106,7 @@ async fn run_inner(case: Case) {
             | Case::MissingAtSignature(_)
             | Case::ReestablishChecks
             | Case::RecoveryHalf(_)
+            | Case::RecoveryPressure(_)
             | Case::RecoveryReplay
             | Case::Reconnect(_)
             | Case::Retained(_)
@@ -1397,6 +1399,11 @@ async fn run_inner(case: Case) {
                 } else if let Case::RecoveryHalf(owned) = case {
                     with_established(pair, |a, b| {
                         recovery_half::run(owned, &handle, &network, a, b, a_client, b_client)
+                    })
+                    .await;
+                } else if let Case::RecoveryPressure(pressure) = case {
+                    with_established(pair, |a, b| {
+                        recovery_half::pressure(pressure, &handle, &network, a, b, a_client)
                     })
                     .await;
                 } else if matches!(case, Case::RecoveryReplay) {

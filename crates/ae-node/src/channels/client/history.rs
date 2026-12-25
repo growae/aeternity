@@ -202,7 +202,24 @@ impl Session {
         self.check_owner()?;
         // Own logical fields, never a Received frame with Noise byte credits.
         // History has its own bound and cannot stall peer intake by retention.
-        self.prepare_peer_after(None, direction, message)
+        // Reserve the peer entry and the report that follows the return to
+        // open together. Keep eviction local until the transition succeeds.
+        let (tag, bytes) = match (direction, message) {
+            (_, codec::Message::UpdateAck(ack)) => ("update", ack.data.len()),
+            (Direction::Received, codec::Message::UpdateError(error)) => {
+                ("conflict", Payload::conflict_bytes(&error.round))
+            }
+            _ => return self.prepare_peer_after(None, direction, message),
+        };
+        let report = if self.policy.flags.enabled(tag) {
+            256 + tag.len() + bytes
+        } else {
+            0
+        };
+        let peer = PeerMessage::new(message)?;
+        let mut next = self.history_checkpoint();
+        Self::reserve_space_in(&mut next.0, peer.logical.retained_bytes() + report)?;
+        self.peer_entry(Some(next), direction, message.name(), peer)
     }
     pub(in crate::channels) fn prepare_peer_after(
         &self,
@@ -217,8 +234,8 @@ impl Session {
             PeerMessage::new(message)?,
         )
     }
-    // Only terminal leave traffic may evict older diagnostics. Do this in
-    // the candidate window so a failed peer send keeps the original log.
+    // Stage any eviction needed by terminal leave traffic in a candidate
+    // window so a failed peer send keeps the original log.
     pub(in crate::channels) fn prepare_leave_peer(
         &self,
         direction: Direction,
@@ -257,7 +274,16 @@ impl Session {
         signing::transaction_weight(signed).map_err(|_| Error::Capacity)?;
         let raw = signed.encode();
         let weight = raw.len() + 256;
-        self.prepare_history(
+        // The responder records its own signature before sending update_ack.
+        let previous = if tag == signing::Tag::UpdateAck {
+            let mut next = self.history_checkpoint();
+            Self::reserve_space_in(&mut next.0, weight)?;
+            Some(next)
+        } else {
+            None
+        };
+        self.prepare_history_after(
+            previous,
             "rcv",
             "signed",
             HistoryValue::Signature {

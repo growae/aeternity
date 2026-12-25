@@ -117,6 +117,9 @@ impl PartialEq for Payload {
 }
 impl Eq for Payload {}
 impl Payload {
+    fn conflict_bytes(round: &num_bigint::BigInt) -> usize {
+        64 + round.bits().div_ceil(8).max(1) as usize
+    }
     fn bytes(&self) -> usize {
         match self {
             Self::Info(s) => s.len(),
@@ -127,7 +130,7 @@ impl Payload {
             Self::FsmUp(_) => 32,
             Self::Signed(raw) => raw.len(),
             Self::Message { from, to, info } => from.len() + to.len() + info.len(),
-            Self::Conflict { round, .. } => 64 + round.bits().div_ceil(8).max(1) as usize,
+            Self::Conflict { round, .. } => Self::conflict_bytes(round),
             Self::Sign(request) => request.weight(),
             Self::MinimumDepth {
                 event,

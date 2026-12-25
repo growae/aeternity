@@ -313,3 +313,139 @@ pub(super) async fn run(
     a.shutdown().await;
     b.shutdown().await;
 }
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Pressure {
+    Full,
+    Report,
+    Exact,
+}
+
+#[tokio::test]
+async fn recovery_half_peer_error_history_full() {
+    super::run(super::Case::RecoveryPressure(Pressure::Full)).await;
+}
+
+#[tokio::test]
+async fn recovery_half_peer_error_history_report_one_byte_short() {
+    super::run(super::Case::RecoveryPressure(Pressure::Report)).await;
+}
+
+#[tokio::test]
+async fn recovery_half_peer_error_history_exact_fit() {
+    super::run(super::Case::RecoveryPressure(Pressure::Exact)).await;
+}
+
+pub(super) async fn pressure(
+    pressure: Pressure,
+    handle: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    mut a: Established,
+    b: Established,
+    mut ac: Receiver,
+) {
+    use ae_node::channels::client::HistoryValue;
+    let rows: Vec<Value> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/erlang_channel_recovery_half.json"
+    )))
+    .unwrap();
+    // The reported round comes from the peer. The fallback state stays at 1.
+    let row = rows
+        .iter()
+        .find(|r| r["kind"] == "peer" && r["half"] == true && r["code"] == 42 && r["option"] == 999)
+        .unwrap();
+    let channel = a.channel.id();
+    let from_b = b.channel.sender().unwrap().clone();
+    let mut b = b.updates(handle, Default::default()).unwrap();
+    let before = imported(&mut a, true);
+    let cached = a
+        .channel
+        .cache()
+        .fetch(deadline())
+        .await
+        .unwrap()
+        .state
+        .serialize(Default::default())
+        .unwrap();
+    let owner = handle.start_channel_updates(a, Default::default()).unwrap();
+    owner
+        .handle
+        .update(
+            update_service::transfer(),
+            Block::Hash(Hash256::ZERO),
+            deadline(),
+        )
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let request = signing(&mut ac, Tag::Update).await;
+    owner
+        .handle
+        .submit_signature(Tag::Update, sign(&request, network, false), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    assert!(matches!(
+        peer(&mut b).await.message().unwrap(),
+        codec::Message::Update(_)
+    ));
+    let mut session = handoff(owner).await;
+    assert_eq!(session.phase(), Phase::AwaitingAck);
+    let rejected = codec::Message::UpdateError(codec::Rejected {
+        channel_id: &channel,
+        round: 999.into(),
+        error_code: 42.into(),
+    });
+    let incoming = codec::OwnedMessage::capture(&rejected, Default::default(), 1 << 20)
+        .unwrap()
+        .retained_bytes();
+    // The native report holds a two-byte round plus the fixed envelope.
+    let both = incoming + 256 + "conflict".len() + 64 + 2;
+    let (available, evicted) = match pressure {
+        Pressure::Full => (0, 3),
+        Pressure::Report => (both - 1, 1),
+        Pressure::Exact => (both, 0),
+    };
+    leave::terminal_history(session.reports(), &mut ac, available).await;
+    let earlier: Vec<_> = session
+        .reports()
+        .history(64, None, None)
+        .into_iter()
+        .cloned()
+        .collect();
+    from_b.post(&rejected, deadline()).unwrap();
+    let frame = peer(&mut session).await;
+    assert_eq!(frame.message().unwrap(), rejected);
+    assert!(session.receive(&frame, deadline()).await.unwrap());
+    reports(&mut ac, &mut b, row, false).await;
+    verify(&mut session, &before, row);
+    let history = session.reports().history(64, None, None);
+    assert_eq!(history.len(), 2 + earlier.len() - evicted);
+    assert!(
+        matches!(history[1].entry.value.as_ref(),HistoryValue::Peer(peer) if peer.message().unwrap()==rejected)
+    );
+    assert!(matches!(&history[0].entry.value.as_report().unwrap().info,
+        Payload::Conflict{channel: id,round,code:42} if *id==channel && *round==999.into()));
+    assert!(
+        history[2..]
+            .iter()
+            .copied()
+            .eq(earlier.iter().take(earlier.len() - evicted))
+    );
+    assert_eq!(
+        session
+            .cache()
+            .fetch(deadline())
+            .await
+            .unwrap()
+            .state
+            .serialize(Default::default())
+            .unwrap(),
+        cached
+    );
+    session.shutdown().await;
+    b.shutdown().await;
+}
