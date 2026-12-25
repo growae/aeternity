@@ -11,18 +11,29 @@ use ae_channels::{
 };
 
 const FIRST_ENV: &str = "AE_GA_PENDING_SETTLE_FIRST";
+const RETRY_HEIGHT_ENV: &str = "AE_GA_PENDING_SETTLE_RETRY_HEIGHT";
 
 #[test]
 fn mixed_aevm_fate_pending_settle_is_lost_on_process_restart_and_can_be_requested_again() {
-    run(1, 3, 1);
+    run(1, 3, 1, 10);
 }
 
 #[test]
 fn dual_fate_pending_settle_is_lost_on_process_restart_and_can_be_requested_again() {
-    run(3, 3, 2);
+    run(3, 3, 2, 10);
 }
 
-fn run(abi: u64, responder_abi: u64, first: u64) {
+#[test]
+fn mixed_aevm_initiator_retries_settle_at_lock_height_after_process_restart() {
+    run(1, 3, 2, 9);
+}
+
+#[test]
+fn dual_aevm_responder_retries_settle_at_lock_height_after_process_restart() {
+    run(1, 1, 1, 9);
+}
+
+fn run(abi: u64, responder_abi: u64, first: u64, retry_height: u64) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = Root(std::env::temp_dir().join(format!(
         "ae-ga-settle-process-{}-{}",
@@ -55,6 +66,7 @@ fn run(abi: u64, responder_abi: u64, first: u64) {
                 .env(ABI_ENV, abi.to_string())
                 .env(RESPONDER_ABI_ENV, responder_abi.to_string())
                 .env(FIRST_ENV, first.to_string())
+                .env(RETRY_HEIGHT_ENV, retry_height.to_string())
                 .env("TMPDIR", &path)
                 .env("TMP", &path)
                 .env("TEMP", &path)
@@ -93,6 +105,7 @@ fn run(abi: u64, responder_abi: u64, first: u64) {
         assert_eq!(saved["abi"], abi);
         assert_eq!(saved["responder_abi"], responder_abi);
         assert_eq!(saved["first"], first);
+        assert_eq!(saved["retry_height"], retry_height);
         assert_eq!(saved["joined"], true);
         assert_eq!(saved["state"], native["steps"][2]["state"]["client"]);
         assert_eq!(
@@ -356,10 +369,16 @@ async fn pending_settle_stage() {
     let abi: u64 = std::env::var(ABI_ENV).unwrap().parse().unwrap();
     let responder_abi: u64 = std::env::var(RESPONDER_ABI_ENV).unwrap().parse().unwrap();
     let first: u64 = std::env::var(FIRST_ENV).unwrap().parse().unwrap();
-    assert!(stage < 2 && [(1, 3, 1), (3, 3, 2)].contains(&(abi, responder_abi, first)));
+    let retry_height: u64 = std::env::var(RETRY_HEIGHT_ENV).unwrap().parse().unwrap();
+    assert!(stage < 2);
+    assert!(matches!(
+        (abi, responder_abi, first, retry_height),
+        (1, 3, 1, 10) | (3, 3, 2, 10) | (1, 3, 2, 9) | (1, 1, 1, 9)
+    ));
     let native = closing::row(abi, responder_abi, first);
     let expected = Signed::decode(&bytes(&native["steps"][3]["signed"])).unwrap();
     let actor = native["steps"][3]["owner"].as_u64().unwrap();
+    assert_eq!(actor, 3 - first);
     let (world, cached, state) = if stage == 0 {
         let mut world = lifecycle::start_with_depth(&native, ("txfee", 0)).await;
         for step in &native["steps"].as_array().unwrap()[1..3] {
@@ -385,6 +404,7 @@ async fn pending_settle_stage() {
         assert_eq!(saved["abi"], abi);
         assert_eq!(saved["responder_abi"], responder_abi);
         assert_eq!(saved["first"], first);
+        assert_eq!(saved["retry_height"], retry_height);
         assert_eq!(saved["waiting_unlock_before_restart"], true);
         assert_eq!(
             transaction(&saved["volatile_settle"]).encode(),
@@ -412,7 +432,7 @@ async fn pending_settle_stage() {
                 native["steps"][2]["state"]["client"]
             );
         }
-        for height in 5..=10 {
+        for height in 5..=retry_height {
             unilateral::key(&world).await;
             if height >= 8 {
                 channel(&world, height, &native);
@@ -428,6 +448,20 @@ async fn pending_settle_stage() {
         // the old signed transaction directly into the admission worker.
         let fresh = unilateral::sign(&mut world, &native["steps"][3]).await;
         assert_eq!(fresh.encode(), expected.encode());
+        if retry_height == 9 {
+            // Equality is still locked. The restored owner must watch this
+            // new request without admitting the settlement until key 10.
+            contracts::state_matches(&mut world, &native["steps"][2]["state"]).await;
+            let snapshots = fence(&world, &fresh, Some(actor)).await;
+            for snapshot in snapshots {
+                assert_eq!(json!(snapshot.cached_state), state);
+            }
+            channel(&world, 9, &native);
+            assert_eq!(unilateral::accounts(&world), before);
+            assert_eq!(lifecycle::locked_balance(&world), locked_before);
+            unilateral::key(&world).await;
+            channel(&world, 10, &native);
+        }
         lifecycle::finish_unlocked(&mut world, &native, &fresh, &before, locked_before).await;
         timeout_at(deadline(), async {
             loop {
@@ -457,6 +491,7 @@ async fn pending_settle_stage() {
     let mut saved = checkpoint::preserve(world, state, abi, stage, stage == 1).await;
     saved["responder_abi"] = json!(responder_abi);
     saved["first"] = json!(first);
+    saved["retry_height"] = json!(retry_height);
     saved["height"] = json!(height);
     saved["settled"] = json!(stage == 1);
     saved["waiting_unlock_before_restart"] = json!(stage == 0);
