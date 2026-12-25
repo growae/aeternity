@@ -221,20 +221,16 @@ impl Source for Live {
         let Some(g) = self.generation()? else {
             return Ok(sync_status(false, &json!(100.0), json!(0)));
         };
-        let ticket = g.sync.progress().map_err(|e| {
-            if e == chain::sync::Error::Busy {
-                Error::Capacity
-            } else {
-                Error::Native
-            }
-        })?;
+        // Peer downloads hold the same read credits. As for /status, limit
+        // admission to a quarter of the remaining budget, capped at one second.
+        // Keep the original owner and the request deadline for the read itself.
         let progress = self.wait(async {
-            ticket.wait().await.map_err(|e| {
-                if e == chain::sync::Error::Busy {
-                    Error::Capacity
-                } else {
-                    Error::Native
-                }
+            self.check()?;
+            let wait = (self.deadline.saturating_duration_since(Instant::now()) / 4)
+                .min(std::time::Duration::from_secs(1));
+            g.sync.progress_wait(wait).await.map_err(|e| match e {
+                chain::sync::Error::Busy => Error::Capacity,
+                _ => Error::Native,
             })
         })?;
         Ok(sync_status(
