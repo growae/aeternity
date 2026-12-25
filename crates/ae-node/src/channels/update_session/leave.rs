@@ -40,6 +40,19 @@ impl Pending {
         }
     }
 }
+fn post_leave(
+    established: &mut Established,
+    message: &codec::Message<'_>,
+    deadline: Instant,
+) -> Result<(), Error> {
+    let logged = established
+        .reports
+        .prepare_leave_peer(client::Direction::Sent, message)
+        .map_err(|e| Error::Client(Box::new(e)))?;
+    established.channel.post(message, deadline)?;
+    established.reports.commit_history(logged);
+    Ok(())
+}
 impl Session {
     pub(in crate::channels) fn failed_leave_reason(&self) -> Option<&'static str> {
         let p = self.leave.as_ref()?;
@@ -51,7 +64,7 @@ impl Session {
             return Err(Error::Phase);
         }
         // Native sends before replying to the local leave call.
-        history::post(
+        post_leave(
             &mut self.established,
             &codec::Message::Leave {
                 channel_id: &self.channel,
@@ -124,7 +137,16 @@ impl Session {
                             channel_id: &channel,
                         }
                     };
-                    self.log_peer(client::Direction::Received, &message)?;
+                    if p.keep_open {
+                        // A continuing responder can hand off and retry the frame.
+                        self.log_peer(client::Direction::Received, &message)?;
+                    } else {
+                        let reports = &mut self.established.reports;
+                        let received = reports
+                            .prepare_leave_peer(client::Direction::Received, &message)
+                            .map_err(|e| Error::Client(Box::new(e)))?;
+                        reports.commit_history(received);
+                    }
                     self.leave.as_mut().unwrap().stage = if acknowledge {
                         Stage::Ack { retain: awaiting }
                     } else {
@@ -138,7 +160,7 @@ impl Session {
                     // aesc_fsm:open sends the ack but continues with D1. Only
                     // awaiting_leave_ack retains the returned send history.
                     if retain {
-                        history::post(&mut self.established, &message, deadline)?;
+                        post_leave(&mut self.established, &message, deadline)?;
                     } else {
                         self.established.channel.post(&message, deadline)?;
                     }
@@ -150,6 +172,12 @@ impl Session {
                     let payload =
                         client::signed_payload(signed).map_err(|e| Error::Client(Box::new(e)))?;
                     let notice = p.notice.then(|| "keep_running".into());
+                    if !p.keep_open {
+                        self.established
+                            .reports
+                            .reserve_leave_close(&payload, notice.as_deref())
+                            .map_err(|e| Error::Client(Box::new(e)))?;
+                    }
                     self.established
                         .reports
                         .report("leave", payload, notice, deadline)

@@ -210,7 +210,33 @@ impl Session {
         direction: Direction,
         message: &codec::Message<'_>,
     ) -> Result<Prepared, Error> {
+        self.peer_entry(
+            previous,
+            direction,
+            message.name(),
+            PeerMessage::new(message)?,
+        )
+    }
+    // Only terminal leave traffic may evict older diagnostics. Do this in
+    // the candidate window so a failed peer send keeps the original log.
+    pub(in crate::channels) fn prepare_leave_peer(
+        &self,
+        direction: Direction,
+        message: &codec::Message<'_>,
+    ) -> Result<Prepared, Error> {
+        self.check_owner()?;
         let peer = PeerMessage::new(message)?;
+        let mut next = self.history_checkpoint();
+        Self::reserve_space_in(&mut next.0, peer.logical.retained_bytes())?;
+        self.peer_entry(Some(next), direction, message.name(), peer)
+    }
+    fn peer_entry(
+        &self,
+        previous: Option<Prepared>,
+        direction: Direction,
+        name: &str,
+        peer: PeerMessage,
+    ) -> Result<Prepared, Error> {
         let weight = peer.logical.retained_bytes();
         self.prepare_history_after(
             previous,
@@ -218,7 +244,7 @@ impl Session {
                 Direction::Sent => "snd",
                 Direction::Received => "rcv",
             },
-            message.name(),
+            name,
             HistoryValue::Peer(peer),
             weight,
         )
@@ -387,9 +413,12 @@ impl Session {
     }
 
     fn reserve_log_space(&mut self, reserve: usize) -> Result<(), Error> {
-        let mut bytes = self.log.iter().map(|row| row.bytes).sum::<usize>();
+        Self::reserve_space_in(&mut self.log, reserve)
+    }
+    fn reserve_space_in(log: &mut Window<Logged>, reserve: usize) -> Result<(), Error> {
+        let mut bytes = log.iter().map(|row| row.bytes).sum::<usize>();
         while bytes + reserve > BYTES {
-            bytes -= self.log.pop_oldest().ok_or(Error::Capacity)?.bytes;
+            bytes -= log.pop_oldest().ok_or(Error::Capacity)?.bytes;
         }
         Ok(())
     }
@@ -408,6 +437,23 @@ impl Session {
             0
         };
         died + snapshot
+    }
+
+    // report_leave precedes cache persistence and close(leave). The signed
+    // report may still occupy the mailbox when terminate sends its snapshot.
+    pub(in crate::channels) fn reserve_leave_close(
+        &mut self,
+        payload: &Payload,
+        notice: Option<&str>,
+    ) -> Result<(), Error> {
+        self.check_owner()?;
+        let report = if self.policy.flags.enabled("leave") {
+            256 + "leave".len() + payload.bytes() + notice.map_or(0, str::len)
+        } else {
+            0
+        };
+        let event = 256 + "leave".len();
+        self.reserve_log_space(report + event + self.close_delivery_bytes(report, "normal"))
     }
 
     // Native close({error, Reason}, D) records the event before reporting

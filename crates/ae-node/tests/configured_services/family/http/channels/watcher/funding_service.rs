@@ -290,6 +290,14 @@ async fn leave_history_capacity_resumes_accepted_frame_before_ack() {
     run(Case::Leave(leave::Case::HistoryCapacity)).await;
 }
 #[tokio::test]
+async fn leave_full_history_preserves_local_send_and_peer_ack() {
+    run(Case::Leave(leave::Case::TerminalCapacity)).await;
+}
+#[tokio::test]
+async fn leave_reserves_died_and_debug_while_signed_report_is_queued() {
+    run(Case::Leave(leave::Case::TerminalDelivery)).await;
+}
+#[tokio::test]
 async fn leave_timeout_reports_without_generic_peer_error() {
     run(Case::Leave(leave::Case::Timeout)).await;
 }
@@ -681,6 +689,8 @@ async fn run_inner(case: Case) {
             | Case::MutualDepthTimeout
             | Case::Leave(
                 leave::Case::Pair(_)
+                    | leave::Case::TerminalCapacity
+                    | leave::Case::TerminalDelivery
                     | leave::Case::Simultaneous
                     | leave::Case::WrongAck(_)
                     | leave::Case::Timeout
@@ -782,7 +792,10 @@ async fn run_inner(case: Case) {
     if matches!(
         case,
         Case::Leave(
-            leave::Case::KeepResponder | leave::Case::HistoryCapacity | leave::Case::Pair(false)
+            leave::Case::KeepResponder
+                | leave::Case::HistoryCapacity
+                | leave::Case::Pair(false)
+                | leave::Case::TerminalDelivery
         ) | Case::FundingTermination(funding_termination::Case::PeerAwaitingCreated)
             | Case::RetirementOverlap(false)
             | Case::Reconnect(reconnect::Case::Owned(reconnect::owned::Case::PeerLossOpen))

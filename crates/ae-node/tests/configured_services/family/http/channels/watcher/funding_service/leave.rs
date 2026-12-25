@@ -17,6 +17,8 @@ pub(super) enum Case {
     SoloClose,
     KeepResponder,
     HistoryCapacity,
+    TerminalCapacity,
+    TerminalDelivery,
     Timeout,
     AfterUpdate,
 }
@@ -185,11 +187,44 @@ pub(super) async fn fill_history(reports: &mut client::Session, receiver: &mut R
     }
     panic!("expected history pressure");
 }
+
+async fn terminal_history(
+    reports: &mut client::Session,
+    receiver: &mut Receiver,
+    remaining: usize,
+) -> Vec<client::Logged> {
+    // Two one-byte reports replace the funding window. Fill the rest
+    // exactly, without keeping any of the mailbox permits.
+    reports.change_log_keep(1).unwrap();
+    let mut bytes = (16 << 20) - remaining;
+    for n in 0..18 {
+        if n == 2 {
+            reports.change_log_keep(64).unwrap();
+        }
+        let weight = if n < 2 { 261 } else { bytes / (18 - n) };
+        let info = Payload::Info(char::from(b'A' + n as u8).to_string().repeat(weight - 260));
+        assert!(
+            reports
+                .report("info", info, None, deadline())
+                .await
+                .unwrap()
+        );
+        drop(receiver.recv(deadline()).await.unwrap());
+        bytes -= weight;
+    }
+    assert_eq!(bytes, 0);
+    // Both terminal paths must evict the two short markers and the oldest
+    // large row, retaining the other fifteen in their original order.
+    let history = reports.history(64, None, None);
+    assert_eq!(history.len(), 18);
+    history.into_iter().take(15).cloned().collect()
+}
+
 pub(super) async fn run(
     case: Case,
     handle: &node::Handle,
     network: &ae_protocol::NetworkProfile,
-    a: Established,
+    mut a: Established,
     mut b: Established,
     mut ac: Receiver,
     mut bc: Receiver,
@@ -201,14 +236,34 @@ pub(super) async fn run(
             .cloned()
             .collect::<Vec<_>>()
     };
-    let initiator = prior(&a.reports);
-    let responder = prior(&b.reports);
+    let mut initiator = prior(&a.reports);
+    let mut responder = prior(&b.reports);
     let channel = a.channel.id();
     let initial = a.channel.negotiation().ledger_snapshot();
     let signed = initial.latest_signed().unwrap().1.encode();
     let from_a = a.channel.sender().unwrap().clone();
     let from_b = b.channel.sender().unwrap().clone();
-    if matches!(case, Case::Pair(_) | Case::AfterUpdate) {
+    let a_called = !matches!(case, Case::Pair(false) | Case::TerminalDelivery);
+    if matches!(case, Case::TerminalCapacity | Case::TerminalDelivery) {
+        // The second case fits the frame(s), signed report and close
+        // exactly. Died and the debug snapshot must still be deliverable.
+        let available = |called: bool, notice: bool| {
+            if matches!(case, Case::TerminalCapacity) {
+                return 0;
+            }
+            let frames = (256 + 64 + 32) * (1 + usize::from(called));
+            let report =
+                256 + "leave".len() + signed.len() + if notice { "keep_running".len() } else { 0 };
+            frames + report + 256 + "leave".len()
+        };
+        initiator = terminal_history(&mut a.reports, &mut ac, available(a_called, false)).await;
+        responder =
+            terminal_history(&mut b.reports, &mut bc, available(!a_called, !a_called)).await;
+    }
+    if matches!(
+        case,
+        Case::Pair(_) | Case::AfterUpdate | Case::TerminalCapacity | Case::TerminalDelivery
+    ) {
         let mut a = handle.start_channel_updates(a, Default::default()).unwrap();
         let mut b = handle.start_channel_updates(b, Default::default()).unwrap();
         let (raw, round) = if matches!(case, Case::AfterUpdate) {
@@ -247,15 +302,15 @@ pub(super) async fn run(
             leave.wait(deadline()).await.unwrap();
             (signed.encode(), 2)
         } else {
-            let initiator = matches!(case, Case::Pair(true));
-            let h = if initiator { &a.handle } else { &b.handle };
+            let h = if a_called { &a.handle } else { &b.handle };
             h.leave(deadline()).unwrap().wait(deadline()).await.unwrap();
             (signed, 1)
         };
-        report(&mut ac, &raw, false).await;
-        report(&mut bc, &raw, matches!(case, Case::Pair(false))).await;
+        // Keep leave queued during shutdown so its cost counts alongside
+        // the final died message and the snapshot of the pre-died history.
         assert_eq!(stopped(&mut a, round).await, stopped(&mut b, round).await);
-        let a_called = !matches!(case, Case::Pair(false));
+        report(&mut ac, &raw, false).await;
+        report(&mut bc, &raw, !a_called).await;
         for (receiver, called, funding) in [
             (&mut ac, a_called, &initiator),
             (&mut bc, !a_called, &responder),
