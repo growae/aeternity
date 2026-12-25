@@ -216,6 +216,21 @@ fn ordered_generation(view: &repo::View<Snapshot<'_>>, rows: &[J], canonical: us
         let backward = read(next, false);
         assert_eq!(backward.micros, expected);
     }
+    // At 17557 payments occur among preclaims. Match every full block,
+    // including the transition from microblock index 255 to 256.
+    if let Some(count) = sample.get("mixed_transactions") {
+        let mut transactions = 0;
+        for (id, row) in expected.into_iter().zip(visible) {
+            let block = view.require_block(id).unwrap();
+            assert_eq!(block.encode().unwrap(), bytes(&row["block"]));
+            let Block::Micro(m) = block else { panic!() };
+            transactions += m.transactions.len();
+        }
+        if next < canonical {
+            assert_eq!(transactions, index(count));
+        }
+        return;
+    }
     // Check transaction ordering as well as header order. In generation
     // 17365 the first micro contains 22 preclaims, then one per micro.
     let mut nonce = sample["first_nonce"].as_u64().unwrap();
@@ -348,8 +363,15 @@ fn journal(
                     .as_array()
                     .map(Vec::as_slice)
                     .unwrap_or_else(|| std::slice::from_ref(&item["row"]));
+                // A first credit can fund a full debit, then receive
+                // several return payments in this very same window.
+                let empty_at = match group {
+                    "drained" => Some(index(&item["row"])),
+                    _ => item.get("empty_at").map(index),
+                };
                 let mut previous = None;
                 let mut expected = None;
+                let mut empty = None;
                 for i in indices.iter().map(index) {
                     let change = account_change(&rows[i], key);
                     if let Some((last, image)) = previous {
@@ -359,18 +381,21 @@ fn journal(
                         assert_eq!(change["before"].is_null(), group == "new_recipients");
                         expected = Some(&change["before"]);
                     }
+                    if change["after_state"]["balance"] == "0" && empty_at.is_some() {
+                        assert!(empty.replace(i).is_none());
+                        let before = &change["before"];
+                        assert!(!before.is_null());
+                        assert_ne!(before["balance"], "0");
+                        assert_ne!(change["after_state"]["nonce"], before["nonce"]);
+                    }
                     previous = Some((i, &change["after_state"]));
                     if i < canonical {
                         expected = Some(&change["after_state"]);
                     }
                 }
+                assert_eq!(empty, empty_at);
                 if group == "drained" {
-                    let (i, final_image) = previous.unwrap();
-                    assert_eq!(i, index(&item["row"]));
-                    let before = &account_change(&rows[i], key)["before"];
-                    assert_ne!(before["balance"], "0");
-                    assert_eq!(final_image["balance"], "0");
-                    assert_ne!(final_image["nonce"], before["nonce"]);
+                    assert_eq!(previous.unwrap().0, index(&item["row"]));
                 }
                 account(&trees.accounts, key, expected.unwrap());
             }

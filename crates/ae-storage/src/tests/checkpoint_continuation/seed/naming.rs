@@ -15,6 +15,41 @@ fn build(leaves: &Leaves) -> Trie {
     tree
 }
 
+// The fixture hashes ordered, length-prefixed key/value pairs. Preserve
+// the distinction between a consumed marker and a removed live commitment.
+fn append_pair(buf: &mut Vec<u8>, key: &[u8], value: &[u8]) {
+    for part in [key, value] {
+        buf.extend_from_slice(&u32::try_from(part.len()).unwrap().to_be_bytes());
+        buf.extend_from_slice(part);
+    }
+}
+
+fn removed_pairs(before: &continuation::Pairs, after: &continuation::Pairs) -> Hash256 {
+    let mut kept = after.iter().peekable();
+    let mut removed = Vec::new();
+    for (key, value) in before {
+        if kept.peek().is_some_and(|pair| pair.0 == *key) {
+            assert_eq!(kept.next().unwrap().1, *value);
+        } else {
+            append_pair(&mut removed, key, value);
+        }
+    }
+    // Pruning can only delete entries. Remaining keys and values must
+    // occur in the same order on both sides of the key block.
+    assert!(kept.next().is_none());
+    ae_crypto::blake2b_256(&removed)
+}
+
+fn claimed_pairs(main: &continuation::Pairs, keys: &[u8], count: usize) -> Hash256 {
+    assert_eq!(keys.len(), count * 32);
+    let mut claimed = Vec::new();
+    for key in keys.chunks_exact(32) {
+        let pos = main.binary_search_by(|p| p.0.as_slice().cmp(key)).unwrap();
+        append_pair(&mut claimed, key, &main[pos].1);
+    }
+    ae_crypto::blake2b_256(&claimed)
+}
+
 // Apply the Roma name operations outside the transaction executor. The
 // independently pinned expiry root matters even when the main tree is
 // unchanged, e.g. height 16921 after the liu.test commitment was consumed.
@@ -152,14 +187,26 @@ impl History {
             assert_eq!(main, continuation::entries(self.state.tree()));
             assert_eq!(cache, continuation::entries(self.state.cache()));
             if let Some(event) = sweep {
-                assert_eq!(
-                    event["removed"],
-                    continuation::entries(before.tree()).len() - main.len()
-                );
-                assert_eq!(
-                    event["expired"],
-                    continuation::entries(before.cache()).len() - cache.len()
-                );
+                let prior = continuation::entries(before.tree());
+                let prior_cache = continuation::entries(before.cache());
+                let removed = prior.len() - main.len();
+                let expired = prior_cache.len() - cache.len();
+                assert_eq!(event["removed"], removed);
+                assert_eq!(event["expired"], expired);
+                if let Some(raw) = event.get("raw") {
+                    assert_eq!(removed_pairs(&prior, &main), hash(&raw["removed_names"]));
+                    assert_eq!(
+                        removed_pairs(&prior_cache, &cache),
+                        hash(&raw["removed_cache"])
+                    );
+                    // Each stale marker corresponds to an already claimed
+                    // name. Check its serialized record against the original.
+                    let keys = bytes(&raw["keys"]);
+                    assert_eq!(
+                        claimed_pairs(&main, &keys, expired - removed),
+                        hash(&raw["claimed"])
+                    );
+                }
             }
         }
         for change in history["early"].as_array().unwrap() {

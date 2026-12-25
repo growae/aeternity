@@ -58,7 +58,6 @@ pub(super) fn payment_prefixes(
     assert_eq!(payment.amount(), &0u64.into());
     let sender = payment.sender();
     let recipient = AccountPublicKey(payment.recipient().value);
-    assert_ne!(sender, recipient);
     // Later windows contain several zero payments. Select the original
     // before/after account images by microblock parent and transaction index.
     let prefixes = match window.get("zero_prefixes") {
@@ -70,6 +69,10 @@ pub(super) fn payment_prefixes(
             .unwrap(),
         None => window,
     };
+    let same_account = prefixes
+        .get("same_account")
+        .is_some_and(|v| v.as_bool().unwrap());
+    assert_eq!(sender == recipient, same_account);
     let states = prefixes["prefix_states"].as_array().unwrap();
     let accounts = prefixes["prefix_accounts"].as_array().unwrap();
     assert_eq!(states.len(), transactions.len() + 1);
@@ -78,6 +81,7 @@ pub(super) fn payment_prefixes(
     let context = Context::transaction(height, ae_protocol::Protocol::Roma);
     execution::configured(|config| {
         let mut fees = Unsigned::from(0u64);
+        let mut prior_sender: Option<(Unsigned, Unsigned)> = None;
         for (len, row) in accounts.iter().enumerate() {
             let mut current = original.clone();
             if len > 0 {
@@ -101,7 +105,12 @@ pub(super) fn payment_prefixes(
             let sent = current.accounts.lookup(sender).unwrap().unwrap();
             let received = current.accounts.lookup(recipient).unwrap();
             assert_eq!(sent.serialize().unwrap(), bytes(&row["sender"]));
-            if row["recipient"].is_null() {
+            if same_account {
+                assert_eq!(received.as_ref(), Some(&sent));
+                if len == tx_index {
+                    prior_sender = Some((sent.balance().clone(), sent.nonce().clone()));
+                }
+            } else if row["recipient"].is_null() {
                 assert!(window.get("zero_prefixes").is_some() && len <= tx_index);
                 assert!(received.is_none());
             } else {
@@ -112,7 +121,13 @@ pub(super) fn payment_prefixes(
             }
             if len == tx_index + 1 {
                 let prior = &accounts[tx_index];
-                if prior["recipient"].is_null() {
+                if same_account {
+                    // The zero self-payment at 17590 debits exactly one
+                    // fee and increments the nonce on the same leaf.
+                    let (balance, nonce) = prior_sender.take().unwrap();
+                    assert_eq!(balance, sent.balance().add(payment.fee()));
+                    assert_eq!(sent.nonce(), &nonce.add(&1u64.into()));
+                } else if prior["recipient"].is_null() {
                     let account = received.unwrap();
                     assert_eq!(account.balance(), &0u64.into());
                     assert_eq!(account.nonce(), &0u64.into());
