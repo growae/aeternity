@@ -157,8 +157,12 @@ impl Session {
             }
             return postpone_force(self.phase(), change, &mut self.established.reports);
         }
-        Ok(self.phase() == Phase::AwaitingSignature
-            && !self.assumed_event(event)
+        // An earlier adjustment can confirm while a subsequent update or
+        // leave is awaiting its peer. Redeliver on the next state change.
+        Ok(matches!(
+            self.phase(),
+            Phase::AwaitingSignature | Phase::AwaitingAck | Phase::AwaitingLeaveAck
+        ) && !self.assumed_event(event)
             && matches!(event,watcher::Notification::MinimumDepth{tag,..} if tag=="deposit"||tag=="withdraw"))
     }
     pub(in crate::channels) fn begin_chain(

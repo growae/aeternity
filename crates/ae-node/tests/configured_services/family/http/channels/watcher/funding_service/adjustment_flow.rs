@@ -410,6 +410,10 @@ pub(super) enum Failure {
     },
     AssumeDepth(Change),
     LateErrors(Change),
+    DepthDuringAck {
+        kind: Change,
+        leave: bool,
+    },
     DelayedFunding(Change),
 }
 
@@ -531,6 +535,28 @@ async fn late_peer_errors_preserve_withdraw_depth_and_recover_on_matching_reject
         Change::Withdraw,
     )))
     .await;
+}
+
+#[tokio::test]
+async fn recovered_depth_waits_for_update_ack_and_replays_once() {
+    for kind in [Change::Deposit, Change::Withdraw] {
+        super::run(super::Case::AdjustmentFailure(Failure::DepthDuringAck {
+            kind,
+            leave: false,
+        }))
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn recovered_depth_waits_for_leave_ack_across_handoff() {
+    for kind in [Change::Deposit, Change::Withdraw] {
+        super::run(super::Case::AdjustmentFailure(Failure::DepthDuringAck {
+            kind,
+            leave: true,
+        }))
+        .await;
+    }
 }
 
 async fn error_history(handle: &service::Handle) -> ae_node::channels::client::HistorySnapshot {
@@ -771,25 +797,14 @@ async fn pool_rejection_history(owner: &service::Handle, other: &service::Handle
     log.json(1 << 20).unwrap();
 }
 
-async fn late_depth_after_rejection(
+async fn resume_at_depth(
     handle: &ae_node::runtime::Handle,
     owner: service::Running,
-    client: &mut Receiver,
     channel: [u8; 32],
     kind: Change,
     signed: &SignedTransaction<ae_tx::Transaction>,
 ) -> service::Running {
-    use ae_node::channels::{
-        client::{HistoryQuery, HistoryValue},
-        funding::Event,
-        watcher::Notification,
-    };
-    // The local pool already accepted the signed adjustment. A peer's
-    // rejection rolled back the pending update but left the watcher running.
-    mine(handle, Kind::Micro).await;
-    onchain(client, "channel_changed", signed).await;
-    let query = HistoryQuery::new(128, None, None).unwrap();
-    let before = read_history(&owner.handle, query.clone()).await;
+    use ae_node::channels::{funding::Event, watcher::Notification};
     let mut handoff = super::chain_events::take(owner).await;
     mine(handle, Kind::Key).await;
     // Take the actual callback and resume with it first in the inbox, so the
@@ -799,9 +814,27 @@ async fn late_depth_after_rejection(
         channel: id, transaction: Some(hash), tag
     }) if *id == channel && *hash == signed.hash() && tag == kind.name()));
     handoff.reason = service::Reason::Event(event);
-    let owner = handle
+    handle
         .resume_channel_updates(handoff, Default::default())
-        .unwrap();
+        .unwrap()
+}
+
+async fn late_depth_after_rejection(
+    handle: &ae_node::runtime::Handle,
+    owner: service::Running,
+    client: &mut Receiver,
+    channel: [u8; 32],
+    kind: Change,
+    signed: &SignedTransaction<ae_tx::Transaction>,
+) -> service::Running {
+    use ae_node::channels::client::{HistoryQuery, HistoryValue};
+    // The local pool already accepted the signed adjustment. A peer's
+    // rejection rolled back the pending update but left the watcher running.
+    mine(handle, Kind::Micro).await;
+    onchain(client, "channel_changed", signed).await;
+    let query = HistoryQuery::new(128, None, None).unwrap();
+    let before = read_history(&owner.handle, query.clone()).await;
+    let owner = resume_at_depth(handle, owner, channel, kind, signed).await;
     let after = read_history(&owner.handle, query).await;
     assert_eq!(
         after.entries().len(),
@@ -829,6 +862,157 @@ async fn late_depth_after_rejection(
         Err(ae_node::channels::client::Error::Timeout)
     ));
     owner
+}
+
+async fn depth_during_ack(
+    handle: &ae_node::runtime::Handle,
+    network: &ae_protocol::NetworkProfile,
+    (owner, client): (service::Running, &mut Receiver),
+    (remote, sender): (
+        &mut ae_node::channels::update_session::Session,
+        &ae_channels::noise::session::Sender,
+    ),
+    (channel, kind, signed): ([u8; 32], Change, &SignedTransaction<ae_tx::Transaction>),
+    leave: bool,
+) {
+    use ae_channels::codec::{Message, Rejected};
+    use ae_node::channels::{
+        client::{HistoryQuery, HistoryValue},
+        update_session::Stop,
+    };
+    owner
+        .handle
+        .change_log_keep(64, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    mine(handle, Kind::Micro).await;
+    onchain(client, "channel_changed", signed).await;
+    let waiting = if leave {
+        owner
+            .handle
+            .leave(deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap();
+        assert!(
+            matches!(peer(remote).await.message().unwrap(), Message::Leave { channel_id } if channel_id == channel)
+        );
+        Phase::AwaitingLeaveAck
+    } else {
+        owner
+            .handle
+            .update(
+                update_service::transfer(),
+                Block::Hash(Hash256::ZERO),
+                deadline(),
+            )
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap();
+        let request = signing(client, Tag::Update).await;
+        submit(&owner.handle, Tag::Update, sign(&request, network, false)).await;
+        assert!(matches!(
+            peer(remote).await.message().unwrap(),
+            Message::Update(_)
+        ));
+        Phase::AwaitingAck
+    };
+    phase(&owner.handle, waiting).await;
+    let query = HistoryQuery::new(128, None, None).unwrap();
+    let before = read_history(&owner.handle, query.clone()).await;
+    let mut owner = resume_at_depth(handle, owner, channel, kind, signed).await;
+    let held = read_history(&owner.handle, query.clone()).await;
+    assert_eq!(owner.handle.status().phase, waiting);
+    assert_eq!(held.entries(), before.entries());
+    drop(held);
+    // A second handoff must retain exactly one deferred callback without
+    // replaying it while the state remains unchanged.
+    owner
+        .handle
+        .handoff(deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let handoff = owner
+        .finish(deadline())
+        .await
+        .unwrap()
+        .into_handoff()
+        .unwrap();
+    assert!(matches!(handoff.reason, service::Reason::Requested));
+    assert_eq!(
+        handoff.session.pending_inputs(),
+        1,
+        "lost {} depth in {waiting:?}",
+        kind.name()
+    );
+    let stable = handoff.session.state().latest_signed().unwrap().1.encode();
+    let mut owner = handle
+        .resume_channel_updates(handoff, Default::default())
+        .unwrap();
+    if leave {
+        sender
+            .post(
+                &Message::LeaveAck {
+                    channel_id: &channel,
+                },
+                deadline(),
+            )
+            .unwrap();
+        let report = client.recv(deadline()).await.unwrap();
+        assert_eq!(report.message.tag, "leave");
+        assert!(matches!(&report.message.info, Payload::Signed(raw) if raw.as_ref() == stable));
+        let service::Outcome::Stopped(stopped) = owner.finish(deadline()).await.unwrap() else {
+            panic!("leave did not finish")
+        };
+        assert_eq!(stopped.reason, Stop::Leave);
+        assert_eq!(stopped.round, 1.into());
+        return;
+    }
+    sender
+        .post(
+            &Message::UpdateError(Rejected {
+                channel_id: &channel,
+                round: 1.into(),
+                error_code: 2.into(),
+            }),
+            deadline(),
+        )
+        .unwrap();
+    conflict(client, 2, 1).await;
+    update_service::open(&owner.handle, 1).await;
+    let after = read_history(&owner.handle, query).await;
+    let (rows, previous) = after.entries().split_at(3);
+    assert_eq!(previous, before.entries());
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.entry.operation.as_str(), r.entry.tag.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("drop", "minimum_depth_achieved"),
+            ("rpt", "conflict"),
+            ("rcv", "update_error")
+        ]
+    );
+    assert_eq!(
+        rows[0].entry.value.as_ref(),
+        &HistoryValue::DroppedDepth {
+            channel_id: channel,
+            transaction: Some(signed.hash()),
+            tag: kind.name().into(),
+        }
+    );
+    let done = super::chain_events::take(owner).await;
+    assert_eq!(
+        done.session.state().latest_signed().unwrap().1.encode(),
+        stable
+    );
+    done.session.shutdown().await;
 }
 
 async fn matching_rejection(handle: &service::Handle, channel: &[u8; 32], kind: Change) {
@@ -1249,6 +1433,7 @@ pub(super) async fn failure(
         | Failure::ShutdownAck { kind, .. }
         | Failure::AssumeDepth(kind)
         | Failure::LateErrors(kind)
+        | Failure::DepthDuringAck { kind, .. }
         | Failure::DelayedFunding(kind) => {
             if matches!(case, Failure::LateErrors(_)) {
                 a.handle
@@ -1390,14 +1575,16 @@ pub(super) async fn failure(
                     ..
                 } = case
                 {
-                    Box::pin(after_lock::check(
-                        handle,
-                        network,
-                        (role, kind, signing),
-                        (a, ac),
-                        (&mut b, &from_b),
-                        (channel, signed),
-                    ))
+                    super::boxed_case(|| {
+                        after_lock::check(
+                            handle,
+                            network,
+                            (role, kind, signing),
+                            (a, ac),
+                            (&mut b, &from_b),
+                            (channel, signed),
+                        )
+                    })
                     .await;
                 } else if let Failure::ShutdownAck { action, .. } = case {
                     phase(&a.handle, Phase::AdjustmentLocked).await;
@@ -1429,7 +1616,10 @@ pub(super) async fn failure(
             }
             if matches!(
                 case,
-                Failure::AssumeDepth(_) | Failure::LateErrors(_) | Failure::DelayedFunding(_)
+                Failure::AssumeDepth(_)
+                    | Failure::LateErrors(_)
+                    | Failure::DepthDuringAck { .. }
+                    | Failure::DelayedFunding(_)
             ) {
                 // The native depth-error callback clears a deposit watch but
                 // retains a withdrawal watch while recovering to Open.
@@ -1457,6 +1647,21 @@ pub(super) async fn failure(
                     .unwrap();
                 conflict(&mut ac, 5, 1).await;
                 update_service::open(&a.handle, 1).await;
+                if let Failure::DepthDuringAck { leave, .. } = case {
+                    super::boxed_case(|| {
+                        depth_during_ack(
+                            handle,
+                            network,
+                            (a, &mut ac),
+                            (&mut b, &from_b),
+                            (channel, kind, &signed),
+                            leave,
+                        )
+                    })
+                    .await;
+                    b.shutdown().await;
+                    return;
+                }
                 if let Some(locked) = &delayed {
                     // The original lock is replayed only after the recovery.
                     funding_lock_history(&a.handle, locked, true).await;
@@ -1471,8 +1676,10 @@ pub(super) async fn failure(
                 }
                 if matches!(case, Failure::LateErrors(_)) {
                     matching_rejection(&a.handle, &channel, kind).await;
-                    a = late_depth_after_rejection(handle, a, &mut ac, channel, kind, &signed)
-                        .await;
+                    a = super::boxed_case(|| {
+                        late_depth_after_rejection(handle, a, &mut ac, channel, kind, &signed)
+                    })
+                    .await;
                 }
                 let reply = a
                     .handle
