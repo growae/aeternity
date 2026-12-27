@@ -438,6 +438,9 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> core::Host for Host<O> {
             self.effects.push(Effect::RecoveredParent(result.clone()));
             return Ok(hash);
         }
+        // Only an interrupted epoch can have a prepared post without an
+        // agent decision. A completed Unknown above must stay unchanged.
+        let recovering = operation.post.is_some();
         let prepared = if let Some(post) = &operation.post {
             post.clone()
         } else {
@@ -481,7 +484,11 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> core::Host for Host<O> {
         };
         let mut request = loop {
             self.check()?;
-            match self.parent.service().post(post.clone()) {
+            match self
+                .parent
+                .service()
+                .post_with_reconciliation(post.clone(), recovering)
+            {
                 Ok(r) => break r,
                 Err(parent_pins::Error::Busy) => thread::sleep(self.config.poll),
                 Err(e) => return Err(Error::Parent(e)),

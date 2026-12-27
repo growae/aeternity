@@ -214,6 +214,9 @@ impl Drive {
             if let Some(done) = done {
                 if let production::Outcome::Produced { key, is_eoe, .. } = done.outcome {
                     c.stop_production().unwrap();
+                    if is_eoe && process_recovery::waiting_for_reply() {
+                        process_recovery::interrupt_before_reply(node, c, self);
+                    }
                     self.settle(node, c);
                     let view = node.db.view().unwrap();
                     view.verify_tip().unwrap();
@@ -481,6 +484,12 @@ fn live_native_ae_parent_process_restart_pays_second_pin_and_preserves_staking_r
     process_recovery::exercise(Scenario::SecondPin);
 }
 
+#[test]
+#[ignore = "requires the pinned original AE parent and a withheld first POST response"]
+fn live_native_ae_parent_process_loss_before_parent_reply_preserves_first_pin_and_rewards() {
+    process_recovery::exercise_submission_loss();
+}
+
 fn exercise(scenario: Scenario) {
     let root = PathBuf::from(std::env::var("AE_NATIVE_PARENT_CONTROL").unwrap());
     assert!(root.is_absolute() && root.is_dir());
@@ -525,6 +534,7 @@ fn exercise(scenario: Scenario) {
     )
     .unwrap();
     let mut node = Node::at_path(control.root.join("rust-child"), 1);
+    let interrupted = process_recovery::recover_submission(&node, &control);
     let mut owner = start_live(&node, &endpoint);
     if scenario != Scenario::Proof {
         finalization::poll_top(owner.live());
@@ -536,7 +546,16 @@ fn exercise(scenario: Scenario) {
         reports: vec![],
     };
     let mut first_eoe = None;
+    if let Some(wall) = interrupted {
+        drive.wall = wall;
+        drive.settle(&node, owner.live());
+        process_recovery::check_reconciled(&node, &control);
+        first_eoe = Some(3);
+    }
     for _ in 0..4 {
+        if first_eoe.is_some() {
+            break;
+        }
         let (height, eoe) = drive.key(&node, owner.live());
         if eoe {
             first_eoe = Some(height);

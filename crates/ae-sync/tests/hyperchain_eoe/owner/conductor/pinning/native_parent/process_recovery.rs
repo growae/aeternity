@@ -6,6 +6,15 @@ const STAGE: &str = "AE_NATIVE_PARENT_PROCESS_STAGE";
 
 const INTERRUPT: &str = "sixth-pin-pending";
 const RECOVER: &str = "resume-sixth-pin";
+const WAITING: &str = "first-parent-response";
+const RECONCILE: &str = "reconcile-first-parent";
+
+#[path = "submission_loss.rs"]
+mod submission_loss;
+pub(super) use submission_loss::{
+    check_reconciled, exercise_submission_loss, interrupt_before_reply, recover_submission,
+    waiting_for_reply,
+};
 
 struct Worker(Child);
 impl Worker {
@@ -41,7 +50,7 @@ impl Worker {
             if let Some(status) = child.0.try_wait().unwrap() {
                 break status;
             }
-            if stage == INTERRUPT && root.join("process-resume.json").is_file() {
+            if matches!(stage, INTERRUPT | WAITING) && root.join("process-resume.json").is_file() {
                 // The child published this marker by atomic rename while the
                 // conductor still held the database. Terminate only our child.
                 child.0.kill().unwrap();
@@ -306,6 +315,7 @@ fn resume(continuation: Scenario) {
 #[ignore = "owned worker for the bounded native parent process recovery controller"]
 fn process_worker() {
     match std::env::var(STAGE).unwrap().as_str() {
+        WAITING | RECONCILE => super::exercise(Scenario::ThroughPin(21)),
         INTERRUPT => super::exercise(Scenario::ThroughPin(18)),
         RECOVER => resume(Scenario::ThroughPin(18)),
         "initial" => super::exercise(Scenario::ProcessRecovery),

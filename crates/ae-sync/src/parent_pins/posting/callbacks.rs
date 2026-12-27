@@ -135,6 +135,49 @@ async fn publish(
     }
     Ok(hash)
 }
+// A durable AE spend can outlive the connection which submitted it.
+// Only a matching transaction lookup resolves that gap. Never resubmit
+// the bytes, fetch a nonce, or infer acceptance from HTTP status alone.
+pub(super) async fn reconcile(
+    t: &Transport,
+    n: &Node,
+    post: &Post,
+    record: &ae_storage::parent_posts::Record,
+) -> Result<Vec<u8>, Failure> {
+    let signed =
+        SignedTransaction::<Spend>::decode(&record.transaction).map_err(|_| Failure::Recovered)?;
+    let tx = signed.transaction();
+    if signed.encode() != record.transaction
+        || tx.sender() != post.account
+        || tx.recipient() != Id::new(IdTag::Account, post.account.0)
+        || tx.amount() != &post.amount
+        || tx.fee() != &post.fee
+        || tx.payload() != record.intent.payload
+    {
+        return Err(Failure::Recovered);
+    }
+    let hash = api::encode(ApiType::TxHash, &signed.hash().0);
+    if hash.len() > t.config.maximum_hash_bytes {
+        return Err(Failure::Local(super::Error::ResourceLimit));
+    }
+    let reply = t
+        .request(n, &format!("/v3/transactions/{hash}"), None)
+        .await
+        .map_err(Failure::Local)?
+        .ok_or(Failure::Recovered)?;
+    if reply.get("hash").and_then(Value::as_str) != Some(hash.as_str())
+        || !reply
+            .get("block_height")
+            .and_then(Value::as_i64)
+            .is_some_and(|h| h >= -1)
+        || reply.get("encoded_tx").and_then(Value::as_str)
+            != Some(api::encode(ApiType::Transaction, &record.transaction).as_str())
+    {
+        return Err(Failure::Recovered);
+    }
+    Ok(hash.into_bytes())
+}
+
 pub(super) async fn post(
     t: &Transport,
     n: &Node,

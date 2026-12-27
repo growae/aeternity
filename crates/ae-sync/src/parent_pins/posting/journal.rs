@@ -81,6 +81,16 @@ impl Call<'_> {
             storage::Reservation::Existing(record) => Ok(Some(record)),
         }
     }
+    pub(super) fn confirm(
+        &mut self,
+        record: &storage::Record,
+        hash: Vec<u8>,
+    ) -> Result<(), Failure> {
+        self.writer
+            .record_response(record, hash)
+            .map_err(Failure::Journal)?;
+        Ok(())
+    }
     pub(super) fn response(&mut self, hash: Vec<u8>) -> Result<(), Failure> {
         let record = self
             .writer

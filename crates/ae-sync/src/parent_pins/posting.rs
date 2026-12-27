@@ -121,6 +121,7 @@ impl Progress {
     }
 }
 pub(super) struct Job {
+    reconcile: bool,
     post: Post,
     payload: Vec<u8>,
     reply: SyncSender<Outcome>,
@@ -159,6 +160,13 @@ impl Request {
 }
 impl Client {
     pub fn post(&self, post: Post) -> Result<Request, Error> {
+        self.post_with_reconciliation(post, false)
+    }
+    pub(crate) fn post_with_reconciliation(
+        &self,
+        post: Post,
+        reconcile: bool,
+    ) -> Result<Request, Error> {
         self.check()?;
         if !self.has_nodes {
             return Err(Error::NoParents);
@@ -183,6 +191,7 @@ impl Client {
         let progress = Progress::default();
         self.requests
             .try_send(super::Job::Post(Job {
+                reconcile,
                 post,
                 payload,
                 reply,
@@ -217,9 +226,17 @@ pub(super) fn run(
             biased;
             error = transport::cancelled(stop, &job.cancel, job.deadline) => Err(Failure::Local(error)),
             result = async {
-                if let Some(call) = &journal
+                if let Some(call) = &mut journal
                     && let Some(record) = call.existing()? {
                     job.progress.begin(journal::submission(&record));
+                    if job.reconcile && record.response.is_none()
+                        && node.chain == Chain::Aeternity
+                        && record.endpoint == node.origin().as_str().as_bytes()
+                    {
+                        let hash = callbacks::reconcile(transport, node, &job.post, &record).await?;
+                        call.confirm(&record, hash.clone())?;
+                        return Ok(hash);
+                    }
                     return record.response.ok_or(Failure::Recovered);
                 }
                 callbacks::post(transport, node, signing, &job.post, &job.payload, &job.progress, journal.as_mut()).await
