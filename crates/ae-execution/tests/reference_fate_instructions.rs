@@ -703,6 +703,82 @@ fn absent_contract_is_an_operational_fetch_request_and_retries_the_same_instruct
 }
 
 #[test]
+fn element_materializes_the_entry_state_only_on_abort() {
+    use std::cell::Cell;
+    #[derive(Debug)]
+    struct Probe<'a>(&'a Cell<usize>);
+    impl Clone for Probe<'_> {
+        fn clone(&self) -> Self {
+            self.0.set(self.0.get() + 1);
+            Self(self.0)
+        }
+    }
+    impl ae_trie::NodeReader for Probe<'_> {
+        fn node(&self, _: &ae_types::Hash256) -> Result<Option<Vec<u8>>, ae_trie::Error> {
+            panic!("element does not access storage")
+        }
+    }
+    let clones = Cell::new(0);
+    let context = context(&FIXTURE["cases"][0]);
+    let executor = Executor {
+        context: &context,
+        order: &otp_order::profile(&FIXTURE["profile"]),
+        overrides: &Overrides::default(),
+        contracts: &BTreeMap::new(),
+    };
+    let mut stores = Stores::new(Version::for_protocol(6));
+    stores.put_contract(KEY, Backend(Store::new(Trie::new(Probe(&clones)))));
+    let input = State {
+        accumulator: Accumulator {
+            top: Value::Tuple(vec![Value::Boolean(true)]),
+            rest: [Value::Integer(42.into())].into(),
+        },
+        meter: Meter {
+            protocol: 6,
+            gas: 10000.into(),
+            created_cells: 2.into(),
+            metering_floor: None,
+        },
+        stores,
+        memory: BTreeMap::new(),
+    };
+    let read = |index: u32| {
+        executor
+            .step(
+                &input,
+                &Instruction {
+                    opcode: Opcode::Element,
+                    operands: vec![
+                        Operand::Stack,
+                        Operand::Immediate(Value::Integer(index.into())),
+                        Operand::Stack,
+                    ],
+                },
+                Limits::default(),
+            )
+            .unwrap()
+    };
+    let Outcome::Continue { state, .. } = read(0) else {
+        panic!()
+    };
+    assert_eq!(state.accumulator.top, Value::Boolean(true));
+    assert_eq!(clones.get(), 1);
+    let Outcome::Abort {
+        state,
+        reason: Reason::ElementBounds(_),
+        ..
+    } = read(1)
+    else {
+        panic!()
+    };
+    assert_eq!(state.accumulator.top, input.accumulator.top);
+    assert_eq!(state.accumulator.rest, input.accumulator.rest);
+    assert_eq!(state.meter.created_cells, input.meter.created_cells);
+    assert_eq!(state.meter.gas, context.reserved_gas);
+    assert_eq!(input.meter.gas, 10000.into());
+}
+
+#[test]
 fn unimplemented_instruction_body_is_an_operational_stop() {
     let row = &FIXTURE["cases"][0];
     let input = state(row, &row["initial"]["gas"]);

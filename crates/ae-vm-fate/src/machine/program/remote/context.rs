@@ -203,14 +203,11 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: Host<S::Error>> Step<'_, '_, S, O,
                 };
                 if ins.opcode == BalanceOther {
                     // balance_other captures API before reading its operand.
-                    let before = self.entry_host.clone();
-                    self.host = before.clone();
+                    self.host = self.entry_host.clone();
                     match self.host.balance(key).map_err(Self::host_fault)? {
                         Some(n) => Value::Integer(n),
                         None => {
-                            self.state = self.entry.clone();
-                            self.host = self.entry_host.clone();
-                            self.host = before;
+                            self.restore_entry();
                             Value::Integer(0.into())
                         }
                     }
@@ -305,8 +302,7 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: Host<S::Error>> Step<'_, '_, S, O,
                     p,
                 ) => p.clone(),
                 _ => {
-                    self.state = self.entry.clone();
-                    self.host = self.entry_host.clone();
+                    self.restore_entry();
                     return Err(Fault::Abort(match v {
                         Value::Integer(n) => Reason::LogIllegalInt(n.clone()),
                         Value::Bits(_) | Value::BitsNil => Reason::LogIllegalBits,

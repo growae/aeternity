@@ -323,8 +323,9 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                         reset_debug_on_jump: self.reset_debug_on_jump,
                         context: self.context.clone(),
                         reserved_gas: self.reserved_gas.clone(),
-                        state: self.entry.clone(),
-                        entry: self.entry.clone(),
+                        state: self.entry_state(),
+                        entry: self.entry,
+                        entry_gas: self.entry_gas.clone(),
                         executor: self.executor,
                         remaining: self.remaining,
                     };

@@ -201,7 +201,10 @@ struct Step<'a, 'b, S, O, H = ()> {
     host: H,
     entry_host: H,
     state: State<S>,
-    entry: State<S>,
+    // Dispatch only changes gas before the instruction reads its operands.
+    // Borrow the rest of the input until an abort or APPEND needs a snapshot.
+    entry: &'a State<S>,
+    entry_gas: Option<BigInt>,
     executor: &'a Executor<'b, S, O>,
     remaining: Limits,
     reserved_gas: BigInt,
@@ -317,8 +320,7 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
                         .gas_at_protocol(state.meter.protocol)
                         .into(),
                 )?;
-                step.entry = step.state.clone();
-                step.entry_host = step.host.clone();
+                step.entry_gas = Some(step.state.meter.gas.clone());
                 eval(step)
             },
         )
@@ -388,7 +390,8 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
             reset_debug_on_jump: true,
             context: self.context.clone(),
             state: state.clone(),
-            entry: state.clone(),
+            entry: state,
+            entry_gas: None,
             executor: self,
             remaining,
             reserved_gas: self.context.reserved_gas.clone(),
@@ -655,9 +658,19 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
     fn native(&self, reason: &'static str) -> Fault<S::Error> {
         Fault::Exception(Exception::Native(reason))
     }
-    fn entry_abort(&mut self, reason: Reason) -> Fault<S::Error> {
-        self.state = self.entry.clone();
+    fn entry_state(&self) -> State<S> {
+        let mut state = self.entry.clone();
+        if let Some(gas) = &self.entry_gas {
+            state.meter.gas.clone_from(gas);
+        }
+        state
+    }
+    fn restore_entry(&mut self) {
+        self.state = self.entry_state();
         self.host = self.entry_host.clone();
+    }
+    fn entry_abort(&mut self, reason: Reason) -> Fault<S::Error> {
+        self.restore_entry();
         Fault::Abort(reason)
     }
 }

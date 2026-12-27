@@ -286,8 +286,7 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: Host<S::Error>> Step<'_, '_, S, O,
                 let key = self.oracle_key(&args[1], ObjectKind::Oracle, "oracle")?;
                 let signature = self.oracle_signature(&args[0])?;
                 let Some(ttl) = ttl(&args[2], false) else {
-                    self.state = self.entry.clone();
-                    self.host = self.entry_host.clone();
+                    self.restore_entry();
                     return Err(self.oracle_error(name, "bad_ttl"));
                 };
                 self.delegation(session, name, &key, None, signature)?;

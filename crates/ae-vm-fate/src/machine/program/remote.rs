@@ -863,8 +863,7 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: Host<S::Error>> Step<'_, '_, S, O,
             match self.read(&ins.operands[6])? {
                 Value::Boolean(b) => b,
                 v => {
-                    self.state = self.entry.clone();
-                    self.host = self.entry_host.clone();
+                    self.restore_entry();
                     return Err(Fault::Abort(Reason::ValueType {
                         value: v,
                         expected: "bool",
