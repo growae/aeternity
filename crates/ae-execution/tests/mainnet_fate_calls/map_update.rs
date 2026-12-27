@@ -5,8 +5,11 @@ use ae_execution::{contracts::Error as ContractError, transactions::batch};
 // projects only the two accounts, MapTest and every storage key it touches.
 // Roots compared below belong to this projection, not to the full block.
 fn input() -> (J, SignedTransaction<Transaction>) {
-    let mut row: J =
-        serde_json::from_str(include_str!("../fixtures/lima_map_update.json")).unwrap();
+    let row: J = serde_json::from_str(include_str!("../fixtures/lima_map_update.json")).unwrap();
+    decode_input(row, 232_015)
+}
+
+fn decode_input(mut row: J, height: u64) -> (J, SignedTransaction<Transaction>) {
     let raw = api::decode_as(ApiType::Transaction, row["signed"].as_str().unwrap()).unwrap();
     let signed = SignedTransaction::<Transaction>::decode(&raw).unwrap();
     assert_eq!(signed.encode(), raw);
@@ -22,7 +25,7 @@ fn input() -> (J, SignedTransaction<Transaction>) {
     let Header::Micro(header) = header else {
         panic!()
     };
-    assert_eq!(header.common.height, 232_015);
+    assert_eq!(header.common.height, height);
     assert_eq!(header.common.version, 4);
     assert_eq!(
         ae_trie::transaction_root([raw.as_slice()]).unwrap().0,
@@ -35,7 +38,12 @@ fn input() -> (J, SignedTransaction<Transaction>) {
     (row, signed)
 }
 
-fn projected(row: &J, signed: &SignedTransaction<Transaction>, after: bool) -> Trees {
+fn projected(
+    row: &J,
+    signed: &SignedTransaction<Transaction>,
+    after: bool,
+    entries: usize,
+) -> Trees {
     let TransactionLeaf::Contract(tx) = signed.transaction().leaf() else {
         panic!()
     };
@@ -55,7 +63,7 @@ fn projected(row: &J, signed: &SignedTransaction<Transaction>, after: bool) -> T
         // Each reference map row is byte-for-byte a pair in the signed
         // calldata. Reuse these bytes instead of embedding a second copy.
         let pairs = &tx.operation().call_data()[11..];
-        assert_eq!(pairs.len(), 259 * (37 + 29));
+        assert_eq!(pairs.len(), entries * (37 + 29));
         let map = row["map_prefix"].as_str().unwrap();
         for pair in pairs.chunks_exact(37 + 29) {
             let (key, value) = pair.split_at(37);
@@ -124,10 +132,10 @@ pub(super) fn projected_state(
 #[test]
 fn lima_map_update_matches_public_call_and_original_projected_state() {
     let (row, signed) = input();
-    let expected = snapshot(&projected(&row, &signed, true));
+    let expected = snapshot(&projected(&row, &signed, true, 259));
     let options = batch::Options::strict_block(6_000_000.into());
     for profile in DATA["profiles"].as_array().unwrap() {
-        let mut state = projected(&row, &signed, false);
+        let mut state = projected(&row, &signed, false, 259);
         let result = with_config(&row, profile, |context, config| {
             batch::apply(
                 std::slice::from_ref(&signed),
@@ -164,13 +172,22 @@ fn lima_map_update_matches_public_call_and_original_projected_state() {
 #[test]
 fn lima_map_update_old_work_limit_is_operational_and_atomic() {
     let (row, signed) = input();
-    let mut state = projected(&row, &signed, false);
-    let before = snapshot(&state);
-    let error = with_config(&row, &DATA["profiles"][0], |context, mut config| {
-        config.fate_limits = ae_vm_fate::Limits::default();
+    let mut state = projected(&row, &signed, false, 259);
+    check_limit(&row, &signed, &mut state, ae_vm_fate::Limits::default());
+}
+
+fn check_limit(
+    row: &J,
+    signed: &SignedTransaction<Transaction>,
+    state: &mut Trees,
+    limits: ae_vm_fate::Limits,
+) {
+    let before = snapshot(state);
+    let error = with_config(row, &DATA["profiles"][0], |context, mut config| {
+        config.fate_limits = limits;
         batch::apply(
-            &[signed],
-            &mut state,
+            std::slice::from_ref(signed),
+            state,
             context,
             &config,
             &batch::Options::strict_block(6_000_000.into()),
@@ -186,5 +203,49 @@ fn lima_map_update_old_work_limit_is_operational_and_atomic() {
         panic!()
     };
     assert!(matches!(*error, ContractError::FateResourceLimit(_)));
-    assert_eq!(snapshot(&state), before);
+    assert_eq!(snapshot(state), before);
+}
+
+// The mainnet header and signed call are historical. The Erlang projection
+// used 100 AE, map size 30,000 and no prior entries for the 464 touched keys.
+// Compare only those rows, account effects and the call receipt.
+#[test]
+fn lima_large_map_update_retries_after_exhausting_the_old_invocation_limit() {
+    let (row, signed) = decode_input(
+        serde_json::from_str(include_str!("../fixtures/lima_large_map_update.json")).unwrap(),
+        245_484,
+    );
+    let mut state = projected(&row, &signed, false, 464);
+    check_limit(
+        &row,
+        &signed,
+        &mut state,
+        ae_vm_fate::Limits {
+            max_nodes: 8_000_000,
+            max_bytes: 192 * 1024 * 1024,
+            ..Default::default()
+        },
+    );
+    let result = with_config(&row, &DATA["profiles"][0], |context, config| {
+        batch::apply(
+            std::slice::from_ref(&signed),
+            &mut state,
+            context,
+            &config,
+            &batch::Options::strict_block(6_000_000.into()),
+        )
+        .unwrap()
+    });
+    assert!(result.rejected.is_empty());
+    let [(0, receipt)] = result.accepted.as_slice() else {
+        panic!()
+    };
+    assert_eq!(receipt.transaction_hash, Some(signed.hash()));
+    check_receipt(receipt, &row);
+    assert_eq!(receipt.call.as_ref().unwrap().gas_used, 279_105.into());
+    assert_eq!(result.remaining_gas, Some((6_000_000 - 1_073_785).into()));
+    assert_eq!(
+        snapshot(&state),
+        snapshot(&projected(&row, &signed, true, 464))
+    );
 }

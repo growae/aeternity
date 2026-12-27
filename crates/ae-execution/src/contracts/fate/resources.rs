@@ -6,11 +6,13 @@ use ae_vm_fate::{
 
 /// A transaction revisits live values across many instructions. Count those
 /// visits against a finite invocation allowance, separate from the size of
-/// any single decode, VM advance, or store projection.
+/// any single decode, VM advance, or store projection. The 464-entry Lima
+/// map call revisits its arguments across thousands of advances. These
+/// cumulative charges do not allocate a buffer of the specified size.
 pub fn transaction_limits() -> Limits {
     Limits {
-        max_nodes: 8_000_000,
-        max_bytes: 192 * 1024 * 1024,
+        max_nodes: 24_000_000,
+        max_bytes: 512 * 1024 * 1024,
         ..Limits::default()
     }
 }
