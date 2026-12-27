@@ -316,7 +316,9 @@ impl Negotiation {
             temporary_channel_id: self.temporary.as_ref().ok_or(Error::Protocol)?,
             minimum_depth: number(&depth.value),
             minimum_depth_strategy: Some(match depth.strategy {
-                Strategy::Plain => codec::MinimumDepthStrategy::Undefined,
+                // send_channel_accept logs the local strategy before the codec
+                // maps plain to byte zero and the remote side decodes undefined.
+                Strategy::Plain => codec::MinimumDepthStrategy::Other("plain".into()),
                 Strategy::TxFee => codec::MinimumDepthStrategy::TxFee,
             }),
             initiator_amount: number(&terms.initiator_amount),
@@ -337,22 +339,22 @@ impl Negotiation {
             return Err(Error::ChainHashMismatch);
         }
         if self.depth.is_none() {
-            self.depth = Some(
-                if message
-                    .minimum_depth_strategy
-                    .as_ref()
-                    .map(codec::MinimumDepthStrategy::as_str)
-                    == Some("txfee")
-                    && message.minimum_depth.sign() != Sign::Minus
-                {
-                    Depth {
-                        strategy: Strategy::TxFee,
-                        value: unsigned(&message.minimum_depth)?,
-                    }
-                } else {
-                    Depth::default_for(Strategy::TxFee)
+            let strategy = match message
+                .minimum_depth_strategy
+                .as_ref()
+                .map(codec::MinimumDepthStrategy::as_str)
+            {
+                Some("plain") => Some(Strategy::Plain),
+                Some("txfee") => Some(Strategy::TxFee),
+                _ => None,
+            };
+            self.depth = Some(match strategy {
+                Some(strategy) if message.minimum_depth.sign() != Sign::Minus => Depth {
+                    strategy,
+                    value: unsigned(&message.minimum_depth)?,
                 },
-            );
+                _ => Depth::default_for(Strategy::TxFee),
+            });
         }
         // Accept amounts and participant fields are not adopted by the native
         // initiator. Later signed-transaction checks have their own boundary.

@@ -131,6 +131,49 @@ fn native_minimum_depth_preferences_and_wire_opening_checks() {
 }
 
 #[test]
+fn native_plain_accept_preserves_sent_history_before_wire_conversion() {
+    let mut config = setup();
+    config.minimum_depth = Preference {
+        strategy: Some(Strategy::Plain),
+        value: Some(23.into()),
+    };
+    let mut responder = Negotiation::new(config, noise::Role::Responder).unwrap();
+    let mut initiator = Negotiation::new(setup(), noise::Role::Initiator).unwrap();
+    let Message::ChannelOpen(open) = initiator.open(key(9)).unwrap() else {
+        unreachable!()
+    };
+    responder.receive_open(&open).unwrap();
+    let sent = responder.accept().unwrap();
+    let saved = codec::OwnedMessage::capture(&sent, Default::default(), 4096).unwrap();
+    let Message::ChannelAccept(local) = saved.message() else {
+        unreachable!()
+    };
+    assert_eq!(
+        local.minimum_depth_strategy.as_ref().unwrap().as_str(),
+        "plain"
+    );
+    let mut direct = Negotiation::new(setup(), noise::Role::Initiator).unwrap();
+    direct.open(key(9)).unwrap();
+    direct.receive_accept(&local).unwrap();
+    assert_eq!(direct.depth(), responder.depth());
+
+    let bytes = sent.encode(Default::default()).unwrap();
+    let Message::ChannelAccept(received) = codec::decode(&bytes, Default::default()).unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        received.minimum_depth_strategy,
+        Some(codec::MinimumDepthStrategy::Undefined)
+    );
+    initiator.receive_accept(&received).unwrap();
+    assert_eq!(
+        initiator.depth(),
+        Some(&Depth::default_for(Strategy::TxFee))
+    );
+}
+
+#[test]
 fn native_attachment_key_order_and_wildcard_account_requirement() {
     let bytes = |r: &J, k: &str| -> [u8; 32] {
         hex::decode(r[k].as_str().unwrap())
