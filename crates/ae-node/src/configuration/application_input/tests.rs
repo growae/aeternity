@@ -138,7 +138,7 @@ fn original_file_compositions_and_separate_typed_argument_overlay_match() {
         let mut actual = actual.unwrap();
         let argv = row["application_argv"].as_array().unwrap();
         if !argv.is_empty() {
-            // The CLI supports -aecore. Exercise -jobs through the typed API.
+            // Also exercise the single-application overlay independently of startup.
             assert_eq!(row["id"], "ordered_configs_and_cli");
             assert_eq!(argv[0], "-jobs");
             let group = argv[1..]
@@ -460,3 +460,94 @@ fn operator_snapshot_retains_arbitrary_terms_and_raw_startup_projection() {
 }
 
 mod cpu;
+
+#[test]
+fn grouped_applications_share_the_budget_and_only_explicit_sampler_arguments_change_sampling() {
+    use ae_sync::tx_pool_feedback::Sampling;
+    let lab = Lab::new();
+    let mut arguments = ApplicationArguments::default();
+    let snapshot = |a: &ApplicationArguments| {
+        Snapshot::capture_with_aecore(&[], &lab.0, &lab.0, &BTreeMap::new(), a).unwrap()
+    };
+    arguments.push_for("aehttp", &["unused".into()]).unwrap();
+    assert!(snapshot(&arguments).environment().is_none());
+    arguments
+        .push_for("jobs", &["sample_interval".into(), "80".into()])
+        .unwrap();
+    let timing = snapshot(&arguments);
+    assert_eq!(timing.projection.timing, vec![("sample_interval", 80)]);
+    assert_eq!(timing.projection.sampling, None);
+    assert!(
+        !timing
+            .environment()
+            .unwrap()
+            .applications()
+            .contains_key("aehttp")
+    );
+    arguments
+        .push_for("jobs", &["samplers".into(), "[]".into()])
+        .unwrap();
+    assert_eq!(
+        snapshot(&arguments).projection.sampling,
+        Some(Sampling::Disabled)
+    );
+    let active = r#"[{<<"mempool.size">>,aec_sampler_tx_pool,[]}]"#;
+    let mut configured = ApplicationArguments::default();
+    configured
+        .push_for("jobs", &["samplers".into(), active.into()])
+        .unwrap();
+    assert_eq!(
+        snapshot(&configured).projection.sampling,
+        Some(Sampling::Mempool)
+    );
+    let mut limited = ApplicationArguments {
+        bytes: super::super::MAX_BYTES - 4,
+        ..Default::default()
+    };
+    let pair = ["k".into(), "1".into()];
+    limited.push_for("aehttp", &pair).unwrap();
+    assert_eq!(limited.push(&pair), Err(Error::Limit));
+    assert_eq!(limited.group_count(), 1);
+    assert_eq!(limited.words, 2);
+    assert!(!limited.groups.contains_key("aecore"));
+}
+
+#[test]
+fn grouped_applications_preserve_typed_setup_and_monitoring_expansion() {
+    use super::super::resolution::Directories;
+    let lab = Lab::new();
+    let mut arguments = ApplicationArguments::default();
+    arguments
+        .push_for("setup", &["data_dir".into(), r#""stage""#.into()])
+        .unwrap();
+    arguments
+        .push_for(
+            "aemon",
+            &[
+                "period".into(),
+                "755".into(),
+                "publisher_interval".into(),
+                r#"{'$value',"$env(period)"}"#.into(),
+            ],
+        )
+        .unwrap();
+    let snapshot =
+        Snapshot::capture_with_aecore(&[], &lab.0, &lab.0, &BTreeMap::new(), &arguments).unwrap();
+    let mut context = Context::new(Directories {
+        home: lab.0.display().to_string(),
+        data: "fallback".into(),
+        log: "logs".into(),
+    })
+    .unwrap();
+    snapshot.apply(&mut context).unwrap();
+    assert_eq!(
+        context.monitoring_value("publisher_interval").unwrap(),
+        Term::Integer(755.into())
+    );
+    assert_eq!(
+        context
+            .expand("aehttp", &serde_json::json!("$DATA_DIR/current"))
+            .unwrap(),
+        serde_json::json!("stage/current")
+    );
+}

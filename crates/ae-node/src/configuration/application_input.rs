@@ -67,25 +67,39 @@ impl Environment {
     }
 }
 
-/// Ordered -aecore groups. Bound the argument copies before the term parser
+/// Preserve the single-application API for callers that supply -aecore groups.
+pub type AecoreArguments = ApplicationArguments;
+
+/// Keep group order within each application. Bound copies across all flags before the parser
 /// applies its shared file and argument budgets.
 #[derive(Clone, Default)]
-pub struct AecoreArguments {
-    groups: Vec<Vec<String>>,
+pub struct ApplicationArguments {
+    groups: BTreeMap<&'static str, Vec<Vec<String>>>,
     words: usize,
     bytes: usize,
 }
-impl fmt::Debug for AecoreArguments {
+impl fmt::Debug for ApplicationArguments {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AecoreArguments")
-            .field("groups", &self.groups.len())
+        f.debug_struct("ApplicationArguments")
+            .field("groups", &self.group_count())
             .field("words", &self.words)
             .finish()
     }
 }
-impl AecoreArguments {
+impl ApplicationArguments {
     pub fn push(&mut self, group: &[OsString]) -> Result<(), Error> {
-        if self.groups.len() >= files::MAX_FILES {
+        self.push_for("aecore", group)
+    }
+
+    fn group_count(&self) -> usize {
+        self.groups.values().map(Vec::len).sum()
+    }
+    pub(crate) fn push_for(
+        &mut self,
+        application: &'static str,
+        group: &[OsString],
+    ) -> Result<(), Error> {
+        if self.group_count() >= files::MAX_FILES {
             return Err(Error::Limit);
         }
         let words = self
@@ -106,7 +120,7 @@ impl AecoreArguments {
             .iter()
             .map(|word| word.to_str().map(str::to_owned).ok_or(Error::Encoding))
             .collect::<Result<Vec<_>, _>>()?;
-        self.groups.push(values);
+        self.groups.entry(application).or_default().push(values);
         self.words = words;
         self.bytes = bytes;
         Ok(())
@@ -152,18 +166,24 @@ impl Snapshot {
         arguments: &AecoreArguments,
     ) -> Result<Self, Error> {
         let paths = files::select(explicit, cwd, release, env)?;
-        let has_pairs = arguments.groups.iter().any(|group| !group.is_empty());
+        let has_pairs = arguments
+            .groups
+            .values()
+            .flatten()
+            .any(|group| !group.is_empty());
         if paths.is_empty() && !has_pairs {
             return Ok(Self::default());
         }
         let mut environment = files::load(&paths, cwd)?;
-        if has_pairs {
-            environment = environment.with_arguments("aecore", &arguments.groups)?;
+        for (&app, groups) in &arguments.groups {
+            if groups.iter().any(|group| !group.is_empty()) {
+                environment = environment.with_arguments(app, groups)?;
+            }
         }
         let mut projection = Projection::from_environment(&environment)?;
         // Missing jobs.samplers in a loaded operator file selects Disabled.
-        // Bare -aecore arguments must leave the original sampler choice alone.
-        if paths.is_empty() {
+        // With arguments alone only an explicit jobs.samplers changes the selection.
+        if paths.is_empty() && environment.get("jobs", "samplers").is_none() {
             projection.sampling = None;
         }
         Ok(Self {

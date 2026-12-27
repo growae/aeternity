@@ -123,3 +123,43 @@ async fn captured_http_settings_reach_real_listeners_and_survive_reload_staging(
         drop(TcpListener::bind(address).unwrap());
     }
 }
+
+#[test]
+fn application_groups_reach_http_and_channel_options_before_json_precedence() {
+    let lab = Lab::new("on_demand", false);
+    let mut config = lab.config();
+    config["system"]["dev_mode"] = json!(false);
+    config["system"]["offline_mode"] = json!(true);
+    config["mining"]["strictly_follow_top"] = json!(true);
+    config["chain"]["persist"] = json!(false);
+    config["websocket"]["channel"]
+        .as_object_mut()
+        .unwrap()
+        .remove("port");
+    lab.write("node.json", &config);
+    std::fs::write(lab.0.join("http.config"), input(1)).unwrap();
+    let argv=lab.command().get_args().map(ToOwned::to_owned).chain([
+        "-aehttp","selected_port","23","protocol_options","[{max_skip_body_length,1789}]",
+        "-jobs","sample_interval","81","-config","http",
+        "-aehttp","channel",r#"[{websocket,[{port,{'$value',"$env(selected_port)"}},{handlers,4},{listen_address,<<"127.0.0.1">>}]}]"#,
+    ].map(OsString::from)).collect::<Vec<_>>();
+    let Command::Run(args) = Command::parse(argv).unwrap() else {
+        panic!()
+    };
+    let home = BTreeMap::from([(OsString::from("HOME"), lab.0.as_os_str().into())]);
+    let exe = Path::new(env!("CARGO_BIN_EXE_ae-node"));
+    let snapshot = args.capture_operator(&lab.0, &home, exe).unwrap();
+    std::fs::write(lab.0.join("http.config"), "malformed").unwrap();
+    let plan = args
+        .stage_with_operator(&lab.0, &home, exe, &snapshot)
+        .unwrap();
+    let resolved = plan.configuration().resolved();
+    let http = startup::Startup::resolve(&resolved).unwrap();
+    assert_eq!(http.max_skip_body_length, 1789);
+    // Explicit JSON wins for external.port. Channel port still uses the
+    // argument replacing selected_port inside the captured application.
+    assert_eq!(http.endpoints[0].port, 0);
+    let websocket = startup::channel::Startup::resolve(&resolved).unwrap();
+    assert_eq!((websocket.port, websocket.acceptors), (json!(23), json!(4)));
+    assert!(!lab.0.join("chain").exists());
+}

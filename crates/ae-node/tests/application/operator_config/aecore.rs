@@ -191,7 +191,7 @@ fn malformed_terms_and_excess_groups_fail_without_opening_storage() {
     );
     assert!(parse(vec!["-aecore".into(); 64]).is_ok());
     assert!(parse(vec!["-aecore".into(); 65]).is_err());
-    for option in ["-jobs", "-aehttp", "--unknown", "--database"] {
+    for option in ["-unknown", "-aehttp2", "--unknown", "--database"] {
         assert!(parse(["-aecore", KEY, "17", option].map(OsString::from).to_vec()).is_err());
     }
     assert!(!lab.0.join("chain").exists());
@@ -228,6 +228,17 @@ fn release_wrappers_forward_interleaved_groups_to_the_same_snapshot() {
         let argv = prefix
             .into_iter()
             .chain(["-aecore", KEY, r#"{'$value',"$env(auction_blocks)"}"#])
+            .chain([
+                "-jobs",
+                "sample_interval",
+                "80",
+                "--",
+                "-aehttp",
+                "selected_port",
+                "0",
+                "--",
+                "--",
+            ])
             .chain(suffix)
             .chain([
                 "-config",
@@ -248,6 +259,15 @@ fn release_wrappers_forward_interleaved_groups_to_the_same_snapshot() {
             other => panic!("unexpected {other:?}"),
         };
         let snapshot = capture(&lab, &runtime);
+        let raw = snapshot.environment().unwrap();
+        assert_eq!(
+            raw.get("jobs", "sample_interval"),
+            Some(&Term::Integer(80.into()))
+        );
+        assert_eq!(
+            raw.get("aehttp", "selected_port"),
+            Some(&Term::Integer(0.into()))
+        );
         let mut context = ae_node::configuration::resolution::Context::new(
             ae_node::configuration::resolution::Directories {
                 home: lab.0.display().to_string(),
@@ -404,4 +424,214 @@ fn supervised_reboot_refolds_repeated_keys_after_operator_file_changes() {
     assert_eq!(control(&path, "stop")["ok"], true);
     supervisor.process.wait(true);
     assert!(!path.exists());
+}
+
+#[test]
+fn application_groups_preserve_otp_order_with_and_without_file_keys() {
+    let lab = lab();
+    std::fs::write(
+        lab.0.join("other.config"),
+        "[{aehttp,[{selected_port,55}]},{jobs,[{sample_interval,44}]}].",
+    )
+    .unwrap();
+    // OTP 26 application_controller places a new group before preceding
+    // groups, then merges each application's keys against its own file list.
+    let repeated = [
+        "-aehttp",
+        "selected_port",
+        "11",
+        "-jobs",
+        "sample_interval",
+        "75",
+        "dangling",
+        "-aemon",
+        "publisher_interval",
+        "755",
+        "-setup",
+        "data_dir",
+        r#""stage""#,
+        "-aecore",
+        KEY,
+        "17",
+        "-aehttp",
+        "selected_port",
+        "19",
+        "-jobs",
+        "sample_interval",
+        "84",
+    ];
+    let paired = [
+        "-jobs",
+        "sample_interval",
+        "80",
+        "sample_interval",
+        "81",
+        "-aehttp",
+        "selected_port",
+        "8",
+        "selected_port",
+        "9",
+    ];
+    for (file, group, port, period) in [
+        (false, &repeated[..], 11, 75),
+        (true, &repeated[..], 19, 84),
+        (false, &paired[..], 9, 81),
+        (true, &paired[..], 8, 80),
+    ] {
+        let mut tail = group.to_vec();
+        if file {
+            tail.extend(["-config", "other"]);
+        }
+        let snapshot = capture(&lab, &arguments_for(&lab, &tail));
+        let env = snapshot.environment().unwrap();
+        assert_eq!(
+            env.get("aehttp", "selected_port"),
+            Some(&Term::Integer(port.into()))
+        );
+        assert_eq!(
+            env.get("jobs", "sample_interval"),
+            Some(&Term::Integer(period.into()))
+        );
+        assert_eq!(env.get("jobs", "dangling"), None);
+        if group == repeated {
+            assert_eq!(
+                env.get("setup", "data_dir").unwrap().text().as_deref(),
+                Some("stage")
+            );
+            assert_eq!(
+                env.get("aemon", "publisher_interval"),
+                Some(&Term::Integer(755.into()))
+            );
+            assert_eq!(env.get("aecore", KEY), Some(&Term::Integer(17.into())));
+        }
+    }
+}
+
+#[test]
+fn application_groups_share_limits_and_preserve_otp_pair_boundaries() {
+    let lab = lab();
+    let flags = ["-aecore", "-aehttp", "-jobs", "-aemon", "-setup"];
+    let many = |n: usize| {
+        Command::parse(
+            ["--execution-profile", "profile.json"]
+                .into_iter()
+                .chain(flags.into_iter().cycle().take(n))
+                .map(OsString::from),
+        )
+    };
+    assert!(many(64).is_ok());
+    assert!(many(65).is_err());
+    let args = arguments_for(
+        &lab,
+        &[
+            "-jobs",
+            "samplers",
+            "[]",
+            "-aehttp",
+            "selected_port",
+            "0",
+            "-jobs",
+            "sample_update_delay",
+            "0",
+            "-jobs",
+            "sample_interval",
+            "80",
+            "-jobs",
+            "-aehttp",
+            "{",
+        ],
+    );
+    let snapshot = capture(&lab, &args);
+    let env = snapshot.environment().unwrap();
+    assert_eq!(
+        env.get("aehttp", "selected_port"),
+        Some(&Term::Integer(0.into()))
+    );
+    assert_eq!(
+        env.get("jobs", "sample_interval"),
+        Some(&Term::Integer(80.into()))
+    );
+    assert_eq!(
+        env.get("jobs", "sample_update_delay"),
+        Some(&Term::Integer(0.into()))
+    );
+    assert!(
+        env.get("jobs", "samplers")
+            .unwrap()
+            .list()
+            .unwrap()
+            .is_empty()
+    );
+    for flag in flags {
+        let args = arguments_for(&lab, &[flag, "unused", "{"]);
+        assert!(
+            args.capture_operator(&lab.0, &environment(&lab), Path::new(EXE))
+                .is_err()
+        );
+    }
+    let args = arguments_for(&lab, &["-jobs", "sample_interval", "0"]);
+    assert!(
+        args.capture_operator(&lab.0, &environment(&lab), Path::new(EXE))
+            .is_err()
+    );
+    assert!(!lab.0.join("chain").exists());
+}
+
+#[test]
+fn application_groups_select_the_sampler_even_without_a_config_file() {
+    let lab = lab();
+    let mut config = lab.config();
+    config["load_levels"] = json!({"mempool":{"size":"pending:1"}});
+    lab.write("node.json", &config);
+    let env = environment(&lab);
+    let prepare = |group: &[&str]| arguments_for(&lab, group).prepare(&lab.0, &env, Path::new(EXE));
+    // The configured threshold is only interpreted by an active sampler.
+    drop(prepare(&["-jobs", "samplers", "[]"]).unwrap());
+    let active = r#"[{<<"mempool.size">>,aec_sampler_tx_pool,[]}]"#;
+    let error = prepare(&["-jobs", "samplers", active])
+        .err()
+        .expect("active sampler");
+    assert_eq!(error.phase, "transaction pool sampler");
+    assert!(error.detail().contains("Scalar(Native(Badarg))"));
+    assert!(!lab.0.join("chain").exists());
+}
+
+#[test]
+fn application_groups_accept_otp_separators_and_leave_fixed_values_intact() {
+    let Command::Run(args) = Command::parse(
+        [
+            "--execution-profile",
+            "profile.json",
+            "--config",
+            "--",
+            "-jobs",
+            "sample_interval",
+            "80",
+            "--",
+            "-aehttp",
+            "selected_port",
+            "3",
+            "--",
+            "--",
+            "-jobs",
+            "sample_update_delay",
+            "11",
+            "--",
+        ]
+        .map(OsString::from),
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(args.config.as_deref(), Some(Path::new("--")));
+    let lab = lab();
+    let snapshot = capture(&lab, &args);
+    let env = snapshot.environment().unwrap();
+    for (app, key, value) in [
+        ("jobs", "sample_interval", 80),
+        ("aehttp", "selected_port", 3),
+        ("jobs", "sample_update_delay", 11),
+    ] {
+        assert_eq!(env.get(app, key), Some(&Term::Integer(value.into())));
+    }
 }
