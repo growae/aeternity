@@ -236,3 +236,52 @@ fn versioned_release_selects_active_sys_config_and_expands_launcher_bindings() {
     assert_eq!(fs::read(inactive.join("sys.config")).unwrap(), b"[].");
     assert!(!lab.0.join("data").exists());
 }
+
+#[test]
+fn relative_release_output_is_prepared_before_vm_file_selection() {
+    let lab = Lab::new();
+    let root = lab.0.join("release home");
+    fs::create_dir_all(root.join("out")).unwrap();
+    fs::create_dir(lab.0.join("out")).unwrap();
+    fs::create_dir(lab.0.join("conf")).unwrap();
+    fs::write(
+        lab.0.join("conf/sys.config.src"),
+        b"[{jobs,[{sample_interval,${PERIOD}}]}].",
+    )
+    .unwrap();
+    let run = || {
+        let (code, out, error) = call_with(
+            &lab,
+            &[
+                "--release-home",
+                "release home",
+                "--execution-profile",
+                "absent.json",
+            ],
+            |cmd| {
+                cmd.env("RELX_CONFIG_PATH", "conf/sys.config")
+                    .env("RELX_OUT_FILE_PATH", "out")
+                    .env("PERIOD", "7400");
+            },
+        );
+        assert_ne!(code, 0);
+        assert!(out.is_empty());
+        String::from_utf8(error).unwrap()
+    };
+    assert!(run().contains("operator application input"));
+    assert_eq!(
+        fs::read(lab.0.join("out/sys.config")).unwrap(),
+        b"[{jobs,[{sample_interval,7400}]}].\n"
+    );
+    fs::write(
+        root.join("out/sys.config"),
+        b"[{jobs,[{sample_interval,7500}]}].",
+    )
+    .unwrap();
+    assert!(run().contains("execution profile file"));
+    assert_eq!(
+        fs::read(root.join("out/sys.config")).unwrap(),
+        b"[{jobs,[{sample_interval,7500}]}]."
+    );
+    assert!(!lab.0.join("data").exists());
+}

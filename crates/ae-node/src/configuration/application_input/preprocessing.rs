@@ -19,10 +19,7 @@ pub(super) fn prepare(
     let root = release.join("sys.config");
     let input = if let Some(path) = configured {
         let path = PathBuf::from(path);
-        // The original helper and later VM can have different cwd anchors.
-        if !path.is_absolute() {
-            return Err(Error::Unsupported("relative RELX_CONFIG_PATH"));
-        }
+        line_path(&path)?;
         path
     } else if root.is_file() {
         root
@@ -45,15 +42,17 @@ pub(super) fn prepare(
         }
         return Ok(None);
     };
-    let src = suffix(&input, ".src");
-    let orig = suffix(&input, ".orig");
+    // The release helper reads and writes from its invocation directory.
+    // Keep the selected spelling for the VM, which starts in the release root.
+    let src = cwd.join(suffix(&input, ".src"));
+    let orig = cwd.join(suffix(&input, ".orig"));
     let source = if src.is_file() {
         Some((src, true, false))
     } else if value(env, "RELX_REPLACE_OS_VARS").is_some() {
         if orig.is_file() {
             Some((orig.clone(), true, false))
         } else {
-            Some((input.clone(), true, true))
+            Some((cwd.join(&input), true, true))
         }
     } else if orig.is_file() {
         Some((orig.clone(), false, false))
@@ -61,7 +60,7 @@ pub(super) fn prepare(
         None
     };
     let Some((source, expand, may_backup)) = source else {
-        return Ok(Some(input));
+        return Ok(Some(release.join(input)));
     };
     let output = output_path(cwd, &input, env)?;
     let bytes = read(&source)?;
@@ -76,11 +75,12 @@ pub(super) fn prepare(
     } else {
         None
     };
-    if may_backup && source == output {
+    let destination = cwd.join(&output);
+    if may_backup && source == destination {
         write(&orig, &bytes)?;
     }
-    write(&output, expanded.as_deref().unwrap_or(&bytes))?;
-    Ok(Some(output))
+    write(&destination, expanded.as_deref().unwrap_or(&bytes))?;
+    Ok(Some(release.join(output)))
 }
 
 fn value<'a>(env: &'a BTreeMap<OsString, OsString>, name: &str) -> Option<&'a OsString> {
@@ -98,13 +98,7 @@ fn output_path(
 ) -> Result<PathBuf, Error> {
     line_path(input)?;
     let directory = match value(env, "RELX_OUT_FILE_PATH") {
-        Some(path) if cwd.join(path).is_dir() => {
-            let path = PathBuf::from(path);
-            if !path.is_absolute() {
-                return Err(Error::Unsupported("relative RELX_OUT_FILE_PATH"));
-            }
-            path
-        }
+        Some(path) if cwd.join(path).is_dir() => PathBuf::from(path),
         _ => input.parent().ok_or(Error::Shape)?.to_path_buf(),
     };
     line_path(&directory)?;

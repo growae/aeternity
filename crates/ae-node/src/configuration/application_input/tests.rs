@@ -357,7 +357,10 @@ fn encoding_selection_preprocessing_and_input_budgets_are_explicit() {
         vec![lab.0.join("other")]
     );
     environment.insert("RELX_CONFIG_PATH".into(), "relative.config".into());
-    assert!(files::select(&[], &lab.0, &lab.0, &environment).is_err());
+    assert_eq!(
+        files::select(&[], &lab.0, &lab.0, &environment).unwrap(),
+        vec![lab.0.join("relative.config")]
+    );
     assert!(matches!(
         files::load(&vec![path; 65], &lab.0),
         Err(Error::Limit)

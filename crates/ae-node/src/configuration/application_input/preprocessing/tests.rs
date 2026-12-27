@@ -343,3 +343,101 @@ fn versioned_release_config_includes_merge_before_projection_and_arguments() {
     assert_eq!(root.application_config(), Some(Path::new("root.json")));
     assert_eq!(env.get(OsStr::new("RELEASE_VSN")).unwrap(), "inactive");
 }
+
+#[test]
+fn release_preprocessing_and_vm_lookup_use_distinct_directories() {
+    use super::super::super::Term;
+    let lab = Lab::new();
+    let release = lab.0.join("node");
+    let env = BTreeMap::from([
+        (
+            OsString::from("RELX_CONFIG_PATH"),
+            OsString::from("conf/sys.config"),
+        ),
+        (
+            OsString::from("RELX_OUT_FILE_PATH"),
+            OsString::from("generated files"),
+        ),
+    ]);
+    let source = b"[{jobs,[{sample_interval,${PERIOD:-7300}}]}].";
+    lab.write("conf/sys.config.src", source);
+    lab.write("node/conf/sys.config.src", b"wrong source");
+    std::fs::create_dir(lab.0.join("generated files")).unwrap();
+    lab.write(
+        "node/generated files/sys.config",
+        b"[{jobs,[{sample_interval,7902}]}].",
+    );
+    let period = |snapshot: &Snapshot| {
+        snapshot
+            .environment()
+            .unwrap()
+            .get("jobs", "sample_interval")
+            .cloned()
+            .unwrap()
+    };
+    let snapshot = Snapshot::capture(&[], &lab.0, &release, &env).unwrap();
+    assert_eq!(period(&snapshot), Term::Integer(7902.into()));
+    assert_eq!(
+        std::fs::read(lab.0.join("generated files/sys.config")).unwrap(),
+        b"[{jobs,[{sample_interval,7300}]}].\n"
+    );
+    assert_eq!(
+        std::fs::read(lab.0.join("conf/sys.config.src")).unwrap(),
+        source
+    );
+    assert!(!lab.0.join("conf/sys.config").exists());
+    let mut redirect = env.clone();
+    redirect.insert(
+        "RELX_OUT_FILE_PATH".into(),
+        lab.0.join("generated files").into_os_string(),
+    );
+    assert_eq!(
+        period(&Snapshot::capture(&[], &lab.0, &release, &redirect).unwrap()),
+        Term::Integer(7300.into())
+    );
+    let mut original = env.clone();
+    original.remove(OsStr::new("RELX_OUT_FILE_PATH"));
+    assert!(matches!(
+        Snapshot::capture(&[], &lab.0, &release, &original),
+        Err(Error::Io(std::io::ErrorKind::NotFound))
+    ));
+    assert!(lab.0.join("conf/sys.config").exists());
+    assert_eq!(period(&snapshot), Term::Integer(7902.into()));
+}
+
+#[test]
+fn release_includes_fall_back_to_the_vm_root_and_explicit_files_keep_caller_paths() {
+    let lab = Lab::new();
+    let release = lab.0.join("node");
+    let active = format!("node/releases/{}", env!("CARGO_PKG_VERSION"));
+    lab.write(&format!("{active}/sys.config"), br#"["settings"]."#);
+    lab.write(
+        "node/settings.config",
+        br#"[{aecore,[{config,"release.yaml"}]}]."#,
+    );
+    lab.write(
+        "settings.config",
+        br#"[{aecore,[{config,"caller.yaml"}]}]."#,
+    );
+    lab.write("conf/sys.config", br#"["settings"]."#);
+    let env = BTreeMap::new();
+    let snapshot = Snapshot::capture(&[], &lab.0, &release, &env).unwrap();
+    assert_eq!(
+        snapshot.application_config(),
+        Some(Path::new("release.yaml"))
+    );
+    let explicit = Snapshot::capture(&["conf/sys.config".into()], &lab.0, &release, &env).unwrap();
+    assert_eq!(
+        explicit.application_config(),
+        Some(Path::new("caller.yaml"))
+    );
+    lab.write(
+        &format!("{active}/settings.config"),
+        br#"[{aecore,[{config,"sibling.yaml"}]}]."#,
+    );
+    let snapshot = Snapshot::capture(&[], &lab.0, &release, &env).unwrap();
+    assert_eq!(
+        snapshot.application_config(),
+        Some(Path::new("sibling.yaml"))
+    );
+}

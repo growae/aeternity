@@ -165,7 +165,8 @@ impl Snapshot {
         env: &BTreeMap<OsString, OsString>,
         arguments: &AecoreArguments,
     ) -> Result<Self, Error> {
-        let paths = files::select(explicit, cwd, release, env)?;
+        let release = cwd.join(release);
+        let paths = files::select(explicit, cwd, &release, env)?;
         let has_pairs = arguments
             .groups
             .values()
@@ -174,7 +175,15 @@ impl Snapshot {
         if paths.is_empty() && !has_pairs {
             return Ok(Self::default());
         }
-        let mut environment = files::load(&paths, cwd)?;
+        // scripts/aeternity_bin changes directory before passing the selected
+        // sys.config to the VM. Includes try siblings first, then that directory.
+        // Explicit VM inputs bypass the launcher's release selection.
+        let vm_cwd = if explicit.is_empty() {
+            release.as_path()
+        } else {
+            cwd
+        };
+        let mut environment = files::load(&paths, vm_cwd)?;
         for (&app, groups) in &arguments.groups {
             if groups.iter().any(|group| !group.is_empty()) {
                 environment = environment.with_arguments(app, groups)?;
