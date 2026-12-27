@@ -114,15 +114,23 @@ impl Recipe {
             self.config.coordinator,
         );
         coordinator.set_live_gossip_cache(self.services.gossip.clone());
-        let runtime = match &self.services.publication {
-            Some(port) => Runtime::spawn_managed_with_capacity(
+        let runtime = match (&self.services.publication, self.services.elapsed) {
+            (port, Some(elapsed)) => Runtime::spawn_with_clock(
+                coordinator,
+                order,
+                self.config.runtime,
+                self.capacity.clone(),
+                port.clone(),
+                elapsed,
+            ),
+            (Some(port), None) => Runtime::spawn_managed_with_capacity(
                 coordinator,
                 order,
                 self.config.runtime,
                 self.capacity.clone(),
                 port.clone(),
             ),
-            None => Runtime::spawn_with_capacity(
+            (None, None) => Runtime::spawn_with_capacity(
                 coordinator,
                 order,
                 self.config.runtime,

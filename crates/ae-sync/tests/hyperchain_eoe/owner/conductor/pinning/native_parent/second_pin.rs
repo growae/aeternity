@@ -3,7 +3,7 @@ use ae_hyperchain::{block::Event, chain::RunEnv, consensus_contract::Contract};
 use ae_vm_fate::value::{ObjectPayload, Value as Fate};
 
 #[path = "fifth.rs"]
-mod fifth;
+pub(super) mod fifth;
 #[path = "fourth.rs"]
 mod fourth;
 #[path = "payout.rs"]

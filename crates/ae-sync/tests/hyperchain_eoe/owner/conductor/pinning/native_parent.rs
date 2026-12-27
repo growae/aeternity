@@ -43,6 +43,13 @@ struct Control {
     deadline: Instant,
 }
 impl Control {
+    fn limit(name: &str) -> usize {
+        match name {
+            // Both files retain custody snapshots across all epochs.
+            "process-resume.json" | "child-result.json" => 2 << 20,
+            _ => 1 << 20,
+        }
+    }
     fn read(&self, name: &str) -> Value {
         let path = self.root.join(name);
         loop {
@@ -52,7 +59,7 @@ impl Control {
             );
             match fs::metadata(&path) {
                 Ok(meta) => {
-                    assert!(meta.is_file() && meta.len() <= 1 << 20);
+                    assert!(meta.is_file() && meta.len() <= Self::limit(name) as u64);
                     return serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -63,13 +70,7 @@ impl Control {
     }
     fn write(&self, name: &str, value: &Value) {
         let raw = serde_json::to_vec(value).unwrap();
-        // The child report retains each custody snapshot across all epochs.
-        let limit = if name == "child-result.json" {
-            2 << 20
-        } else {
-            1 << 20
-        };
-        assert!(raw.len() <= limit);
+        assert!(raw.len() <= Self::limit(name));
         let target = self.root.join(name);
         assert!(!target.exists());
         let temporary = target.with_extension("partial");
@@ -85,7 +86,7 @@ impl Control {
     }
     fn command(&mut self, operation: &str, hash: Option<&str>) -> Value {
         self.sequence += 1;
-        assert!(self.sequence <= 32);
+        assert!(self.sequence <= 34);
         self.write(
             &format!("command-{}.json", self.sequence),
             &json!({"sequence":self.sequence,"operation":operation,"hash":hash}),
@@ -136,9 +137,10 @@ fn start_live(node: &Node, endpoint: &parent_pins::Node) -> Owned {
     );
     let mut cfg = configuration_at(node, endpoint);
     cfg.parent.hosts = backend.hosts();
-    // Ordinary constructor installs actual selected-state parent targets.
+    // Keep the live selected-state targets and 4 ms consensus slots. Give
+    // each 4 ms vote deadline 500 ms of host scheduling time in this fixture.
     Owned(Some(
-        Conductor::start(
+        Conductor::start_with_vote_clock(
             node.db.clone(),
             node.config.clone(),
             [12, 13, 14]
@@ -150,6 +152,7 @@ fn start_live(node: &Node, endpoint: &parent_pins::Node) -> Owned {
                 .collect(),
             cfg,
             backend,
+            |start| start.elapsed() / 125,
         )
         .unwrap(),
     ))
@@ -418,6 +421,18 @@ fn live_native_ae_parent_ninth_pin_pays_the_eighth_into_a_future_stake_lock() {
 #[ignore = "requires the pinned original AE parent through the twelfth inclusion"]
 fn live_native_ae_parent_later_pins_activate_the_epoch_thirteen_stake_lock() {
     exercise(Scenario::ThroughPin(12));
+}
+
+#[test]
+#[ignore = "requires the pinned original AE parent through the thirteenth inclusion"]
+fn live_native_ae_parent_thirteenth_pin_pays_the_twelfth_with_epoch_fourteen_weights() {
+    exercise(Scenario::ThroughPin(13));
+}
+
+#[test]
+#[ignore = "requires the pinned original AE parent through the thirteenth inclusion"]
+fn live_native_ae_parent_process_restart_after_thirteenth_inclusion_preserves_epoch_fourteen() {
+    process_recovery::exercise(Scenario::ThroughPin(13));
 }
 
 #[test]
@@ -780,6 +795,10 @@ fn exercise(scenario: Scenario) {
             result,
         )
     };
+    if process_recovery::saving_epoch_fourteen() {
+        assert!(result.is_null() && control.root.join("process-resume.json").is_file());
+        return;
+    }
     control.write("child-result.json", &result);
     assert_eq!(control.command("shutdown", None)["posts"], result["posts"]);
 }

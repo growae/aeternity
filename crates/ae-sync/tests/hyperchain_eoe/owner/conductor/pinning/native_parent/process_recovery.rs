@@ -53,10 +53,15 @@ impl Drop for Worker {
     }
 }
 
+pub(super) fn saving_epoch_fourteen() -> bool {
+    std::env::var(STAGE).as_deref() == Ok("before-epoch-fourteen")
+}
+
 pub(super) fn exercise(continuation: Scenario) {
-    let (stage, expected_rows) = match continuation {
-        Scenario::ProcessRecovery => ("resume", 11),
-        Scenario::SecondPin => ("resume-payout", 16),
+    let (first, stage, expected_rows) = match continuation {
+        Scenario::ProcessRecovery => ("initial", "resume", 11),
+        Scenario::SecondPin => ("initial", "resume-payout", 16),
+        Scenario::ThroughPin(13) => ("before-epoch-fourteen", "resume-epoch-fourteen", 70),
         _ => unreachable!("unsupported worker continuation"),
     };
     assert!(std::env::var_os(STAGE).is_none());
@@ -69,7 +74,7 @@ pub(super) fn exercise(continuation: Scenario) {
     };
     // Children retain this controller's owned process group, so the outer
     // coordinator accounts for their memory and joins them on failure too.
-    let initial = Worker::run(&control.root, "initial", control.deadline);
+    let initial = Worker::run(&control.root, first, control.deadline);
     let saved = control.read("process-resume.json");
     assert_eq!(saved["pid"], initial["pid"]);
     assert!(control.root.join("rust-child").is_dir());
@@ -87,7 +92,17 @@ pub(super) fn exercise(continuation: Scenario) {
         assert_eq!(result["second_pin"]["staking_before"]["epoch"], 3);
         assert_eq!(result["second_pin"]["staking_after"]["epoch"], 4);
     }
-    check_history(&control, &result, expected_rows);
+    if continuation == Scenario::ThroughPin(13) {
+        assert_eq!(saved["control_sequence"], 32);
+        assert_eq!(saved["state"]["custody"].as_array().unwrap().len(), 24);
+        assert_eq!(result["thirteenth_pin"]["height"], 42);
+        assert_eq!(result["posts"], 14);
+        assert_eq!(result["reopens"], 15);
+        assert_eq!(result["history"]["blocks"], expected_rows);
+        assert_eq!(control.read("command-34.json")["operation"], "shutdown");
+    } else {
+        check_history(&control, &result, expected_rows);
+    }
     control.write(
         "process-workers.json",
         &json!({"workers":[initial,resumed],
@@ -134,28 +149,6 @@ fn resume(continuation: Scenario) {
     let before = observation(&node, "before-process-exit");
     assert_eq!(before, saved["state"]);
     let mut result = saved["result"].clone();
-    let custody = records(&node);
-    assert_eq!(custody.len(), 2);
-    for record in &custody {
-        included(&node, record);
-    }
-    let note = custody
-        .iter()
-        .find(|r| r.intent.kind == durable::Kind::Note)
-        .unwrap();
-    let proof = custody
-        .iter()
-        .find(|r| matches!(r.intent.kind, durable::Kind::Proof(_)))
-        .unwrap();
-    assert_eq!(hex::encode(&note.transaction), result["note"]);
-    assert_eq!(hex::encode(&proof.transaction), result["proof"]);
-    assert_eq!(hex::encode(included(&node, note).0), result["note_block"]);
-    let proof_block = included(&node, proof);
-    assert_eq!(hex::encode(proof_block.0), result["proof_block"]);
-    assert_eq!(
-        hex::encode(proof_call(&node, proof, proof_block).serialize().unwrap()),
-        result["proof_call"]
-    );
     let after = observation(&node, "after-process-start");
     result["observations"]
         .as_array_mut()
@@ -169,15 +162,41 @@ fn resume(continuation: Scenario) {
         deadline,
         reports: vec![],
     };
-    let result = finalization::finish(
-        node,
-        &mut control,
-        &endpoint,
-        &mut drive,
-        continuation,
-        &custody,
-        result,
-    );
+    let result = if continuation == Scenario::ThroughPin(13) {
+        second_pin::fifth::resume_epoch_fourteen(node, &mut control, &endpoint, &mut drive, result)
+    } else {
+        let custody = records(&node);
+        assert_eq!(custody.len(), 2);
+        for record in &custody {
+            included(&node, record);
+        }
+        let note = custody
+            .iter()
+            .find(|r| r.intent.kind == durable::Kind::Note)
+            .unwrap();
+        let proof = custody
+            .iter()
+            .find(|r| matches!(r.intent.kind, durable::Kind::Proof(_)))
+            .unwrap();
+        assert_eq!(hex::encode(&note.transaction), result["note"]);
+        assert_eq!(hex::encode(&proof.transaction), result["proof"]);
+        assert_eq!(hex::encode(included(&node, note).0), result["note_block"]);
+        let proof_block = included(&node, proof);
+        assert_eq!(hex::encode(proof_block.0), result["proof_block"]);
+        assert_eq!(
+            hex::encode(proof_call(&node, proof, proof_block).serialize().unwrap()),
+            result["proof_call"]
+        );
+        finalization::finish(
+            node,
+            &mut control,
+            &endpoint,
+            &mut drive,
+            continuation,
+            &custody,
+            result,
+        )
+    };
     control.write("child-result.json", &result);
     assert_eq!(control.command("shutdown", None)["posts"], result["posts"]);
 }
@@ -187,6 +206,8 @@ fn resume(continuation: Scenario) {
 fn process_worker() {
     match std::env::var(STAGE).unwrap().as_str() {
         "initial" => super::exercise(Scenario::ProcessRecovery),
+        "before-epoch-fourteen" => super::exercise(Scenario::ThroughPin(13)),
+        "resume-epoch-fourteen" => resume(Scenario::ThroughPin(13)),
         "resume" => resume(Scenario::ProcessRecovery),
         "resume-payout" => resume(Scenario::SecondPin),
         _ => panic!("unknown worker stage"),

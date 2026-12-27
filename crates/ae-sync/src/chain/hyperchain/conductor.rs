@@ -284,7 +284,31 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
             |source, execution| {
                 super::targets::Live::new(&source, execution).map_err(Error::Source)
             },
-            None,
+            owner::WorkerOptions::default(),
+        )
+    }
+    // Controlled networks may scale just the monotonic vote worker timer.
+    pub fn start_with_vote_clock(
+        database: Arc<Database>,
+        execution: repo::HyperchainConfig<O>,
+        keys: BTreeMap<AccountPublicKey, Ed25519SecretKey>,
+        config: Config,
+        backend: Arc<impl Backend>,
+        elapsed: eoe_runtime::Elapsed,
+    ) -> Result<Self, Error> {
+        Self::start_inner(
+            database,
+            execution,
+            keys,
+            config,
+            backend,
+            |source, execution| {
+                super::targets::Live::new(&source, execution).map_err(Error::Source)
+            },
+            owner::WorkerOptions {
+                elapsed: Some(elapsed),
+                ..Default::default()
+            },
         )
     }
     // Explicit alternate provider for controlled networks and reference tests.
@@ -305,7 +329,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
             config,
             backend,
             |_, _| Ok(targets),
-            None,
+            owner::WorkerOptions::default(),
         )
     }
     // Configured managed roots choose this before any EOE actor exists. The
@@ -327,7 +351,10 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
             |source, execution| {
                 super::targets::Live::new(&source, execution).map_err(Error::Source)
             },
-            Some(publication),
+            owner::WorkerOptions {
+                publication: Some(publication),
+                ..Default::default()
+            },
         )
     }
     pub fn publication_gate(&self) -> Option<Arc<eoe_runtime::publication::DeferredPort>> {
@@ -343,7 +370,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
         mut config: Config,
         backend: Arc<impl Backend>,
         targets: impl FnOnce(Arc<eoe::Source>, &repo::HyperchainConfig<O>) -> Result<T, Error>,
-        publication: Option<Arc<eoe_runtime::publication::DeferredPort>>,
+        workers: owner::WorkerOptions,
     ) -> Result<Self, Error> {
         execution
             .validate_execution()
@@ -574,7 +601,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
             order,
             route.clone(),
             key_service,
-            publication,
+            workers,
         )
         .map_err(Error::Owner)?;
         pool.set_group(owner.worker_group());

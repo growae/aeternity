@@ -35,6 +35,9 @@ pub use route::Route;
 mod votes;
 pub use votes::{VoteQuery, VoteSnapshot};
 
+// Elapsed monotonic time since this worker's start, independent of chain timestamps.
+pub type Elapsed = fn(&Instant) -> Duration;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
     pub command_capacity: usize,
@@ -144,7 +147,7 @@ impl<A: NodeReader + Clone + Send + Sync + 'static, C: NodeReader + Clone + Send
         config: Config,
         capacity: Capacity,
     ) -> io::Result<Self> {
-        Self::spawn_inner(coordinator, order, config, capacity, None)
+        Self::spawn_with_clock(coordinator, order, config, capacity, None, Instant::elapsed)
     }
     pub fn spawn_managed_with_capacity(
         coordinator: Coordinator<A, C>,
@@ -153,14 +156,24 @@ impl<A: NodeReader + Clone + Send + Sync + 'static, C: NodeReader + Clone + Send
         capacity: Capacity,
         publication: Arc<dyn publication::Port>,
     ) -> io::Result<Self> {
-        Self::spawn_inner(coordinator, order, config, capacity, Some(publication))
+        Self::spawn_with_clock(
+            coordinator,
+            order,
+            config,
+            capacity,
+            Some(publication),
+            Instant::elapsed,
+        )
     }
-    fn spawn_inner(
+    // Controlled networks can supply a monotonic timer without changing slot
+    // lengths, vote data, or any other worker's clock.
+    pub fn spawn_with_clock(
         mut coordinator: Coordinator<A, C>,
         order: impl MapOrder + Send + 'static,
         config: Config,
         capacity: Capacity,
         publication: Option<Arc<dyn publication::Port>>,
+        elapsed: Elapsed,
     ) -> io::Result<Self> {
         capacity::validate(config)?;
         if !capacity.matches(config) {
@@ -210,6 +223,7 @@ impl<A: NodeReader + Clone + Send + Sync + 'static, C: NodeReader + Clone + Send
                         order,
                         config,
                         Driver {
+                            elapsed,
                             commands: &commands,
                             outputs,
                             stop: worker_stop,
@@ -362,6 +376,7 @@ fn command_size<A, C>(command: &Command<A, C>, maximum: usize) -> Result<(), Fai
     Ok(())
 }
 struct Driver<'a, A, C> {
+    elapsed: Elapsed,
     commands: &'a Receiver<Request<A, C>>,
     outputs: SyncSender<Output>,
     stop: Arc<AtomicBool>,
@@ -378,6 +393,7 @@ fn run<A: NodeReader + Clone, C: NodeReader + Clone>(
     driver: Driver<'_, A, C>,
 ) {
     let Driver {
+        elapsed,
         commands,
         outputs,
         stop,
@@ -389,6 +405,9 @@ fn run<A: NodeReader + Clone, C: NodeReader + Clone>(
     } = driver;
     let started = Instant::now();
     let start_ms = service.now();
+    let clock = || {
+        start_ms.saturating_add(u64::try_from(elapsed(&started).as_millis()).unwrap_or(u64::MAX))
+    };
     let mut blocked = false;
     loop {
         if stop.load(Ordering::Acquire) {
@@ -402,8 +421,7 @@ fn run<A: NodeReader + Clone, C: NodeReader + Clone>(
         if service.is_stopped() {
             return;
         }
-        let now = start_ms
-            .saturating_add(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+        let now = clock();
         if let Err(error) = service.advance(now) {
             *control.health.lock().expect("EOE health") = Health::WorkStopped(error.clone());
             if !blocked && !pending.send(Output::WorkStopped(error), &outputs, &stop) {
@@ -417,11 +435,6 @@ fn run<A: NodeReader + Clone, C: NodeReader + Clone>(
             }
         }
         if !blocked && let Some(managed) = managed.as_mut() {
-            let clock = || {
-                start_ms.saturating_add(
-                    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                )
-            };
             if let Err(error) = managed.poll(service, &order, clock) {
                 blocked = true;
                 *control.health.lock().expect("EOE health") = Health::WorkStopped(error.clone());
@@ -447,9 +460,7 @@ fn run<A: NodeReader + Clone, C: NodeReader + Clone>(
         match commands.try_recv() {
             Ok(Request { reply, command }) => {
                 pending.command = Some(reply.submission());
-                let now = start_ms.saturating_add(
-                    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                );
+                let now = clock();
                 let command_stop = matches!(command, Command::Stop);
                 let retry = matches!(command, Command::Retry | Command::Configure(_));
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -521,11 +532,6 @@ fn run<A: NodeReader + Clone, C: NodeReader + Clone>(
                 {
                     break;
                 }
-                let clock = || {
-                    start_ms.saturating_add(
-                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    )
-                };
                 let result = service
                     .advance(clock())
                     .and_then(|()| match managed.as_mut() {

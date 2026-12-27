@@ -337,6 +337,57 @@ fn background_runtime_delivers_votes_finalization_and_real_state_timeouts() {
 }
 
 #[test]
+fn scaled_worker_clock_still_expires_both_vote_modes() {
+    let mut h = host(&[], ServiceLimits::default());
+    add_parent(&mut h);
+    let service = Coordinator::new(h, 4_u64.into(), api::Config::default());
+    let config = runtime::Config::default();
+    let started = std::time::Instant::now();
+    let runtime = runtime::Runtime::spawn_with_clock(
+        service,
+        otp_order::profile(&COORDINATOR["profile"]),
+        config,
+        runtime::Capacity::new(config).unwrap(),
+        None,
+        |start| start.elapsed() / 125,
+    )
+    .unwrap();
+    assert!(
+        runtime
+            .try_submit(1, runtime::Command::Negotiate(negotiation(7)))
+            .is_ok()
+    );
+    assert!(
+        runtime
+            .try_submit(
+                2,
+                runtime::Command::Finalize {
+                    request: 9,
+                    view: Arc::new(trees(5))
+                }
+            )
+            .is_ok()
+    );
+    loop {
+        match runtime.recv_timeout(Duration::from_secs(4)).unwrap() {
+            runtime::Output::Service(ServiceOutput::Finalized {
+                request: 9,
+                replies,
+            }) => {
+                // A four-tick deadline cannot expire before 500 ms of wall time.
+                assert!(started.elapsed() >= Duration::from_millis(500));
+                assert_eq!(*replies, [Reply::NoConsensus, Reply::NoConsensus]);
+                break;
+            }
+            runtime::Output::Applied { result: Ok(_), .. }
+            | runtime::Output::Service(ServiceOutput::Publication(_)) => {}
+            other => panic!("unexpected runtime output {other:?}"),
+        }
+    }
+    runtime.shutdown().unwrap();
+}
+
+#[test]
 fn stale_timers_cancel_and_replaced_calls_wait_until_explicit_cancellation() {
     let mut h = host(&[1], ServiceLimits::default());
     add_parent(&mut h);

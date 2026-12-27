@@ -249,6 +249,7 @@ impl Source {
 }
 #[derive(Default)]
 pub(super) struct Services {
+    pub elapsed: Option<runtime::Elapsed>,
     pub gossip: Option<Arc<dyn ae_mempool::gossip::Transactional>>,
     pub parent: Option<ae_hyperchain::parent_cache::runtime::Client>,
     pub route: Option<ae_hyperchain::parent_cache::runtime::Route>,

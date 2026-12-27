@@ -150,10 +150,24 @@ fn advance(
         ae_hyperchain::block::pin_interval(&node.config.rules.consensus, &pin.epoch),
         ((inclusion - 1).into(), (inclusion + 5).into())
     );
-    let parent = control.command(
-        &format!("include-{name}"),
-        Some(post["hash"].as_str().unwrap()),
-    );
+    let parent = if number == 13 && control.sequence == 32 {
+        // The original process already observed parent inclusion. Read its
+        // command receipt once and independently fetch the pin below.
+        assert_eq!(
+            control.read("command-32.json"),
+            json!({
+                "sequence":32,"operation":"include-thirteenth","hash":post["hash"]
+            })
+        );
+        let parent = control.read("reply-32.json");
+        assert_eq!(parent["sequence"], 32);
+        parent
+    } else {
+        control.command(
+            &format!("include-{name}"),
+            Some(post["hash"].as_str().unwrap()),
+        )
+    };
     assert_eq!(parent["before"], pending["snapshot"]);
     assert_eq!(parent["advanced"]["members"], json!([post["hash"]]));
     assert_eq!(parent["included"]["lookup"]["body"]["hash"], parent_hash);
@@ -272,6 +286,9 @@ fn advance(
     } else if number == 9 {
         assert_eq!(before, BigInt::from(24_000_044_288_213_006_056u128));
         assert_eq!(balance, BigInt::from(27_000_050_063_298_006_063u128));
+    } else if number == 13 {
+        assert_eq!(before, BigInt::from(36_000_067_388_539_006_084u128));
+        assert_eq!(balance, BigInt::from(39_000_073_163_630_006_091u128));
     }
     let distributed = balance - before;
     assert_eq!(distributed, payout::distribution(&node, height));
@@ -396,14 +413,24 @@ pub(super) fn finish(
     previous: &[durable::Record],
     scenario: Scenario,
 ) -> Value {
-    let Scenario::ThroughPin(last @ 5..=12) = scenario else {
+    let Scenario::ThroughPin(last @ 5..=13) = scenario else {
         unreachable!("fixture pin")
     };
-    // Genesis and the first five epochs use 25 blocks. Each further
-    // epoch adds three keys and the note and proof microblocks.
-    let blocks = (last + 1) * 5;
     let (mut node, mut custody) = advance(node, control, endpoint, drive, &mut result, previous, 5);
     for number in 6..=last {
+        if number == 13 && process_recovery::saving_epoch_fourteen() {
+            assert_eq!(control.sequence, 31);
+            let pending = &result["twelfth_pin"]["parent_after"];
+            let hash = pending["posted"][12]["hash"].as_str().unwrap();
+            let parent = control.command("include-thirteenth", Some(hash));
+            assert_eq!(parent["before"], pending["snapshot"]);
+            assert_eq!(parent["included"]["lookup"]["body"]["block_height"], 68);
+            assert_eq!(parent["closed"]["top"]["height"], 69);
+            assert_eq!(custody.len(), 24);
+            assert_eq!(records(&node), custody);
+            process_recovery::save(node, control, drive, result);
+            return Value::Null;
+        }
         (node, custody) = advance(
             node,
             control,
@@ -414,6 +441,36 @@ pub(super) fn finish(
             number,
         );
     }
+    close(node, control, result, last)
+}
+
+pub(in super::super) fn resume_epoch_fourteen(
+    node: Node,
+    control: &mut Control,
+    endpoint: &parent_pins::Node,
+    drive: &mut Drive,
+    mut result: Value,
+) -> Value {
+    assert_eq!(control.sequence, 32);
+    let custody = records(&node);
+    assert_eq!(custody.len(), 24);
+    for record in &custody {
+        included(&node, record);
+    }
+    let view = node.db.view().unwrap();
+    assert_eq!(view.status().tip, view.canonical_key(39).unwrap());
+    assert_eq!(view.canonical_key(40).unwrap(), None);
+    drop(view);
+    assert_eq!(staking(&node, 14).1, result["twelfth_pin"]["staking_after"]);
+    let (node, custody) = advance(node, control, endpoint, drive, &mut result, &custody, 13);
+    assert_eq!(custody.len(), 26);
+    close(node, control, result, 13)
+}
+
+fn close(node: Node, control: &Control, mut result: Value, last: u64) -> Value {
+    // Genesis and the first five epochs use 25 blocks. Each further
+    // epoch adds three keys and the note and proof microblocks.
+    let blocks = (last + 1) * 5;
     assert_eq!(result["reopens"], last + 2);
     result["history"] = history::write(&node, control);
     assert_eq!(result["history"]["blocks"], blocks);

@@ -37,6 +37,11 @@ pub struct Config {
     pub pool: eoe::pool::Config,
     pub calls: Limits,
 }
+#[derive(Default)]
+pub(crate) struct WorkerOptions {
+    pub publication: Option<Arc<runtime::publication::DeferredPort>>,
+    pub elapsed: Option<runtime::Elapsed>,
+}
 pub struct Inputs {
     pub source: Arc<Source>,
     pub database: Arc<Database>,
@@ -114,7 +119,15 @@ impl Owner {
         keys: BTreeMap<AccountPublicKey, Ed25519SecretKey>,
         order: impl MapOrder + Clone + Send + 'static,
     ) -> Result<Self, Error> {
-        Self::start_inner(inputs, config, Arc::new(keys), order, None, None, None)
+        Self::start_inner(
+            inputs,
+            config,
+            Arc::new(keys),
+            order,
+            None,
+            None,
+            WorkerOptions::default(),
+        )
     }
     pub fn publication_gate(&self) -> Option<Arc<runtime::publication::DeferredPort>> {
         self.publication.clone()
@@ -126,7 +139,7 @@ impl Owner {
         order: impl MapOrder + Clone + Send + 'static,
         route: parent::Route,
         key_service: KeyService,
-        publication: Option<Arc<runtime::publication::DeferredPort>>,
+        workers: WorkerOptions,
     ) -> Result<Self, Error> {
         Self::start_inner(
             inputs,
@@ -135,7 +148,7 @@ impl Owner {
             order,
             Some(route),
             Some(key_service),
-            publication,
+            workers,
         )
     }
     fn start_inner(
@@ -145,7 +158,7 @@ impl Owner {
         order: impl MapOrder + Clone + Send + 'static,
         route: Option<parent::Route>,
         key_service: Option<KeyService>,
-        publication: Option<Arc<runtime::publication::DeferredPort>>,
+        workers: WorkerOptions,
     ) -> Result<Self, Error> {
         if !inputs
             .source
@@ -159,6 +172,10 @@ impl Owner {
         {
             return Err(Error::Configuration);
         }
+        let WorkerOptions {
+            publication,
+            elapsed,
+        } = workers;
         let requests = Requests::new(config.calls)?;
         let hub = eoe::pool::Hub::new(config.eoe.host.network.clone(), config.pool)
             .map_err(|e| Error::Votes(votes::independent::map_error(e)))?;
@@ -184,6 +201,7 @@ impl Owner {
                 keys,
                 order,
                 Services {
+                    elapsed,
                     gossip: Some(Arc::new(inputs.gossip.clone())),
                     parent: inputs.parent.clone(),
                     route,
