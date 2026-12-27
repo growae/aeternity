@@ -9,6 +9,8 @@ use ae_node::channels::{
 
 #[path = "acknowledgement.rs"]
 mod acknowledgement;
+#[path = "reopen_adjustment.rs"]
+mod adjustment;
 
 #[tokio::test]
 async fn reopening_after_shutdown_error_drops_the_deferred_settlement_unlock_once() {
@@ -70,7 +72,7 @@ pub(super) async fn run(
     };
     if matches!(
         which,
-        Late::ReopenAwaitingAck | Late::ReopenAwaitingLeaveAck
+        Late::ReopenAwaitingAck | Late::ReopenAwaitingLeaveAck | Late::ReopenAdjustment(_)
     ) {
         let peer_owner = chain_events::take(b).await;
         a = handle
@@ -88,15 +90,27 @@ pub(super) async fn run(
         conflict(&mut ac, 5).await;
         info(&mut ac, "open").await;
         open(&a.handle, 1).await;
-        Box::pin(acknowledgement::run(
-            handle,
-            network,
-            (a, ac),
-            peer,
-            (event, expected),
-            which,
-        ))
-        .await;
+        if let Late::ReopenAdjustment(kind) = which {
+            Box::pin(adjustment::run(
+                handle,
+                network,
+                (a, ac),
+                channel,
+                kind,
+                event,
+            ))
+            .await;
+        } else {
+            Box::pin(acknowledgement::run(
+                handle,
+                network,
+                (a, ac),
+                peer,
+                (event, expected),
+                which,
+            ))
+            .await;
+        }
         assert!(!chain_events::pooled(handle, settle.hash()).await);
         peer_owner.session.shutdown().await;
         return;

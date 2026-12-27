@@ -167,6 +167,19 @@ impl Session {
         deadline: Instant,
     ) -> Result<bool, Error> {
         self.check(deadline)?;
+        if self.begin_adjustment_depth(&event)? {
+            return Ok(true);
+        }
+        // An exact adjustment confirmation wins over the common handler.
+        // In the remaining half-signed and lock waits, aesc_fsm treats
+        // unhandled watcher casts as protocol errors.
+        if matches!(
+            self.phase(),
+            Phase::AdjustmentHalf | Phase::AdjustmentDepth | Phase::AdjustmentLocked
+        ) && self.unmatched_watch(&event)
+        {
+            return Err(Error::AdjustmentOuter);
+        }
         if let watcher::Notification::Unlocked(unlocked) = &event {
             if self.begin_unlock(unlocked)? {
                 return Ok(true);
@@ -180,9 +193,6 @@ impl Session {
                     .map_err(|e| Error::Client(Box::new(e)))?;
                 return Ok(true);
             }
-        }
-        if self.begin_adjustment_depth(&event)? {
-            return Ok(true);
         }
         let assumed = self.assumed_event(&event);
         // Both open and channel_closing log discarded depth callbacks.
@@ -203,18 +213,13 @@ impl Session {
                 .map_err(|e| Error::Client(Box::new(e)))?;
             return Ok(true);
         }
+        // A close supersedes the adjustment watch. Let channel_closed
+        // record this late callback in its ordinary drop history.
         if !assumed
+            && self.phase() != Phase::Closed
             && matches!(&event,watcher::Notification::MinimumDepth{tag,..} if tag=="deposit"||tag=="withdraw")
         {
-            match self.phase() {
-                Phase::AdjustmentHalf | Phase::AdjustmentDepth | Phase::AdjustmentLocked => {
-                    return Err(Error::AdjustmentOuter);
-                }
-                // A close supersedes the adjustment watch. Let channel_closed
-                // record this late callback in its ordinary drop history.
-                Phase::Closed => (),
-                _ => return Ok(true),
-            }
+            return Ok(true);
         }
         let mode = self.flow().ok_or(Error::Phase)?.name();
         let channel = match &event {

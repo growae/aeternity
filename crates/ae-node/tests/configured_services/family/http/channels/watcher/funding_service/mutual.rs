@@ -26,6 +26,7 @@ pub(super) enum Late {
     ReopenUnlock,
     ReopenAwaitingAck,
     ReopenAwaitingLeaveAck,
+    ReopenAdjustment(ae_channels::adjustment::Kind),
     Timeout,
     Deposit,
     Withdraw,
@@ -772,7 +773,10 @@ pub(super) async fn run(
         phase(&a.handle, Phase::Closing).await;
         phase(&b.handle, Phase::Closing).await;
         if let Case::MutualLate(
-            which @ (Late::ReopenUnlock | Late::ReopenAwaitingAck | Late::ReopenAwaitingLeaveAck),
+            which @ (Late::ReopenUnlock
+            | Late::ReopenAwaitingAck
+            | Late::ReopenAwaitingLeaveAck
+            | Late::ReopenAdjustment(_)),
         ) = case
         {
             return Box::pin(reopen::run(

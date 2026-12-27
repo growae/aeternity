@@ -1076,7 +1076,7 @@ fn command(kind: Change, nonce: Option<u64>) -> Command {
         block: Block::Hash(Hash256::ZERO),
     }
 }
-async fn prepare(
+pub(super) async fn prepare(
     h: &service::Handle,
     c: &mut Receiver,
     kind: Change,
