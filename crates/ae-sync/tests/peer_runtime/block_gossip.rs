@@ -423,6 +423,118 @@ async fn block_capacity_and_pending_expansion_shutdown_refund_credits_and_join()
     assert_tip(&node, &all[0]);
 }
 #[tokio::test]
+async fn light_block_expansion_bounds_local_wait_and_peer_reply_separately() {
+    enum Case {
+        Timely,
+        LocalTimeout,
+        PeerTimeout,
+    }
+    for case in [Case::Timely, Case::LocalTimeout, Case::PeerTimeout] {
+        let node = Node::new();
+        let all = chain_sync::seed(&node, 1).await;
+        let mut r = run(
+            &node,
+            sync::Config {
+                read_jobs: 1,
+                timeout: Duration::from_secs(5),
+                refresh_interval: Duration::from_secs(60),
+                ..Default::default()
+            },
+            Default::default(),
+        )
+        .await;
+        let held = within(async {
+            while r.handle.status().lifecycle.selected.is_none() {
+                r.handle.changed().await.unwrap();
+            }
+            loop {
+                match r.handle.progress() {
+                    Ok(ticket) => break ticket,
+                    Err(sync::Error::Busy) => tokio::task::yield_now().await,
+                    Err(error) => panic!("live sync progress: {error:?}"),
+                }
+            }
+        })
+        .await;
+        assert!(matches!(r.handle.progress(), Err(sync::Error::Busy)));
+        send(&r, &all[1], true).await;
+        r.wait(|s| s.active == 1).await;
+        // Let the receiver reach local admission before moving the clock.
+        tokio::time::pause();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let local = if matches!(case, Case::LocalTimeout) {
+            6
+        } else {
+            4
+        };
+        tokio::time::advance(Duration::from_secs(local)).await;
+        tokio::time::resume();
+        if matches!(case, Case::LocalTimeout) {
+            let status = r.wait(|s| s.counts.failed == 1).await;
+            assert!(matches!(
+                status.last.unwrap().result,
+                Err(sync::Error::Import(chain::Failure {
+                    progress: None,
+                    error: chain::Error::Timeout,
+                }))
+            ));
+            assert!(!r.remote.is_closed());
+            assert_tip(&node, &all[0]);
+            drop(held);
+            // No wire request was abandoned. Retry on this same connection.
+            send(&r, &all[1], true).await;
+        } else {
+            drop(held);
+        }
+        let request = expansion(&mut r.events).await;
+        assert_eq!(
+            request.message().fields()["hash"],
+            Value::Binary(all[1].hash().unwrap().0.to_vec())
+        );
+        tokio::time::pause();
+        let reply_delay = if matches!(case, Case::PeerTimeout) {
+            6
+        } else {
+            3
+        };
+        tokio::time::advance(Duration::from_secs(reply_delay)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::resume();
+        if matches!(case, Case::PeerTimeout) {
+            let status = r.wait(|s| s.counts.failed == 1).await;
+            assert!(matches!(
+                status.last.unwrap().result,
+                Err(sync::Error::Import(chain::Failure {
+                    progress: None,
+                    error: chain::Error::Timeout,
+                }))
+            ));
+            within(r.remote.monitor().wait()).await;
+            assert_tip(&node, &all[0]);
+        } else {
+            // The first attempt waited four seconds locally. The peer only
+            // needed three seconds of its own five-second response budget.
+            let status = r.handle.status().blocks;
+            assert_eq!(status.active, 1, "{:?}", status.last);
+            assert!(!r.remote.is_closed());
+            r.remote
+                .send(&reply(&all[1], txs(&all[1])))
+                .unwrap()
+                .await
+                .unwrap();
+            let status = r.wait(|s| s.counts.accepted == 1).await;
+            assert_eq!(status.counts.committed, 1);
+            assert_eq!(
+                status.counts.failed,
+                u64::from(matches!(case, Case::LocalTimeout))
+            );
+            assert_tip(&node, &all[1]);
+        }
+        r.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn expansion_timeout_closes_only_its_connection_and_replacement_can_import() {
     let node = Node::new();
     let all = chain_sync::seed(&node, 1).await;

@@ -5,6 +5,19 @@ use ae_chain::{
 };
 use ae_codec::headers::Header;
 use ae_storage::Database;
+use tokio::time::{Instant, timeout_at};
+
+async fn until<T>(
+    deadline: Instant,
+    work: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    timeout_at(deadline, work).await.map_err(|_| {
+        Error::Import(chain::Failure {
+            progress: None,
+            error: chain::Error::Timeout,
+        })
+    })?
+}
 
 fn clock() -> Result<u64, Error> {
     std::time::SystemTime::now()
@@ -139,14 +152,12 @@ fn prepare(
         Ok(Material::Block(Box::new(block)))
     }
 }
-async fn expand<O: MapOrder + Send + Sync + 'static>(
+async fn expansion_request<O: MapOrder + Send + Sync + 'static>(
     context: &Arc<Context<O>>,
     client: &net::Client,
-    fragment: Fragment,
+    fragment: &Fragment,
     hash: Hash256,
-    held: Held,
-    expansion: Expansion,
-) -> Result<(Held, Block, net::Received, Expansion), Error> {
+) -> Result<(blocking::Reservation, Message), Error> {
     let limits = context.config.messages;
     // Reserve read/decoded capacity before issuing an expansion request.
     let reserved = context
@@ -171,6 +182,18 @@ async fn expand<O: MapOrder + Send + Sync + 'static>(
         ]),
         limits,
     )?;
+    Ok((reserved, request))
+}
+async fn expand<O: MapOrder + Send + Sync + 'static>(
+    context: &Arc<Context<O>>,
+    client: &net::Client,
+    fragment: Fragment,
+    hash: Hash256,
+    held: Held,
+    expansion: Expansion,
+    (reserved, request): (blocking::Reservation, Message),
+) -> Result<(Held, Block, net::Received, Expansion), Error> {
+    let limits = context.config.messages;
     let net::Reply::Response(received) = client.request(&request, None)?.await? else {
         return Err(Error::MalformedResponse);
     };
@@ -208,18 +231,17 @@ async fn expand<O: MapOrder + Send + Sync + 'static>(
         })?
         .await?
 }
-async fn receive<O: MapOrder + Send + Sync + 'static>(
-    context: Arc<Context<O>>,
-    expansions: Expansions,
-    client: net::Client,
+async fn inspect<O: MapOrder + Send + Sync + 'static>(
+    context: &Arc<Context<O>>,
+    client: &net::Client,
     held: Held,
     height: Option<u64>,
-) -> Result<Outcome, Error> {
-    context.live(&client).await?;
+) -> Result<(Held, Material), Error> {
+    context.live(client).await?;
     let worker = context.clone();
     let source = client.clone();
     let now_ms = clock()?;
-    let (held, material) = context
+    context
         .reads
         .submit_wait(
             context.config.messages.body_bytes + context.config.messages.work_bytes,
@@ -245,7 +267,17 @@ async fn receive<O: MapOrder + Send + Sync + 'static>(
             },
         )
         .await?
-        .await??;
+        .await?
+}
+async fn receive<O: MapOrder + Send + Sync + 'static>(
+    context: Arc<Context<O>>,
+    expansions: Expansions,
+    client: net::Client,
+    held: Held,
+    height: Option<u64>,
+) -> Result<Outcome, Error> {
+    let mut deadline = Instant::now() + context.config.timeout;
+    let (held, material) = until(deadline, inspect(&context, &client, held, height)).await?;
     let (held, block, reply, expansion) = match material {
         Material::Ignore(reason) => return Ok(Outcome::Ignored(reason)),
         Material::Block(block) => (held, *block, None, None),
@@ -256,11 +288,37 @@ async fn receive<O: MapOrder + Send + Sync + 'static>(
             let Some(expansion) = Expansion::acquire(&expansions, &client, hash) else {
                 return Ok(Outcome::Ignored(Ignored::Duplicate));
             };
-            let (held, block, reply, expansion) =
-                expand(&context, &client, *fragment, hash, held, expansion).await?;
+            let request = until(
+                deadline,
+                expansion_request(&context, &client, &fragment, hash),
+            )
+            .await?;
+            // aec_peer_connection:expand_micro_block starts the timer on
+            // send, after local lookup. Only a missing-transaction request
+            // earns a fresh deadline, shared by reply, reconstruction and intake.
+            deadline = Instant::now() + context.config.timeout;
+            let (held, block, reply, expansion) = until(
+                deadline,
+                expand(&context, &client, *fragment, hash, held, expansion, request),
+            )
+            .await?;
             (held, block, Some(reply), Some(expansion))
         }
     };
+    until(
+        deadline,
+        intake(context, client, held, block, reply, expansion),
+    )
+    .await
+}
+async fn intake<O: MapOrder + Send + Sync + 'static>(
+    context: Arc<Context<O>>,
+    client: net::Client,
+    held: Held,
+    block: Block,
+    reply: Option<net::Received>,
+    expansion: Option<Expansion>,
+) -> Result<Outcome, Error> {
     context.live(&client).await?;
     let now_ms = clock()?;
     let Held {
@@ -301,13 +359,12 @@ pub(super) async fn run<O: MapOrder + Send + Sync + 'static>(
     height: Option<u64>,
 ) -> Completion {
     let monitor = client.monitor();
-    let timeout = context.config.timeout;
     let peer = client.peer();
     let generation = client.generation().clone();
     let result = tokio::select! {
         biased;
-        _=monitor.wait()=>Err(Error::Stale),
-        result=tokio::time::timeout(timeout,receive(context,expansions,client,held,height))=>result.unwrap_or(Err(Error::Import(chain::Failure{progress:None,error:chain::Error::Timeout}))),
+        _ = monitor.wait() => Err(Error::Stale),
+        result = receive(context, expansions, client, held, height) => result,
     };
     let result = match result {
         Err(error) if invalid(&error) => Ok(Outcome::Ignored(Ignored::Invalid(Box::new(error)))),
