@@ -345,6 +345,44 @@ fn advance(
     assert_eq!(next["snapshot"]["lookup"]["body"]["block_height"], -1);
     assert_eq!(next["snapshot"]["account"], parent["closed"]["account"]);
     assert_eq!(next["snapshot"]["members"], json!([post["hash"]]));
+    let mut report = json!({
+        "parent":parent,"parent_after":next,"parent_transaction":parent_hash,
+        "leaders":selected,"note_block":hex::encode(note_block.0),"proof_block":hex::encode(proof_block.0),
+        "proof_call":hex::encode(call.serialize().unwrap()),"height":height,"key":hex::encode(hash.0),
+        "events":format!("{:?}",journal.events),"after":after,"staking_before":before_state,
+        "staking_after":after_state,"distributed":distributed.to_string(),
+    });
+    if let Some(replacement) = &replacement {
+        report["replacement16"] = json!(replacement);
+    }
+    if let Some(leaders) = &next_leaders {
+        report[format!("epoch{}_leaders", epoch + 1)] = json!(leaders);
+    }
+    for (i, seed) in [&original, &next_seed, &upcoming].into_iter().enumerate() {
+        report[format!("epoch{}_seed", epoch + i as u64)] = json!(seed);
+    }
+    result[format!("{name}_pin")] = report;
+    result["posts"] = json!(epoch);
+    result["selected_tip"] = json!(hex::encode(hash.0));
+    if epoch == 6 && process_recovery::interrupting() {
+        let saved = checkpoint(&node);
+        assert_eq!(owner.live().pinning().unwrap().status().state, saved.state);
+        assert!(saved.state.enabled && saved.pending.is_none());
+        let active = saved.state.active.unwrap();
+        assert!(!active.child_note);
+        assert_eq!(active.next_last, BigInt::from(20));
+        assert_eq!(hex::encode(active.leader.0), validators::PRODUCER);
+        assert_eq!(
+            active.parent_hash.as_deref(),
+            Some(
+                next["snapshot"]["lookup"]["body"]["hash"]
+                    .as_str()
+                    .unwrap()
+                    .as_bytes()
+            )
+        );
+        process_recovery::interrupt(&node, control, drive, result);
+    }
     node = reopen(node, &mut owner, &reloaded, result);
     assert_eq!(
         node.db
@@ -386,25 +424,6 @@ fn advance(
         included(&node, record);
     }
     assert_eq!(proof_call(&node, &proof, proof_block), call);
-    let mut report = json!({
-        "parent":parent,"parent_after":next,"parent_transaction":parent_hash,
-        "leaders":selected,"note_block":hex::encode(note_block.0),"proof_block":hex::encode(proof_block.0),
-        "proof_call":hex::encode(call.serialize().unwrap()),"height":height,"key":hex::encode(hash.0),
-        "events":format!("{:?}",journal.events),"after":after,"staking_before":before_state,
-        "staking_after":after_state,"distributed":distributed.to_string(),
-    });
-    if let Some(replacement) = replacement {
-        report["replacement16"] = json!(replacement);
-    }
-    if let Some(leaders) = next_leaders {
-        report[format!("epoch{}_leaders", epoch + 1)] = json!(leaders);
-    }
-    for (i, seed) in [original, next_seed, upcoming].into_iter().enumerate() {
-        report[format!("epoch{}_seed", epoch + i as u64)] = json!(seed);
-    }
-    result[format!("{name}_pin")] = report;
-    result["posts"] = json!(epoch);
-    result["selected_tip"] = json!(hex::encode(hash.0));
     (node, custody)
 }
 
@@ -453,6 +472,111 @@ pub(super) fn finish(
         );
     }
     close(node, control, result, last)
+}
+
+// Replace the ordinary key-18 reopen with recovery from a process that
+// died while the sixth parent transaction was still in the mempool.
+pub(in super::super) fn resume_pending(
+    mut node: Node,
+    control: &mut Control,
+    endpoint: &parent_pins::Node,
+    drive: &mut Drive,
+    mut result: Value,
+) -> Value {
+    assert_eq!(control.sequence, 17);
+    let mut custody = records(&node);
+    assert_eq!(custody.len(), 10);
+    let view = node.db.view().unwrap();
+    let status = view.status();
+    let tip = view.canonical_key(18).unwrap().unwrap();
+    assert_eq!(status.tip, Some(tip));
+    assert_eq!(view.canonical_key(19).unwrap(), None);
+    let journal = view.hyperchain_event(status.revision).unwrap().unwrap();
+    drop(view);
+    let fifth = &result["fifth_pin"];
+    assert_eq!(fifth["key"], hex::encode(tip.0));
+    assert_eq!(fifth["events"], format!("{:?}", journal.events));
+    assert_eq!(staking(&node, 7).1, fifth["staking_after"]);
+    payout::check_rewards(&node, 18);
+    let seed = |n| fifth[format!("epoch{n}_seed")].as_str().unwrap();
+    let leaders = schedule(
+        &node,
+        6,
+        seed(6),
+        fifth["replacement16"].as_str(),
+        seed(7),
+        Some(seed(8)),
+    );
+    assert_eq!(fifth["leaders"], json!(leaders));
+    check_leaders(&node, 16, &leaders);
+    for record in &custody {
+        included(&node, record);
+    }
+    let proof = custody
+        .iter()
+        .find(|record| {
+            record.intent.parent_hash == fifth["parent_transaction"].as_str().unwrap().as_bytes()
+                && matches!(record.intent.kind, durable::Kind::Proof(_))
+        })
+        .unwrap();
+    let proof_block = included(&node, proof);
+    assert_eq!(hex::encode(proof_block.0), fifth["proof_block"]);
+    assert_eq!(
+        hex::encode(proof_call(&node, proof, proof_block).serialize().unwrap()),
+        fifth["proof_call"]
+    );
+    let mut owner = start_live(&node, endpoint);
+    let saved = checkpoint(&node);
+    assert_eq!(owner.live().pinning().unwrap().status().state, saved.state);
+    let hash = saved
+        .state
+        .active
+        .as_ref()
+        .unwrap()
+        .parent_hash
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        reorganization::lookup(
+            owner.live(),
+            std::str::from_utf8(hash).unwrap(),
+            control.deadline
+        ),
+        Some(ae_hyperchain::block::Pin {
+            epoch: 6.into(),
+            child_height: 18.into(),
+            child_hash: tip.0.to_vec(),
+            parent_height: (-1).into(),
+        })
+    );
+    owner.join();
+    assert_eq!(checkpoint(&node), saved);
+    assert_eq!(records(&node), custody);
+    let mut reopened = result["process_recovery"]["before"].clone();
+    reopened["phase"] = json!("sixth-epoch-finalized-reopened");
+    assert_eq!(
+        observation(&node, "sixth-epoch-finalized-reopened"),
+        reopened
+    );
+    result["observations"]
+        .as_array_mut()
+        .unwrap()
+        .push(reopened);
+    assert_eq!(result["reopens"], 6);
+    result["reopens"] = json!(7);
+    for number in 6..=18 {
+        (node, custody) = advance(
+            node,
+            control,
+            endpoint,
+            drive,
+            &mut result,
+            &custody,
+            number,
+        );
+    }
+    assert_eq!(custody.len(), 36);
+    close(node, control, result, 18)
 }
 
 pub(in super::super) fn resume_epoch(

@@ -434,6 +434,12 @@ fn live_native_ae_parent_epoch_nineteen_restarts_with_large_validator_weights() 
 }
 
 #[test]
+#[ignore = "requires the pinned original AE parent and an owned disposable child process"]
+fn live_native_ae_parent_process_loss_with_sixth_pin_pending_preserves_turnover_and_payout() {
+    process_recovery::exercise_pending();
+}
+
+#[test]
 #[ignore = "requires the pinned original AE parent through the thirteenth inclusion"]
 fn live_native_ae_parent_thirteenth_pin_pays_the_twelfth_with_epoch_fourteen_weights() {
     exercise(Scenario::ThroughPin(13));

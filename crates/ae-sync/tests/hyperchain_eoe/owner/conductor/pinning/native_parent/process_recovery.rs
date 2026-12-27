@@ -4,6 +4,9 @@ use std::process::{Child, Command, Stdio};
 const WORKER: &str = "owner::conductor::pinning::native_parent::process_recovery::process_worker";
 const STAGE: &str = "AE_NATIVE_PARENT_PROCESS_STAGE";
 
+const INTERRUPT: &str = "sixth-pin-pending";
+const RECOVER: &str = "resume-sixth-pin";
+
 struct Worker(Child);
 impl Worker {
     fn run(root: &std::path::Path, stage: &str, deadline: Instant) -> Value {
@@ -38,6 +41,20 @@ impl Worker {
             if let Some(status) = child.0.try_wait().unwrap() {
                 break status;
             }
+            if stage == INTERRUPT && root.join("process-resume.json").is_file() {
+                // The child published this marker by atomic rename while the
+                // conductor still held the database. Terminate only our child.
+                child.0.kill().unwrap();
+                let status = child.0.wait().unwrap();
+                assert!(!status.success());
+                #[cfg(unix)]
+                {
+                    use std::os::unix::process::ExitStatusExt;
+                    assert_eq!(status.signal(), Some(9));
+                }
+                return json!({"stage":stage,"pid":pid,"exit_code":status.code(),
+                    "terminated_by_controller":true,"joined":true});
+            }
             thread::sleep(Duration::from_millis(2));
         };
         assert!(status.success(), "worker {stage}: {status}");
@@ -61,6 +78,10 @@ pub(super) fn saving_pin() -> Option<u64> {
     }
 }
 
+pub(super) fn exercise_pending() {
+    run(Scenario::ThroughPin(18), INTERRUPT, RECOVER, 95);
+}
+
 pub(super) fn exercise(continuation: Scenario) {
     let (first, stage, expected_rows) = match continuation {
         Scenario::ProcessRecovery => ("initial", "resume", 11),
@@ -69,6 +90,10 @@ pub(super) fn exercise(continuation: Scenario) {
         Scenario::ThroughPin(13) => ("before-epoch-fourteen", "resume-epoch-fourteen", 70),
         _ => unreachable!("unsupported worker continuation"),
     };
+    run(continuation, first, stage, expected_rows);
+}
+
+fn run(continuation: Scenario, first: &str, stage: &str, expected_rows: usize) {
     assert!(std::env::var_os(STAGE).is_none());
     let root = PathBuf::from(std::env::var("AE_NATIVE_PARENT_CONTROL").unwrap());
     assert!(root.is_absolute() && root.is_dir());
@@ -83,6 +108,14 @@ pub(super) fn exercise(continuation: Scenario) {
     let saved = control.read("process-resume.json");
     assert_eq!(saved["pid"], initial["pid"]);
     assert!(control.root.join("rust-child").is_dir());
+    if first == INTERRUPT {
+        assert_eq!(initial["terminated_by_controller"], true);
+        assert_eq!(saved["database_closed"], false);
+        assert_eq!(saved["control_sequence"], 17);
+        assert_eq!(saved["result"]["posts"], 6);
+        assert_eq!(saved["state"]["custody"].as_array().unwrap().len(), 10);
+        assert!(!control.root.join("command-18.json").exists());
+    }
     let resumed = Worker::run(&control.root, stage, control.deadline);
     assert_ne!(initial["pid"], resumed["pid"]);
     let result = control.read("child-result.json");
@@ -103,11 +136,24 @@ pub(super) fn exercise(continuation: Scenario) {
         } else {
             "eighteenth_pin"
         };
-        assert_eq!(saved["control_sequence"], 2 * last + 6);
-        assert_eq!(
-            saved["state"]["custody"].as_array().unwrap().len(),
-            2 * (last as usize - 1)
-        );
+        if first == INTERRUPT {
+            assert_eq!(
+                result["process_recovery"]["database_closed_before_exit"],
+                false
+            );
+            assert_eq!(
+                result["sixth_pin"]["parent"]["included"]["lookup"]["body"]["block_height"],
+                33
+            );
+            assert_eq!(result["seventh_pin"]["height"], 24);
+            assert_eq!(result["seventh_pin"]["distributed"], "3000005785611000007");
+        } else {
+            assert_eq!(saved["control_sequence"], 2 * last + 6);
+            assert_eq!(
+                saved["state"]["custody"].as_array().unwrap().len(),
+                2 * (last as usize - 1)
+            );
+        }
         assert_eq!(result[name]["height"], 3 * (last + 1));
         assert_eq!(result["posts"], last + 1);
         assert_eq!(result["reopens"], last + 2);
@@ -142,6 +188,27 @@ pub(super) fn save(node: Node, control: &Control, drive: &Drive, mut result: Val
     );
 }
 
+pub(super) fn interrupting() -> bool {
+    std::env::var(STAGE).as_deref() == Ok(INTERRUPT)
+}
+
+pub(super) fn interrupt(node: &Node, control: &Control, drive: &Drive, result: &Value) -> ! {
+    assert_eq!(control.sequence, 17);
+    assert!(interrupting());
+    let before = observation(node, "before-process-exit");
+    control.write(
+        "process-resume.json",
+        &json!({"pid":std::process::id(),"control_sequence":control.sequence,
+        "wall_ms":drive.wall,"state":before,"database_closed":false,"result":result}),
+    );
+    // No destructor, owner shutdown, database close or explicit flush.
+    // The controller terminates this process before starting its successor.
+    while Instant::now() < control.deadline {
+        thread::park_timeout(Duration::from_millis(50));
+    }
+    panic!("controller did not interrupt pending pin");
+}
+
 fn resume(continuation: Scenario) {
     let root = PathBuf::from(std::env::var("AE_NATIVE_PARENT_CONTROL").unwrap());
     let deadline = Instant::now() + Duration::from_secs(80);
@@ -151,7 +218,8 @@ fn resume(continuation: Scenario) {
         deadline,
     };
     let saved = control.read("process-resume.json");
-    assert_eq!(saved["database_closed"], true);
+    let interrupted = std::env::var(STAGE).as_deref() == Ok(RECOVER);
+    assert_eq!(saved["database_closed"], !interrupted);
     assert_ne!(saved["pid"], std::process::id());
     control.sequence = saved["control_sequence"].as_u64().unwrap();
     let ready = control.read("ready.json");
@@ -171,14 +239,17 @@ fn resume(continuation: Scenario) {
         .unwrap()
         .push(after.clone());
     result["process_recovery"] = json!({"source_pid":saved["pid"],"resumed_pid":std::process::id(),
-        "database_closed_before_exit":true,"before":before,"after":after});
+        "database_closed_before_exit":!interrupted,"before":before,"after":after});
     let mut drive = Drive {
         wall: saved["wall_ms"].as_u64().unwrap(),
         clock: Instant::now(),
         deadline,
         reports: vec![],
     };
-    let result = if let Scenario::ThroughPin(last) = continuation {
+    let result = if interrupted {
+        assert!(continuation == Scenario::ThroughPin(18));
+        second_pin::fifth::resume_pending(node, &mut control, &endpoint, &mut drive, result)
+    } else if let Scenario::ThroughPin(last) = continuation {
         second_pin::fifth::resume_epoch(node, &mut control, &endpoint, &mut drive, result, last)
     } else {
         let custody = records(&node);
@@ -221,6 +292,8 @@ fn resume(continuation: Scenario) {
 #[ignore = "owned worker for the bounded native parent process recovery controller"]
 fn process_worker() {
     match std::env::var(STAGE).unwrap().as_str() {
+        INTERRUPT => super::exercise(Scenario::ThroughPin(18)),
+        RECOVER => resume(Scenario::ThroughPin(18)),
         "initial" => super::exercise(Scenario::ProcessRecovery),
         "before-epoch-fourteen" => super::exercise(Scenario::ThroughPin(13)),
         "resume-epoch-fourteen" => resume(Scenario::ThroughPin(13)),
