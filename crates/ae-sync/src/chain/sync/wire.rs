@@ -176,12 +176,13 @@ impl<O: MapOrder + Send + Sync + 'static> Context<O> {
         .await
         .map_err(|_| Error::Timeout)?
     }
-    pub(super) async fn request<T: Send + 'static>(
+    async fn request<T: Send + 'static>(
         &self,
         client: &net::Client,
         kind: Kind,
         fields: BTreeMap<String, Value>,
         expected: Kind,
+        lane: Option<&tokio::sync::Mutex<()>>,
         decode: impl FnOnce(&Message, &Database) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {
         let limits = self.config.messages;
@@ -193,9 +194,22 @@ impl<O: MapOrder + Send + Sync + 'static> Context<O> {
         {
             return Err(Error::Configuration);
         }
-        tokio::time::timeout(self.config.timeout, async {
+        // Native prepare_and_send_request starts the peer timer on send.
+        // Bound local admission and the connection check together, before
+        // starting the RPC timeout.
+        // Dropping an outstanding request would close this peer generation.
+        let (_guard, reserved) = tokio::time::timeout(self.config.timeout, async {
+            let guard = match lane {
+                Some(lane) => Some(lane.lock().await),
+                None => None,
+            };
             let reserved = self.reads.reserve_wait(self.weight()).await?;
             self.live(client).await?;
+            Ok::<_, Error>((guard, reserved))
+        })
+        .await
+        .map_err(|_| Error::Timeout)??;
+        tokio::time::timeout(self.config.timeout, async {
             let request = Message::new(kind, kind.latest(1)?, fields, limits)?;
             let net::Reply::Response(received) = client.request(&request, None)?.await? else {
                 return Err(Error::MalformedResponse);
@@ -274,17 +288,17 @@ impl<O: MapOrder + Send + Sync + 'static> Context<O> {
         };
         // Task identification can query a peer already running agreement.
         // Both wire operations occupy the same native Header response slot.
-        tokio::time::timeout(self.config.timeout, async {
-            let _guard = lane.lock().await;
-            let checkpoints = self.importer.context.strategy.checkpoints().clone();
-            let mode = self.importer.context.strategy.mode();
-            self.request(client, kind, fields, Kind::Header, move |m, _| {
-                header(m, &checkpoints, mode)
-            })
-            .await
-        })
+        let checkpoints = self.importer.context.strategy.checkpoints().clone();
+        let mode = self.importer.context.strategy.mode();
+        self.request(
+            client,
+            kind,
+            fields,
+            Kind::Header,
+            Some(&lane),
+            move |m, _| header(m, &checkpoints, mode),
+        )
         .await
-        .map_err(|_| Error::Timeout)?
     }
     pub(super) async fn header_by_height(
         &self,
@@ -335,6 +349,7 @@ impl<O: MapOrder + Send + Sync + 'static> Context<O> {
                 ),
             ]),
             Kind::HeaderHashes,
+            None,
             move |m, _| successors(m, from, maximum, &checkpoints),
         )
         .await

@@ -468,6 +468,97 @@ async fn matching_top_done_intent_waits_for_forward_generation_import() {
 }
 
 #[tokio::test]
+async fn local_read_contention_preserves_the_peer_header_reply_deadline() {
+    let node = Node::new();
+    let source = Node::new();
+    seed(&source, 1).await;
+    let app = start(&node, config(), Default::default()).await;
+    let (remote, mut events, driver) = connect(&node, &app).await;
+    let (mut sync, _forwarded, finish) = synchronize(
+        &node,
+        app,
+        sync::Config {
+            read_jobs: 1,
+            timeout: Duration::from_secs(5),
+            refresh_interval: Duration::from_secs(60),
+            ..Default::default()
+        },
+    );
+    within(async {
+        while sync.status().lifecycle.selected.is_none() {
+            sync.changed().await.unwrap();
+        }
+    })
+    .await;
+    // An unread local status reply holds the only read reservation.
+    let held = within(async {
+        loop {
+            match sync.progress() {
+                Ok(ticket) => break ticket,
+                Err(sync::Error::Busy) => tokio::task::yield_now().await,
+                Err(error) => panic!("live sync progress: {error:?}"),
+            }
+        }
+    })
+    .await;
+    assert!(matches!(sync.progress(), Err(sync::Error::Busy)));
+    let _ = response(&remote, &ping(&source, 1, false)).await;
+    within(async {
+        while !sync
+            .status()
+            .active
+            .iter()
+            .any(|a| a.progress.phase == sync::Phase::Header)
+        {
+            sync.changed().await.unwrap();
+        }
+    })
+    .await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(4)).await;
+    tokio::time::resume();
+    assert_eq!(sync.status().counts.failed, 0);
+    drop(held);
+    let request = loop {
+        let next = incoming(&mut events).await;
+        if next.message().kind() == Kind::GetHeaderByHash {
+            break next;
+        }
+    };
+    // The peer has had three seconds to reply, even though the session
+    // started seven seconds ago. A cancelled ticket would close this socket.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(3)).await;
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    tokio::time::resume();
+    let status = sync.status();
+    assert_eq!(status.counts.failed, 0, "{:?}", status.last);
+    assert!(!remote.is_closed());
+    let reply = snapshot::serve(
+        &source.db.pool_view().unwrap(),
+        request.message(),
+        Default::default(),
+    )
+    .unwrap()
+    .unwrap();
+    remote.send(&reply).unwrap().await.unwrap();
+    let requests =
+        serve_until_finished(&mut sync, &remote, &mut events, &source, false, false).await;
+    assert!(requests.contains(&Kind::GetSuccessors));
+    assert!(requests.contains(&Kind::GetGeneration));
+    let status = sync.status();
+    assert_eq!(status.counts.failed, 0, "{:?}", status.last);
+    assert_eq!(status.counts.finished, 1);
+    assert_eq!(
+        node.db.view().unwrap().status().tip,
+        source.db.view().unwrap().status().tip
+    );
+    sync.shutdown();
+    assert!(within(finish).await.joined);
+    within(driver).await.unwrap();
+}
+
+#[tokio::test]
 async fn header_timeout_and_negative_successors_leave_committed_storage_unchanged() {
     for timeout in [true, false] {
         let node = Node::new();
