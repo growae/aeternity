@@ -215,7 +215,7 @@ impl Default for Resources {
             signatures: Default::default(),
             channels: Default::default(),
             oracles: Default::default(),
-            fate: Default::default(),
+            fate: fate::resources::transaction_limits(),
             fate_steps: 1_000_000,
             aevm: Default::default(),
         }

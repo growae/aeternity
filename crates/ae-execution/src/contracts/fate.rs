@@ -25,7 +25,7 @@ use ae_vm_fate::{
     types::Version,
     value::{ObjectPayload, Value},
 };
-use resources::{ResourceUsage, Stage};
+use resources::{ResourceUsage, Stage, Window, operation_limits};
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 pub struct Config<'a, O> {
@@ -234,7 +234,7 @@ fn execute_with_views_inner<A: NodeWriter + Clone, C: NodeWriter + Clone, O: Map
         }
     };
     let code = decode_code(&wrapped, limits)?;
-    match abi::decode_vm_calldata(calldata, limits) {
+    match abi::decode_vm_calldata(calldata, operation_limits(limits)) {
         Ok(_) => {}
         Err(ae_vm_fate::Error::ResourceLimit) => return Err(Error::ResourceLimit),
         Err(_) => {
@@ -341,7 +341,9 @@ fn execute_with_views_inner<A: NodeWriter + Clone, C: NodeWriter + Clone, O: Map
             remaining,
         )
     } else {
-        host.contract_store_source(contract.public_key, limits)?
+        let source = Window::new(limits);
+        let (store, left) = host.contract_store_source(contract.public_key, source.limit)?;
+        (store, source.carry(left)?)
     };
     let spec = invocation::Spec {
         contract: contract.public_key,
@@ -383,8 +385,11 @@ fn execute_with_views_inner<A: NodeWriter + Clone, C: NodeWriter + Clone, O: Map
             state,
             remaining_limits,
         } => {
-            let output = encoding::encode(&state.program.machine.accumulator.top, remaining_limits)
-                .map_err(|e| Error::Vm(machine::Error::Data(e)))?;
+            let output = encoding::encode(
+                &state.program.machine.accumulator.top,
+                operation_limits(remaining_limits),
+            )
+            .map_err(|e| Error::Vm(machine::Error::Data(e)))?;
             (state, ReturnType::Ok, output, remaining_limits)
         }
         remote::Outcome::Abort {
@@ -395,14 +400,16 @@ fn execute_with_views_inner<A: NodeWriter + Clone, C: NodeWriter + Clone, O: Map
             let (output, remaining_limits) = if sanitized {
                 (vec![], remaining_limits)
             } else {
-                ae_vm_fate::diagnostic::reason(
+                let diagnostic = Window::new(remaining_limits);
+                let (output, left) = ae_vm_fate::diagnostic::reason(
                     &reason,
                     config.order,
                     config.diagnostic_profile,
-                    remaining_limits,
+                    diagnostic.limit,
                 )
                 .map_err(|e| Error::Vm(machine::Error::Data(e)))?
-                .ok_or(Error::UnformattedDiagnostic(reason))?
+                .ok_or(Error::UnformattedDiagnostic(reason))?;
+                (output, diagnostic.carry(left)?)
             };
             (state, ReturnType::Error, output, remaining_limits)
         }
@@ -411,8 +418,9 @@ fn execute_with_views_inner<A: NodeWriter + Clone, C: NodeWriter + Clone, O: Map
             value,
             remaining_limits,
         } => {
-            let output = encoding::encode(&Value::String(value), remaining_limits)
-                .map_err(|e| Error::Vm(machine::Error::Data(e)))?;
+            let output =
+                encoding::encode(&Value::String(value), operation_limits(remaining_limits))
+                    .map_err(|e| Error::Vm(machine::Error::Data(e)))?;
             (state, ReturnType::Revert, output, remaining_limits)
         }
         remote::Outcome::Exception(e) => return Err(Error::Exception(e)),
@@ -448,11 +456,13 @@ fn execute_with_views_inner<A: NodeWriter + Clone, C: NodeWriter + Clone, O: Map
                 data: log.payload.clone(),
             });
         }
-        let (trees, remaining) =
+        let projection = Window::new(remaining);
+        let (trees, left) =
             state
                 .session
                 .host
-                .final_trees(&trees.calls, &trees.channels, remaining)?;
+                .final_trees(&trees.calls, &trees.channels, projection.limit)?;
+        let remaining = projection.carry(left)?;
         if let Some(usage) = observation {
             usage.record(Stage::TreesProjected, remaining);
         }
@@ -496,6 +506,7 @@ fn resource_error(
     initial: Limits,
     maximum_advances: usize,
     attempted_advances: usize,
+    window: Window,
     checkpoint: machine::resources::Checkpoint,
 ) -> Error {
     if matches!(
@@ -509,7 +520,7 @@ fn resource_error(
             allowance_at_run_start: initial,
             maximum_advances,
             attempted_advances,
-            charged_before_checkpoint: checkpoint.charged_before(initial),
+            charged_before_checkpoint: window.charged_before(initial, checkpoint),
             checkpoint,
         }))
     } else {
@@ -535,15 +546,26 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     }
     let mut sources = BTreeMap::new();
     let initial_limits = limits;
-    let mut checkpoint = machine::resources::Checkpoint::new(spec.contract, limits);
+    let setup = Window::new(limits);
+    let mut checkpoint = machine::resources::Checkpoint::new(spec.contract, setup.limit);
     let out = (Executor {
         context: &machine_context,
         order: config.order,
         overrides: config.overrides,
         contracts: &sources,
     })
-    .setup_invocation(spec, env, host, limits)
-    .map_err(|error| resource_error(error.into(), initial_limits, maximum_steps, 0, checkpoint))?;
+    .setup_invocation(spec, env, host, setup.limit)
+    .map_err(|error| {
+        resource_error(
+            error.into(),
+            initial_limits,
+            maximum_steps,
+            0,
+            setup,
+            checkpoint,
+        )
+    })?;
+    let out = setup.outcome(out)?;
     if let Some(usage) = observation.as_deref_mut() {
         usage.outcome(Stage::SetupComplete, &out);
     }
@@ -555,51 +577,55 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     else {
         return Ok(out);
     };
-    checkpoint.phase(machine::resources::Phase::Cursor, limits);
-    let (mut state, mut limits) =
-        remote::OwnedState::from_state(state, limits).map_err(|error| {
+    let cursor = Window::new(limits);
+    checkpoint.phase(machine::resources::Phase::Cursor, cursor.limit);
+    let (mut state, left) =
+        remote::OwnedState::from_state(state, cursor.limit).map_err(|error| {
             resource_error(
                 Error::Vm(machine::Error::Data(error)),
                 initial_limits,
                 maximum_steps,
                 0,
+                cursor,
                 checkpoint,
             )
         })?;
+    let mut limits = cursor.carry(left)?;
     for attempt in 0..maximum_steps {
         config.check()?;
         if let Some(usage) = observation.as_deref_mut() {
             usage.attempted_advances = attempt + 1;
         }
+        let step = Window::new(limits);
         match (Executor {
             context: &machine_context,
             order: config.order,
             overrides: config.overrides,
             contracts: &sources,
         })
-        .advance_owned_remote_program(&state, limits, &mut checkpoint)
+        .advance_owned_remote_program(&state, step.limit, &mut checkpoint)
         {
             Err(machine::Error::NeedContract(key)) => {
                 if sources.contains_key(&key) {
                     return Err(Error::Vm(machine::Error::NeedContract(key)));
                 }
-                checkpoint.phase(machine::resources::Phase::HostStore, limits);
-                let (store, remaining) =
-                    state
-                        .host()
-                        .contract_store_source(key, limits)
-                        .map_err(|error| {
-                            resource_error(
-                                error.into(),
-                                initial_limits,
-                                maximum_steps,
-                                attempt + 1,
-                                checkpoint,
-                            )
-                        })?;
+                checkpoint.phase(machine::resources::Phase::HostStore, step.limit);
+                let (store, remaining) = state
+                    .host()
+                    .contract_store_source(key, step.limit)
+                    .map_err(|error| {
+                        resource_error(
+                            error.into(),
+                            initial_limits,
+                            maximum_steps,
+                            attempt + 1,
+                            step,
+                            checkpoint,
+                        )
+                    })?;
                 config.check()?;
                 sources.insert(key, store);
-                limits = remaining;
+                limits = step.carry(remaining)?;
             }
             Err(e) => {
                 return Err(resource_error(
@@ -607,6 +633,7 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
                     initial_limits,
                     maximum_steps,
                     attempt + 1,
+                    step,
                     checkpoint,
                 ));
             }
@@ -615,7 +642,7 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
                 remaining_limits,
             }) => {
                 state = next;
-                limits = remaining_limits;
+                limits = step.carry(remaining_limits)?;
                 // A protected rollback/redeployment may reuse an address.
                 // The next instruction must load from its current host state.
                 sources.clear();
@@ -625,52 +652,59 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
                 remaining_limits,
             })) => {
                 config.check()?;
+                let remaining_limits = step.carry(remaining_limits)?;
                 checkpoint = machine::resources::Checkpoint::at_cursor(
                     state.session.current_contract,
                     &state.program.cursor,
                     remaining_limits,
                 );
-                checkpoint.phase(machine::resources::Phase::Finalize, remaining_limits);
+
                 if let Some(usage) = observation.as_deref_mut() {
                     usage.record(Stage::BeforeFinalize, remaining_limits);
                 }
+                let finalize = Window::new(remaining_limits);
+                checkpoint.phase(machine::resources::Phase::Finalize, finalize.limit);
                 let result = (Executor {
                     context: &machine_context,
                     order: config.order,
                     overrides: config.overrides,
                     contracts: &sources,
                 })
-                .finalize_remote_program(&state, remaining_limits)
+                .finalize_remote_program(&state, finalize.limit)
                 .map_err(|error| {
                     resource_error(
                         error.into(),
                         initial_limits,
                         maximum_steps,
                         attempt + 1,
+                        finalize,
                         checkpoint,
                     )
                 })?;
                 config.check()?;
-                return Ok(result);
+                return finalize.outcome(result);
             }
             Ok(remote::OwnedOutcome::Terminal(other)) => {
                 config.check()?;
-                return Ok(other);
+                return step.outcome(other);
             }
         }
     }
-    checkpoint = state.checkpoint(limits);
-    checkpoint.phase(machine::resources::Phase::AdvanceLimit, limits);
+    let next = Window::new(limits);
+    checkpoint = state.checkpoint(next.limit);
+    checkpoint.phase(machine::resources::Phase::AdvanceLimit, next.limit);
     Err(resource_error(
         Error::ResourceLimit,
         initial_limits,
         maximum_steps,
         maximum_steps,
+        next,
         checkpoint,
     ))
 }
 
 pub(crate) fn decode_code(wrapped: &[u8], limits: Limits) -> Result<SophiaCode, Error> {
+    let limits = operation_limits(limits);
     SophiaCode::decode_with_limits(
         wrapped,
         rlp::DecodeLimits {

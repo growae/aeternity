@@ -215,8 +215,11 @@ pub fn execute<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
         .map_err(Error::CallState)?
         .ok_or(Error::MissingCall(id))?;
     if call.return_type != ReturnType::Ok {
-        let value = encoding::decode_for_vm(&call.return_value, execution.fate_limits)
-            .map_err(Error::FailureDecode)?;
+        let value = encoding::decode_for_vm(
+            &call.return_value,
+            ae_execution::contracts::fate::resources::operation_limits(execution.fate_limits),
+        )
+        .map_err(Error::FailureDecode)?;
         return Err(Error::Failed(value));
     }
     trees.calls.prune();
@@ -233,6 +236,7 @@ pub fn query<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     arguments: Vec<Value>,
     limits: Limits,
 ) -> Result<Value, Error<A, C>> {
+    let limits = ae_execution::contracts::fate::resources::operation_limits(limits);
     let calldata = abi::create_calldata(endpoint, arguments, limits).map_err(Error::Calldata)?;
     let prepared = prepare(contracts, contract, trees, calldata, 0.into())?;
     let executed = execute(prepared, context, execution)?;

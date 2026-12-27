@@ -31,16 +31,19 @@ pub(crate) fn verify_data<A, C, O>(
         let hash = hash
             .try_into()
             .map_err(|_| native(Term::tagged("badmatch", vec![Term::Binary(hash.to_vec())])))?;
-        ae_vm_fate::abi::check_auth_function(&meta.auth_data, hash, config.fate_limits).map_err(
-            |e| {
-                use ae_vm_fate::abi::AuthError;
-                match e {
-                    AuthError::BadData => reject("bad_auth_data"),
-                    AuthError::WrongFunction => reject("wrong_auth_function"),
-                    AuthError::ResourceLimit => error(Error::ResourceLimit),
-                }
-            },
+        ae_vm_fate::abi::check_auth_function(
+            &meta.auth_data,
+            hash,
+            super::fate::resources::operation_limits(config.fate_limits),
         )
+        .map_err(|e| {
+            use ae_vm_fate::abi::AuthError;
+            match e {
+                AuthError::BadData => reject("bad_auth_data"),
+                AuthError::WrongFunction => reject("wrong_auth_function"),
+                AuthError::ResourceLimit => error(Error::ResourceLimit),
+            }
+        })
     } else {
         Err(native(if onchain {
             Term::tagged("case_clause", vec![Term::Integer(big(&meta.abi_version))])
@@ -122,7 +125,10 @@ pub(crate) fn verify_call<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOr
     let authenticated = match contract.version.abi {
         1 => aevm::payload_auth_result(config.control, &call.return_value, config.aevm_limits)
             .map_err(error)?,
-        3 => match ae_vm_fate::encoding::decode(&call.return_value, config.fate_limits) {
+        3 => match ae_vm_fate::encoding::decode(
+            &call.return_value,
+            super::fate::resources::operation_limits(config.fate_limits),
+        ) {
             Ok(ae_vm_fate::value::Value::Boolean(b)) => b,
             Err(ae_vm_fate::Error::ResourceLimit) => return Err(error(Error::ResourceLimit)),
             _ => false,

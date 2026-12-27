@@ -64,7 +64,7 @@ fn prepared(lab: &Lab, fixture: &Value) -> node::Prepared {
                 c.fate_limits.max_nodes,
                 c.fate_limits.max_bytes
             ),
-            (256, 1_000_000, 64 * 1024 * 1024)
+            (256, 8_000_000, 192 * 1024 * 1024)
         );
         assert_eq!(c.maximum_fate_steps, 1_000_000);
         assert_eq!(

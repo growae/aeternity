@@ -1,8 +1,103 @@
-//! Bounded observations of existing carried caller allowances, not another meter.
+//! Operational work limits and observations for FATE invocations.
 use ae_vm_fate::{
     Limits,
     machine::{program::remote::Outcome, resources::Allowance},
 };
+
+/// A transaction revisits live values across many instructions. Count those
+/// visits against a finite invocation allowance, separate from the size of
+/// any single decode, VM advance, or store projection.
+pub fn transaction_limits() -> Limits {
+    Limits {
+        max_nodes: 8_000_000,
+        max_bytes: 192 * 1024 * 1024,
+        ..Limits::default()
+    }
+}
+
+/// Bound an individual ABI or VM operation by the remaining invocation allowance.
+pub fn operation_limits(total: Limits) -> Limits {
+    let cap = Limits::default();
+    Limits {
+        max_depth: total.max_depth,
+        max_nodes: total.max_nodes.min(cap.max_nodes),
+        max_bytes: total.max_bytes.min(cap.max_bytes),
+    }
+}
+
+/// Lend one operation at most the standalone limit. Debit what it actually
+/// used from the invocation, including when just one dimension is near zero.
+#[derive(Clone, Copy)]
+pub(in crate::contracts) struct Window {
+    pub(in crate::contracts) limit: Limits,
+    total: Limits,
+}
+
+impl Window {
+    pub(in crate::contracts) fn new(total: Limits) -> Self {
+        Self {
+            limit: operation_limits(total),
+            total,
+        }
+    }
+
+    pub(in crate::contracts) fn carry(self, left: Limits) -> Result<Limits, super::Error> {
+        let nodes = self
+            .limit
+            .max_nodes
+            .checked_sub(left.max_nodes)
+            .ok_or(super::Error::ResourceLimit)?;
+        let bytes = self
+            .limit
+            .max_bytes
+            .checked_sub(left.max_bytes)
+            .ok_or(super::Error::ResourceLimit)?;
+        Ok(Limits {
+            max_nodes: self.total.max_nodes - nodes,
+            max_bytes: self.total.max_bytes - bytes,
+            max_depth: self.total.max_depth,
+        })
+    }
+
+    pub(super) fn outcome<S, H>(
+        self,
+        mut outcome: Outcome<S, H>,
+    ) -> Result<Outcome<S, H>, super::Error> {
+        match &mut outcome {
+            Outcome::Continue {
+                remaining_limits, ..
+            }
+            | Outcome::Returned {
+                remaining_limits, ..
+            }
+            | Outcome::Abort {
+                remaining_limits, ..
+            }
+            | Outcome::Revert {
+                remaining_limits, ..
+            }
+            | Outcome::Break {
+                remaining_limits, ..
+            } => *remaining_limits = self.carry(*remaining_limits)?,
+            Outcome::Exception(_) => {}
+        }
+        Ok(outcome)
+    }
+
+    // The checkpoint describes the operation's local limit. Exclude the
+    // unused reserve when reporting cumulative work before a failed advance.
+    pub(super) fn charged_before(
+        self,
+        initial: Allowance,
+        checkpoint: ae_vm_fate::machine::resources::Checkpoint,
+    ) -> Option<(usize, usize)> {
+        let (nodes, bytes) = checkpoint.charged_before(initial)?;
+        Some((
+            nodes.checked_sub(self.total.max_nodes - self.limit.max_nodes)?,
+            bytes.checked_sub(self.total.max_bytes - self.limit.max_bytes)?,
+        ))
+    }
+}
 
 /// One operation's original result and caller-local operational observations.
 #[derive(Debug)]
@@ -114,6 +209,84 @@ impl ResourceUsage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cumulative_allowance_never_expands_an_operation_or_refreshes_work() {
+        let cap = Limits::default();
+        let mut left = transaction_limits();
+        let total = left;
+        for _ in 0..2 {
+            let window = Window::new(left);
+            assert_eq!(window.limit.max_nodes, cap.max_nodes);
+            assert_eq!(window.limit.max_bytes, cap.max_bytes);
+            left = window
+                .carry(Limits {
+                    max_nodes: 0,
+                    max_bytes: 0,
+                    ..window.limit
+                })
+                .unwrap();
+        }
+        assert_eq!(left.max_nodes, total.max_nodes - 2 * cap.max_nodes);
+        assert_eq!(left.max_bytes, total.max_bytes - 2 * cap.max_bytes);
+        let window = Window::new(Limits {
+            max_depth: 9,
+            max_nodes: 3,
+            max_bytes: cap.max_bytes + 1,
+        });
+        assert_eq!(window.limit.max_depth, 9);
+        assert_eq!(window.limit.max_nodes, 3);
+        assert_eq!(window.limit.max_bytes, cap.max_bytes);
+        let tail = window
+            .carry(Limits {
+                max_nodes: 0,
+                max_bytes: 0,
+                ..window.limit
+            })
+            .unwrap();
+        let next = Window::new(tail);
+        assert_eq!(next.limit.max_nodes, 0);
+        assert_eq!(next.limit.max_bytes, 1);
+        assert!(matches!(
+            next.carry(window.limit),
+            Err(crate::contracts::Error::ResourceLimit)
+        ));
+    }
+
+    #[test]
+    fn failing_operation_does_not_charge_unavailable_reserve() {
+        use ae_vm_fate::machine::resources::{Checkpoint, Phase};
+        let total = transaction_limits();
+        let step = Window::new(Limits {
+            max_nodes: total.max_nodes - 40,
+            max_bytes: total.max_bytes - 70,
+            ..total
+        });
+        let mut checkpoint = Checkpoint::new([0; 32], step.limit);
+        checkpoint.phase(
+            Phase::Instruction,
+            Limits {
+                max_nodes: step.limit.max_nodes - 2,
+                max_bytes: step.limit.max_bytes - 3,
+                ..step.limit
+            },
+        );
+        let error = super::super::resource_error(
+            crate::contracts::Error::ResourceLimit,
+            total,
+            20,
+            3,
+            step,
+            checkpoint,
+        );
+        let crate::contracts::Error::FateResourceLimit(report) = error else {
+            panic!()
+        };
+        assert_eq!(report.charged_before_checkpoint, Some((42, 73)));
+        assert_eq!(report.checkpoint, checkpoint);
+        assert_eq!(report.allowance_at_run_start, total.into());
+    }
+
     #[test]
     fn charged_report_checked_differences_are_observational_only() {
         let initial = Limits {

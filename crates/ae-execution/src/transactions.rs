@@ -53,7 +53,7 @@ impl<'a> Config<'a> {
             channel_limits: Default::default(),
             channel_state_atoms: None,
             oracle_limits: oracles::abi::Limits::default(),
-            fate_limits: ae_vm_fate::Limits::default(),
+            fate_limits: contracts::fate::resources::transaction_limits(),
             maximum_fate_steps: 1_000_000,
             aevm_limits: ae_vm_aevm::execution::Limits::default(),
         }

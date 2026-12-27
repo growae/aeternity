@@ -90,8 +90,12 @@ pub fn apply<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     execution: &transactions::Config<'_, O>,
 ) -> Result<Trees<A, C>, cc::Error<A, C>> {
     let (name, args, amount) = transition.call();
-    let calldata =
-        abi::create_calldata(name, args, execution.fate_limits).map_err(cc::Error::Calldata)?;
+    let calldata = abi::create_calldata(
+        name,
+        args,
+        ae_execution::contracts::fate::resources::operation_limits(execution.fate_limits),
+    )
+    .map_err(cc::Error::Calldata)?;
     let prepared = cc::prepare(contracts, Contract::Election, trees, calldata, amount)?;
     Ok(cc::execute(prepared, context, execution)?.trees)
 }

@@ -90,8 +90,9 @@ pub(crate) fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
         return Err(native(Term::Atom("wrong_vm_version")));
     }
     let vm = config.fate.ok_or(TxError::MissingVmConfiguration)?;
-    let mut limits = config.fate_limits;
-    if init {
+    let limits = if init {
+        let preparation = fate::resources::Window::new(config.fate_limits);
+        let mut limits = preparation.limit;
         match ae_vm_fate::abi::verify_init_calldata(tx.operation().call_data(), limits) {
             Ok(true) => {}
             Err(ae_vm_fate::Error::ResourceLimit) => return Err(error(Error::ResourceLimit)),
@@ -132,7 +133,10 @@ pub(crate) fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
             .contracts
             .enter(&stored, &BTreeMap::from([(vec![0, 0], metadata)]))
             .map_err(|e| error(e.into()))?;
-    }
+        preparation.carry(limits).map_err(error)?
+    } else {
+        config.fate_limits
+    };
     let completed = fate::execute_with_views(
         Invocation::Contract(tx),
         tx.operation().call_data(),

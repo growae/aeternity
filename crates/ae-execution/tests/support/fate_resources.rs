@@ -448,6 +448,30 @@ fn observed_operational_stop_and_retry_preserve_original_error_and_caller_roots(
             > 0
     );
     assert_eq!(stopped.usage.remaining_at(Stage::VmTerminal), None);
+    let larger = contracts::execute_signed_call_observed(
+        &case.signed,
+        &mut next,
+        &case.network,
+        &case.context,
+        &config,
+        contracts::fate::resources::transaction_limits(),
+        0,
+    );
+    let contracts::Error::FateResourceLimit(report) = larger.result.unwrap_err() else {
+        panic!("resource limit")
+    };
+    assert_ne!(report.allowance_at_run_start, actual.allowance_at_run_start);
+    assert_eq!(
+        report.charged_before_checkpoint,
+        actual.charged_before_checkpoint
+    );
+    assert!(report.charged_before_checkpoint.unwrap().0 > 0);
+    assert_eq!(
+        larger.usage.charged_at(Stage::SetupComplete),
+        stopped.usage.charged_at(Stage::SetupComplete)
+    );
+    assert_eq!(publication_tests::snapshot(&next), before);
+
     let expected = contracts::execute_signed_call(
         &case.signed,
         &mut old,

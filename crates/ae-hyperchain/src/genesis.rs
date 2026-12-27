@@ -290,7 +290,7 @@ pub fn register_validator<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOr
             ),
             Value::Boolean(v.restake),
         ],
-        execution.fate_limits,
+        ae_execution::contracts::fate::resources::operation_limits(execution.fate_limits),
     )
     .map_err(Error::Calldata)?;
     let caller = trees

@@ -103,7 +103,14 @@ fn sorted_snapshot(row: &J) -> J {
     }
     row
 }
-fn execute(row: &J, profile: &J, t: &mut Trees, step: &J) {
+#[path = "mainnet_fate_calls/map_update.rs"]
+mod map_update;
+
+fn with_config<R>(
+    row: &J,
+    profile: &J,
+    run: impl FnOnce(&Context, transactions::Config<'_>) -> R,
+) -> R {
     let network = NetworkProfile::mainnet();
     let height = row["height"].as_u64().unwrap();
     let protocol = network.scheduled_protocol_at(height);
@@ -169,6 +176,9 @@ fn execute(row: &J, profile: &J, t: &mut Trees, step: &J) {
     let mut config = transactions::Config::primitives(&network);
     config.fate = Some(&fate);
     config.aevm = Some(&aevm);
+    run(&context, config)
+}
+fn execute(row: &J, profile: &J, t: &mut Trees, step: &J) {
     let signed = SignedTransaction::<Transaction>::decode(&bytes(&step["signed"])).unwrap();
     assert_eq!(
         signed.encode(),
@@ -183,7 +193,9 @@ fn execute(row: &J, profile: &J, t: &mut Trees, step: &J) {
         signed.hash().0.as_slice(),
         api::decode_as(ApiType::TxHash, step["public_hash"].as_str().unwrap()).unwrap()
     );
-    let receipt = transactions::execute_signed(&signed, t, &context, &config).unwrap();
+    let receipt = with_config(row, profile, |context, config| {
+        transactions::execute_signed(&signed, t, context, &config).unwrap()
+    });
     check_receipt(&receipt, step);
     assert_eq!(
         snapshot(t),

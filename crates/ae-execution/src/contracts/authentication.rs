@@ -79,11 +79,12 @@ pub(crate) fn process<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>
     relevant: impl FnOnce() -> Result<(), Error>,
 ) -> Result<Receipt, Error> {
     vm.check()?;
+    let input = fate::resources::operation_limits(limits);
     let p = prepare(tx, trees, context, relevant, |hash| {
         let hash = hash
             .try_into()
             .map_err(|_| Error::Exception(Exception::Native("badmatch")))?;
-        ae_vm_fate::abi::check_auth_function(&tx.auth_data, hash, limits).map_err(|e| {
+        ae_vm_fate::abi::check_auth_function(&tx.auth_data, hash, input).map_err(|e| {
             use ae_vm_fate::abi::AuthError;
             match e {
                 AuthError::BadData => Error::Rejected("bad_auth_data"),
@@ -111,7 +112,7 @@ pub(crate) fn process<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>
             context,
             completed,
             p.events,
-            |data| match ae_vm_fate::encoding::decode(data, limits) {
+            |data| match ae_vm_fate::encoding::decode(data, input) {
                 Ok(ae_vm_fate::value::Value::Boolean(b)) => Ok(b),
                 Err(ae_vm_fate::Error::ResourceLimit) => Err(Error::ResourceLimit),
                 _ => Ok(false),

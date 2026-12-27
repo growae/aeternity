@@ -114,17 +114,18 @@ fn process_create_observed<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapO
     observation: Option<&mut fate::resources::ResourceUsage>,
 ) -> Result<Receipt, Error> {
     vm.check()?;
+    let input = fate::resources::operation_limits(limits);
     let (prepared, code) = prepare(
         tx,
         trees,
         context,
         rlp::DecodeLimits {
-            max_input_bytes: limits.max_bytes,
-            max_items: limits.max_nodes,
-            max_depth: limits.max_depth,
+            max_input_bytes: input.max_bytes,
+            max_items: input.max_nodes,
+            max_depth: input.max_depth,
         },
         |v| v.is_fate(),
-        |_, data| match abi::verify_init_calldata(data, limits) {
+        |_, data| match abi::verify_init_calldata(data, input) {
             Ok(true) => Ok(()),
             Err(ae_vm_fate::Error::ResourceLimit) => Err(Error::ResourceLimit),
             _ => Err(Error::Rejected("bad_init_function")),
@@ -187,8 +188,9 @@ fn run_prepared_observed<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrd
     } = prepared;
     let version = init.version;
     let call_data = tx.call_data();
+    let preparation = fate::resources::Window::new(limits);
     let (mut bytecode, mut remaining) =
-        Code::decode_native_bounded(&code.byte_code, vm.order, limits)
+        Code::decode_native_bounded(&code.byte_code, vm.order, preparation.limit)
             .map_err(preparation_error)?;
     if version.vm == 5 {
         remaining = bytecode
@@ -226,6 +228,7 @@ fn run_prepared_observed<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrd
                 e => e.into(),
             })?;
     }
+    let remaining = preparation.carry(remaining)?;
     if let Some(usage) = observation.as_deref_mut() {
         usage.record(fate::resources::Stage::PreparedVmEntry, remaining);
     }

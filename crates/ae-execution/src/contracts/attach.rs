@@ -17,26 +17,27 @@ pub fn process_attach<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>
     limits: Limits,
     maximum_steps: usize,
 ) -> Result<Receipt, Error> {
+    let input = fate::resources::operation_limits(limits);
     let (prepared, code) = prepare(
         tx,
         trees,
         context,
         rlp::DecodeLimits {
-            max_input_bytes: limits.max_bytes,
-            max_items: limits.max_nodes,
-            max_depth: limits.max_depth,
+            max_input_bytes: input.max_bytes,
+            max_items: input.max_nodes,
+            max_depth: input.max_depth,
         },
         |v| v.is_fate(),
         |code, data| {
             let (code, _) =
-                ae_vm_fate::code::Code::decode_native_bounded(&code.byte_code, vm.order, limits)
+                ae_vm_fate::code::Code::decode_native_bounded(&code.byte_code, vm.order, input)
                     .map_err(super::create::preparation_error)?;
             match code.function_types(tx.auth_fun()) {
                 Some((_, ae_vm_fate::types::Type::Boolean)) => {}
                 Some(_) => return Err(Error::Rejected("bad_auth_function_return_type")),
                 None => return Err(Error::Rejected("bad_function_hash")),
             }
-            match ae_vm_fate::abi::verify_init_calldata(data, limits) {
+            match ae_vm_fate::abi::verify_init_calldata(data, input) {
                 Ok(true) => Ok(()),
                 Err(ae_vm_fate::Error::ResourceLimit) => Err(Error::ResourceLimit),
                 _ => Err(Error::Rejected("bad_init_function")),
