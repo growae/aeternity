@@ -249,3 +249,6 @@ mod reuse;
 
 #[path = "mainnet_segments/forwarding.rs"]
 mod forwarding;
+
+#[path = "mainnet_segments/expiry.rs"]
+mod expiry;

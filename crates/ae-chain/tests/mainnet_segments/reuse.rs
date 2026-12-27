@@ -12,7 +12,7 @@ use ae_types::Hash256;
 
 const HEIGHT: u64 = 18_940;
 
-fn root(v: &Value) -> Option<Hash256> {
+pub(super) fn root(v: &Value) -> Option<Hash256> {
     if v == "" {
         None
     } else {
@@ -20,7 +20,7 @@ fn root(v: &Value) -> Option<Hash256> {
     }
 }
 
-fn prestate(data: &Value, parent: &Header) -> Trees {
+pub(super) fn prestate(data: &Value, parent: &Header) -> Trees {
     let mut nodes = MemoryStore::default();
     for node in data["nodes"].as_array().unwrap() {
         let raw = bytes(node);
