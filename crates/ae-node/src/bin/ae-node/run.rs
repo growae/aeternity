@@ -8,6 +8,8 @@ use std::{
 mod logging;
 #[path = "run/reload.rs"]
 mod reload;
+#[path = "run/sync_failures.rs"]
+mod sync_failures;
 use reload::{Active, Transition};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -254,9 +256,11 @@ async fn generation<F: Future<Output = ()>>(
             } else {
                 logging::database_access(launch, &plan);
                 logging::activated(launch, &handle, "node generation ready");
+                let mut failures = sync_failures::Sampler::default();
                 loop {
                     // Terminal receipts free bounded production output capacity.
                     logging::drain(launch, &handle);
+                    failures.sample(launch, &handle);
                     let status = handle.status();
                     if !status.running || status.failure.is_some() {
                         break;
