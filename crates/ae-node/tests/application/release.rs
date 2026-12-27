@@ -20,9 +20,15 @@ fn relocated_release_uses_matching_sibling_workers_without_path_lookup() {
             .output()
             .unwrap();
         assert!(result.status.success() && result.stderr.is_empty());
+        let identity = serde_json::from_slice::<Value>(&result.stdout).unwrap();
+        assert_eq!(identity, release::identity(binary));
+        assert_eq!(identity["dry_run_job"], "AED9");
+        assert_eq!(identity["dry_run_reply"], "AER5");
+        let revision = option_env!("AETERNITY_REVISION").unwrap_or("");
+        assert_eq!(identity["revision"], revision);
         assert_eq!(
-            serde_json::from_slice::<Value>(&result.stdout).unwrap(),
-            release::identity(binary)
+            ae_sync::peer::info::Metadata::current().revision,
+            revision.as_bytes()
         );
     }
     let relocated = lab.0.join("relocated bundle");

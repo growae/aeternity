@@ -83,6 +83,13 @@ fn main() {
         field(&mut build, key.as_bytes());
         field(&mut build, value.as_bytes());
     }
+    println!("cargo:rerun-if-env-changed=AETERNITY_REVISION");
+    if let Ok(revision) = env::var("AETERNITY_REVISION")
+        && !revision.is_empty()
+    {
+        field(&mut build, b"AETERNITY_REVISION");
+        field(&mut build, revision.as_bytes());
+    }
     println!("cargo:rustc-env=AE_RUNTIME_SOURCE={source}");
     println!("cargo:rustc-env=AE_RUNTIME_BUILD={:x}", build.finalize());
     println!(

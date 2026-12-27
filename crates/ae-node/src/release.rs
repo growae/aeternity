@@ -32,7 +32,18 @@ impl Binary {
     }
 }
 pub fn identity(binary: Binary) -> serde_json::Value {
-    serde_json::json!({"format":1,"binary":binary.name(),"version":env!("CARGO_PKG_VERSION"),"source":SOURCE,"build":BUILD,"target":TARGET,"schema_protocol":3,"dry_run_job":"AED6","dry_run_reply":"AER3"})
+    serde_json::json!({
+        "format": 1,
+        "binary": binary.name(),
+        "version": env!("CARGO_PKG_VERSION"),
+        "revision": ae_sync::peer::info::REVISION,
+        "source": SOURCE,
+        "build": BUILD,
+        "target": TARGET,
+        "schema_protocol": 3,
+        "dry_run_job": crate::dry_run_worker::JOB_PROTOCOL,
+        "dry_run_reply": crate::dry_run_worker::REPLY_PROTOCOL,
+    })
 }
 pub fn identity_command(binary: Binary) -> Option<ExitCode> {
     if std::env::args_os().skip(1).collect::<Vec<_>>()

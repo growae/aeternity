@@ -84,7 +84,7 @@ pub(super) struct Job {
 }
 impl Wire for Job {
     fn put(&self, e: &mut Encoder) -> Result<(), Error> {
-        e.raw(b"AED9")?;
+        e.raw(super::JOB_PROTOCOL.as_bytes())?;
         e.raw(crate::release::BUILD.as_bytes())?;
         self.state.put(e)?;
         self.funding.put(e)?;
@@ -106,7 +106,9 @@ impl Wire for Job {
         self.replay_hashes.put(e)
     }
     fn get(d: &mut Decoder<'_>) -> Result<Self, Error> {
-        if d.raw(4)? != b"AED9" || d.raw(64)? != crate::release::BUILD.as_bytes() {
+        if d.raw(4)? != super::JOB_PROTOCOL.as_bytes()
+            || d.raw(64)? != crate::release::BUILD.as_bytes()
+        {
             return Err(Error::Invalid);
         }
         Ok(Self {
@@ -196,7 +198,7 @@ pub enum Reply {
 }
 impl Wire for Reply {
     fn put(&self, e: &mut Encoder) -> Result<(), Error> {
-        e.raw(b"AER5")?;
+        e.raw(super::REPLY_PROTOCOL.as_bytes())?;
         e.raw(crate::release::BUILD.as_bytes())?;
         match self {
             Self::Done(v) => {
@@ -210,7 +212,9 @@ impl Wire for Reply {
         }
     }
     fn get(d: &mut Decoder<'_>) -> Result<Self, Error> {
-        if d.raw(4)? != b"AER5" || d.raw(64)? != crate::release::BUILD.as_bytes() {
+        if d.raw(4)? != super::REPLY_PROTOCOL.as_bytes()
+            || d.raw(64)? != crate::release::BUILD.as_bytes()
+        {
             return Err(Error::Invalid);
         }
         match u8::get(d)? {
@@ -564,6 +568,23 @@ pub(super) fn execute<R: std::io::Read, W: std::io::Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn assert_release_header(bytes: &[u8], field: &str, expected: &[u8; 4]) {
+        use crate::release::{self, Binary};
+        assert_eq!(&bytes[..4], expected);
+        for binary in [
+            Binary::Node,
+            Binary::DryRun,
+            Binary::Checker,
+            Binary::SchemaFetch,
+        ] {
+            let identity = release::identity(binary);
+            assert_eq!(identity[field].as_str().unwrap().as_bytes(), &bytes[..4]);
+            assert_eq!(
+                identity["build"].as_str().unwrap().as_bytes(),
+                &bytes[4..68]
+            );
+        }
+    }
     #[test]
     fn complete_jobs_check_build_identity_before_resolving_controls() {
         let network = ae_protocol::NetworkProfile::mainnet();
@@ -598,6 +619,7 @@ mod tests {
             replay_hashes: None,
         };
         let (bytes, controls) = super::super::codec::capture(&job, 8192).unwrap();
+        assert_release_header(&bytes, "dry_run_job", b"AED9");
         assert_eq!(controls.len(), 1);
         let calls = std::cell::Cell::new(0);
         let resolver = |_| {
@@ -624,6 +646,7 @@ mod tests {
             &"fixture",
         ));
         let bytes = super::super::codec::encode(&reply, 4096).unwrap();
+        assert_release_header(&bytes, "dry_run_reply", b"AER5");
         assert!(matches!(
             super::super::codec::decode::<Reply>(&bytes),
             Ok(Reply::Failed(_))

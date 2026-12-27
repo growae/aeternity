@@ -1,5 +1,8 @@
 // Local disposable-worker transport. These encodings never enter consensus,
 // durable storage, or the public HTTP schema. The child has no database handle.
+pub(crate) const JOB_PROTOCOL: &str = "AED9";
+pub(crate) const REPLY_PROTOCOL: &str = "AER5";
+
 mod codec;
 mod job;
 mod metadata;

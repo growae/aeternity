@@ -2,6 +2,12 @@ use ae_p2p::message::{Error, Kind, Limits, Message, Value};
 use ae_types::Unsigned;
 use std::collections::BTreeMap;
 
+// A source archive may lack a revision, like an Erlang release without REVISION.
+pub const REVISION: &str = match option_env!("AETERNITY_REVISION") {
+    Some(revision) => revision,
+    None => "",
+};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Metadata {
     pub version: Vec<u8>,
@@ -13,12 +19,7 @@ impl Metadata {
     pub fn current() -> Self {
         Self {
             version: env!("CARGO_PKG_VERSION").as_bytes().to_vec(),
-            // Release builders can supply a verified revision. An unavailable
-            // revision is empty, as in the original missing-REVISION behavior.
-            revision: option_env!("AETERNITY_REVISION")
-                .unwrap_or("")
-                .as_bytes()
-                .to_vec(),
+            revision: REVISION.as_bytes().to_vec(),
             vendor: b"GrowAE Rust node".to_vec(),
             os: format!("{}:{}", std::env::consts::FAMILY, std::env::consts::OS).into_bytes(),
         }

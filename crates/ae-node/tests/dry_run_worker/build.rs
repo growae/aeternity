@@ -17,8 +17,14 @@ async fn worker_rejects_older_and_mismatched_builds_before_state_reads() {
         bytes: p.reservation(p.input_bytes).unwrap(),
     })
     .unwrap();
-    let current = [b"AED7".as_slice(), ae_node::release::BUILD.as_bytes()].concat();
-    let mut cases = vec![b"AED6".to_vec(), b"AED7".to_vec(), current[..67].to_vec()];
+    let identity = ae_node::release::identity(ae_node::release::Binary::DryRun);
+    let protocol = identity["dry_run_job"].as_str().unwrap().as_bytes();
+    assert_eq!(protocol, b"AED9");
+    let current = [protocol, ae_node::release::BUILD.as_bytes()].concat();
+    let mut cases = vec![current[..67].to_vec()];
+    for legacy in [b"AED6", b"AED7", b"AED8"] {
+        cases.push([legacy.as_slice(), &current[4..]].concat());
+    }
     for position in 4..68 {
         let mut wrong = current.clone();
         wrong[position] ^= 1;

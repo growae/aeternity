@@ -7,6 +7,7 @@ WORKDIR /src
 COPY Cargo.lock Cargo.toml rust-toolchain.toml ./
 COPY crates/ crates/
 ARG CARGO_BUILD_JOBS=4
+ARG AETERNITY_REVISION=""
 # A cached target can be newer than sources copied from another checkout.
 # Refresh workspace inputs under the cache lock before Cargo checks mtimes.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
@@ -19,6 +20,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
           target/release/ae-dry-run-worker target/release/ae-schema-fetch /out/
 
 FROM debian:trixie-slim
+ARG AETERNITY_REVISION=""
+LABEL org.opencontainers.image.revision=$AETERNITY_REVISION
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libstdc++6 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 1000 --shell /bin/bash aeternity

@@ -2,7 +2,10 @@ name: aeternity-${AE__FORK_MANAGEMENT__NETWORK_ID:-ae_mainnet}
 
 services:
   aeternity:
-    build: .
+    build:
+      context: .
+      args:
+        AETERNITY_REVISION: "${AETERNITY_REVISION:-}"
     image: aeternity-rust:local
     restart: unless-stopped
     stop_grace_period: 2m
