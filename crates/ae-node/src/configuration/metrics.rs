@@ -130,9 +130,10 @@ impl Metrics {
         output.validate().map_err(Error::Output)?;
         let mut setup = routing.clone().unwrap_or_default();
         setup.config.rules = self.rules.clone();
-        // aecore loads the monitor module before checking destinations. A
-        // value,updates rule must parse even if a gauge reports first.
-        if self.probes.includes_monitor() {
+        // aecore.app loads the monitor before routing unless the operator
+        // overrides metrics_probes. Keep its datapoint known for default
+        // rules even though the Rust process collector is separate.
+        if matches!(self.probes, probes::Selection::RustDefault) || self.probes.includes_monitor() {
             setup.atoms.insert("updates".to_owned());
         }
         for entry in observe::registry::predefined::entries()

@@ -417,14 +417,61 @@ fn probe_selection_uses_the_captured_generation_and_typed_input_without_eager_pr
     ));
 }
 
-#[test]
-fn selected_monitor_allows_mixed_datapoint_rules_before_the_first_probe_report() {
-    let input = Input::new("[].");
-    let user = json!({"metrics":{"port":0, "rules":[
+fn mixed_datapoint_rules() -> Value {
+    json!({"metrics":{"port":0, "rules":[
         {"name":"ae.epoch.aecore.**","datapoints":"value,unknownpoint","actions":"none"},
         {"name":"ae.epoch.aecore.**","datapoints":"value,updates","actions":"log"},
         {"actions":"send"}
-    ]}});
+    ]}})
+}
+
+#[test]
+fn default_first_height_route_matches_the_original_release_probe_list() {
+    let cfg = Configuration::from_value(mixed_datapoint_rules()).unwrap();
+    let defaults = Metrics::resolve(&cfg.resolve(&context(&json!({}))).unwrap()).unwrap();
+    assert_eq!(defaults.probes, Selection::RustDefault);
+    let native: Value =
+        serde_json::from_str(include_str!("../fixtures/erlang_metric_probe_startup.json")).unwrap();
+    let release = native["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "release_defaults")
+        .unwrap();
+    let input = Input::new(&format!(
+        "[{{aecore,[{{metrics_probes,{}}}]}}].",
+        erl(&release["input"])
+    ));
+    let explicit = super::operator::resolved(&input.capture(), mixed_datapoint_rules()).unwrap();
+    assert_eq!(
+        explicit.probes,
+        Selection::Explicit(decode(&release["input"]))
+    );
+    for metrics in [defaults, explicit] {
+        let mut routing = None;
+        metrics
+            .apply(&mut routing, &mut observe::Config::default())
+            .unwrap();
+        let setup = routing.unwrap();
+        let mut engine = routing::Engine::new(setup.config, setup.entries, setup.atoms).unwrap();
+        let mut key = routing::Key {
+            name: registry::predefined::name("chain.height"),
+            datapoint: routing::Part::atom("value"),
+        };
+        assert_eq!(engine.cached(&key).unwrap(), None);
+        assert_eq!(
+            engine.destinations(&key).unwrap(),
+            Some(vec!["log".to_owned()])
+        );
+        key.datapoint = routing::Part::atom("default");
+        assert_eq!(engine.cached(&key).unwrap(), Some(vec!["send".to_owned()]));
+    }
+}
+
+#[test]
+fn selected_monitor_allows_mixed_datapoint_rules_before_the_first_probe_report() {
+    let input = Input::new("[].");
+    let user = mixed_datapoint_rules();
     let height = routing::Key {
         name: registry::predefined::name("chain.height"),
         datapoint: routing::Part::atom("value"),
@@ -433,8 +480,8 @@ fn selected_monitor_allows_mixed_datapoint_rules_before_the_first_probe_report()
         name: registry::predefined::name("custom"),
         datapoint: routing::Part::atom("updates"),
     };
-    for (text, selected) in [
-        ("[].", false),
+    for (text, routes_updates) in [
+        ("[].", true),
         ("[{aecore,[{metrics_probes,[]}]}].", false),
         (
             "[{aecore,[{metrics_probes,[{[ae,epoch,aecore,custom],aec_chain_metrics_probe}]}]}].",
@@ -453,10 +500,10 @@ fn selected_monitor_allows_mixed_datapoint_rules_before_the_first_probe_report()
             .unwrap();
         let setup = routing.unwrap();
         let mut engine = routing::Engine::new(setup.config, setup.entries, setup.atoms).unwrap();
-        let action = if selected { "log" } else { "send" };
+        let action = if routes_updates { "log" } else { "send" };
         let expected = Some(vec![action.to_owned()]);
         assert_eq!(engine.destinations(&height).unwrap(), expected, "{text}");
-        if selected {
+        if routes_updates {
             engine
                 .register(vec![routing::Entry {
                     name: monitor.name.clone(),
