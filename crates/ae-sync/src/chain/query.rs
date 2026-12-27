@@ -186,7 +186,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         reserve: impl Fn() -> Result<T, Error>,
     ) -> Result<T, Error> {
         let mut downloads = self.context.downloads.subscribe();
-        let mut snapshots = self.download_reads.as_ref().map(|r| r.active.subscribe());
+        let mut reads = self.download_reads.as_ref().map(|r| r.active.subscribe());
         let mut stopped = self.context.shutdown.subscribe();
         let wait = async {
             loop {
@@ -199,10 +199,10 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
                 tokio::select! {
                     _ = stopped.changed() => return Err(Error::Closed),
                     _ = downloads.changed() => (),
-                    // A retained snapshot reply can release its slot while
+                    // Either reader can release a retained reply while
                     // the very same download is still in flight.
                     _ = async {
-                        match &mut snapshots {
+                        match &mut reads {
                             Some(active) => { let _ = active.changed().await; }
                             None => std::future::pending().await,
                         }
@@ -214,22 +214,36 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             .await
             .map_err(|_| Error::Busy)?
     }
+    // A normal read can occupy the last bytes left by a generation, even
+    // when it was admitted before the download. Wake snapshot waiters when
+    // its credits return without counting the read as a download.
+    fn track_read(&self, reservation: blocking::Reservation) -> blocking::Reservation {
+        match &self.download_reads {
+            Some(reads) => reservation.tracked(&reads.active),
+            None => reservation,
+        }
+    }
     fn reserve_snapshot(&self, weight: usize) -> Result<blocking::Reservation, Error> {
         let result = self.jobs.reserve(weight);
         if matches!(result, Err(blocking::Error::Busy))
             && let Some(reads) = &self.download_reads
             && *self.context.downloads.borrow() != 0
         {
-            // Use a separate counter. A socket retaining this reply must
-            // never make an already finished download appear active.
             return Ok(reads.jobs.reserve(weight)?.tracked(&reads.active));
         }
-        result.map_err(Into::into)
+        Ok(self.track_read(result?))
     }
     fn reserve_header(&self) -> Result<blocking::Reservation, Error> {
         self.check_open()?;
         let weight = self.context.db.read_config().header_read_weight()?;
-        self.jobs.reserve(weight).map_err(Into::into)
+        Ok(self.track_read(self.jobs.reserve(weight)?))
+    }
+    async fn reserve_status_header(&self, wait: Duration) -> Result<blocking::Reservation, Error> {
+        self.admit_read(wait, || {
+            let weight = self.context.db.read_config().header_read_weight()?;
+            self.reserve_snapshot(weight)
+        })
+        .await
     }
     // Seeded at owner creation, then advanced only by acknowledged selected
     // top events. A missing/gapped/failed source is unknown, never height zero.
@@ -242,8 +256,18 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
     // joined worker, cancellation and recovery checks with ledger operations.
     // No snapshot or database job is run on the async executor.
     pub fn current(&self) -> Result<Ticket, Error> {
+        self.current_from(self.reserve_header()?)
+    }
+    // GetStatus samples the selected top a second time after querying
+    // other services. Never retain a read credit across those calls.
+    pub async fn status_current(&self, wait: Duration) -> Result<Current, Error> {
+        self.current_from(self.reserve_status_header(wait).await?)?
+            .wait()
+            .await
+    }
+    fn current_from(&self, reservation: blocking::Reservation) -> Result<Ticket, Error> {
         let context = self.context.clone();
-        let pending = self.reserve_header()?.submit(move |cancel| {
+        let pending = reservation.submit(move |cancel| {
             context.check(&cancel, None)?;
             let (view, cursor) = context.db.event_snapshot()?;
             let status = view.status();
@@ -273,8 +297,16 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
     // header's height while retaining the fixed network/genesis identity.
     // This does not sample other node services.
     pub fn top_key(&self) -> Result<Ticket<Key>, Error> {
+        self.top_key_from(self.reserve_header()?)
+    }
+    pub async fn status_top_key(&self, wait: Duration) -> Result<Key, Error> {
+        self.top_key_from(self.reserve_status_header(wait).await?)?
+            .wait()
+            .await
+    }
+    fn top_key_from(&self, reservation: blocking::Reservation) -> Result<Ticket<Key>, Error> {
         let context = self.context.clone();
-        let pending = self.reserve_header()?.submit(move |cancel| {
+        let pending = reservation.submit(move |cancel| {
             context.check(&cancel, None)?;
             let (view, cursor) = context.db.event_snapshot()?;
             let status = view.status();

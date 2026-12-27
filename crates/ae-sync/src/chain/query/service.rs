@@ -13,7 +13,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         self.check_open()?;
         Ok(ServiceWork {
             context: self.context.clone(),
-            reservation: self.jobs.reserve(retained_bytes)?,
+            reservation: self.track_read(self.jobs.reserve(retained_bytes)?),
             timeout: self.context.config.timeout,
         })
     }
@@ -32,7 +32,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         self.check_open()?;
         Ok(ServiceWork {
             context: self.context.clone(),
-            reservation,
+            reservation: self.track_read(reservation),
             timeout: self.context.config.timeout,
         })
     }

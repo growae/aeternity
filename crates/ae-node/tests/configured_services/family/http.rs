@@ -55,6 +55,8 @@ mod settings;
 mod specification;
 #[path = "http/startup.rs"]
 mod startup;
+#[path = "http/status_pressure.rs"]
+mod status_pressure;
 #[path = "http/supply.rs"]
 mod supply;
 use ae_node::http::{Config, Error};
@@ -743,6 +745,7 @@ async fn http_sync_status_uses_live_peer_progress_statistics_and_replacement_own
                 .to_string()
         );
     }
+    status_pressure::verify(&handle, address, progress.percent).await;
     // Keep the second generation in flight. A retained snapshot occupies
     // the other reader until its client finishes consuming the response.
     {

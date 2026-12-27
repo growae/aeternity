@@ -43,10 +43,11 @@ fn present(status: &mut Value, version: &[u8], revision: &[u8], elapsed_ms: u128
 
 async fn body(parent: &runtime::Handle, config: &Config) -> Result<Value, Response> {
     let importer = parent.importer().ok_or_else(Response::internal)?;
+    // Split one admission allowance between the two header samples. Sync
+    // progress uses the other allowance under the same HTTP deadline.
+    let header_wait = super::sync::read_wait(config) / 2;
     let key = importer
-        .top_key()
-        .map_err(chain_failure)?
-        .wait()
+        .status_top_key(header_wait)
         .await
         .map_err(chain_failure)?;
     let information = &parent.information;
@@ -134,9 +135,7 @@ async fn body(parent: &runtime::Handle, config: &Config) -> Result<Value, Respon
     // This is intentionally a later chain sample. The original status endpoint
     // reads dependencies sequentially; it does not offer a whole-node snapshot.
     let selected = importer
-        .current()
-        .map_err(chain_failure)?
-        .wait()
+        .status_current(header_wait)
         .await
         .map_err(chain_failure)?;
     if !parent.status().ready {
