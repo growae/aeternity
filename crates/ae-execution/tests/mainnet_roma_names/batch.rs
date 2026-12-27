@@ -173,3 +173,82 @@ fn existing_commitment_and_wrong_object_leave_the_preclaim_unchanged() {
         );
     }
 }
+
+#[test]
+fn signed_claim_checks_name_absence_once_before_consuming_the_commitment() {
+    use ae_state::names::{Commitment, Name};
+
+    let cases: Vec<Value> =
+        serde_json::from_slice(include_bytes!("../fixtures/roma_adjacent_preclaims.json")).unwrap();
+    assert_eq!(cases.len(), 4);
+    for case in cases {
+        let step = &case["steps"][1];
+        let claim = SignedTransaction::<NameTransaction>::decode(&bytes(&step["signed"])).unwrap();
+        let owner = claim.transaction().account();
+        let name = hashing::name_hash(case["name"].as_str().unwrap().as_bytes()).0;
+        let key = hash(&case["commitment"]).0;
+        let commitment = Commitment::deserialize(key, &bytes(&case["first_raw"])).unwrap();
+        let mut initial = Names::default();
+        initial.insert_commitment(&commitment).unwrap();
+        let reads = Rc::new(Cell::new(0));
+        let store = Witness {
+            name_root: initial.root_hash().unwrap(),
+            nodes: initial.tree().store().clone(),
+            reads: reads.clone(),
+        };
+        let mut state = Names::from_roots(
+            initial.root_hash(),
+            initial.cache_root_hash(),
+            store,
+            initial.cache().store().clone(),
+        )
+        .unwrap();
+        let mut accounts = Accounts::default();
+        accounts
+            .enter(&Account::deserialize(owner, &bytes(&step["before"])).unwrap())
+            .unwrap();
+        let ctx = Context::transaction(step["height"].as_u64().unwrap(), Protocol::Roma);
+        let network = NetworkProfile::mainnet();
+        reads.set(0);
+        names::execute_signed(&claim, &mut accounts, &mut state, &network, &ctx).unwrap();
+        // Read the name, read the commitment, then delete it. Inserting the
+        // new name starts from the empty tree after the only leaf is removed.
+        assert_eq!(reads.get(), 3);
+        assert!(state.commitment(key).unwrap().is_none());
+        assert_eq!(
+            state.name(name).unwrap().unwrap(),
+            Name::deserialize(name, &bytes(&case["closing_name"])).unwrap()
+        );
+        assert_eq!(
+            accounts
+                .lookup(owner)
+                .unwrap()
+                .unwrap()
+                .serialize()
+                .unwrap(),
+            bytes(&step["after"])
+        );
+
+        // An occupied name still takes precedence over the missing commitment.
+        accounts
+            .enter(&Account::deserialize(owner, &bytes(&step["before"])).unwrap())
+            .unwrap();
+        let before = (
+            accounts.root_hash(),
+            state.root_hash(),
+            state.cache_root_hash(),
+        );
+        assert_eq!(
+            names::execute_signed(&claim, &mut accounts, &mut state, &network, &ctx).unwrap_err(),
+            ae_execution::Error::Naming(names::Failure::NameAlreadyTaken)
+        );
+        assert_eq!(
+            before,
+            (
+                accounts.root_hash(),
+                state.root_hash(),
+                state.cache_root_hash()
+            )
+        );
+    }
+}

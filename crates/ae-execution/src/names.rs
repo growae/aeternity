@@ -429,9 +429,8 @@ fn claim_after_preclaim<N: NodeWriter, C: NodeWriter>(
     if commitment.created.add(&rules::PRECLAIM_DELAY.into()) > context.height.into() {
         return Err(Failure::CommitmentDeltaTooSmall.into());
     }
-    if names.name(hashing::name_hash(ascii).0)?.is_some() {
-        return Err(Failure::NameAlreadyTaken.into());
-    }
+    // Both claim paths already checked the normalized name before looking
+    // up the commitment. Neither path has changed the names tree since.
     let expected = if context.protocol < Protocol::Lima {
         b"test".as_slice()
     } else {
