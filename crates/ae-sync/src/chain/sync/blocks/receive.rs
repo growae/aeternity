@@ -381,6 +381,34 @@ pub(super) async fn run<O: MapOrder + Send + Sync + 'static>(
 mod height_tests {
     use super::*;
     #[test]
+    fn local_vm_limit_does_not_mark_a_remote_block_invalid() {
+        use ae_execution::contracts::fate::{ResourceFailure, resources::transaction_limits};
+        let limits = transaction_limits();
+        let import = |error| {
+            Error::Import(chain::Failure {
+                progress: None,
+                error,
+            })
+        };
+        let report = ResourceFailure {
+            allowance_at_run_start: limits.into(),
+            maximum_advances: 1,
+            attempted_advances: 2,
+            checkpoint: ae_vm_fate::machine::resources::Checkpoint::new([1; 32], limits),
+            charged_before_checkpoint: None,
+        };
+        assert!(!invalid(&import(chain::Error::FateResourceLimit {
+            height: 2,
+            transaction_index: 0,
+            report: Box::new(report)
+        })));
+        assert!(invalid(&import(chain::Error::Validation {
+            operational: false,
+            reason: String::new()
+        })));
+    }
+
+    #[test]
     fn local_height_read_failure_is_not_an_invalid_remote_block() {
         let error = preliminary(PreparationError::Gossip(gossip::Error::HeightPolicy(
             gossip::height::ReadError::Arithmetic,

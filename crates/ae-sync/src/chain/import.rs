@@ -1,5 +1,28 @@
 use super::*;
 
+fn validation_error<S: std::fmt::Debug>(height: u64, error: ledger::InsertError<S>) -> Error {
+    use ae_execution::{
+        contracts,
+        transactions::{self, batch},
+    };
+    if let ledger::InsertError::Micro(micro) = &error
+        && let ae_chain::execution::Error::Transactions(batch) = micro.as_ref()
+        && let batch::Failure::Transaction(tx) = &batch.failure
+        && let transactions::Error::Contract(contract) = tx.as_ref()
+        && let contracts::Error::FateResourceLimit(report) = contract.as_ref()
+    {
+        return Error::FateResourceLimit {
+            height,
+            transaction_index: batch.index,
+            report: report.clone(),
+        };
+    }
+    Error::Validation {
+        operational: error.is_operational(),
+        reason: format!("{error:?}"),
+    }
+}
+
 #[derive(Default)]
 struct Insertion {
     parent: Option<Hash256>,
@@ -411,10 +434,7 @@ impl<O: MapOrder> Context<O> {
                                     Error::GossipHeight(error)
                                 }
                                 ledger::InsertError::WrongConsensus => Error::WrongConsensus,
-                                other => Error::Validation {
-                                    operational: other.is_operational(),
-                                    reason: format!("{other:?}"),
-                                },
+                                other => validation_error(height, other),
                             })?;
                         if expected.sealed_key {
                             let Block::Key(header) = block else {
@@ -536,5 +556,60 @@ impl<O: MapOrder> Context<O> {
                 ae_storage::policy::CommitError::Repository(e) => e.into(),
                 ae_storage::policy::CommitError::Guard(e) => e,
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ae_execution::{
+        contracts,
+        transactions::{self, batch},
+    };
+    use ae_vm_fate::machine::resources::{Checkpoint, Phase};
+
+    #[test]
+    fn micro_import_retains_fate_work_failure_but_keeps_rejections_distinct() {
+        let mut limits = contracts::fate::resources::transaction_limits();
+        limits.max_nodes = 8_000_000;
+        limits.max_bytes = 192 * 1024 * 1024;
+        let mut checkpoint = Checkpoint::new([45; 32], limits);
+        checkpoint.phase = Phase::Instruction;
+        checkpoint.allowance.nodes = 371;
+        checkpoint.allowance.bytes = 34_650_510;
+        let report = contracts::fate::ResourceFailure {
+            allowance_at_run_start: limits.into(),
+            maximum_advances: 1_000_000,
+            attempted_advances: 5_729,
+            checkpoint,
+            charged_before_checkpoint: Some((7_999_629, 166_676_082)),
+        };
+        let wrap = |failure| -> ledger::InsertError {
+            ledger::InsertError::Micro(Box::new(ae_chain::execution::Error::Transactions(
+                batch::Error { index: 4, failure },
+            )))
+        };
+        let failure = wrap(batch::Failure::Transaction(Box::new(
+            transactions::Error::Contract(Box::new(contracts::Error::FateResourceLimit(Box::new(
+                report,
+            )))),
+        )));
+        assert!(failure.is_operational());
+        assert_eq!(
+            validation_error(245_484, failure),
+            Error::FateResourceLimit {
+                height: 245_484,
+                transaction_index: 4,
+                report: Box::new(report)
+            }
+        );
+        let rejected = wrap(batch::Failure::GasLimitExceeded);
+        assert_eq!(
+            validation_error(245_484, rejected),
+            Error::Validation {
+                operational: false,
+                reason: "Micro(Transactions(Error { index: 4, failure: GasLimitExceeded }))".into()
+            }
+        );
     }
 }

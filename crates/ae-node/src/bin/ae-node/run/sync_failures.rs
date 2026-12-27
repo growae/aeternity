@@ -107,6 +107,32 @@ fn import_cause(error: &chain::Error) -> String {
                 validation_kind(reason)
             );
         }
+        FateResourceLimit { height, transaction_index, report } => {
+            use ae_vm_fate::machine::resources::Phase;
+            let phase = match report.checkpoint.phase {
+                Phase::Setup => "setup",
+                Phase::Environment => "environment",
+                Phase::Session => "session",
+                Phase::Cursor => "cursor",
+                Phase::Accumulator(_) => "accumulator",
+                Phase::MemoryKey(_) => "memory_key",
+                Phase::MemoryValue(_) => "memory_value",
+                Phase::Operand(_) => "operand",
+                Phase::Instruction => "instruction",
+                Phase::HostStore => "host_store",
+                Phase::Finalize => "finalize",
+                Phase::AdvanceLimit => "advance_limit",
+            };
+            let charged = match report.charged_before_checkpoint {
+                Some((nodes, bytes)) => format!("charged_nodes_before={nodes} charged_bytes_before={bytes}"),
+                None => "charged_nodes_before=unknown charged_bytes_before=unknown".into(),
+            };
+            let remaining = report.checkpoint.allowance;
+            return format!(
+                "validation.micro_transactions operational=true cause=fate_resource_limit failed_height={height} transaction_index={transaction_index} phase={phase} advances={} maximum_advances={} {charged} remaining_nodes_before={} remaining_bytes_before={}",
+                report.attempted_advances, report.maximum_advances, remaining.nodes, remaining.bytes
+            );
+        }
         Timeout => "timeout",
         Stale => "stale",
         Busy => "busy",
@@ -212,6 +238,66 @@ mod tests {
             message,
             "Sync failure sample generation=1 selected_height=123 failed=2 refused=0 last_error=import.validation.micro_state_hash operational=false accepted_prefix=3"
         );
+    }
+
+    #[test]
+    fn vm_limit_identifies_failed_input_and_work_before_the_step_without_payloads() {
+        use ae_execution::contracts::fate::{ResourceFailure, resources::transaction_limits};
+        use ae_vm_fate::machine::resources::{Checkpoint, Phase};
+        let mut limits = transaction_limits();
+        limits.max_nodes = 200;
+        limits.max_bytes = 500;
+        let mut checkpoint = Checkpoint::new([91; 32], limits);
+        checkpoint.location.function = Some([42; 4]);
+        checkpoint.phase = Phase::MemoryValue(12);
+        checkpoint.allowance.nodes = 5;
+        checkpoint.allowance.bytes = 100;
+        for (charged_before_checkpoint, charged) in [
+            (
+                Some((195, 400)),
+                "charged_nodes_before=195 charged_bytes_before=400",
+            ),
+            (
+                None,
+                "charged_nodes_before=unknown charged_bytes_before=unknown",
+            ),
+        ] {
+            let failure = sync::Error::Import(chain::Failure {
+                progress: None,
+                error: chain::Error::FateResourceLimit {
+                    height: 123,
+                    transaction_index: 0,
+                    report: Box::new(ResourceFailure {
+                        allowance_at_run_start: limits.into(),
+                        attempted_advances: 27,
+                        maximum_advances: 99,
+                        checkpoint,
+                        charged_before_checkpoint,
+                    }),
+                },
+            });
+            let counts = sync::Counts {
+                failed: 1,
+                ..Default::default()
+            };
+            let message = Sampler::default()
+                .message(
+                    1,
+                    &counts,
+                    Some(sync::Point {
+                        height: 122,
+                        hash: Hash256([7; 32]),
+                    }),
+                    Some(&failure),
+                )
+                .unwrap();
+            assert_eq!(
+                message,
+                format!(
+                    "Sync failure sample generation=1 selected_height=122 failed=1 refused=0 last_error=import.validation.micro_transactions operational=true cause=fate_resource_limit failed_height=123 transaction_index=0 phase=memory_value advances=27 maximum_advances=99 {charged} remaining_nodes_before=5 remaining_bytes_before=100 accepted_prefix=unknown"
+                )
+            );
+        }
     }
 
     #[test]

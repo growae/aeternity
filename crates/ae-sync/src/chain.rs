@@ -110,6 +110,13 @@ pub enum Error {
         operational: bool,
         reason: String,
     },
+    // Local execution allowance exhaustion is operational. Preserve the
+    // actual input height even if the selected tip has moved by sample time.
+    FateResourceLimit {
+        height: u64,
+        transaction_index: usize,
+        report: Box<ae_execution::contracts::fate::ResourceFailure>,
+    },
     PolicyUncertain {
         error: repository::Error,
     },
