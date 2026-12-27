@@ -285,6 +285,108 @@ impl Running {
         status
     }
 }
+#[tokio::test]
+async fn delayed_forward_skips_a_closed_generation_and_preserves_each_open_peer_tail() {
+    use shared::{
+        Assignment::{Finished, Run, Wait},
+        Book, Join, Operation, Payload,
+    };
+    let node = source().await;
+    let running = Running::empty(&node, importer(&node), Default::default(), None).await;
+    let context = &running.context;
+    let limits = context.config.coordination_limits();
+    let blocks = fixtures::blocks(&NetworkProfile::mainnet());
+    let ((a, _ea, _da), (b, _eb, _db)) = common::pair(7, 8).await;
+    for (advances, disconnect) in [(false, false), (true, false), (true, true)] {
+        let mut book = Book::<Otp26>::new();
+        let low =
+            coordination::Chain::from_header(1, a.peer(), &blocks[0].header(), limits).unwrap();
+        let index = if advances { 2 } else { 0 };
+        let other =
+            coordination::Chain::from_header(2, b.peer(), &blocks[index].header(), limits).unwrap();
+        let old = low.target();
+        let current = other.target();
+        assert!(matches!(
+            book.join(&low, &a, limits, 1),
+            Ok(Join::Joined(1))
+        ));
+        assert!(matches!(
+            book.join(&other, &b, limits, 2),
+            Ok(Join::Joined(1))
+        ));
+        let Run(agree, Operation::Agree(_)) = book.next(1, &a, context).unwrap() else {
+            panic!("expected agreement")
+        };
+        book.agreed(&agree, old, old, current).unwrap();
+        let Run(fill, Operation::Fill { from, .. }) = book.next(1, &a, context).unwrap() else {
+            panic!("expected first successor request")
+        };
+        assert_eq!(from, old.hash);
+        book.successors(&fill, vec![], limits).unwrap();
+        assert!(matches!(book.next(1, &a, context), Ok(Wait(_))));
+        let Run(mut next, Operation::Fill { .. }) = book.next(1, &b, context).unwrap() else {
+            panic!("expected second successor request")
+        };
+        if advances {
+            book.successors(&next, vec![current], limits).unwrap();
+            // A reported no successors at the old cursor. B can supply
+            // the new key, even when A asks for work first.
+            assert!(
+                matches!(book.next(1, &a, context), Ok(Wait(_))),
+                "lower peer assigned a higher generation"
+            );
+            if disconnect {
+                book.detach(1, &b, limits);
+                assert!(matches!(book.next(1, &a, context), Err(Error::Stale)));
+                book.detach(1, &a, limits);
+                assert_eq!(book.statistics().terminated, 1);
+                continue;
+            }
+            let Run(get, Operation::Get { point, reserved }) = book.next(1, &b, context).unwrap()
+            else {
+                panic!("expected the next key")
+            };
+            assert_eq!(point, current);
+            // An announcement alone cannot retire the earlier tail.
+            assert!(matches!(book.next(1, &a, context), Ok(Wait(_))));
+            drop(reserved);
+            book.received(&get, point, Payload::Local(point)).unwrap();
+            let Run(post, Operation::Post(_)) = book.next(1, &b, context).unwrap() else {
+                panic!("expected an ordered post")
+            };
+            book.posted(&post, point, current).unwrap();
+            book.post_complete(&post, &[], 3).unwrap();
+            assert_eq!(book.sync_height(&a), Some(current.height));
+            let Run(fill, Operation::Fill { from, .. }) = book.next(1, &b, context).unwrap() else {
+                panic!("expected successors from the advanced cursor")
+            };
+            assert_eq!(from, current.hash);
+            next = fill;
+        }
+        book.successors(&next, vec![], limits).unwrap();
+        if !advances {
+            let Run(first, Operation::Forward(hash)) = book.next(1, &a, context).unwrap() else {
+                panic!("the first peer still has an open tail")
+            };
+            assert_eq!(hash, old.hash);
+            assert!(matches!(book.next(1, &b, context), Ok(Wait(_))));
+            book.forwarded(&first, current).unwrap();
+        }
+        assert!(matches!(book.next(1, &a, context), Ok(Finished)));
+        assert_eq!(book.sync_height(&a), None);
+        book.detach(1, &a, limits);
+        let Run(last, Operation::Forward(hash)) = book.next(1, &b, context).unwrap() else {
+            panic!("the second peer must fetch its own open tail")
+        };
+        assert_eq!(hash, current.hash);
+        book.forwarded(&last, current).unwrap();
+        assert!(matches!(book.next(1, &b, context), Ok(Finished)));
+        book.detach(1, &b, limits);
+        assert_eq!(book.statistics().terminated, 1);
+    }
+    running.stop().await;
+}
+
 struct Gate {
     entered: tokio::sync::oneshot::Receiver<()>,
     release: std::sync::mpsc::Sender<()>,

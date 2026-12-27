@@ -36,7 +36,7 @@ impl<O> Book<O> {
         };
         if points.is_empty() {
             let member = g.members.get_mut(&lease.peer).expect("member");
-            member.exhausted = Some(from);
+            member.tail = Tail::Exhausted(from);
             member.sync_height = None;
             let mut state = g.model.state().clone();
             state.next_pool = NextPool::None;
@@ -204,8 +204,11 @@ impl<O> Book<O> {
             return Err(Error::Stale);
         }
         g.selected = Some(selected);
-        g.finished = true;
-        g.members.get_mut(&lease.peer).expect("member").sync_height = None;
+        // A peer advertising a higher target can join while this fetch is
+        // in flight. Only the worker that fetched its own tail is done.
+        let member = g.members.get_mut(&lease.peer).expect("member");
+        member.tail = Tail::Finished;
+        member.sync_height = None;
         Self::release(g, lease);
         Ok(())
     }

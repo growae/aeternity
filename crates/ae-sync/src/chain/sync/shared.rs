@@ -16,15 +16,30 @@ pub(super) struct Lease {
 #[derive(Clone, Copy)]
 enum Kind {
     Agree,
-    Fill { from: Hash256 },
+    Fill { from: Point },
     Get(Point),
     Post { posted: usize },
     Forward,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tail {
+    Open,
+    Exhausted(Point),
+    Finished,
+}
+impl Tail {
+    fn can_fetch(self, point: Point) -> bool {
+        match self {
+            Self::Open => true,
+            Self::Exhausted(end) => point.height <= end.height,
+            Self::Finished => false,
+        }
+    }
+}
 struct Member {
     client: net::Client,
     lease: Option<(u64, Kind)>,
-    exhausted: Option<Hash256>,
+    tail: Tail,
     sync_height: Option<u64>,
     failed: Option<Error>,
 }
@@ -73,7 +88,6 @@ struct Group<O> {
     agreed: Option<Point>,
     cursor: Option<Point>,
     selected: Option<Point>,
-    finished: bool,
     failed: Option<Error>,
 }
 impl<O> Group<O> {
@@ -94,7 +108,9 @@ impl PoolCheck {
     fn set_height<O>(g: &mut Group<O>, height: u64) -> Self {
         let mut clients = Vec::with_capacity(g.model.state().workers.len());
         for worker in &g.model.state().workers {
-            if let Some(member) = g.members.get_mut(worker) {
+            if let Some(member) = g.members.get_mut(worker)
+                && member.tail != Tail::Finished
+            {
                 member.sync_height = Some(height);
                 clients.push(member.client.clone());
             }
@@ -324,7 +340,10 @@ impl<O> Book<O> {
         let candidates: Vec<_> = self
             .groups
             .iter()
-            .filter(|g| !g.finished && (g.failed.is_none() || g.model.state().suspect))
+            .filter(|g| {
+                g.model.state().suspect
+                    || (g.failed.is_none() && g.members.values().any(|m| m.tail != Tail::Finished))
+            })
             .map(|g| g.model.state().chain.clone())
             .collect();
         let id = match coordination::match_tasks(candidate, &candidates) {
@@ -346,7 +365,6 @@ impl<O> Book<O> {
                     agreed: None,
                     cursor: None,
                     selected: None,
-                    finished: false,
                     failed: None,
                 });
                 candidate.id()
@@ -370,7 +388,7 @@ impl<O> Book<O> {
                         .peers()
                         .iter()
                         .filter_map(|p| group.members.get(p))
-                        .filter(|m| m.failed.is_none())
+                        .filter(|m| m.failed.is_none() && m.tail != Tail::Finished)
                         .map(|m| m.client.clone())
                         .collect()
                 };
@@ -394,7 +412,7 @@ impl<O> Book<O> {
             Member {
                 client: client.clone(),
                 lease: None,
-                exhausted: None,
+                tail: Tail::Open,
                 sync_height: None,
                 failed: None,
             },
@@ -419,7 +437,10 @@ impl<O> Book<O> {
     ) -> Result<(), Error> {
         let group = self.group_mut(hint.id())?;
         let member = group.members.get(&client.peer()).ok_or(Error::Stale)?;
-        if member.client.generation() != client.generation() || member.failed.is_some() {
+        if member.client.generation() != client.generation()
+            || member.failed.is_some()
+            || member.tail == Tail::Finished
+        {
             return Err(Error::Stale);
         }
         let current = group.model.state().chain.clone();

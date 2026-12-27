@@ -9,14 +9,14 @@ impl<O: MapOrder + Send + Sync + 'static> Book<O> {
         self.snapshot(id, client)?;
         let sequence = self.number()?;
         let g = self.group_mut(id)?;
-        if g.finished {
+        let member = g.members.get(&client.peer()).ok_or(Error::Stale)?;
+        if member.tail == Tail::Finished {
             return Ok(Assignment::Finished);
         }
-        let member = g.members.get(&client.peer()).ok_or(Error::Stale)?;
         if member.lease.is_some() {
             return Err(Error::Stale);
         }
-        let exhausted = member.exhausted.is_some();
+        let exhausted = member.tail != Tail::Open;
         let busy: Vec<_> = g
             .members
             .values()
@@ -39,7 +39,14 @@ impl<O: MapOrder + Send + Sync + 'static> Book<O> {
         };
         let (kind, operation) = match work {
             Work::Agree => (Kind::Agree, Operation::Agree(model.state().chain.target())),
-            Work::Fill { from, target } => (Kind::Fill { from }, Operation::Fill { from, target }),
+            Work::Fill { from, target } => {
+                let start = model
+                    .state()
+                    .agreed
+                    .filter(|point| point.hash == from)
+                    .ok_or(Error::Stale)?;
+                (Kind::Fill { from: start }, Operation::Fill { from, target })
+            }
             Work::Generation(mut point) => {
                 let weight = context.importer.download_weight();
                 let (slots, bytes) = context.importer.available();
@@ -64,6 +71,19 @@ impl<O: MapOrder + Send + Sync + 'static> Book<O> {
                         return Ok(Assignment::Wait(Wait::Capacity));
                     };
                     point = p;
+                }
+                // A different worker may have filled the pool beyond this
+                // peer's empty successor reply. Leave that work for a
+                // capable peer without consuming a download reservation.
+                if !member.tail.can_fetch(point) {
+                    return if g.members.values().any(|m| {
+                        m.failed.is_none() && !m.client.is_closed() && m.tail.can_fetch(point)
+                    }) {
+                        Ok(Assignment::Wait(Wait::Coordination))
+                    } else {
+                        // The last supplier left. Let a fresh sync retry.
+                        Err(Error::Stale)
+                    };
                 }
                 let reserved = match context.importer.reserve_download(&context.network, client) {
                     Ok(reserved) => reserved,
@@ -107,18 +127,23 @@ impl<O: MapOrder + Send + Sync + 'static> Book<O> {
                     && busy.is_empty()
                     && g.members
                         .values()
-                        .all(|m| m.exhausted.is_some() || m.failed.is_some())
+                        .all(|m| m.tail != Tail::Open || m.failed.is_some())
                 {
-                    let hash = g.cursor.ok_or(Error::NoProgress)?.hash;
-                    if member.exhausted == Some(hash) {
-                        (Kind::Forward, Operation::Forward(hash))
-                    } else if !g.members.values().any(|m| {
-                        m.exhausted == Some(hash) && m.failed.is_none() && !m.client.is_closed()
-                    }) {
-                        return Err(Error::Stale);
-                    } else {
-                        return Ok(Assignment::Wait(Wait::Coordination));
+                    // aec_sync:fill_pool fetches the final generation using
+                    // the start hash of this peer's empty successor reply.
+                    let Tail::Exhausted(Point { hash, .. }) = member.tail else {
+                        return Err(Error::NoProgress);
+                    };
+                    // The ordered post barrier can delay a peer's final fetch
+                    // until another worker has posted the next key. That key
+                    // already closes the previous generation's microblocks.
+                    if g.cursor.ok_or(Error::NoProgress)?.hash != hash {
+                        let member = g.members.get_mut(&client.peer()).expect("member");
+                        member.tail = Tail::Finished;
+                        member.sync_height = None;
+                        return Ok(Assignment::Finished);
                     }
+                    (Kind::Forward, Operation::Forward(hash))
                 } else {
                     g.model = model;
                     return Ok(Assignment::Wait(wait));

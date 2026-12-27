@@ -56,7 +56,6 @@ fn scheduled_ping_membership_matches_native_active_and_retained_suspect_tasks() 
                 agreed: None,
                 cursor: None,
                 selected: None,
-                finished: false,
                 failed: None,
             });
         }
@@ -598,7 +597,6 @@ fn sync_metric_snapshot_preserves_task_counts_pending_order_and_separate_log_fla
         agreed: None,
         cursor: None,
         selected: None,
-        finished: false,
         failed: None,
     });
     book.top_target = 99;

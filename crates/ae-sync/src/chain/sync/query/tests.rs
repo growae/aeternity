@@ -242,6 +242,116 @@ async fn live_progress_is_idle_between_a_failed_import_and_a_fresh_task() {
 }
 
 #[tokio::test]
+async fn late_peer_can_advance_to_a_higher_tip_after_another_peer_finishes() {
+    use shared::{
+        Assignment::{Finished, Run},
+        Join, Operation, Payload,
+    };
+
+    let (_node, context, _stop, service) = setup().await;
+    let ((first, _events, _driver), (newer, _events2, _driver2)) =
+        crate::test_support::pair(7, 8).await;
+    let limits = context.config.coordination_limits();
+    let blocks = fixtures::blocks(&NetworkProfile::mainnet());
+    let low =
+        coordination::Chain::from_header(1, first.peer(), &blocks[0].header(), limits).unwrap();
+    let high =
+        coordination::Chain::from_header(2, newer.peer(), &blocks[2].header(), limits).unwrap();
+    let one = low.target();
+    let two = high.target();
+    context
+        .importer
+        .import_block(blocks[0].encode().unwrap(), u64::MAX - 600_000)
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let get = {
+        let mut book = context.shared.lock().unwrap();
+        assert!(matches!(
+            book.join(&low, &first, limits, 1),
+            Ok(Join::Joined(1))
+        ));
+        let Run(agree, Operation::Agree(_)) = book.next(1, &first, &context).unwrap() else {
+            panic!("expected agreement")
+        };
+        book.agreed(&agree, one, one, one).unwrap();
+        let Run(fill, Operation::Fill { .. }) = book.next(1, &first, &context).unwrap() else {
+            panic!("expected first successor request")
+        };
+        book.successors(&fill, vec![], limits).unwrap();
+        let Run(forward, Operation::Forward(hash)) = book.next(1, &first, &context).unwrap() else {
+            panic!("expected first peer's final generation")
+        };
+        assert_eq!(hash, one.hash);
+        // Hold the first peer's reply until its task has a second peer
+        // and an outstanding successor request for a higher key block.
+        assert!(matches!(
+            book.join(&high, &newer, limits, 2),
+            Ok(Join::Joined(1))
+        ));
+        let Run(next, Operation::Fill { from, target }) = book.next(1, &newer, &context).unwrap()
+        else {
+            panic!("expected the higher peer's successor request")
+        };
+        assert_eq!((from, target), (one.hash, two.hash));
+        book.forwarded(&forward, one).unwrap();
+        assert!(matches!(book.next(1, &first, &context), Ok(Finished)));
+        book.detach(1, &first, limits);
+        book.successors(&next, vec![two], limits).unwrap();
+        let Run(get, Operation::Get { point, reserved }) = book.next(1, &newer, &context).unwrap()
+        else {
+            panic!("the first peer's completion discarded the higher generation")
+        };
+        assert_eq!(point, two);
+        drop(reserved);
+        get
+    };
+    let progress = context.clone().progress().unwrap().wait().await.unwrap();
+    assert_eq!(
+        (progress.task, progress.target, progress.percent),
+        (Some(1), 2, 50.0)
+    );
+    // Exercise the local generation path after the key becomes available.
+    for block in &blocks[1..=2] {
+        context
+            .importer
+            .import_block(block.encode().unwrap(), u64::MAX - 600_000)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+    }
+    {
+        let mut book = context.shared.lock().unwrap();
+        book.received(&get, two, Payload::Local(two)).unwrap();
+        let Run(post, Operation::Post(items)) = book.next(1, &newer, &context).unwrap() else {
+            panic!("expected the higher generation to be posted")
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].0.point, two);
+        book.posted(&post, two, two).unwrap();
+        book.post_complete(&post, &[], 3).unwrap();
+        let Run(fill, Operation::Fill { from, .. }) = book.next(1, &newer, &context).unwrap()
+        else {
+            panic!("expected successors at the new cursor")
+        };
+        assert_eq!(from, two.hash);
+        book.successors(&fill, vec![], limits).unwrap();
+        let Run(forward, Operation::Forward(hash)) = book.next(1, &newer, &context).unwrap() else {
+            panic!("expected the higher peer's final generation")
+        };
+        assert_eq!(hash, two.hash);
+        book.forwarded(&forward, two).unwrap();
+        assert!(matches!(book.next(1, &newer, &context), Ok(Finished)));
+        book.detach(1, &newer, limits);
+        assert_eq!(book.statistics().terminated, 1);
+    }
+    assert_eq!(context.clone().height().unwrap().wait().await, Ok(2));
+    finish(context, service).await;
+}
+
+#[tokio::test]
 async fn live_query_capacity_cancellation_and_recovery_belong_to_the_sync_owner() {
     let (_node, context, _stop, service) = setup().await;
     let (entered_tx, entered) = tokio::sync::oneshot::channel();
