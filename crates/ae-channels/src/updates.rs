@@ -1,7 +1,7 @@
 // aesc_fsm check_tx_if_expected / check_update_ack_, fa2a6d7.
 // Copyright (c) Aeternity developers. ISC: repository LICENSE.
 use ae_execution::channels::state::{Signed, State};
-use ae_tx::{TransactionLeaf, TransactionRef, Wrapper, channels::Operation};
+use ae_tx::{TransactionKind, TransactionLeaf, TransactionRef, Wrapper, channels::Operation};
 use ae_types::Unsigned;
 pub mod flow;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,9 +53,6 @@ pub fn incoming(signed: &Signed, state: &State, channel: [u8; 32]) -> Result<(),
     Ok(())
 }
 pub fn expected(signed: &Signed, old: &Signed) -> Result<(), Error> {
-    if innermost(signed).layer().is_some() {
-        return Err(Error::UndefinedCallback);
-    }
     let TransactionLeaf::Channel(old) = old.transaction().leaf() else {
         return Err(Error::NotOffchain);
     };
@@ -67,76 +64,79 @@ pub fn expected(signed: &Signed, old: &Signed) -> Result<(), Error> {
     else {
         return Err(Error::NotOffchain);
     };
-    let TransactionLeaf::Channel(tx) = signed.transaction().leaf() else {
+    if expected_fields(signed, *expected_channel, old.nonce(), expected_hash)?
+        != TransactionKind::ChannelOffchain
+    {
         return Err(Error::NotOffchain);
+    }
+    Ok(())
+}
+
+// check_tx_if_expected checks the channel, round and state hash before
+// comparing the transaction modules. The caller supplies its own type error.
+pub(crate) fn expected_fields(
+    signed: &Signed,
+    channel: [u8; 32],
+    round: &Unsigned,
+    hash: &[u8],
+) -> Result<TransactionKind, Error> {
+    if innermost(signed).layer().is_some() {
+        return Err(Error::UndefinedCallback);
+    }
+    let TransactionLeaf::Channel(tx) = signed.transaction().leaf() else {
+        return Err(Error::UndefinedCallback);
     };
-    let (channel, round, hash) = match tx.operation() {
-        Operation::Offchain {
-            channel,
-            state_hash,
-            ..
-        } => (
-            *channel,
-            Some(tx.nonce().clone()),
-            Some(state_hash.as_slice()),
-        ),
-        Operation::Deposit {
-            channel,
-            round,
-            state_hash,
-            ..
-        }
-        | Operation::Withdraw {
-            channel,
-            round,
-            state_hash,
-            ..
-        } => (*channel, Some(round.clone()), Some(state_hash.as_slice())),
-        Operation::SetDelegates {
-            channel,
-            round,
-            state_hash,
-            ..
-        }
-        | Operation::ForceProgress {
-            channel,
-            round,
-            state_hash,
-            ..
-        } => (*channel, Some(round.clone()), Some(state_hash.as_slice())),
-        Operation::CloseMutual { channel, .. } | Operation::Settle { channel, .. } => {
-            (*channel, None, None)
-        }
+    let actual = match tx.operation() {
         Operation::Create {
             initiator,
             responder,
-            state_hash,
             ..
-        } => (
+        } => {
             ae_state::channels::channel_id(
                 *initiator,
                 ae_state::channels::Nonce::Number(tx.nonce()),
                 *responder,
             )
-            .0,
-            Some(Unsigned::from(1)),
-            Some(state_hash.as_slice()),
-        ),
-        _ => return Err(Error::NotOffchain),
+            .0
+        }
+        other => other.channel().ok_or(Error::UndefinedCallback)?,
     };
-    if channel != *expected_channel {
+    if actual != channel {
         return Err(Error::ChannelId);
     }
-    if round.is_some_and(|round| &round != old.nonce()) {
+    let create_round;
+    let (actual_round, actual_hash): (&Unsigned, &[u8]) = match tx.operation() {
+        Operation::Offchain { state_hash, .. } => (tx.nonce(), state_hash),
+        Operation::Create { state_hash, .. } => {
+            create_round = 1.into();
+            (&create_round, state_hash)
+        }
+        Operation::Deposit {
+            round, state_hash, ..
+        }
+        | Operation::Withdraw {
+            round, state_hash, ..
+        } => (round, state_hash),
+        Operation::SetDelegates {
+            round, state_hash, ..
+        }
+        | Operation::ForceProgress {
+            round, state_hash, ..
+        } => (round, state_hash),
+        Operation::CloseMutual { .. } | Operation::Settle { .. } => return Ok(tx.kind()),
+        // These modules expose channel_pubkey/1 but no round/1. Only a
+        // matching channel reaches the missing callback on a signing reply.
+        Operation::CloseSolo { .. } | Operation::Slash { .. } | Operation::SnapshotSolo { .. } => {
+            return Err(Error::UndefinedCallback);
+        }
+    };
+    if actual_round != round {
         return Err(Error::WrongRound);
     }
-    if hash.is_some_and(|hash| hash != expected_hash) {
+    if actual_hash != hash {
         return Err(Error::StateHash);
     }
-    if !matches!(tx.operation(), Operation::Offchain { .. }) {
-        return Err(Error::NotOffchain);
-    }
-    Ok(())
+    Ok(tx.kind())
 }
 pub fn acknowledgement(signed: &Signed, half_signed: &Signed) -> Result<(), Error> {
     if innermost(signed).encode() != innermost(half_signed).encode() {
@@ -205,6 +205,60 @@ mod tests {
                 .collect(),
         )
     }
+    #[test]
+    fn update_replies_check_channel_before_requesting_a_solo_round() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/erlang_channel_solo_service.json"
+        ))
+        .unwrap();
+        let rows = fixture["expected"].as_array().unwrap();
+        let decode = |row: &serde_json::Value| {
+            Signed::decode(&hex::decode(row["signed"].as_str().unwrap()).unwrap()).unwrap()
+        };
+        let pending = decode(
+            rows.iter()
+                .find(|r| r["kind"] == "offchain" && r["channel"] == 9)
+                .unwrap(),
+        );
+        let ga_pending = meta(pending.clone(), 1);
+        for kind in ["close", "slash", "snapshot"] {
+            for (channel, reason) in [(8, Error::ChannelId), (9, Error::UndefinedCallback)] {
+                let reply = decode(
+                    rows.iter()
+                        .find(|r| r["kind"] == kind && r["channel"] == channel)
+                        .unwrap(),
+                );
+                let ga_reply = meta(meta(reply.clone(), 2), 1);
+                for old in [&pending, &ga_pending] {
+                    for signed in [&reply, &ga_reply] {
+                        assert_eq!(
+                            expected(signed, old),
+                            Err(reason),
+                            "{kind} on channel {channel}"
+                        );
+                    }
+                }
+            }
+        }
+        let spend = ae_tx::Spend::new(
+            key(1),
+            ae_types::Id::new(ae_types::IdTag::Account, key(2).0),
+        )
+        .unwrap();
+        let unrelated = Signed::new(
+            ae_tx::Transaction::new(TransactionLeaf::Spend(spend)),
+            vec![],
+        );
+        assert_eq!(
+            expected(&unrelated, &pending),
+            Err(Error::UndefinedCallback)
+        );
+        assert_eq!(
+            expected(&meta(unrelated, 2), &ga_pending),
+            Err(Error::UndefinedCallback)
+        );
+    }
+
     #[test]
     fn native_field_order_acknowledgements_and_authentication_counts_match() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(

@@ -204,9 +204,6 @@ pub fn finish(
 // then type. They deliberately do not compare nonce, fee, TTL, account or amount.
 pub fn expected(kind: Kind, signed: &Signed, old: &Signed) -> Result<(), updates::Error> {
     use updates::Error as E;
-    if unilateral::flow::inner(signed).layer().is_some() {
-        return Err(E::UndefinedCallback);
-    }
     let TransactionLeaf::Channel(old) = old.transaction().leaf() else {
         return Err(E::UndefinedCallback);
     };
@@ -239,54 +236,7 @@ pub fn expected(kind: Kind, signed: &Signed, old: &Signed) -> Result<(), updates
         ) => (*channel, round, state_hash),
         _ => return Err(kind.wrong_kind()),
     };
-    let TransactionLeaf::Channel(tx) = signed.transaction().leaf() else {
-        return Err(E::UndefinedCallback);
-    };
-    let actual = match tx.operation() {
-        Operation::Create {
-            initiator,
-            responder,
-            ..
-        } => {
-            ae_state::channels::channel_id(
-                *initiator,
-                ae_state::channels::Nonce::Number(tx.nonce()),
-                *responder,
-            )
-            .0
-        }
-        other => other.channel().ok_or(E::UndefinedCallback)?,
-    };
-    if actual != channel {
-        return Err(E::ChannelId);
-    }
-    let (actual_round, actual_hash) = match tx.operation() {
-        Operation::Offchain { state_hash, .. } => {
-            (Some(tx.nonce().clone()), Some(state_hash.as_slice()))
-        }
-        Operation::Create { state_hash, .. } => (Some(1.into()), Some(state_hash.as_slice())),
-        Operation::Deposit {
-            round, state_hash, ..
-        }
-        | Operation::Withdraw {
-            round, state_hash, ..
-        } => (Some(round.clone()), Some(state_hash.as_slice())),
-        Operation::SetDelegates {
-            round, state_hash, ..
-        }
-        | Operation::ForceProgress {
-            round, state_hash, ..
-        } => (Some(round.clone()), Some(state_hash.as_slice())),
-        Operation::CloseMutual { .. } | Operation::Settle { .. } => (None, None),
-        _ => return Err(E::UndefinedCallback),
-    };
-    if actual_round.is_some_and(|n| &n != round) {
-        return Err(E::WrongRound);
-    }
-    if actual_hash.is_some_and(|h| h != hash) {
-        return Err(E::StateHash);
-    }
-    if tx.kind() != kind.transaction_kind() {
+    if updates::expected_fields(signed, channel, round, hash)? != kind.transaction_kind() {
         return Err(kind.wrong_kind());
     }
     Ok(())
