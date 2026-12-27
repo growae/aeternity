@@ -139,6 +139,108 @@ async fn live_queries_read_current_storage_and_retire_completed_unread_results()
     driver2.await.unwrap();
     finish(context, service).await;
 }
+
+#[tokio::test]
+async fn live_progress_is_idle_between_a_failed_import_and_a_fresh_task() {
+    use crate::chain;
+    use shared::{Assignment::Run, Membership, Operation, Payload};
+
+    let (_node, context, _stop, service) = setup().await;
+    let blocks = fixtures::blocks(&NetworkProfile::mainnet());
+    context
+        .importer
+        .import_block(blocks[0].encode().unwrap(), u64::MAX - 600_000)
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let selected = Point {
+        height: 1,
+        hash: blocks[0].hash().unwrap(),
+    };
+    let ((first, _events, _driver), (other, _events2, _driver2)) =
+        crate::test_support::pair(7, 8).await;
+    let limits = context.config.coordination_limits();
+    let join = |id, client: &net::Client| {
+        let task = coordination::Chain::from_header(id, client.peer(), &blocks[2].header(), limits)
+            .unwrap();
+        let joined = context
+            .shared
+            .lock()
+            .unwrap()
+            .join(&task, client, limits, 1)
+            .unwrap();
+        assert!(matches!(joined, shared::Join::Joined(actual) if actual == id));
+        Membership::new(context.clone(), client.clone(), id)
+    };
+    let progress = || context.clone().progress().unwrap().wait();
+    let member = join(42, &first);
+    let active = lifecycle::Progress {
+        syncing: true,
+        percent: 50.0,
+        target: 2,
+        task: Some(42),
+    };
+    assert_eq!(progress().await.unwrap(), active);
+    {
+        let mut book = context.shared.lock().unwrap();
+        let Run(agree, Operation::Agree(target)) = book.next(42, &first, &context).unwrap() else {
+            panic!("expected agreement")
+        };
+        book.agreed(&agree, selected, selected, selected).unwrap();
+        let Run(fill, Operation::Fill { .. }) = book.next(42, &first, &context).unwrap() else {
+            panic!("expected successor request")
+        };
+        book.successors(&fill, vec![target], limits).unwrap();
+        let Run(get, Operation::Get { point, reserved }) = book.next(42, &first, &context).unwrap()
+        else {
+            panic!("expected generation request")
+        };
+        drop(reserved);
+        book.received(&get, point, Payload::Local(point)).unwrap();
+        let Run(post, Operation::Post(mut items)) = book.next(42, &first, &context).unwrap() else {
+            panic!("expected generation post")
+        };
+        // Inject the failure at the posting boundary. No second block was committed.
+        let failure = Error::Import(chain::Failure {
+            progress: Some(Default::default()),
+            error: chain::Error::Validation {
+                operational: true,
+                reason: "fixture".into(),
+            },
+        });
+        let (item, _) = items.pop().unwrap();
+        book.post_failed(&post, item, failure.clone(), items)
+            .unwrap();
+        assert!(matches!(book.snapshot(42, &first), Err(error) if error == failure));
+    }
+    drop(member);
+    // aec_sync:sync_progress reports idle even when the node is behind.
+    // Both HTTP status versions use this live query, independently of height.
+    assert_eq!(
+        progress().await.unwrap(),
+        lifecycle::Progress {
+            syncing: false,
+            percent: 100.0,
+            target: 0,
+            task: None,
+        }
+    );
+    assert_eq!(context.estimate(42), Ok(None));
+    assert_eq!(context.clone().height().unwrap().wait().await, Ok(1));
+    let retry = join(43, &other);
+    assert_eq!(
+        progress().await.unwrap(),
+        lifecycle::Progress {
+            task: Some(43),
+            ..active
+        }
+    );
+    assert_eq!(context.clone().height().unwrap().wait().await, Ok(1));
+    drop(retry);
+    finish(context, service).await;
+}
+
 #[tokio::test]
 async fn live_query_capacity_cancellation_and_recovery_belong_to_the_sync_owner() {
     let (_node, context, _stop, service) = setup().await;
