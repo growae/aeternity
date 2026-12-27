@@ -2,12 +2,16 @@ use super::*;
 use historical_event::event;
 use transactions::batch::{self, Failure, Options, Rejection};
 
-// The original six snapshots have only insertions and replacements across
+// The original snapshots have only insertions and replacements across
 // each transaction group. Calls are pruned separately at each new key.
 fn apply_changes(previous: &J, changes: &J) -> J {
     let mut state = previous.clone();
-    for tree in ["accounts", "contracts", "calls"] {
+    for tree in ["accounts", "contracts", "calls", "names", "name_expiry"] {
         let rows = state[tree].as_array_mut().unwrap();
+        if matches!(tree, "names" | "name_expiry") && changes.get(tree).is_none() {
+            assert!(rows.is_empty());
+            continue;
+        }
         for entry in changes[tree].as_array().unwrap() {
             if let Some(old) = rows.iter_mut().find(|row| row["key"] == entry["key"]) {
                 assert_ne!(tree, "calls");
@@ -63,10 +67,37 @@ fn sponsored_map_writes_and_reads_preserve_ga_state_across_iris_and_ceres() {
             .collect::<Vec<_>>(),
         [441_443, 441_444, 441_445, 941_699, 941_700, 941_701]
     );
+    check_history(&fixture);
+}
+
+// Five transaction groups over two key heights. The same name successively
+// has a raw pointer, a contract id, an account id, raw data and a contract id.
+// The GA stores AUTH_TX fields and its counter even when the inner call fails.
+#[test]
+fn ceres_named_calls_follow_pointer_updates_inside_sponsored_ga_batches() {
+    let fixture: J =
+        serde_json::from_str(include_str!("../fixtures/ceres_named_ga_map.json")).unwrap();
+    let history = fixture["history"].as_array().unwrap();
+    assert_eq!(
+        history
+            .iter()
+            .map(|r| r["height"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [941_700, 941_700, 941_700, 941_701, 941_701]
+    );
+    check_history(&fixture);
+}
+
+fn check_history(fixture: &J) {
+    let history = fixture["history"].as_array().unwrap();
     for profile in DATA["profiles"].as_array().unwrap() {
         let mut state = trees(&fixture["initial"]);
+        let mut last_height = None;
         for row in history {
-            state.calls = Calls::default();
+            let height = row["height"].as_u64().unwrap();
+            if last_height.replace(height) != Some(height) {
+                state.calls = Calls::default();
+            }
             let before = snapshot(&state);
             assert_eq!(before["state_root"], row["before"]);
             let expected = apply_changes(&before, &row["changes"]);
@@ -121,6 +152,10 @@ fn sponsored_map_writes_and_reads_preserve_ga_state_across_iris_and_ceres() {
                 let tail = row["gas"][last].as_u64().unwrap();
                 check_receipts(&result, &body, row, last, tail - 1);
                 assert_eq!(hex::encode(candidate.roots().hash().0), row["prefix"]);
+                // The expiry cache is outside the consensus state hash.
+                if let Some(expiry) = row.get("prefix_expiry") {
+                    assert_eq!(entries(candidate.names.cache()), *expiry);
+                }
                 let exact =
                     batch::apply_micro(&body, &mut state, context, &config, gas.into(), 0.into())
                         .unwrap();

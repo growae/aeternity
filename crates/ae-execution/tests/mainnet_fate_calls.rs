@@ -50,24 +50,26 @@ fn trie(rows: &J) -> Trie {
     tree
 }
 fn trees(row: &J) -> Trees {
-    for name in [
-        "names",
-        "name_expiry",
-        "oracles",
-        "oracle_expiry",
-        "channels",
-    ] {
+    for name in ["oracles", "oracle_expiry", "channels"] {
         assert!(row[name].as_array().unwrap().is_empty());
     }
     let a = trie(&row["accounts"]);
     let c = trie(&row["contracts"]);
     let calls = trie(&row["calls"]);
+    let names = trie(&row["names"]);
+    let expiry = trie(&row["name_expiry"]);
     let trees = Trees {
         accounts: Accounts::from_root(a.root_hash(), a.into_store()).unwrap(),
         contracts: Contracts::from_root(c.root_hash(), c.into_store()).unwrap(),
         calls: Calls::from_root(calls.root_hash(), calls.into_store()).unwrap(),
         channels: Default::default(),
-        names: Default::default(),
+        names: ae_state::names::Names::from_roots(
+            names.root_hash(),
+            expiry.root_hash(),
+            names.into_store(),
+            expiry.into_store(),
+        )
+        .unwrap(),
         oracles: Default::default(),
     };
     assert_eq!(snapshot(&trees), sorted_snapshot(row));
