@@ -17,10 +17,8 @@ const GRANTS: usize = 32;
 
 // One list of encoded blocks. Every key is present. Microblock bodies cover
 // the fee and fraud-report generations and the later settlement generations.
-fn blocks() -> (Vec<KeyHeader>, Vec<Vec<MicroBlock>>) {
-    let Rlp::List(images) =
-        rlp::decode(include_bytes!("../fixtures/mainnet_roma_rewards.rlp")).unwrap()
-    else {
+fn decode_blocks(input: &[u8]) -> (Vec<KeyHeader>, Vec<Vec<MicroBlock>>) {
+    let Rlp::List(images) = rlp::decode(input).unwrap() else {
         panic!("expected block list");
     };
     let mut keys = Vec::new();
@@ -42,6 +40,11 @@ fn blocks() -> (Vec<KeyHeader>, Vec<Vec<MicroBlock>>) {
             }
         }
     }
+    (keys, generations)
+}
+
+fn blocks() -> (Vec<KeyHeader>, Vec<Vec<MicroBlock>>) {
+    let (keys, generations) = decode_blocks(include_bytes!("../fixtures/mainnet_roma_rewards.rlp"));
     assert_eq!(keys.len(), 213);
     assert!(keys.iter().all(|k| k.common.version == 1));
     assert!(generations[34..180].iter().all(Vec::is_empty));
@@ -244,4 +247,116 @@ fn roma_carries_the_large_spend_fee_through_the_first_456_ae_payout() {
     assert_eq!(spent, 4);
     assert!(micro_roots.next().is_none());
     check(&state, &data["closing"]);
+}
+
+// The 19,302 reward matures at 19,482. Both payouts below have a common
+// beneficiary for the two fee shares and an empty settling generation.
+#[test]
+fn roma_first_455_ae_payouts_reproduce_both_mainnet_state_hashes() {
+    let net = NetworkProfile::mainnet();
+    let config = transactions::Config::primitives(&net);
+    let (keys, generations) = decode_blocks(include_bytes!("../fixtures/mainnet_roma_455.rlp"));
+    assert_eq!(keys.len(), 183);
+    assert_eq!(
+        hex::encode(hash(keys.last().unwrap()).0),
+        "685ca853d841cf22e01445ecbb3c36755f3360cc6dd96582f6a38f180de1dce5"
+    );
+    let mut history = key_history(19_301, &keys, &net);
+    assert_eq!(
+        ae_protocol::coinbase::mining_reward(&19_301u64.into()),
+        amount("456000000000000000000")
+    );
+    assert_eq!(
+        ae_protocol::coinbase::mining_reward(&19_302u64.into()),
+        amount("455000000000000000000")
+    );
+
+    // Verify all four source generations, including the two closing the
+    // fraud reporting window. The intervening generations supply keys only.
+    for (i, (micros, spends, expected)) in [
+        (40, 63, 1_260_000u64),
+        (40, 59, 1_180_000),
+        (0, 0, 0),
+        (0, 0, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let blocks = &generations[i];
+        assert_eq!(blocks.len(), micros);
+        validate(&keys[i], &keys[i + 1], blocks, &net);
+        let mut fees = 0u64;
+        let mut count = 0;
+        for signed in blocks.iter().flat_map(|b| &b.transactions) {
+            let tx = signed.transaction().view();
+            assert_eq!(tx.kind(), TransactionKind::Spend);
+            signed
+                .verify_signers(&[tx.origin().unwrap()], &net, Protocol::Roma, false)
+                .unwrap();
+            fees = fees.checked_add(tx.fee().to_u64().unwrap()).unwrap();
+            count += 1;
+        }
+        assert_eq!((count, fees), (spends, expected));
+        let record = history.get_mut(&hash(&keys[i + 1])).unwrap();
+        record.fees = Some(fees.into());
+        record.reported_fraud = Some(false);
+    }
+
+    let proof: Value =
+        serde_json::from_slice(include_bytes!("../fixtures/mainnet_roma_455.json")).unwrap();
+    let mut state = super::reuse::prestate(&proof, &Header::Key(keys[180].clone()));
+    for (i, (first, second)) in [
+        (504_000u64, "455000000000000756000"),
+        (472_000, "455000000000000708000"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let cut = 181 + i;
+        let key = &keys[cut];
+        let leader = &keys[cut - 1];
+        let previous = validate(leader, key, &generations[cut - 1], &net);
+        assert!(generations[cut - 1].is_empty());
+        let parent = Parent {
+            headers: Context {
+                previous: &previous,
+                previous_key: leader,
+                recent_keys: &keys[cut - 18..cut],
+            },
+            previous_generation: PreviousGeneration::Found(&keys[cut - 2]),
+            fees: BigInt::ZERO,
+            reported_fraud: false,
+        };
+        let rules = transition::Rules::new(rules(key.time), ae_protocol::MAINNET_GENESIS_HASH);
+        // An empty settling generation must not erase the older generation's
+        // fees. A failed transition must leave the parent available for retry.
+        let fee = history
+            .get_mut(&hash(&keys[i + 1]))
+            .unwrap()
+            .fees
+            .replace(0u64.into());
+        let prior = state.roots();
+        assert!(matches!(
+            transition::pow_key(key,&mut state,&parent,&history,&config,&rules),
+            Err(transition::Error::StateHash {actual,expected}) if expected.0 == key.common.state_hash && actual != expected
+        ));
+        assert_eq!(state.roots(), prior);
+        history.get_mut(&hash(&keys[i + 1])).unwrap().fees = fee;
+        let applied =
+            transition::pow_key(key, &mut state, &parent, &history, &config, &rules).unwrap();
+        let award = applied.reward().unwrap();
+        assert_eq!(
+            (award.first, award.second),
+            (hash(&keys[i]), hash(&keys[i + 1]))
+        );
+        assert_eq!(keys[i].beneficiary, keys[i + 1].beneficiary);
+        let beneficiary = AccountPublicKey(keys[i].beneficiary);
+        assert_eq!(
+            award.beneficiaries,
+            vec![(beneficiary, first.into()), (beneficiary, amount(second))]
+        );
+        assert_eq!(applied.closed_generation_fees(), &0u64.into());
+        assert_eq!(applied.hash(), hash(key));
+        assert_eq!(state.roots().hash().0, key.common.state_hash);
+    }
 }
