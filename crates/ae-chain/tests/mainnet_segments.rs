@@ -252,3 +252,6 @@ mod forwarding;
 
 #[path = "mainnet_segments/expiry.rs"]
 mod expiry;
+
+#[path = "mainnet_segments/ring.rs"]
+mod ring;
