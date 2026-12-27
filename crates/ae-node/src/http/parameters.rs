@@ -300,9 +300,12 @@ pub(super) async fn query(
         return Err(Response::unavailable(false));
     }
     let importer = captured.ok_or_else(|| Response::unavailable(false))?;
-    let information = parent.information.clone();
-    let ticket = importer
-        .current_header(48 << 20, move |header| {
+    // A download may leave room for the header but not the rendered table.
+    // Busy precedes submission, so wait for snapshot capacity only until the
+    // first ticket is issued. Rendering and output keep their original credits.
+    let (ticket, remaining) = super::transport::admit_read(parent, config, importer, || {
+        let information = parent.information.clone();
+        importer.current_header(48 << 20, move |header| {
             let result = information.protocol_parameters.values().and_then(|values| {
                 body(Some(header.version), Tables::bound(&header.network), values)
             });
@@ -311,8 +314,9 @@ pub(super) async fn query(
                 Err(error) => error,
             }
         })
-        .map_err(super::transport::failure)?;
-    let reply = tokio::time::timeout(config.timeout, ticket.wait_retained())
+    })
+    .await?;
+    let reply = tokio::time::timeout(remaining, ticket.wait_retained())
         .await
         .map_err(|_| Response::internal())?
         .map_err(super::transport::failure)?;

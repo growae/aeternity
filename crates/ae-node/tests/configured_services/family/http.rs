@@ -743,6 +743,35 @@ async fn http_sync_status_uses_live_peer_progress_statistics_and_replacement_own
                 .to_string()
         );
     }
+    // Keep the second generation in flight. A retained snapshot occupies
+    // the other reader until its client finishes consuming the response.
+    {
+        let importer = handle.importer().unwrap();
+        let occupied = importer
+            .current_header(48 << 20, |header| header)
+            .unwrap()
+            .wait_retained()
+            .await
+            .unwrap();
+        let version = occupied.value.version;
+        let height = occupied.value.selected.height;
+        assert!(matches!(
+            importer.current_header(48 << 20, |_| ()),
+            Err(ae_sync::chain::Error::Busy)
+        ));
+        let query = get(address, "/v3/protocol-parameters?int-as-string=true");
+        tokio::pin!(query);
+        tokio::select! {
+            result = &mut query => panic!("parameters returned while snapshot held: {result:?}"),
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+        drop(occupied);
+        let (code, headers, body) = query.await;
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(headers["x-ae-height"], height.to_string());
+        assert_eq!(body["current_protocol_version"], version.to_string());
+        assert_eq!(body["protocols"][0]["version"], version.to_string());
+    }
     let reply = snapshot::serve(
         &source_db.pool_view().unwrap(),
         held.message(),
