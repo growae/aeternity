@@ -119,8 +119,19 @@ fn killed_child_owners_reconcile_actual_pool_admission_without_repeating_it() {
             child.0.stdin.as_mut().unwrap().flush().unwrap();
             marker(&mut out, "AE_CHILD_ADMISSION_DURABLE");
         }
+        // Child::wait closes stdin before waiting. Keep the pipe alive so
+        // the reserved worker cannot see EOF before the kill takes effect.
+        let input = child.0.stdin.take().unwrap();
         child.0.kill().unwrap();
-        child.0.wait().unwrap();
+        let exit = child.0.wait().unwrap();
+        drop(input);
+        assert!(!exit.success(), "worker exited normally at {phase}");
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::process::ExitStatusExt::signal(&exit),
+            Some(9),
+            "expected SIGKILL at {phase}"
+        );
         let node = Node::at_path(path.0.clone(), 0);
         let kept = records(&node);
         assert_eq!(kept.len(), 1);
