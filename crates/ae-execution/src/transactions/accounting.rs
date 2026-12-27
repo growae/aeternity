@@ -57,8 +57,16 @@ fn succeeded(call: &Call) -> Result<bool, Error> {
         ReturnType::Revert => Err(Error::AuthenticationReverted),
     }
 }
-// Query the supplied state, not a cached execution receipt. Authentication
-// results decide whether the inner fee contributes to the total.
+// aega_meta_tx:inner_tx_was_succesful/2 checks the immediate inner transaction.
+// A missing or pruned authentication call cannot answer this query.
+pub fn inner_transaction_succeeded<A: NodeReader, C: NodeReader>(
+    meta: &ae_tx::GaMeta,
+    trees: &Trees<A, C>,
+) -> Result<bool, Error> {
+    succeeded(&auth(meta, trees)?)
+}
+
+// aetx:deep_fee/2 stops at the first failed inner transaction.
 pub fn deep_fee<A: NodeReader, C: NodeReader>(
     mut tx: TransactionRef<'_>,
     trees: &Trees<A, C>,
@@ -67,7 +75,9 @@ pub fn deep_fee<A: NodeReader, C: NodeReader>(
     loop {
         fee += big(tx.fee());
         match tx.layer().map(|l| l.wrapper()) {
-            Some(Wrapper::GaMeta(meta)) if !succeeded(&auth(meta, trees)?)? => return Ok(fee),
+            Some(Wrapper::GaMeta(meta)) if !inner_transaction_succeeded(meta, trees)? => {
+                return Ok(fee);
+            }
             None => return Ok(fee),
             _ => tx = tx.inner().expect("wrapper inner"),
         }

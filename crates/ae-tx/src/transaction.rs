@@ -529,6 +529,18 @@ impl<'a> TransactionRef<'a> {
             None => self.leaf.fee(),
         }
     }
+    // aetx:deep_fee/1 includes the whole envelope before execution, even if
+    // an inner transaction later fails and its fee is never charged.
+    pub fn declared_deep_fee(self) -> Unsigned {
+        let mut fee = self.leaf.fee().clone();
+        for layer in self.layers {
+            fee = fee.add(match layer.wrapper() {
+                Wrapper::GaMeta(meta) => &meta.fee,
+                Wrapper::PayingFor(payer) => &payer.fee,
+            });
+        }
+        fee
+    }
     // None is aetx's max_ttl sentinel, including inherited inner zero TTL.
     pub fn ttl(self) -> Option<&'a Unsigned> {
         for layer in self.layers.iter().rev() {

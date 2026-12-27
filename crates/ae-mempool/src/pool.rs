@@ -162,15 +162,8 @@ pub struct Key {
 impl Key {
     pub fn of(tx: &Signed) -> Result<Self, Error> {
         let v = tx.transaction().view();
-        let mut fee = v.leaf().fee().clone();
-        for l in v.layers() {
-            fee = fee.add(match l.wrapper() {
-                Wrapper::GaMeta(m) => &m.fee,
-                Wrapper::PayingFor(p) => &p.fee,
-            });
-        }
         Ok(Self {
-            fee: Reverse(fee),
+            fee: Reverse(v.declared_deep_fee()),
             gas_price: Reverse(v.gas_price().cloned().unwrap_or_else(|| 0.into())),
             origin: Some(v.origin().map_err(|_| Error::NoOrigin)?),
             nonce: v.nonce(),
