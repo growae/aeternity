@@ -1244,13 +1244,7 @@ impl Driver {
                     use super::funding_service::{CommandError as FundingCommandError, signatures};
                     if command.deadline <= Instant::now() {
                         let _ = command.reply.send(Err(FundingCommandError::Timeout));
-                    } else if matches!(
-                        state,
-                        State::MutualClosing
-                            | State::AdjustmentHalf(_)
-                            | State::AdjustmentDepth(_)
-                            | State::AdjustmentLocked(_)
-                    ) {
+                    } else if rejects_unhandled_cast(state) {
                         let _ = command.reply.send(Err(FundingCommandError::Protocol));
                         return Err(Error::ProtocolError);
                     } else if let Some(history_tag) = dropped_signature_tag(state) {
@@ -1579,13 +1573,7 @@ impl Driver {
                             }
                         },
                         Kind::Signature { tag, signed } => {
-                            if matches!(
-                                state,
-                                State::MutualClosing
-                                    | State::AdjustmentHalf(_)
-                                    | State::AdjustmentDepth(_)
-                                    | State::AdjustmentLocked(_)
-                            ) {
+                            if rejects_unhandled_cast(state) {
                                 Self::answer(command, Ok(Reply::Done));
                                 return Err(Error::ProtocolError);
                             }
@@ -1621,13 +1609,7 @@ impl Driver {
                             Self::answer(command, result);
                         }
                         Kind::Rejection { tag, code } => {
-                            if matches!(
-                                state,
-                                State::MutualClosing
-                                    | State::AdjustmentHalf(_)
-                                    | State::AdjustmentDepth(_)
-                                    | State::AdjustmentLocked(_)
-                            ) {
+                            if rejects_unhandled_cast(state) {
                                 Self::answer(command, Ok(Reply::Done));
                                 return Err(Error::ProtocolError);
                             }
@@ -1682,6 +1664,11 @@ impl Driver {
                 Input::Event(funding::Event::PendingPeer(event)) => {
                     use super::live::PeerEvent;
                     match event {
+                        // A restored initiator can sign before the connection
+                        // completes. The notice is a cast in the current state.
+                        PeerEvent::NoiseConnected if rejects_unhandled_cast(state) => {
+                            return Err(Error::ProtocolError);
+                        }
                         PeerEvent::NoiseConnected if state == State::Open || state.passive() => {
                             self.session
                                 .reports()
@@ -2007,13 +1994,7 @@ impl Driver {
                     {
                         continue;
                     }
-                    if matches!(
-                        state,
-                        State::MutualClosing
-                            | State::AdjustmentHalf(_)
-                            | State::AdjustmentDepth(_)
-                            | State::AdjustmentLocked(_)
-                    ) {
+                    if rejects_unhandled_cast(state) {
                         return Err(Error::ProtocolError);
                     }
                     // Only the closing responder handles a reestablishment request.
@@ -2085,6 +2066,16 @@ fn retryable(error: &round::Error) -> bool {
         }
         _ => false,
     }
+}
+// These states use handle_common_event(..., error, ...) in aesc_fsm.
+fn rejects_unhandled_cast(state: State) -> bool {
+    matches!(
+        state,
+        State::MutualClosing
+            | State::AdjustmentHalf(_)
+            | State::AdjustmentDepth(_)
+            | State::AdjustmentLocked(_)
+    )
 }
 // open/3 logs signed casts explicitly. The passive states use msg_type/1,
 // which classifies the same cast as unknown regardless of its payload.

@@ -14,21 +14,39 @@ pub enum Operation {
     Mutual,
     Leave,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnectionTiming {
+    Pending,
+    DuringApproval,
+    AfterApproval,
+}
 #[derive(Clone, Copy)]
 pub struct Case {
     initiator: bool,
+    timing: ConnectionTiming,
     operation: Operation,
 }
 impl Case {
     pub fn configure(self, a: &mut Config, b: &mut Config) {
         let config = if self.initiator { a } else { b };
         config.reports.log_keep = 128;
+        if self.closes_on_connect() {
+            config.reports.flags.set("debug", true).unwrap();
+        }
         config.reports.keep_running = Some(false);
         config.timeouts = Policy::normalize(BTreeMap::from([(
             self.state().into(),
             Value::Milliseconds(500.into()),
         )]))
         .unwrap();
+    }
+    fn closes_on_connect(self) -> bool {
+        self.initiator
+            && self.timing != ConnectionTiming::Pending
+            && matches!(
+                self.operation,
+                Operation::Deposit | Operation::Withdraw | Operation::Mutual
+            )
     }
     fn state(self) -> &'static str {
         match self.operation {
@@ -68,10 +86,14 @@ impl Case {
 }
 macro_rules! case {
     ($name:ident,$initiator:expr,$operation:ident) => {
+        case!($name, $initiator, $operation, AfterApproval);
+    };
+    ($name:ident,$initiator:expr,$operation:ident,$timing:ident) => {
         #[tokio::test]
         async fn $name() {
             super::test(super::Case::PeerCast(Case {
                 initiator: $initiator,
+                timing: ConnectionTiming::$timing,
                 operation: Operation::$operation,
             }))
             .await;
@@ -84,17 +106,53 @@ case!(
     Update
 );
 case!(
-    prepeer_cast_initiator_deposit_preserves_send_order_and_timeout,
+    prepeer_cast_initiator_deposit_times_out_while_connecting,
+    true,
+    Deposit,
+    Pending
+);
+case!(
+    prepeer_cast_initiator_deposit_defers_connection_until_approval,
+    true,
+    Deposit,
+    DuringApproval
+);
+case!(
+    prepeer_cast_initiator_deposit_closes_on_late_connection,
     true,
     Deposit
 );
 case!(
-    prepeer_cast_initiator_withdraw_preserves_send_order_and_timeout,
+    prepeer_cast_initiator_withdraw_times_out_while_connecting,
+    true,
+    Withdraw,
+    Pending
+);
+case!(
+    prepeer_cast_initiator_withdraw_defers_connection_until_approval,
+    true,
+    Withdraw,
+    DuringApproval
+);
+case!(
+    prepeer_cast_initiator_withdraw_closes_on_late_connection,
     true,
     Withdraw
 );
 case!(
-    prepeer_cast_initiator_shutdown_preserves_send_order_and_timeout,
+    prepeer_cast_initiator_shutdown_times_out_while_connecting,
+    true,
+    Mutual,
+    Pending
+);
+case!(
+    prepeer_cast_initiator_shutdown_defers_connection_until_approval,
+    true,
+    Mutual,
+    DuringApproval
+);
+case!(
+    prepeer_cast_initiator_shutdown_closes_on_late_connection,
     true,
     Mutual
 );
@@ -210,7 +268,7 @@ pub(super) async fn run(
         },
     );
     up(&mut client, &token).await;
-    let socket = if case.initiator {
+    let mut socket = if case.initiator {
         Some(
             tokio::time::timeout_at(deadline(), raw_listener.accept())
                 .await
@@ -270,8 +328,33 @@ pub(super) async fn run(
         Operation::Leave => commands.leave(deadline()).unwrap(),
     };
     ticket.wait(deadline()).await.unwrap();
+    let mut early = None;
     if !matches!(case.operation, Operation::Leave) {
         let request = signing(&mut client, case.tag()).await;
+        if case.timing == ConnectionTiming::DuringApproval {
+            // The reply to the previous command can only arrive after the
+            // connection has completed. Hold approval until then.
+            let connection = Connection::handshake(
+                socket.take().unwrap(),
+                Role::Responder,
+                b"",
+                Default::default(),
+                deadline(),
+            )
+            .await
+            .unwrap();
+            let mut peer =
+                session::Session::spawn(connection, budget.clone(), Default::default()).unwrap();
+            let reply = tokio::time::timeout_at(deadline(), peer.receive())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(reply.message().unwrap().name(), "update_error");
+            drop(reply);
+            let _ = state(&commands).await;
+            assert_eq!(updates.status().phase, Phase::AwaitingSignature);
+            early = Some(peer);
+        }
         let transaction = request.signed().transaction().clone();
         let mut payload = network.signing_prefix(false);
         payload.extend(transaction.encode());
@@ -291,57 +374,122 @@ pub(super) async fn run(
             .await
             .unwrap();
     }
-    phase(&updates, case.phase()).await;
-    assert!(!updates.status().peer_connected);
-    assert_eq!(updates.status().round, 1u64.into());
-    if matches!(case.operation, Operation::Update) {
-        assert_ne!(
-            state(&commands).await,
-            before,
-            "half signature not visible to the client"
-        );
-    }
-    let updates::Reply::History(history) = commands
-        .history(
-            ae_node::channels::client::HistoryQuery::new(
-                128,
-                Some(vec!["snd".into()]),
-                Some(vec![case.message().into()]),
-            )
-            .unwrap(),
-            deadline(),
-        )
-        .unwrap()
-        .wait(deadline())
-        .await
-        .unwrap()
-    else {
-        panic!("history");
-    };
-    assert_eq!(
-        history.entries().len(),
-        1,
-        "operation send must be logged exactly once"
-    );
-    let mut peer = if let Some(socket) = socket {
-        let connection =
-            Connection::handshake(socket, Role::Responder, b"", Default::default(), deadline())
-                .await
-                .unwrap();
-        let mut peer =
-            session::Session::spawn(connection, budget.clone(), Default::default()).unwrap();
-        for tag in ["update_error", case.message()] {
-            let frame = tokio::time::timeout_at(deadline(), peer.receive())
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(frame.message().unwrap().name(), tag);
-        }
-        Some(peer)
+    let (mut peer, history) = if let Some(peer) = early {
+        (Some(peer), None)
     } else {
-        None
+        phase(&updates, case.phase()).await;
+        assert!(!updates.status().peer_connected);
+        assert_eq!(updates.status().round, 1u64.into());
+        if matches!(case.operation, Operation::Update) {
+            assert_ne!(
+                state(&commands).await,
+                before,
+                "half signature not visible to the client"
+            );
+        }
+        let updates::Reply::History(history) = commands
+            .history(
+                ae_node::channels::client::HistoryQuery::new(
+                    128,
+                    Some(vec!["snd".into()]),
+                    Some(vec![case.message().into()]),
+                )
+                .unwrap(),
+                deadline(),
+            )
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap()
+        else {
+            panic!("history");
+        };
+        assert_eq!(
+            history.entries().len(),
+            1,
+            "operation send must be logged exactly once"
+        );
+        // A pending socket alone cannot trigger the connection-ready cast.
+        // Leave the handshake outstanding in the timeout controls.
+        let peer = if let Some(socket) =
+            socket.take_if(|_| case.timing == ConnectionTiming::AfterApproval)
+        {
+            let connection =
+                Connection::handshake(socket, Role::Responder, b"", Default::default(), deadline())
+                    .await
+                    .unwrap();
+            let mut peer =
+                session::Session::spawn(connection, budget.clone(), Default::default()).unwrap();
+            for tag in ["update_error", case.message()] {
+                let frame = tokio::time::timeout_at(deadline(), peer.receive())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let message = frame.message().unwrap();
+                assert_eq!(message.name(), tag);
+                if tag == case.message() {
+                    let ae_node::channels::client::HistoryValue::Peer(proposal) =
+                        history.entries()[0].entry.value.as_ref()
+                    else {
+                        panic!("missing sent proposal");
+                    };
+                    assert_eq!(message, proposal.message().unwrap());
+                }
+            }
+            Some(peer)
+        } else {
+            None
+        };
+        (peer, Some(history))
     };
-    if matches!(case.operation, Operation::Leave) {
+    if case.closes_on_connect() {
+        use ae_node::channels::client::{Event, ExitReason, HistoryValue};
+        let died = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(died.channel, Some(binding.channel));
+        assert_eq!(
+            died.info,
+            Payload::Died(ExitReason::Atom("protocol_error".into())),
+            "connection completion during {}",
+            case.state()
+        );
+        let report = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(report.tag, "debug");
+        let Payload::Log(log) = &report.info else {
+            panic!("missing terminal history");
+        };
+        let close = &log[0].entry;
+        assert_eq!(
+            (close.operation.as_str(), close.tag.as_str()),
+            ("evt", "close")
+        );
+        assert_eq!(
+            *close.value,
+            HistoryValue::Event(Event::CloseAtom("protocol_error".into()))
+        );
+        let sent = &log[1].entry;
+        assert_eq!(
+            (sent.operation.as_str(), sent.tag.as_str()),
+            ("snd", case.message())
+        );
+        if let Some(history) = history {
+            assert_eq!(log[1], history.entries()[0]);
+        } else {
+            assert_eq!(log[2].entry.tag, "signed");
+            assert_eq!(log[3].entry.tag, "sign");
+        }
+        super::terminal(&mut resident).await;
+        let Status::Failed(error) = resident.status() else {
+            panic!("late connection did not close the owner");
+        };
+        assert!(
+            matches!(
+                error.as_ref(),
+                service::Error::Updates(updates::Error::ProtocolError)
+            ),
+            "{error:?}"
+        );
+        drop(other);
+    } else if matches!(case.operation, Operation::Leave) {
         super::terminal(&mut resident).await;
         let Status::Failed(error) = resident.status() else {
             panic!("leave did not time out");
@@ -370,12 +518,14 @@ pub(super) async fn run(
         assert!(!updates.status().peer_connected);
         if case.initiator {
             drop(other);
-            assert!(
-                tokio::time::timeout(Duration::from_millis(30), peer.as_mut().unwrap().receive())
-                    .await
-                    .is_err(),
-                "timeout sent an unexpected frame"
-            );
+            if let Some(peer) = &mut peer {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(30), peer.receive())
+                        .await
+                        .is_err(),
+                    "timeout sent an unexpected frame"
+                );
+            }
         } else {
             let token = Token::from_bytes([72; 32]);
             let (mut returning, mut returning_resident) = super::start(
@@ -489,6 +639,7 @@ pub(super) async fn run(
     if let Some(peer) = peer {
         peer.shutdown().await;
     }
+    drop(socket);
     manager.shutdown().await;
     super::cache_retired(handle, binding.channel).await;
     assert_eq!(budget.available(), (8 << 20, 8 << 20));
