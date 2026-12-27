@@ -157,6 +157,11 @@ impl Session {
             }
             return postpone_force(self.phase(), change, &mut self.established.reports);
         }
+        // A pending signature can replace an earlier settlement request.
+        // Replay its unlock under the next state's policy (aesc_fsm).
+        if matches!(event, watcher::Notification::Unlocked(_)) {
+            return Ok(self.phase() == Phase::AwaitingSignature);
+        }
         // An earlier adjustment can confirm while a subsequent update or
         // leave is awaiting its peer. Redeliver on the next state change.
         Ok(matches!(

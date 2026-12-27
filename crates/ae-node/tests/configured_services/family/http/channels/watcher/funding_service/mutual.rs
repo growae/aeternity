@@ -20,6 +20,7 @@ pub(super) mod outer;
 pub(super) enum Late {
     Ordered,
     Reversed,
+    SigningUnlock,
     Timeout,
     Deposit,
     Withdraw,
@@ -505,17 +506,51 @@ async fn closing_depths(
     owner
 }
 
+#[tokio::test]
+async fn shutdown_ack_signature_defers_unlock_until_channel_closed() {
+    super::run(Case::MutualLate(Late::SigningUnlock)).await;
+}
+
+async fn retain_unlock(
+    handle: &ae_node::runtime::Handle,
+    mut owner: service::Running,
+    expected: Phase,
+) -> service::Running {
+    owner
+        .handle
+        .handoff(deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let mut handoff = owner
+        .finish(deadline())
+        .await
+        .unwrap()
+        .into_handoff()
+        .unwrap();
+    assert!(matches!(handoff.reason, service::Reason::Requested));
+    assert_eq!(handoff.session.phase(), expected);
+    assert_eq!(handoff.session.pending_inputs(), 1);
+    assert!(
+        handoff
+            .session
+            .reports()
+            .history(1, None, Some(&["channel_unlocked".into()]))
+            .is_empty()
+    );
+    handle
+        .resume_channel_updates(handoff, Default::default())
+        .unwrap()
+}
+
 async fn unmatched_unlock(
     handle: &ae_node::runtime::Handle,
     owner: service::Running,
     callback: &ae_chain::channel::report::Unlocked,
     expected: Phase,
 ) -> service::Running {
-    use ae_node::channels::{
-        client::{HistoryQuery, HistoryValue},
-        funding::Event,
-        watcher::Notification,
-    };
+    use ae_node::channels::{funding::Event, watcher::Notification};
     let mut handoff = super::chain_events::take(owner).await;
     handoff.reason = service::Reason::Event(Event::Chain(Notification::Unlocked(Box::new(
         callback.clone(),
@@ -523,9 +558,22 @@ async fn unmatched_unlock(
     let resumed = handle
         .resume_channel_updates(handoff, Default::default())
         .unwrap();
+    if expected == Phase::AwaitingSignature {
+        return retain_unlock(handle, resumed, expected).await;
+    }
+    assert_unlock_drop(&resumed.handle, callback, expected).await;
+    resumed
+}
+
+async fn assert_unlock_drop(
+    owner: &service::Handle,
+    callback: &ae_chain::channel::report::Unlocked,
+    expected: Phase,
+) {
+    use ae_node::channels::client::{HistoryQuery, HistoryValue};
     let query = HistoryQuery::new(2, None, Some(vec!["channel_unlocked".into()])).unwrap();
-    let history = read_close_history(&resumed.handle, query).await;
-    assert_eq!(resumed.handle.status().phase, expected);
+    let history = read_close_history(owner, query).await;
+    assert_eq!(owner.status().phase, expected);
     assert_eq!(history.entries().len(), 1);
     let row = &history.entries()[0].entry;
     assert_eq!(row.operation, "drop");
@@ -540,7 +588,6 @@ async fn unmatched_unlock(
         }
     );
     assert_eq!(history.json(4096).unwrap(), b"[]");
-    resumed
 }
 
 async fn watched_close(owner: &service::Handle, signed: &SignedTransaction<ae_tx::Transaction>) {
@@ -921,6 +968,15 @@ pub(super) async fn run(
     if let Case::MutualLate(which) = case {
         match which {
             Late::Ordered | Late::Reversed => (),
+            Late::SigningUnlock => {
+                b = Box::pin(unmatched_unlock(
+                    handle,
+                    b,
+                    late_unlock.as_ref().unwrap(),
+                    Phase::AwaitingSignature,
+                ))
+                .await;
+            }
             Late::Timeout => {
                 late::returned(&a.handle, &mut ac, &peer, &channel).await;
                 super::update_service::finish(a, b, 1).await;
@@ -1079,7 +1135,9 @@ pub(super) async fn run(
             Some(notice)
         );
     }
-    if let Case::MutualLate(which) = case {
+    if matches!(case, Case::MutualLate(Late::SigningUnlock)) {
+        b = Box::pin(retain_unlock(handle, b, Phase::MutualClosed)).await;
+    } else if let Case::MutualLate(which) = case {
         a = late::postpone(
             handle,
             a,
@@ -1142,7 +1200,9 @@ pub(super) async fn run(
     }
     phase(&a.handle, Phase::Closed).await;
     watched_close(&a.handle, &signed).await;
-    if let Case::MutualLate(which) = case {
+    if matches!(case, Case::MutualLate(Late::SigningUnlock)) {
+        assert_unlock_drop(&b.handle, late_unlock.as_ref().unwrap(), Phase::Closed).await;
+    } else if let Case::MutualLate(which) = case {
         late::replayed(&a.handle, late_unlock.as_ref().unwrap(), which).await;
     } else if let Some(callback) = late_unlock {
         a = unmatched_unlock(handle, a, &callback, Phase::Closed).await;
