@@ -131,7 +131,7 @@ impl Session {
         if bytes > MESSAGE {
             return Err(Error::Capacity);
         }
-        self.prepare_history(
+        self.prepare_recovery_entry(
             "snd",
             tag,
             HistoryValue::AbortError {
@@ -206,9 +206,12 @@ impl Session {
         // open together. Keep eviction local until the transition succeeds.
         let (tag, bytes) = match (direction, message) {
             (_, codec::Message::UpdateAck(ack)) => ("update", ack.data.len()),
-            (Direction::Received, codec::Message::UpdateError(error)) => {
-                ("conflict", Payload::conflict_bytes(&error.round))
-            }
+            (
+                Direction::Received,
+                codec::Message::UpdateError(error)
+                | codec::Message::DepositError(error)
+                | codec::Message::WithdrawError(error),
+            ) => ("conflict", Payload::conflict_bytes(&error.round)),
             _ => return self.prepare_peer_after(None, direction, message),
         };
         let report = if self.policy.flags.enabled(tag) {
@@ -227,12 +230,17 @@ impl Session {
         direction: Direction,
         message: &codec::Message<'_>,
     ) -> Result<Prepared, Error> {
-        self.peer_entry(
-            previous,
-            direction,
-            message.name(),
-            PeerMessage::new(message)?,
-        )
+        let peer = PeerMessage::new(message)?;
+        // An outgoing update follows its local signature in the same
+        // candidate window. Publish neither if posting the update fails.
+        let previous = if matches!(message, codec::Message::Update(_)) {
+            let mut next = previous.unwrap_or_else(|| self.history_checkpoint());
+            Self::reserve_space_in(&mut next.0, peer.logical.retained_bytes())?;
+            Some(next)
+        } else {
+            previous
+        };
+        self.peer_entry(previous, direction, message.name(), peer)
     }
     // Stage any eviction needed by terminal leave traffic in a candidate
     // window so a failed peer send keeps the original log.
@@ -274,8 +282,8 @@ impl Session {
         signing::transaction_weight(signed).map_err(|_| Error::Capacity)?;
         let raw = signed.encode();
         let weight = raw.len() + 256;
-        // The responder records its own signature before sending update_ack.
-        let previous = if tag == signing::Tag::UpdateAck {
+        // Both sides record their own signature before posting the update.
+        let previous = if matches!(tag, signing::Tag::Update | signing::Tag::UpdateAck) {
             let mut next = self.history_checkpoint();
             Self::reserve_space_in(&mut next.0, weight)?;
             Some(next)
@@ -329,12 +337,26 @@ impl Session {
         self.commit_history(prepared);
         Ok(())
     }
+    // An accepted cancellation or signing error must reach its stable
+    // state. Reserve only the row being staged so a failed send or rollback
+    // cannot evict diagnostics from the live window.
+    fn prepare_recovery_entry(
+        &self,
+        operation: &str,
+        tag: &str,
+        value: HistoryValue,
+        bytes: usize,
+    ) -> Result<Prepared, Error> {
+        let mut next = self.history_checkpoint();
+        Self::reserve_space_in(&mut next.0, bytes)?;
+        self.prepare_history_after(Some(next), operation, tag, value, bytes)
+    }
     pub(in crate::channels) fn prepare_signature_error(
         &self,
         tag: signing::Tag,
         code: u16,
     ) -> Result<Prepared, Error> {
-        self.prepare_history(
+        self.prepare_recovery_entry(
             "rcv",
             "unknown",
             HistoryValue::SignatureError { tag, code },
@@ -376,7 +398,7 @@ impl Session {
     ) -> Result<Prepared, Error> {
         let peer = PeerMessage::new(message)?;
         let weight = peer.logical.retained_bytes();
-        self.prepare_history("snd", tag, HistoryValue::Peer(peer), weight)
+        self.prepare_recovery_entry("snd", tag, HistoryValue::Peer(peer), weight)
     }
 
     pub(in crate::channels) fn log_channel_closed(
@@ -453,7 +475,7 @@ impl Session {
     fn reserve_log_space(&mut self, reserve: usize) -> Result<(), Error> {
         Self::reserve_space_in(&mut self.log, reserve)
     }
-    fn reserve_space_in(log: &mut Window<Logged>, reserve: usize) -> Result<(), Error> {
+    pub(super) fn reserve_space_in(log: &mut Window<Logged>, reserve: usize) -> Result<(), Error> {
         let mut bytes = log.iter().map(|row| row.bytes).sum::<usize>();
         while bytes + reserve > BYTES {
             bytes -= log.pop_oldest().ok_or(Error::Capacity)?.bytes;

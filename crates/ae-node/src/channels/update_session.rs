@@ -789,12 +789,7 @@ impl Session {
         if !p.info_reported {
             self.established
                 .reports
-                .report(
-                    "info",
-                    client::Payload::Info("update".into()),
-                    None,
-                    deadline,
-                )
+                .report_transition("info", client::Payload::Info("update".into()), deadline)
                 .await
                 .map_err(|e| Error::Client(Box::new(e)))?;
             self.pending.as_mut().unwrap().info_reported = true;
@@ -1423,14 +1418,13 @@ impl Session {
         if !r.reported {
             self.established
                 .reports
-                .report(
+                .report_transition(
                     "conflict",
                     client::Payload::Conflict {
                         channel: self.channel,
                         round: r.round.clone(),
                         code: r.code,
                     },
-                    None,
                     deadline,
                 )
                 .await

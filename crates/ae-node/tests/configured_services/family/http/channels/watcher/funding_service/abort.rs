@@ -9,10 +9,15 @@ use ae_node::channels::{
 };
 use ae_tx::channels::Update;
 
+#[path = "abort/history.rs"]
+mod pressure;
+
 #[derive(Clone, Copy)]
 pub enum Case {
+    History(pressure::Case),
     Backpressure,
     Missing,
+    MissingFull,
     Half,
 }
 #[tokio::test]
@@ -70,6 +75,15 @@ pub(super) async fn run(
     network: &ae_protocol::NetworkProfile,
     (a, mut b, mut a_client, mut b_client): (Established, Established, Receiver, Receiver),
 ) {
+    if let Case::History(which) = case {
+        return Box::pin(pressure::run(
+            which,
+            handle,
+            network,
+            (a, b, a_client, b_client),
+        ))
+        .await;
+    }
     if matches!(case, Case::Half) {
         let mut state = b.channel.negotiation().ledger().clone();
         state.set_half_signed(state.latest_signed().unwrap().1.clone());
@@ -95,7 +109,11 @@ pub(super) async fn run(
     session.deliver_signature_request(deadline()).await.unwrap();
     signing(client, Tag::Update).await;
     match case {
-        Case::Missing => {
+        Case::History(_) => unreachable!(),
+        Case::Missing | Case::MissingFull => {
+            if matches!(case, Case::MissingFull) {
+                leave::terminal_history(session.reports(), client, 0).await;
+            }
             let before = history(session);
             database
                 .rollback(
@@ -201,4 +219,9 @@ pub(super) async fn run(
     }
     a.shutdown().await;
     b.shutdown().await;
+}
+
+#[tokio::test]
+async fn interrupted_update_history_rolls_back_on_missing_channel() {
+    super::run(super::Case::Abort(Case::MissingFull)).await;
 }

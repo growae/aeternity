@@ -831,7 +831,7 @@ impl Session {
         if let Some(info) = lifecycle::entry_report(self.channel_closing, closing) {
             self.established
                 .reports
-                .report("info", client::Payload::Info(info.into()), None, deadline)
+                .report_transition("info", client::Payload::Info(info.into()), deadline)
                 .await
                 .map_err(|e| Error::Client(Box::new(e)))?;
             self.channel_closing = closing;

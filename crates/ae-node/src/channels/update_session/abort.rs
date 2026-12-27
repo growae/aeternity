@@ -41,10 +41,9 @@ impl Session {
         if !self.abort.as_ref().ok_or(Error::Phase)?.reported {
             self.established
                 .reports
-                .report(
+                .report_transition(
                     "info",
                     client::Payload::Info("aborted_update".into()),
-                    None,
                     deadline,
                 )
                 .await

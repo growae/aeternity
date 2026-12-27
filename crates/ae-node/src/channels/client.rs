@@ -463,6 +463,26 @@ impl Session {
         notice: Option<String>,
         deadline: Instant,
     ) -> Result<bool, Error> {
+        self.report_inner(tag, info, notice, deadline, false).await
+    }
+    // A client notification that must complete a state transition can
+    // displace older diagnostics. Keep ordinary report admission unchanged.
+    pub(in crate::channels) async fn report_transition(
+        &mut self,
+        tag: &str,
+        info: Payload,
+        deadline: Instant,
+    ) -> Result<bool, Error> {
+        self.report_inner(tag, info, None, deadline, true).await
+    }
+    async fn report_inner(
+        &mut self,
+        tag: &str,
+        info: Payload,
+        notice: Option<String>,
+        deadline: Instant,
+        transition: bool,
+    ) -> Result<bool, Error> {
         self.check_owner()?;
         let maximum = if matches!(info, Payload::Log(_)) {
             BYTES
@@ -517,8 +537,10 @@ impl Session {
         // Prepare history before any delivery. A failed reservation leaves both
         // history and pending FSM stages unchanged, so a retry cannot duplicate.
         let mut next = self.log.clone();
-        next.add_new(logged.clone());
-        if next.iter().map(|e| e.bytes).sum::<usize>() > BYTES {
+        next.add_new(logged);
+        if transition {
+            Self::reserve_space_in(&mut next, 0)?;
+        } else if next.iter().map(|e| e.bytes).sum::<usize>() > BYTES {
             return Err(Error::Capacity);
         }
         let mut sent = false;

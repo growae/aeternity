@@ -124,7 +124,9 @@ impl Session {
         };
         let mut next = self.log.clone();
         next.add_new(logged);
-        if next.iter().map(|entry| entry.bytes).sum::<usize>() > BYTES {
+        if matches!(request.tag, signing::Tag::Update | signing::Tag::UpdateAck) {
+            Self::reserve_space_in(&mut next, 0)?;
+        } else if next.iter().map(|entry| entry.bytes).sum::<usize>() > BYTES {
             return Err(Error::Capacity);
         }
         self.signing = Some(Signing {

@@ -7,6 +7,8 @@ use ae_node::channels::{
 
 #[path = "adjustment_flow/after_lock.rs"]
 mod after_lock;
+#[path = "adjustment_flow/peer_history.rs"]
+mod peer_history;
 #[path = "adjustment_flow/protocol.rs"]
 mod protocol;
 #[path = "adjustment_flow/shutdown_ack.rs"]
@@ -394,6 +396,7 @@ pub(super) enum Failure {
         closing: bool,
     },
     Rejections,
+    PeerHistory(Change, bool),
     Outer(Change),
     Updates,
     Record(Role, Change, Record),
@@ -1143,6 +1146,14 @@ pub(super) async fn failure(
 ) {
     use ae_channels::codec;
     let channel = a.channel.id();
+    // Build each large scenario inside the boxed helper. Constructing
+    // the futures inline reserves stack even for unrelated match arms.
+    if let Failure::PeerHistory(kind, receipt_only) = case {
+        return super::boxed_case(|| {
+            peer_history::run(kind, receipt_only, handle, network, (a, b, ac, bc))
+        })
+        .await;
+    }
     let reversed = matches!(
         case,
         Failure::Record(Role::Responder, ..)
@@ -1283,28 +1294,30 @@ pub(super) async fn failure(
     let mut b = b.updates(handle, Default::default()).unwrap();
     match case {
         Failure::Transfer { role, report, .. } => {
-            Box::pin(transfer::exercise(
-                &mut a, &mut b, &mut ac, &from_b, &channel, role, report,
-            ))
+            super::boxed_case(|| {
+                transfer::exercise(&mut a, &mut b, &mut ac, &from_b, &channel, role, report)
+            })
             .await;
         }
         Failure::ShutdownAfterTransferRejection(action) => {
-            Box::pin(shutdown_ack::reject_transfer(&a.handle)).await;
-            Box::pin(shutdown_ack::recover(
-                network, &mut a, &mut b, &mut ac, &from_b, &channel, action,
-            ))
+            super::boxed_case(|| shutdown_ack::reject_transfer(&a.handle)).await;
+            super::boxed_case(|| {
+                shutdown_ack::recover(network, &mut a, &mut b, &mut ac, &from_b, &channel, action)
+            })
             .await;
         }
         Failure::ShutdownControl { closing } => {
-            Box::pin(shutdown_ack::control(
-                handle,
-                network,
-                (&mut a, &mut ac),
-                &mut b,
-                &from_b,
-                &channel,
-                closing,
-            ))
+            super::boxed_case(|| {
+                shutdown_ack::control(
+                    handle,
+                    network,
+                    (&mut a, &mut ac),
+                    &mut b,
+                    &from_b,
+                    &channel,
+                    closing,
+                )
+            })
             .await;
         }
         Failure::Outer(kind) => {
@@ -1423,9 +1436,9 @@ pub(super) async fn failure(
             during: Phase::Open,
             ..
         } => {
-            Box::pin(protocol::terminal(
-                &mut a, &mut b, &mut ac, &from_b, &channel, case, network,
-            ))
+            super::boxed_case(|| {
+                protocol::terminal(&mut a, &mut b, &mut ac, &from_b, &channel, case, network)
+            })
             .await;
         }
         Failure::Fatal { kind, .. }
@@ -1469,7 +1482,10 @@ pub(super) async fn failure(
                     ..
                 }
             ) {
-                protocol::terminal(&mut a, &mut b, &mut ac, &from_b, &channel, case, network).await;
+                super::boxed_case(|| {
+                    protocol::terminal(&mut a, &mut b, &mut ac, &from_b, &channel, case, network)
+                })
+                .await;
                 b.shutdown().await;
                 return;
             }
@@ -1588,13 +1604,19 @@ pub(super) async fn failure(
                     .await;
                 } else if let Failure::ShutdownAck { action, .. } = case {
                     phase(&a.handle, Phase::AdjustmentLocked).await;
-                    Box::pin(shutdown_ack::recover(
-                        network, &mut a, &mut b, &mut ac, &from_b, &channel, action,
-                    ))
+                    super::boxed_case(|| {
+                        shutdown_ack::recover(
+                            network, &mut a, &mut b, &mut ac, &from_b, &channel, action,
+                        )
+                    })
                     .await;
                 } else {
-                    protocol::terminal(&mut a, &mut b, &mut ac, &from_b, &channel, case, network)
-                        .await;
+                    super::boxed_case(|| {
+                        protocol::terminal(
+                            &mut a, &mut b, &mut ac, &from_b, &channel, case, network,
+                        )
+                    })
+                    .await;
                 }
                 b.shutdown().await;
                 return;
@@ -1775,7 +1797,7 @@ pub(super) async fn failure(
             .await;
             assert!(!local.unwrap().is_running());
         }
-        Failure::Rejections => unreachable!(),
+        Failure::Rejections | Failure::PeerHistory(..) => unreachable!(),
     }
     b.shutdown().await;
 }
