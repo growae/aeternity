@@ -22,7 +22,7 @@ fn weight(node: &Node, epoch: u64) -> u128 {
         6..=8 => 1_000,
         9 => LOCKED_9,
         10..=12 => LOCKED_10,
-        13..=23 => {
+        13..=26 => {
             let mut stake = BigInt::from(LOCKED_13);
             for e in 10..=epoch - 4 {
                 stake += payout::distribution(node, 3 * e);
@@ -53,7 +53,7 @@ pub(super) fn check(node: &Node, epoch: u64) {
         7 => (1_000_004_516_538_602_007u128, unchanged),
         8 => (4_000_010_312_692_602_014, unchanged),
         9 => (5_000_010_412_692_602_014, 14_000_025_731_731_203_035),
-        10..=20 => (6_000_011_591_253_702_014, 16_000_029_381_658_903_042),
+        10..=23 => (6_000_011_591_253_702_014, 16_000_029_381_658_903_042),
         _ => unreachable!("validator snapshot"),
     };
     let restaked = weight(node, epoch + 3);

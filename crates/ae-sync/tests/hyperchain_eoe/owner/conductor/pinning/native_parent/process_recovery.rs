@@ -70,10 +70,21 @@ impl Drop for Worker {
     }
 }
 
+// The pin 19 restart continues through two more boundaries so its own
+// delayed reward, the following payout and custody are checked after recovery.
+pub(super) fn handoff_pin(last: u64) -> u64 {
+    match last {
+        13 | 18 => last,
+        21 => 19,
+        _ => unreachable!("unsupported restart path"),
+    }
+}
+
 pub(super) fn saving_pin() -> Option<u64> {
     match std::env::var(STAGE).as_deref() {
         Ok("before-epoch-fourteen") => Some(13),
         Ok("before-epoch-nineteen") => Some(18),
+        Ok("before-epoch-twenty") => Some(handoff_pin(21)),
         _ => None,
     }
 }
@@ -87,6 +98,7 @@ pub(super) fn exercise(continuation: Scenario) {
         Scenario::ProcessRecovery => ("initial", "resume", 11),
         Scenario::SecondPin => ("initial", "resume-payout", 16),
         Scenario::ThroughPin(18) => ("before-epoch-nineteen", "resume-epoch-nineteen", 95),
+        Scenario::ThroughPin(21) => ("before-epoch-twenty", "resume-epoch-twenty", 110),
         Scenario::ThroughPin(13) => ("before-epoch-fourteen", "resume-epoch-fourteen", 70),
         _ => unreachable!("unsupported worker continuation"),
     };
@@ -131,10 +143,11 @@ fn run(continuation: Scenario, first: &str, stage: &str, expected_rows: usize) {
         assert_eq!(result["second_pin"]["staking_after"]["epoch"], 4);
     }
     if let Scenario::ThroughPin(last) = continuation {
-        let name = if last == 13 {
-            "thirteenth_pin"
-        } else {
-            "eighteenth_pin"
+        let name = match last {
+            13 => "thirteenth_pin",
+            18 => "eighteenth_pin",
+            21 => "twenty-first_pin",
+            _ => unreachable!("unsupported restart path"),
         };
         if first == INTERRUPT {
             assert_eq!(
@@ -148,10 +161,11 @@ fn run(continuation: Scenario, first: &str, stage: &str, expected_rows: usize) {
             assert_eq!(result["seventh_pin"]["height"], 24);
             assert_eq!(result["seventh_pin"]["distributed"], "3000005785611000007");
         } else {
-            assert_eq!(saved["control_sequence"], 2 * last + 6);
+            let pin = handoff_pin(last);
+            assert_eq!(saved["control_sequence"], 2 * pin + 6);
             assert_eq!(
                 saved["state"]["custody"].as_array().unwrap().len(),
-                2 * (last as usize - 1)
+                2 * (pin as usize - 1)
             );
         }
         assert_eq!(result[name]["height"], 3 * (last + 1));
@@ -299,6 +313,8 @@ fn process_worker() {
         "resume-epoch-fourteen" => resume(Scenario::ThroughPin(13)),
         "before-epoch-nineteen" => super::exercise(Scenario::ThroughPin(18)),
         "resume-epoch-nineteen" => resume(Scenario::ThroughPin(18)),
+        "before-epoch-twenty" => super::exercise(Scenario::ThroughPin(21)),
+        "resume-epoch-twenty" => resume(Scenario::ThroughPin(21)),
         "resume" => resume(Scenario::ProcessRecovery),
         "resume-payout" => resume(Scenario::SecondPin),
         _ => panic!("unknown worker stage"),

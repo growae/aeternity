@@ -151,7 +151,7 @@ fn advance(
         ((inclusion - 1).into(), (inclusion + 5).into())
     );
     let sequence = 2 * number + 6;
-    let parent = if matches!(number, 13 | 18) && control.sequence == sequence {
+    let parent = if matches!(number, 13 | 18 | 19) && control.sequence == sequence {
         // The original process already observed parent inclusion. Read its
         // command receipt once and independently fetch the pin below.
         assert_eq!(
@@ -436,7 +436,7 @@ pub(super) fn finish(
     previous: &[durable::Record],
     scenario: Scenario,
 ) -> Value {
-    let Scenario::ThroughPin(last @ 5..=18) = scenario else {
+    let Scenario::ThroughPin(last @ 5..=21) = scenario else {
         unreachable!("fixture pin")
     };
     let (mut node, mut custody) = advance(node, control, endpoint, drive, &mut result, previous, 5);
@@ -587,25 +587,36 @@ pub(in super::super) fn resume_epoch(
     mut result: Value,
     last: u64,
 ) -> Value {
-    assert!(matches!(last, 13 | 18));
-    assert_eq!(control.sequence, 2 * last + 6);
+    let first = process_recovery::handoff_pin(last);
+    assert_eq!(control.sequence, 2 * first + 6);
     let custody = records(&node);
-    assert_eq!(custody.len(), 2 * (last as usize - 1));
+    assert_eq!(custody.len(), 2 * (first as usize - 1));
     for record in &custody {
         included(&node, record);
     }
     let view = node.db.view().unwrap();
-    assert_eq!(view.status().tip, view.canonical_key(3 * last).unwrap());
-    assert_eq!(view.canonical_key(3 * last + 1).unwrap(), None);
+    assert_eq!(view.status().tip, view.canonical_key(3 * first).unwrap());
+    assert_eq!(view.canonical_key(3 * first + 1).unwrap(), None);
     drop(view);
-    let previous = format!("{}_pin", fourth::pin_name(last - 1));
+    let previous = format!("{}_pin", fourth::pin_name(first - 1));
     assert_eq!(
-        staking(&node, last + 1).1,
+        staking(&node, first + 1).1,
         result[previous]["staking_after"]
     );
-    validators::check(&node, last + 1);
-    let (node, custody) = advance(node, control, endpoint, drive, &mut result, &custody, last);
-    assert_eq!(custody.len(), 2 * last as usize);
+    validators::check(&node, first + 1);
+    let (mut node, mut custody) = (node, custody);
+    for number in first..=last {
+        (node, custody) = advance(
+            node,
+            control,
+            endpoint,
+            drive,
+            &mut result,
+            &custody,
+            number,
+        );
+        assert_eq!(custody.len(), 2 * number as usize);
+    }
     close(node, control, result, last)
 }
 

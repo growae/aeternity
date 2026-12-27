@@ -86,7 +86,7 @@ impl Control {
     }
     fn command(&mut self, operation: &str, hash: Option<&str>) -> Value {
         self.sequence += 1;
-        assert!(self.sequence <= 44);
+        assert!(self.sequence <= 50);
         self.write(
             &format!("command-{}.json", self.sequence),
             &json!({"sequence":self.sequence,"operation":operation,"hash":hash}),
@@ -419,6 +419,18 @@ fn live_native_ae_parent_ninth_pin_pays_the_eighth_into_a_future_stake_lock() {
 #[ignore = "requires the pinned original AE parent through the twelfth inclusion"]
 fn live_native_ae_parent_later_pins_activate_the_epoch_thirteen_stake_lock() {
     exercise(Scenario::ThroughPin(12));
+}
+
+#[test]
+#[ignore = "requires the pinned original AE parent through pin 21"]
+fn live_native_ae_parent_later_pins_pay_the_eighteenth_and_cross_key_64() {
+    exercise(Scenario::ThroughPin(21));
+}
+
+#[test]
+#[ignore = "requires the pinned original AE parent through pin 21"]
+fn live_native_ae_parent_restart_after_nineteenth_inclusion_preserves_later_payouts() {
+    process_recovery::exercise(Scenario::ThroughPin(21));
 }
 
 #[test]
