@@ -12,6 +12,8 @@ use std::{
 };
 #[path = "pool/metrics.rs"]
 mod metrics;
+#[path = "pool/roma.rs"]
+mod roma;
 static DATA: LazyLock<J> =
     LazyLock::new(|| serde_json::from_str(include_str!("fixtures/erlang_pool.json")).unwrap());
 fn tx(v: &J) -> Arc<Signed> {
