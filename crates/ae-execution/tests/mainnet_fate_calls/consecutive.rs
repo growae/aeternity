@@ -130,9 +130,6 @@ fn lima_consecutive_map_calls_keep_rows_across_logical_id_reuse() {
     }
 }
 
-#[path = "../support/historical_event.rs"]
-mod historical_event;
-
 fn add_spenders(state: &mut Trees, senders: &J, column: usize) {
     for sender in senders.as_array().unwrap() {
         let account =

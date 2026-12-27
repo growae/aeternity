@@ -105,8 +105,12 @@ fn sorted_snapshot(row: &J) -> J {
 }
 #[path = "mainnet_fate_calls/consecutive.rs"]
 mod consecutive;
+#[path = "support/historical_event.rs"]
+mod historical_event;
 #[path = "mainnet_fate_calls/map_update.rs"]
 mod map_update;
+#[path = "mainnet_fate_calls/sponsored.rs"]
+mod sponsored;
 
 fn with_config<R>(
     row: &J,

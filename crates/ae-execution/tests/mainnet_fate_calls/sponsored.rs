@@ -1,0 +1,144 @@
+use super::*;
+use historical_event::event;
+use transactions::batch::{self, Failure, Options, Rejection};
+
+// The original six snapshots have only insertions and replacements across
+// each transaction group. Calls are pruned separately at each new key.
+fn apply_changes(previous: &J, changes: &J) -> J {
+    let mut state = previous.clone();
+    for tree in ["accounts", "contracts", "calls"] {
+        let rows = state[tree].as_array_mut().unwrap();
+        for entry in changes[tree].as_array().unwrap() {
+            if let Some(old) = rows.iter_mut().find(|row| row["key"] == entry["key"]) {
+                assert_ne!(tree, "calls");
+                *old = entry.clone();
+            } else {
+                rows.push(entry.clone());
+            }
+        }
+    }
+    state["state_root"] = changes["state_root"].clone();
+    sorted_snapshot(&state)
+}
+
+fn check_receipts(
+    result: &batch::Receipt,
+    body: &[SignedTransaction<Transaction>],
+    row: &J,
+    count: usize,
+    left: u64,
+) {
+    assert_eq!(result.remaining_gas, Some(left.into()));
+    assert_eq!(result.accepted.len(), count);
+    for (i, (index, receipt)) in result.accepted.iter().enumerate() {
+        assert_eq!(*index, i);
+        assert_eq!(receipt.transaction_hash, Some(body[i].hash()));
+        assert_eq!(receipt.gas, number(&row["gas"][i]));
+    }
+    let expected = row["events"].as_array().unwrap();
+    let end = if count == body.len() {
+        expected.len()
+    } else {
+        row["prefix_events"].as_u64().unwrap() as usize
+    };
+    assert_eq!(
+        result.events.iter().map(event).collect::<Vec<_>>(),
+        expected[..end]
+    );
+}
+
+// Synthetic carried ledger using a Lima FATE1 authorization counter and
+// projected MapTest state. The first Iris write and first Ceres read each
+// have one gas too little, followed by an exact-gas call. The invalid ABI
+// in Ceres fails inside a successful authorization and pays no inner fee.
+#[test]
+fn sponsored_map_writes_and_reads_preserve_ga_state_across_iris_and_ceres() {
+    let fixture: J =
+        serde_json::from_str(include_str!("../fixtures/sponsored_map_forks.json")).unwrap();
+    let history = fixture["history"].as_array().unwrap();
+    assert_eq!(
+        history
+            .iter()
+            .map(|v| v["height"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [441_443, 441_444, 441_445, 941_699, 941_700, 941_701]
+    );
+    for profile in DATA["profiles"].as_array().unwrap() {
+        let mut state = trees(&fixture["initial"]);
+        for row in history {
+            state.calls = Calls::default();
+            let before = snapshot(&state);
+            assert_eq!(before["state_root"], row["before"]);
+            let expected = apply_changes(&before, &row["changes"]);
+            let body: Vec<_> = row["signed"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| {
+                    let raw = bytes(v);
+                    let signed = SignedTransaction::<Transaction>::decode(&raw).unwrap();
+                    assert_eq!(signed.encode(), raw);
+                    signed
+                })
+                .collect();
+            let gas: u64 = row["gas"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap())
+                .sum();
+            let last = body.len() - 1;
+            with_config(row, profile, |context, config| {
+                // A block gas failure must undo even the earlier accepted
+                // authorizations. Candidate selection keeps that prefix.
+                let err = batch::apply_micro(
+                    &body,
+                    &mut state,
+                    context,
+                    &config,
+                    (gas - 1).into(),
+                    0.into(),
+                )
+                .unwrap_err();
+                assert_eq!(err.index, last);
+                assert!(
+                    matches!(err.failure, Failure::GasLimitExceeded),
+                    "{:?}",
+                    err.failure
+                );
+                assert_eq!(snapshot(&state), before);
+                let mut candidate = state.clone();
+                let options = Options {
+                    gas_limit: Some((gas - 1).into()),
+                    tx_events: true,
+                    ..Options::default()
+                };
+                let result =
+                    batch::apply(&body, &mut candidate, context, &config, &options).unwrap();
+                assert!(
+                    matches!(result.rejected.as_slice(),[(i,Rejection::Failure(Failure::GasLimitExceeded))] if *i == last)
+                );
+                let tail = row["gas"][last].as_u64().unwrap();
+                check_receipts(&result, &body, row, last, tail - 1);
+                assert_eq!(hex::encode(candidate.roots().hash().0), row["prefix"]);
+                let exact =
+                    batch::apply_micro(&body, &mut state, context, &config, gas.into(), 0.into())
+                        .unwrap();
+                assert_eq!(exact.fees, row["fees"].as_u64().unwrap().into());
+                assert!(exact.transactions.rejected.is_empty());
+                check_receipts(&exact.transactions, &body, row, body.len(), 0);
+                assert_eq!(snapshot(&state), expected);
+                batch::apply_micro(
+                    &body[last..],
+                    &mut candidate,
+                    context,
+                    &config,
+                    tail.into(),
+                    0.into(),
+                )
+                .unwrap();
+                assert_eq!(snapshot(&candidate), expected);
+            });
+        }
+    }
+}
