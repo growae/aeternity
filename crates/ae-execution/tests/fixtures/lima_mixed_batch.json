@@ -1,0 +1,98 @@
+{
+  "fees": 493360000000000,
+  "normal": {
+    "events": [
+      [
+        "3f4a20e38ee431dad4bb1a07e1e7b2520dd31463750ef7839416bf25c12e675e",
+        "contract_call_tx",
+        "Contract.amount",
+        "2695d9498e52d617eecc1d213edbaabee4d9aa9720a9caff68f1093a8aa3c34c",
+        "-2033760000000000"
+      ],
+      [
+        "3f4a20e38ee431dad4bb1a07e1e7b2520dd31463750ef7839416bf25c12e675e",
+        "contract_call_tx",
+        "Contract.amount",
+        "f4f95899410bd8b8ee2b4ced5b2a23cd52795723d97698e592fd6ea80898d7ea",
+        "0"
+      ],
+      [
+        "3f4a20e38ee431dad4bb1a07e1e7b2520dd31463750ef7839416bf25c12e675e",
+        "contract_call_tx",
+        "Chain.refund",
+        "2695d9498e52d617eecc1d213edbaabee4d9aa9720a9caff68f1093a8aa3c34c",
+        "1577392000000000"
+      ]
+    ],
+    "gas": 224968,
+    "roots": [
+      "119914e258f3012922b92fd476cdb86451bf5b615ae7a03f9cfa589e8fb440df",
+      "5a79975d74533e2e7c2034259186fb6943237e572d89cab2fc8d2882fd9b2612",
+      "91f19ba8fce4970d17810fea72a68f08e710289174633875ce99435896baebe6"
+    ]
+  },
+  "reverted": {
+    "call": "f8632902a1012695d9498e52d617eecc1d213edbaabee4d9aa9720a9caff68f1093a8aa3c34c82169283039dcba105f4f95899410bd8b8ee2b4ced5b2a23cd52795723d97698e592fd6ea80898d7ea843b9aca006a8d31554e415554484f52495a454402c0",
+    "caller": "cf0a018216928905aceb404e3c8d86b0",
+    "events": [
+      [
+        "3f4a20e38ee431dad4bb1a07e1e7b2520dd31463750ef7839416bf25c12e675e",
+        "contract_call_tx",
+        "Contract.gas",
+        "2695d9498e52d617eecc1d213edbaabee4d9aa9720a9caff68f1093a8aa3c34c",
+        "-454866000000000"
+      ]
+    ],
+    "gas": 223466,
+    "roots": [
+      "ffa7904b4fba42b3842466ecfd91deebbe2a4f5bbcf0595fa13358e8dae847f1",
+      "be53483e41b7efceb17c611e3d0da39436005b17af7cda74d9213b9b915e8d39",
+      "e57a67b203f7efceb17818a2d0ee6b79e593e3850fd32b3a78289e77c54e68db"
+    ],
+    "stored_owner": "2bbf019f00a07ba5809383f664750f618222a84e582a41fe60cff318b2d989083324c1c573d6"
+  },
+  "senders": [
+    [
+      "7ba5809383f664750f618222a84e582a41fe60cff318b2d989083324c1c573d6",
+      "d00a01831b05538902e5131b9687d48801",
+      "d00a01831b05548902e5130a08e62fa001"
+    ],
+    [
+      "8384c72c81daa50062a3c226479c29e79af49193f6374fe2f6d8d86ceaf93c8d",
+      "d00a01831afffe8902e570d1f766527000",
+      "d00a01831affff8902e570c069c4ad8800"
+    ]
+  ],
+  "spend_events": [
+    [
+      "9ff1bc32aaba14e57963bc305d327270b353f38c93c42f338d13d663a051a7a1",
+      "spend_tx",
+      "Chain.fee",
+      "7ba5809383f664750f618222a84e582a41fe60cff318b2d989083324c1c573d6",
+      "-19300000000000"
+    ],
+    [
+      "9ff1bc32aaba14e57963bc305d327270b353f38c93c42f338d13d663a051a7a1",
+      "spend_tx",
+      "Spend.amount",
+      "7ba5809383f664750f618222a84e582a41fe60cff318b2d989083324c1c573d6",
+      "7ba5809383f664750f618222a84e582a41fe60cff318b2d989083324c1c573d6",
+      "20000"
+    ],
+    [
+      "8f5d2e0fb1bf079ca5b50086da6bfcb567e33d2e78d1f23452e33b6f76dd51a4",
+      "spend_tx",
+      "Chain.fee",
+      "8384c72c81daa50062a3c226479c29e79af49193f6374fe2f6d8d86ceaf93c8d",
+      "-19300000000000"
+    ],
+    [
+      "8f5d2e0fb1bf079ca5b50086da6bfcb567e33d2e78d1f23452e33b6f76dd51a4",
+      "spend_tx",
+      "Spend.amount",
+      "8384c72c81daa50062a3c226479c29e79af49193f6374fe2f6d8d86ceaf93c8d",
+      "8384c72c81daa50062a3c226479c29e79af49193f6374fe2f6d8d86ceaf93c8d",
+      "20000"
+    ]
+  ]
+}
