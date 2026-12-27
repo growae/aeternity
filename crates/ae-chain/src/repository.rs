@@ -816,13 +816,13 @@ impl<S: Read> View<S> {
         let Some(record) = self.record(h)? else {
             return Ok(None);
         };
-        self.load_record_trees(&header, record, limits).map(Some)
+        self.load_record_trees(&header, &record, limits).map(Some)
     }
     // Both callers already validated the full block on this immutable view.
     fn load_record_trees(
         &self,
         header: &ae_codec::headers::Header,
-        r: Record,
+        r: &Record,
         limits: OverlayLimits,
     ) -> Result<Trees<Overlay<S>, Overlay<S>>, Error> {
         if r.roots.state.hash().0 != header.common().state_hash {

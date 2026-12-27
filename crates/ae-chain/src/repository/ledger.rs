@@ -627,6 +627,13 @@ impl<'a, S: Read> RewardHistory<'a, S> {
     // parent check. Neither the VM limit nor its selected index replaces
     // the reward walk's independent bound and linkage checks.
     pub(super) fn load(self) -> Result<rewards::History, Error> {
+        self.load_with_parent(None)
+    }
+
+    pub(super) fn load_with_parent(
+        self,
+        parent: Option<(Hash256, &Record)>,
+    ) -> Result<rewards::History, Error> {
         let mut history = rewards::History::new();
         if self.height <= self.delay {
             return Ok(history);
@@ -642,15 +649,24 @@ impl<'a, S: Read> RewardHistory<'a, S> {
                 Some((hash, header)) if hash == next => header,
                 _ => require_key(self.view, next)?,
             };
-            let r = self.view.require_record(next)?;
+            // When the immediate parent is a key, the first reward input
+            // can use its accounting record. A micro parent must never
+            // supply the previous key's fees or fraud marker.
+            let (fees, fraud) = match parent {
+                Some((hash, r)) if next == hash => (r.fees.clone(), r.fraud),
+                _ => {
+                    let r = self.view.require_record(next)?;
+                    (r.fees, r.fraud)
+                }
+            };
             let prev = Hash256(header.common.previous_key_hash);
             let genesis = next == self.view.identity.genesis;
             history.insert(
                 next,
                 rewards::Record {
                     header,
-                    fees: Some(r.fees),
-                    reported_fraud: Some(r.fraud),
+                    fees: Some(fees),
+                    reported_fraud: Some(fraud),
                 },
             );
             if genesis {
@@ -1034,8 +1050,12 @@ pub fn prepare_observed_with_height<S: Read, O: MapOrder>(
         fees: incoming_fees,
         reported_fraud: incoming_fraud,
     };
-    let mut state =
-        input.insertion_trees(parent_hash, matches!(block, Block::Key(_)), limits.overlay)?;
+    let mut state = input.insertion_trees(
+        parent_hash,
+        matches!(block, Block::Key(_)),
+        limits.overlay,
+        Some(&input_record),
+    )?;
     let (vm_history, reward_inputs) = RewardHistory::for_execution(
         input,
         block,
@@ -1067,7 +1087,8 @@ pub fn prepare_observed_with_height<S: Read, O: MapOrder>(
                     )
                 }
                 Block::Key(_) => {
-                    let history = reward_inputs.load()?;
+                    let history =
+                        reward_inputs.load_with_parent(Some((parent_hash, &input_record)))?;
                     let r = key_execution::key_validated(
                         checked_key.expect("key context for key block"),
                         &mut state,

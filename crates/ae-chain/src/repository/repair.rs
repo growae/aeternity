@@ -203,10 +203,11 @@ pub fn prepare<S: Read, O: MapOrder>(
         fees,
         reported_fraud: fraud,
     };
-    let state = view.insertion_trees(
+    let state = history::TipView::from(view).insertion_trees(
         parent_hash,
         matches!(input.block, Block::Key(_)),
         limits.overlay,
+        Some(&record),
     )?;
     let network = view.protocol_profile(config.network, header.common().height, limits.history)?;
     let (history, reward_inputs) = ledger::RewardHistory::for_execution(
@@ -234,7 +235,7 @@ pub fn prepare<S: Read, O: MapOrder>(
                 if state.roots().hash().0 != previous.common().state_hash {
                     return Err(Failure::Key(Box::new(key_execution::Error::ParentState)));
                 }
-                let history = reward_inputs.load()?;
+                let history = reward_inputs.load_with_parent(Some((parent_hash, &record)))?;
                 let execute = if on_demand {
                     key_execution::prepare_on_demand
                 } else {

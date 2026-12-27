@@ -133,7 +133,7 @@ fn vm_reward_reads_follow_the_candidate_branch_once_per_preparation() {
         prepare(&view, &candidate, &config, &rules, Limits::default())
     };
     // Each call rebuilds history, even with the same source ID and revision.
-    // Height four also serves as the immediate parent and has other readers.
+    // The immediate parent also supplies the first reward record.
     let checked = || {
         let trace = ReadTrace::default();
         let mut observed = db.clone();
@@ -142,6 +142,7 @@ fn vm_reward_reads_follow_the_candidate_branch_once_per_preparation() {
         assert_eq!(actual.writes(), expected.writes());
         let reads = trace.lock().unwrap();
         let count = |k: Vec<u8>| reads.iter().filter(|r| **r == k).count();
+        assert_eq!(count(key(RECORDS, side[4].0)), 1);
         for height in 1..=3 {
             assert_eq!(count(key(BLOCKS, side[height].0)), 1);
             assert_eq!(count(key(BLOCKS, selected[height].0)), 1);
@@ -255,6 +256,10 @@ fn selected_micro_body_is_checked_once_per_preparation() {
     child.header.transactions_hash = Hash256::ZERO.0;
     let next = Block::Micro(child);
     let fork = Block::Key(header(side[4], 20, 5));
+    let mut closing = header(tip, 10, 6);
+    closing.common.previous_key_hash = selected[5].0;
+    on_demand::seal(&mut closing);
+    let closing = Block::Key(closing);
     for legacy in [false, true] {
         if legacy {
             Arc::make_mut(&mut db.kv).insert(key(BLOCKS, tip.0), stored.encode().unwrap());
@@ -268,6 +273,8 @@ fn selected_micro_body_is_checked_once_per_preparation() {
                 let plan = prepare(&view, candidate, cfg, &rules, Limits::default()).unwrap();
                 assert_eq!(plan.change().new_tip, expected_tip);
                 let reads = trace.lock().unwrap();
+                let parent_record = key(RECORDS, candidate.header().common().previous_hash);
+                assert_eq!(reads.iter().filter(|r| **r == parent_record).count(), 1);
                 for tx in &ids {
                     let k = key(TRANSACTIONS, tx.0);
                     assert_eq!(reads.iter().filter(|r| **r == k).count(), 1);
@@ -281,6 +288,41 @@ fn selected_micro_body_is_checked_once_per_preparation() {
                 assert_eq!(actual.events(), expected.events());
             }
         }
+        // A key after a micro has two distinct inputs. Its immediate
+        // parent supplies the state and its key ancestor starts the
+        // reward walk. Losing just that ancestor's record must still fail.
+        let mut missing_key = db.clone();
+        Arc::make_mut(&mut missing_key.kv)
+            .remove(&key(RECORDS, selected[5].0))
+            .unwrap();
+        let missing_key = View::load(missing_key).unwrap();
+        assert!(missing_key.require_header(selected[5]).is_ok());
+        assert!(missing_key.require_record(tip).is_ok());
+        for cfg in [&plain, &config] {
+            trace.lock().unwrap().clear();
+            let plan = prepare(&view, &closing, cfg, &rules, Limits::default()).unwrap();
+            assert_eq!(plan.change().new_tip, closing.hash().unwrap());
+            for hash in [tip, selected[5]] {
+                let k = key(RECORDS, hash.0);
+                assert_eq!(trace.lock().unwrap().iter().filter(|r| **r == k).count(), 1);
+            }
+            assert!(matches!(
+                prepare(&missing_key,&closing,cfg,&rules,Limits::default()),
+                Err(InsertError::Repository(Error::Missing(h))) if h==selected[5]
+            ));
+        }
+        // Even with the same tip and revision, verify the new snapshot's
+        // state record against the block before opening its trie roots.
+        let mut changed = db.clone();
+        let mut wrong = view.require_record(tip).unwrap();
+        wrong.roots.state.accounts = Some(Hash256([91; 32]));
+        Arc::make_mut(&mut changed.kv).insert(key(RECORDS, tip.0), wrong.encode());
+        let changed = View::load(changed).unwrap();
+        assert!(matches!(
+            prepare(&changed, &next, &config, &rules, Limits::default()),
+            Err(InsertError::Repository(Error::Corrupt("state binding")))
+        ));
+
         // Same selected hash, source ID and revision, different snapshot.
         // The full body must still be checked before parent state is read.
         let mut broken = db.clone();

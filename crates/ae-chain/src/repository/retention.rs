@@ -299,7 +299,7 @@ impl<S: Read> View<S> {
         key_block: bool,
         limits: OverlayLimits,
     ) -> Result<Trees<Overlay<S>, Overlay<S>>, Error> {
-        history::TipView::from(self).insertion_trees(parent, key_block, limits)
+        history::TipView::from(self).insertion_trees(parent, key_block, limits, None)
     }
 }
 
@@ -309,6 +309,7 @@ impl<S: Read> history::TipView<'_, S> {
         parent: Hash256,
         key_block: bool,
         limits: OverlayLimits,
+        accounting: Option<&Record>,
     ) -> Result<Trees<Overlay<S>, Overlay<S>>, Error> {
         let view = self.view();
         let other;
@@ -326,6 +327,17 @@ impl<S: Read> history::TipView<'_, S> {
         if height < floor {
             return Err(Error::Pruned { height, floor });
         }
-        view.load_record_trees(header, view.require_record(parent)?, limits)
+        // Block execution and repair have already loaded this parent's
+        // accounting record from the same immutable view. Other callers
+        // must still check retention before looking up the state record.
+        let loaded;
+        let record = match accounting {
+            Some(record) => record,
+            None => {
+                loaded = view.require_record(parent)?;
+                &loaded
+            }
+        };
+        view.load_record_trees(header, record, limits)
     }
 }
