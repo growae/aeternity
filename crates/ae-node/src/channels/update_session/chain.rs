@@ -133,11 +133,8 @@ impl Session {
             if tag != "snapshot_solo" && self.established.channel.depth_state.was_assumed(*hash))
     }
     // Snapshot confirmations and assumed depths have their own common
-    // callbacks. The other casts follow the current mutual close policy.
-    pub(in crate::channels) fn unmatched_mutual_watch(
-        &self,
-        event: &watcher::Notification,
-    ) -> bool {
+    // callbacks. Other unlock and depth casts use the current state policy.
+    pub(in crate::channels) fn unmatched_watch(&self, event: &watcher::Notification) -> bool {
         match event {
             watcher::Notification::Unlocked(_) => true,
             watcher::Notification::MinimumDepth { tag, .. } => {
@@ -157,18 +154,12 @@ impl Session {
             }
             return postpone_force(self.phase(), change, &mut self.established.reports);
         }
-        // A pending signature can replace an earlier settlement request.
-        // Replay its unlock under the next state's policy (aesc_fsm).
-        if matches!(event, watcher::Notification::Unlocked(_)) {
-            return Ok(self.phase() == Phase::AwaitingSignature);
-        }
-        // An earlier adjustment can confirm while a subsequent update or
-        // leave is awaiting its peer. Redeliver on the next state change.
+        // aesc_fsm postpones unhandled casts during signing and both
+        // acknowledgement waits. Re-evaluate them after changing state.
         Ok(matches!(
             self.phase(),
             Phase::AwaitingSignature | Phase::AwaitingAck | Phase::AwaitingLeaveAck
-        ) && !self.assumed_event(event)
-            && matches!(event,watcher::Notification::MinimumDepth{tag,..} if tag=="deposit"||tag=="withdraw"))
+        ) && self.unmatched_watch(event))
     }
     pub(in crate::channels) fn begin_chain(
         &mut self,

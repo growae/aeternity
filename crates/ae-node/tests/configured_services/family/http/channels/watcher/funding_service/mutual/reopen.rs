@@ -7,6 +7,9 @@ use ae_node::channels::{
     watcher::Notification,
 };
 
+#[path = "acknowledgement.rs"]
+mod acknowledgement;
+
 #[tokio::test]
 async fn reopening_after_shutdown_error_drops_the_deferred_settlement_unlock_once() {
     super::super::run(Case::MutualLate(Late::ReopenUnlock)).await;
@@ -18,6 +21,7 @@ pub(super) async fn run(
     (mut a, b, mut ac, mut bc): (service::Running, service::Running, Receiver, Receiver),
     peer: &Sender,
     channel: [u8; 32],
+    which: Late,
 ) {
     // The solo close is still locked. A mutual proposal supersedes the signed
     // settlement, but its registered unlock watch can still fire.
@@ -40,7 +44,7 @@ pub(super) async fn run(
     assert!(chain_events::pooled(handle, close.hash()).await);
 
     // Consume the real watcher notification while ownership is paused.
-    // Deliver it once, ahead of any later peer frames.
+    // The test controls delivery relative to the next peer frame.
     let mut handoff = chain_events::take(a).await;
     let workers = handle.pow().unwrap().workers().unwrap();
     let pool = workers.bindings().admission.current().unwrap().client;
@@ -64,6 +68,39 @@ pub(super) async fn run(
             .as_ref()
             .map(|tx| (tx.block, tx.transaction.encode().into())),
     };
+    if matches!(
+        which,
+        Late::ReopenAwaitingAck | Late::ReopenAwaitingLeaveAck
+    ) {
+        let peer_owner = chain_events::take(b).await;
+        a = handle
+            .resume_channel_updates(handoff, Default::default())
+            .unwrap();
+        peer.post(
+            &codec::Message::ShutdownError(codec::Rejected {
+                channel_id: &channel,
+                round: 999.into(),
+                error_code: 5.into(),
+            }),
+            deadline(),
+        )
+        .unwrap();
+        conflict(&mut ac, 5).await;
+        info(&mut ac, "open").await;
+        open(&a.handle, 1).await;
+        Box::pin(acknowledgement::run(
+            handle,
+            network,
+            (a, ac),
+            peer,
+            (event, expected),
+            which,
+        ))
+        .await;
+        assert!(!chain_events::pooled(handle, settle.hash()).await);
+        peer_owner.session.shutdown().await;
+        return;
+    }
     handoff.reason = service::Reason::Event(event);
     a = handle
         .resume_channel_updates(handoff, Default::default())

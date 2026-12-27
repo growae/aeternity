@@ -1709,7 +1709,7 @@ impl Driver {
                     // Before the acknowledgement these casts are errors.
                     // Afterwards OTP replays them on the next state change.
                     if matches!(state, State::MutualClosing | State::MutualClosed)
-                        && self.session.unmatched_mutual_watch(&event)
+                        && self.session.unmatched_watch(&event)
                     {
                         if state == State::MutualClosing {
                             return Err(Error::ProtocolError);

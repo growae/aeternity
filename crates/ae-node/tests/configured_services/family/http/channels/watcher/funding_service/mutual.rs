@@ -24,6 +24,8 @@ pub(super) enum Late {
     Reversed,
     SigningUnlock,
     ReopenUnlock,
+    ReopenAwaitingAck,
+    ReopenAwaitingLeaveAck,
     Timeout,
     Deposit,
     Withdraw,
@@ -769,8 +771,19 @@ pub(super) async fn run(
         }
         phase(&a.handle, Phase::Closing).await;
         phase(&b.handle, Phase::Closing).await;
-        if matches!(case, Case::MutualLate(Late::ReopenUnlock)) {
-            return Box::pin(reopen::run(handle, network, (a, b, ac, bc), &peer, channel)).await;
+        if let Case::MutualLate(
+            which @ (Late::ReopenUnlock | Late::ReopenAwaitingAck | Late::ReopenAwaitingLeaveAck),
+        ) = case
+        {
+            return Box::pin(reopen::run(
+                handle,
+                network,
+                (a, b, ac, bc),
+                &peer,
+                channel,
+                which,
+            ))
+            .await;
         }
         // Neither participant has requested a settlement. Replay the same
         // unlock against each owner at a different stage of the close.
