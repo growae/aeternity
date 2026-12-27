@@ -233,7 +233,13 @@ impl Session {
         let peer = PeerMessage::new(message)?;
         // An outgoing update follows its local signature in the same
         // candidate window. Publish neither if posting the update fails.
-        let previous = if matches!(message, codec::Message::Update(_)) {
+        // A received shutdown_error can precede or follow its conflict
+        // notice. Reserve its own row at the point the callback records it.
+        let previous = if matches!(message, codec::Message::Update(_))
+            || matches!(
+                (direction, message),
+                (Direction::Received, codec::Message::ShutdownError(_))
+            ) {
             let mut next = previous.unwrap_or_else(|| self.history_checkpoint());
             Self::reserve_space_in(&mut next.0, peer.logical.retained_bytes())?;
             Some(next)

@@ -174,7 +174,7 @@ enum Case {
     UnlockHistory,
     SoloRejections,
     MutualClose,
-    MutualFallback(bool),
+    MutualFallback(mutual::fallback::Scenario),
     MutualHistory {
         receipt_only: bool,
     },
@@ -1491,10 +1491,10 @@ async fn run_inner(case: Case) {
                         mutual::queued_deadline(&handle, &network, a, b, a_client, b_client)
                     })
                     .await;
-                } else if let Case::MutualFallback(retained) = case {
+                } else if let Case::MutualFallback(scenario) = case {
                     with_established(pair, |a, b| {
                         mutual::fallback::run(
-                            retained,
+                            scenario,
                             &handle,
                             &database,
                             &network,

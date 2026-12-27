@@ -475,6 +475,15 @@ impl Session {
     ) -> Result<bool, Error> {
         self.report_inner(tag, info, None, deadline, true).await
     }
+    pub(in crate::channels) async fn report_transition_with_notice(
+        &mut self,
+        tag: &str,
+        info: Payload,
+        notice: Option<String>,
+        deadline: Instant,
+    ) -> Result<bool, Error> {
+        self.report_inner(tag, info, notice, deadline, true).await
+    }
     async fn report_inner(
         &mut self,
         tag: &str,

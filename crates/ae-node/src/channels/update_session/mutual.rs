@@ -750,7 +750,7 @@ impl Session {
                     if !e.reported {
                         self.established
                             .reports
-                            .report(
+                            .report_transition_with_notice(
                                 "conflict",
                                 client::Payload::Conflict {
                                     channel: e.channel,
