@@ -29,8 +29,8 @@ pub(super) fn prepare(
     } else if let Some(directory) = version_directory {
         directory.join("sys.config")
     } else {
-        // There is no native release-version identity in the standalone CLI.
-        // In particular, .src alone does not select the root sys.config.
+        // A standalone binary can have no installed release directory.
+        // A root .src alone still does not select the root sys.config.
         if suffix(&root, ".src").is_file()
             || suffix(&root, ".orig").is_file()
             || [
@@ -68,7 +68,11 @@ pub(super) fn prepare(
     // Validate the supported template and output budget before backup/truncate.
     // Native helper error-side partial writes are not claimed equivalent.
     let expanded = if expand {
-        Some(substitute(&bytes, env)?)
+        // The Unix launcher resolves the physical release root with pwd -P.
+        let root = release
+            .canonicalize()
+            .unwrap_or_else(|_| release.to_owned());
+        Some(substitute(&bytes, &root, env)?)
     } else {
         None
     };
@@ -194,7 +198,11 @@ fn identifier(bytes: &[u8]) -> bool {
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
 }
-fn substitute(input: &[u8], env: &BTreeMap<OsString, OsString>) -> Result<Vec<u8>, Error> {
+fn substitute(
+    input: &[u8],
+    root: &Path,
+    env: &BTreeMap<OsString, OsString>,
+) -> Result<Vec<u8>, Error> {
     if input.len() > MAX_BYTES {
         return Err(Error::Limit);
     }
@@ -235,7 +243,14 @@ fn substitute(input: &[u8], env: &BTreeMap<OsString, OsString>) -> Result<Vec<u8
                 return Err(Error::Limit);
             }
             let key = std::str::from_utf8(key).map_err(|_| Error::Shape)?;
-            let value = env.get(OsStr::new(key)).map(OsString::as_os_str);
+            // scripts/aeternity_bin exports these before check_replace_os_vars.
+            // Only template lookup changes, never the caller's environment.
+            let value = match key {
+                "ROOTDIR" => Some(root.as_os_str()),
+                "REL_NAME" | "RELEASE_NAME" => Some(OsStr::new("aeternity")),
+                "RELEASE_VSN" => Some(OsStr::new(env!("CARGO_PKG_VERSION"))),
+                _ => env.get(OsStr::new(key)).map(OsString::as_os_str),
+            };
             let bytes = match value.filter(|v| !v.is_empty()) {
                 Some(value) => {
                     // awk's escape/repeated-substitution behavior is broader

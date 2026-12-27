@@ -76,8 +76,7 @@ fn original_release_selection_and_file_effects_match_eight_fixed_cases() {
                 lab.0.join(path).into_os_string(),
             );
         }
-        // The native adapter has an explicit REL_DIR. This does not imply that
-        // the standalone Rust CLI can discover a native release version.
+        // The recorded adapter used a fixed REL_DIR for its fixture.
         let selected = prepare(
             &lab.0,
             &lab.0.join("release"),
@@ -171,17 +170,22 @@ fn root_source_only_respects_known_version_fallback_and_explicit_vm_bypass() {
 fn literal_expansion_limits_and_unsupported_templates_precede_file_writes() {
     let env = BTreeMap::from([(OsString::from("VALUE"), OsString::from("one&two"))]);
     assert_eq!(
-        substitute(b"${VALUE} ${MISSING:-plain} ${MISSING}\nlast", &env).unwrap(),
+        substitute(
+            b"${VALUE} ${MISSING:-plain} ${MISSING}\nlast",
+            Path::new("release"),
+            &env
+        )
+        .unwrap(),
         b"one&two plain \nlast\n"
     );
     assert_eq!(
-        substitute(b"prefix ${unfinished", &env).unwrap(),
+        substitute(b"prefix ${unfinished", Path::new("release"), &env).unwrap(),
         b"prefix ${unfinished\n"
     );
-    assert_eq!(substitute(b"", &env).unwrap(), b"");
+    assert_eq!(substitute(b"", Path::new("release"), &env).unwrap(), b"");
     let joined = BTreeMap::from([(OsString::from("VALUE"), OsString::from("$"))]);
     assert!(matches!(
-        substitute(b"${VALUE}{OTHER}", &joined),
+        substitute(b"${VALUE}{OTHER}", Path::new("release"), &joined),
         Err(Error::Unsupported(_))
     ));
     let lab = Lab::new();
@@ -275,4 +279,67 @@ fn generation_capture_preprocesses_once_and_retains_the_typed_snapshot() {
         first.environment().unwrap().get("jobs", "sample_interval"),
         Some(&super::super::super::Term::Integer(13000.into()))
     );
+}
+
+#[test]
+fn versioned_release_config_includes_merge_before_projection_and_arguments() {
+    use super::super::super::{AecoreArguments, Term};
+    let lab = Lab::new();
+    let release = lab.0.join("release");
+    let active = format!("release/releases/{}", env!("CARGO_PKG_VERSION"));
+    lab.write("release/sys.config.src", b"orphan root source\n");
+    lab.write(
+        "release/releases/inactive/sys.config",
+        b"stale installed version\n",
+    );
+    lab.write("period.config", b"cwd must not win\n");
+    lab.write(
+        &format!("{active}/period.config"),
+        br#"[{jobs,[{sample_interval,4900},{samplers,[]}]}]."#,
+    );
+    lab.write(
+        &format!("{active}/sys.config"),
+        br#"["period",{aecore,[{config,"selected.json"}]}]."#,
+    );
+    let env = BTreeMap::from([(OsString::from("RELEASE_VSN"), OsString::from("inactive"))]);
+    let first = Snapshot::capture(&[], &lab.0, &release, &env).unwrap();
+    assert_eq!(
+        first.environment().unwrap().get("jobs", "sample_interval"),
+        Some(&Term::Integer(4900.into()))
+    );
+    assert_eq!(first.application_config(), Some(Path::new("selected.json")));
+    let mut args = AecoreArguments::default();
+    args.push(&["config".into(), r#""command.json""#.into()])
+        .unwrap();
+    let second = Snapshot::capture_with_aecore(&[], &lab.0, &release, &env, &args).unwrap();
+    assert_eq!(second.application_config(), Some(Path::new("command.json")));
+    assert_eq!(first.application_config(), Some(Path::new("selected.json")));
+    assert!(!release.join("sys.config").exists());
+
+    lab.write("release/sys.config", b"root exists\n");
+    lab.write(
+        "release/sys.config.src",
+        br#"[{aecore,[{config,"root.json"}]}]."#,
+    );
+    lab.write(
+        "explicit.config",
+        br#"[{aecore,[{config,"explicit.json"}]}]."#,
+    );
+    let mut configured = env.clone();
+    configured.insert(
+        "RELX_CONFIG_PATH".into(),
+        lab.0.join("explicit.config").into_os_string(),
+    );
+    let explicit = Snapshot::capture(&[], &lab.0, &release, &configured).unwrap();
+    assert_eq!(
+        explicit.application_config(),
+        Some(Path::new("explicit.json"))
+    );
+    assert_eq!(
+        std::fs::read(release.join("sys.config")).unwrap(),
+        b"root exists\n"
+    );
+    let root = Snapshot::capture(&[], &lab.0, &release, &env).unwrap();
+    assert_eq!(root.application_config(), Some(Path::new("root.json")));
+    assert_eq!(env.get(OsStr::new("RELEASE_VSN")).unwrap(), "inactive");
 }

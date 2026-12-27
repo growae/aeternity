@@ -23,7 +23,11 @@ pub(super) fn select(
     if !explicit.is_empty() {
         return Ok(explicit.iter().map(|p| cwd.join(p)).collect());
     }
-    Ok(preprocessing::prepare(cwd, release, None, env)?
+    // The release launcher uses its compiled version, never the newest
+    // directory on disk or a RELEASE_VSN inherited from another release.
+    let version = release.join("releases").join(env!("CARGO_PKG_VERSION"));
+    let directory = version.is_dir().then_some(version.as_path());
+    Ok(preprocessing::prepare(cwd, release, directory, env)?
         .into_iter()
         .collect())
 }

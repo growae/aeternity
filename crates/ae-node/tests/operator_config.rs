@@ -1,4 +1,4 @@
-//! Seven bounded CLI calls: startup refusal/preprocessing and offline paths.
+//! Bounded CLI calls for generation capture, startup refusal and offline paths.
 use std::{
     fs,
     io::Read,
@@ -36,13 +36,24 @@ impl Drop for Owned {
     }
 }
 fn call(lab: &Lab, args: &[&str]) -> (i32, Vec<u8>, Vec<u8>) {
+    call_with(lab, args, |command| {
+        command.env("RELX_CONFIG_PATH", lab.0.join("sys.config"));
+    })
+}
+fn call_with(
+    lab: &Lab,
+    args: &[&str],
+    configure: impl FnOnce(&mut Command),
+) -> (i32, Vec<u8>, Vec<u8>) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ae-node"));
+    command
+        .current_dir(&lab.0)
+        .env_clear()
+        .env("HOME", &lab.0)
+        .env("TMPDIR", &lab.0);
+    configure(&mut command);
     let mut child = Owned(
-        Command::new(env!("CARGO_BIN_EXE_ae-node"))
-            .current_dir(&lab.0)
-            .env_clear()
-            .env("HOME", &lab.0)
-            .env("TMPDIR", &lab.0)
-            .env("RELX_CONFIG_PATH", lab.0.join("sys.config"))
+        command
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -177,4 +188,51 @@ fn release_source_preprocessing_runs_at_generation_capture_after_early_dispatch(
     for name in ["chain", "keys", "admin.sock"] {
         assert!(!lab.0.join(name).exists());
     }
+}
+
+#[test]
+fn versioned_release_selects_active_sys_config_and_expands_launcher_bindings() {
+    let lab = Lab::new();
+    let root = lab.0.join("release home");
+    let active = root.join("releases").join(env!("CARGO_PKG_VERSION"));
+    let inactive = root.join("releases/inactive");
+    fs::create_dir_all(&active).unwrap();
+    fs::create_dir_all(&inactive).unwrap();
+    fs::write(inactive.join("sys.config"), b"[].").unwrap();
+    let args = [
+        "--release-home",
+        "release home",
+        "--execution-profile",
+        "absent.json",
+    ];
+    let run = || {
+        let (code, out, error) = call_with(&lab, &args, |cmd| {
+            for key in ["REL_NAME", "RELEASE_NAME", "RELEASE_VSN", "ROOTDIR"] {
+                cmd.env(key, "inactive");
+            }
+            cmd.env("PERIOD", "7900");
+        });
+        assert_ne!(code, 0);
+        assert!(out.is_empty());
+        String::from_utf8(error).unwrap()
+    };
+    assert!(run().contains("operator application input"));
+    let config = active.join("sys.config");
+    fs::write(&config, b"not a valid application file").unwrap();
+    assert!(run().contains("operator application input"));
+    fs::write(root.join("sys.config.src"), b"orphan root source").unwrap();
+    fs::write(active.join("sys.config.src"),
+        br#"[{jobs,[{sample_interval,${PERIOD:-5000}}]},{marker,[{root,"${ROOTDIR}"},{name,"${REL_NAME}"},{rel,"${RELEASE_NAME}"},{vsn,"${RELEASE_VSN}"}]}]."#).unwrap();
+    assert!(run().contains("execution profile file"));
+    assert_eq!(
+        fs::read_to_string(config).unwrap(),
+        format!(
+            "[{{jobs,[{{sample_interval,7900}}]}},{{marker,[{{root,\"{}\"}},{{name,\"aeternity\"}},{{rel,\"aeternity\"}},{{vsn,\"{}\"}}]}}].\n",
+            root.canonicalize().unwrap().display(),
+            env!("CARGO_PKG_VERSION")
+        )
+    );
+    assert!(!root.join("sys.config").exists());
+    assert_eq!(fs::read(inactive.join("sys.config")).unwrap(), b"[].");
+    assert!(!lab.0.join("data").exists());
 }
