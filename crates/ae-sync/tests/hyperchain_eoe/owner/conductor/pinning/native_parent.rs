@@ -46,7 +46,7 @@ impl Control {
     fn limit(name: &str) -> usize {
         match name {
             // Both files retain custody snapshots across all epochs.
-            "process-resume.json" | "child-result.json" => 2 << 20,
+            "process-resume.json" | "child-result.json" => 4 << 20,
             _ => 1 << 20,
         }
     }
@@ -86,7 +86,7 @@ impl Control {
     }
     fn command(&mut self, operation: &str, hash: Option<&str>) -> Value {
         self.sequence += 1;
-        assert!(self.sequence <= 34);
+        assert!(self.sequence <= 44);
         self.write(
             &format!("command-{}.json", self.sequence),
             &json!({"sequence":self.sequence,"operation":operation,"hash":hash}),
@@ -419,6 +419,18 @@ fn live_native_ae_parent_ninth_pin_pays_the_eighth_into_a_future_stake_lock() {
 #[ignore = "requires the pinned original AE parent through the twelfth inclusion"]
 fn live_native_ae_parent_later_pins_activate_the_epoch_thirteen_stake_lock() {
     exercise(Scenario::ThroughPin(12));
+}
+
+#[test]
+#[ignore = "requires the pinned original AE parent through the eighteenth inclusion"]
+fn live_native_ae_parent_epoch_nineteen_uses_the_first_stake_above_u64() {
+    exercise(Scenario::ThroughPin(18));
+}
+
+#[test]
+#[ignore = "requires the pinned original AE parent through the eighteenth inclusion"]
+fn live_native_ae_parent_epoch_nineteen_restarts_with_large_validator_weights() {
+    process_recovery::exercise(Scenario::ThroughPin(18));
 }
 
 #[test]
@@ -793,7 +805,7 @@ fn exercise(scenario: Scenario) {
             result,
         )
     };
-    if process_recovery::saving_epoch_fourteen() {
+    if process_recovery::saving_pin().is_some() {
         assert!(result.is_null() && control.root.join("process-resume.json").is_file());
         return;
     }

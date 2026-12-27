@@ -7,27 +7,27 @@ pub(super) const RECIPIENT: &str =
     "3ab9cc26e2e4142e800d629423642f49708b20f8f4eb368195b84efc64928a67";
 pub(super) const PRODUCER: &str =
     "9035dd13c4c9eb3d8f71adf9cfd629abbcb6849a4d8ec9ed772996aaeab8fa65";
-const LOCKED_9: u64 = 1_000_001_178_562_801_000;
-const LOCKED_10: u64 = 2_000_002_358_178_201_000;
+const LOCKED_9: u128 = 1_000_001_178_562_801_000;
+const LOCKED_10: u128 = 2_000_002_358_178_201_000;
 // The producer of key 25 receives 20% of key 24 fees at key 27.
 // The new stake first applies to the lock for epoch 13.
-const LOCKED_13: u64 = LOCKED_10 + 957_122_200_000;
+const LOCKED_13: u128 = LOCKED_10 + 957_122_200_000;
 
 // Key 25 has no fees to share with key 24. From that epoch onward
 // the single restaking leader earns every coinbase, fee share and pin.
 // Each payment at the end of epoch E is locked for E+4. Rebuild these
 // amounts from canonical fees, independently of the staking contract.
-fn weight(node: &Node, epoch: u64) -> u64 {
+fn weight(node: &Node, epoch: u64) -> u128 {
     match epoch {
         6..=8 => 1_000,
         9 => LOCKED_9,
         10..=12 => LOCKED_10,
-        13..=18 => {
+        13..=23 => {
             let mut stake = BigInt::from(LOCKED_13);
             for e in 10..=epoch - 4 {
                 stake += payout::distribution(node, 3 * e);
             }
-            u64::try_from(stake).unwrap()
+            u128::try_from(stake).unwrap()
         }
         _ => unreachable!("fixture lock"),
     }
@@ -48,15 +48,22 @@ pub(super) fn check(node: &Node, epoch: u64) {
         .config
         .reader(view, node.config.profile.clone())
         .unwrap();
-    let unchanged = 12_000_020_046_120_203_028u64;
+    let unchanged = 12_000_020_046_120_203_028u128;
     let (recipient_balance, producer_balance) = match epoch {
-        7 => (1_000_004_516_538_602_007u64, unchanged),
+        7 => (1_000_004_516_538_602_007u128, unchanged),
         8 => (4_000_010_312_692_602_014, unchanged),
         9 => (5_000_010_412_692_602_014, 14_000_025_731_731_203_035),
-        10..=15 => (6_000_011_591_253_702_014, 16_000_029_381_658_903_042),
+        10..=20 => (6_000_011_591_253_702_014, 16_000_029_381_658_903_042),
         _ => unreachable!("validator snapshot"),
     };
     let restaked = weight(node, epoch + 3);
+    if epoch >= 16 {
+        // Key 45 crosses the u64 boundary. Its stake cannot be used for
+        // production until epoch 19, four epochs after the payment.
+        assert_eq!(weight(node, 18), 17_000_032_190_717_401_035);
+        assert_eq!(weight(node, 19), 20_000_037_965_802_401_042);
+        assert!(restaked > u128::from(u64::MAX));
+    }
     if epoch >= 11 {
         // The first full restaking payout must not change locks 10..13.
         assert_eq!(weight(node, 14), 5_000_009_090_385_401_007);

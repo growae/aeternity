@@ -53,14 +53,19 @@ impl Drop for Worker {
     }
 }
 
-pub(super) fn saving_epoch_fourteen() -> bool {
-    std::env::var(STAGE).as_deref() == Ok("before-epoch-fourteen")
+pub(super) fn saving_pin() -> Option<u64> {
+    match std::env::var(STAGE).as_deref() {
+        Ok("before-epoch-fourteen") => Some(13),
+        Ok("before-epoch-nineteen") => Some(18),
+        _ => None,
+    }
 }
 
 pub(super) fn exercise(continuation: Scenario) {
     let (first, stage, expected_rows) = match continuation {
         Scenario::ProcessRecovery => ("initial", "resume", 11),
         Scenario::SecondPin => ("initial", "resume-payout", 16),
+        Scenario::ThroughPin(18) => ("before-epoch-nineteen", "resume-epoch-nineteen", 95),
         Scenario::ThroughPin(13) => ("before-epoch-fourteen", "resume-epoch-fourteen", 70),
         _ => unreachable!("unsupported worker continuation"),
     };
@@ -92,14 +97,25 @@ pub(super) fn exercise(continuation: Scenario) {
         assert_eq!(result["second_pin"]["staking_before"]["epoch"], 3);
         assert_eq!(result["second_pin"]["staking_after"]["epoch"], 4);
     }
-    if continuation == Scenario::ThroughPin(13) {
-        assert_eq!(saved["control_sequence"], 32);
-        assert_eq!(saved["state"]["custody"].as_array().unwrap().len(), 24);
-        assert_eq!(result["thirteenth_pin"]["height"], 42);
-        assert_eq!(result["posts"], 14);
-        assert_eq!(result["reopens"], 15);
+    if let Scenario::ThroughPin(last) = continuation {
+        let name = if last == 13 {
+            "thirteenth_pin"
+        } else {
+            "eighteenth_pin"
+        };
+        assert_eq!(saved["control_sequence"], 2 * last + 6);
+        assert_eq!(
+            saved["state"]["custody"].as_array().unwrap().len(),
+            2 * (last as usize - 1)
+        );
+        assert_eq!(result[name]["height"], 3 * (last + 1));
+        assert_eq!(result["posts"], last + 1);
+        assert_eq!(result["reopens"], last + 2);
         assert_eq!(result["history"]["blocks"], expected_rows);
-        assert_eq!(control.read("command-34.json")["operation"], "shutdown");
+        assert_eq!(
+            control.read(&format!("command-{}.json", 2 * last + 8))["operation"],
+            "shutdown"
+        );
     } else {
         check_history(&control, &result, expected_rows);
     }
@@ -162,8 +178,8 @@ fn resume(continuation: Scenario) {
         deadline,
         reports: vec![],
     };
-    let result = if continuation == Scenario::ThroughPin(13) {
-        second_pin::fifth::resume_epoch_fourteen(node, &mut control, &endpoint, &mut drive, result)
+    let result = if let Scenario::ThroughPin(last) = continuation {
+        second_pin::fifth::resume_epoch(node, &mut control, &endpoint, &mut drive, result, last)
     } else {
         let custody = records(&node);
         assert_eq!(custody.len(), 2);
@@ -208,6 +224,8 @@ fn process_worker() {
         "initial" => super::exercise(Scenario::ProcessRecovery),
         "before-epoch-fourteen" => super::exercise(Scenario::ThroughPin(13)),
         "resume-epoch-fourteen" => resume(Scenario::ThroughPin(13)),
+        "before-epoch-nineteen" => super::exercise(Scenario::ThroughPin(18)),
+        "resume-epoch-nineteen" => resume(Scenario::ThroughPin(18)),
         "resume" => resume(Scenario::ProcessRecovery),
         "resume-payout" => resume(Scenario::SecondPin),
         _ => panic!("unknown worker stage"),

@@ -30,6 +30,11 @@ pub(super) fn pin_name(pin: u64) -> &'static str {
         12 => "twelfth",
         13 => "thirteenth",
         14 => "fourteenth",
+        15 => "fifteenth",
+        16 => "sixteenth",
+        17 => "seventeenth",
+        18 => "eighteenth",
+        19 => "nineteenth",
         _ => unreachable!("fixture pin"),
     }
 }

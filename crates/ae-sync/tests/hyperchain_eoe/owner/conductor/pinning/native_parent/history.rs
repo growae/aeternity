@@ -32,7 +32,7 @@ pub(super) fn write(node: &Node, control: &Control) -> Value {
     let mut hash = status.tip.unwrap();
     let mut rows = vec![];
     loop {
-        assert!(rows.len() < 70);
+        assert!(rows.len() < 95);
         let block = view.require_block(hash).unwrap();
         let record = view.require_record(hash).unwrap();
         let trees = view.trees(hash, Default::default()).unwrap();
@@ -70,7 +70,7 @@ pub(super) fn write(node: &Node, control: &Control) -> Value {
     assert_eq!(view.status(), status);
     let result = json!({"network":"ae_hc_reference","rows":rows});
     let raw = serde_json::to_vec(&result).unwrap();
-    assert!(raw.len() <= 4 << 20);
+    assert!(raw.len() <= 8 << 20);
     let path = control.root.join("child-history.json");
     let mut file = fs::OpenOptions::new()
         .write(true)
