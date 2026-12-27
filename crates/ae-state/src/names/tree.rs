@@ -205,6 +205,18 @@ impl<S: NodeWriter, C: NodeWriter> Names<S, C> {
         {
             return Err(Error::AlreadyPresent);
         }
+        self.write_commitment(commitment)
+    }
+    // A preclaim must decode an existing object before reporting a duplicate.
+    // Keep this separate from raw insertion, which rejects any occupied key.
+    pub fn try_preclaim(&mut self, commitment: &Commitment) -> Result<bool, Error> {
+        if self.commitment(commitment.hash)?.is_some() {
+            return Ok(false);
+        }
+        self.write_commitment(commitment)?;
+        Ok(true)
+    }
+    fn write_commitment(&mut self, commitment: &Commitment) -> Result<(), Error> {
         self.enter(
             &commitment.hash,
             commitment.serialize()?,

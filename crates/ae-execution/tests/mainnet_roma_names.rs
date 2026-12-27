@@ -8,6 +8,9 @@ use ae_tx::{NameTransaction, SignedTransaction};
 use ae_types::AccountPublicKey;
 use serde_json::Value;
 
+#[path = "mainnet_roma_names/batch.rs"]
+mod preclaims;
+
 fn bytes(value: &Value) -> Vec<u8> {
     hex::decode(value.as_str().unwrap()).unwrap()
 }

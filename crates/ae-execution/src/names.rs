@@ -478,10 +478,10 @@ pub(crate) fn preclaim<N: NodeWriter, C: NodeWriter>(
     delta: Unsigned,
     height: u64,
 ) -> Result<(), Error> {
-    if names.commitment(hash)?.is_some() {
+    let commitment = Commitment::new(hash, owner, delta, height.into());
+    if !names.try_preclaim(&commitment)? {
         return Err(Failure::CommitmentAlreadyPresent.into());
     }
-    names.insert_commitment(&Commitment::new(hash, owner, delta, height.into()))?;
     Ok(())
 }
 pub(crate) fn revoke<N: NodeWriter, C: NodeWriter>(
