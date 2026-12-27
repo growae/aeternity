@@ -147,10 +147,26 @@ async fn killed_agents_resume_parent_note_and_proof_boundaries_without_duplicate
             remaining(&node, &mut c, 6, &mut reports).await;
         }
         assert_eq!(wallet.posted.lock().unwrap().len(), 1);
-        assert_eq!(
-            wallet.requests.load(Ordering::Acquire),
-            if phase == "parent" { 2 } else { 3 }
-        );
+        assert_eq!(wallet.requests.load(Ordering::Acquire), 3);
+        if phase == "parent" {
+            // This wallet returns only the payload and height. A lookup without
+            // the signed transaction cannot resolve the interrupted submission.
+            let posted = wallet.posted.lock().unwrap();
+            let hash = api::encode(ApiType::TxHash, &posted[0].hash().0);
+            assert_eq!(
+                wallet.lookups.lock().unwrap().as_slice(),
+                [format!("/v3/transactions/{hash}")]
+            );
+            let records = node
+                .db
+                .parent_posts()
+                .unwrap()
+                .records(Default::default())
+                .unwrap();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].transaction, posted[0].encode());
+            assert_eq!(records[0].response, None);
+        }
         let after = stored_children(&node);
         assert_eq!(after.len(), if phase == "parent" { 0 } else { 2 });
         for record in &original {

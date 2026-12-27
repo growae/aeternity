@@ -17,6 +17,7 @@ struct Wallet {
     stop: Arc<AtomicBool>,
     posted: Arc<Mutex<Vec<SignedTransaction<Spend>>>>,
     requests: Arc<AtomicUsize>,
+    lookups: Arc<Mutex<Vec<String>>>,
     worker: Option<thread::JoinHandle<()>>,
 }
 fn request(s: &mut TcpStream) -> (String, serde_json::Value) {
@@ -62,6 +63,8 @@ impl Wallet {
         let mode = Arc::new(AtomicUsize::new(0));
         let posted = Arc::new(Mutex::new(Vec::new()));
         let requests = Arc::new(AtomicUsize::new(0));
+        let lookups = Arc::new(Mutex::new(Vec::new()));
+        let seen = lookups.clone();
         let (end, m, txs, count) = (stop.clone(), mode.clone(), posted.clone(), requests.clone());
         let worker = thread::spawn(move || {
             while !end.load(Ordering::Acquire) {
@@ -106,6 +109,9 @@ impl Wallet {
                 } else if head.contains("/next-nonce ") {
                     json!({"next_nonce":1})
                 } else if head.starts_with("GET /v3/transactions/") {
+                    seen.lock()
+                        .unwrap()
+                        .push(head.split_whitespace().nth(1).unwrap().to_owned());
                     let txs = txs.lock().unwrap();
                     let tx = txs.last().unwrap();
                     json!({"tx":{"payload":api::encode(ApiType::Bytearray,tx.transaction().payload())},"block_height":if m.load(Ordering::Acquire)==1{-1}else{7}})
@@ -127,6 +133,7 @@ impl Wallet {
             stop,
             posted,
             requests,
+            lookups,
             worker: Some(worker),
         }
     }
