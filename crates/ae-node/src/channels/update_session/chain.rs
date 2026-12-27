@@ -180,9 +180,9 @@ impl Session {
             if self.begin_unlock(unlocked)? {
                 return Ok(true);
             }
-            // Both closing callbacks discard an unmatched unlock. Keep the
-            // raw cast in history without submitting a settlement.
-            if matches!(self.phase(), Phase::Closing | Phase::Closed) {
+            // A rejected mutual close can replay a postponed unlock in open.
+            // Preserve the raw drop there as in both closing callbacks.
+            if matches!(self.phase(), Phase::Open | Phase::Closing | Phase::Closed) {
                 self.established
                     .reports
                     .log_dropped_unlock(unlocked)
