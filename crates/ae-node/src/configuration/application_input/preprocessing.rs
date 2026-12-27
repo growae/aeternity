@@ -1,4 +1,4 @@
-//! The bounded literal-variable portion of the Unix release helpers. This is
+//! The bounded variable substitution portion of the Unix release helpers. This is
 //! separate from Erlang parsing and runs only when a generation is captured.
 use super::{Error, MAX_BYTES};
 use std::{
@@ -192,6 +192,82 @@ fn identifier(bytes: &[u8]) -> bool {
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
 }
+
+// replace_os_vars invokes awk gsub for each first remaining expression.
+// A dot in its pattern consumes one character, even in a filename. Keep the
+// earlier patterns for the same key in order, including literal patterns,
+// because those occurrences were already replaced before a later wildcard.
+fn record_default<'a>(
+    patterns: &mut Vec<&'a [u8]>,
+    candidate: &'a [u8],
+    tail: &[u8],
+    utf8: bool,
+    work: &mut usize,
+) -> Result<(&'a [u8], usize), Error> {
+    'patterns: for &pattern in patterns.iter() {
+        *work = work.checked_sub(pattern.len() + 1).ok_or(Error::Limit)?;
+        let mut remaining = tail;
+        for &expected in pattern {
+            let Some((&actual, rest)) = remaining.split_first() else {
+                continue 'patterns;
+            };
+            if expected != b'.' && expected != actual {
+                continue 'patterns;
+            }
+            remaining = rest;
+            if expected == b'.' && utf8 && !actual.is_ascii() {
+                // The complete record was checked before matching.
+                while remaining.first().is_some_and(|b| b & 0xc0 == 0x80) {
+                    remaining = &remaining[1..];
+                }
+            }
+        }
+        // The wildcard may have consumed a closing brace. The pattern
+        // requires its own literal closing brace after the default.
+        if remaining.starts_with(b"}") {
+            return Ok((pattern, tail.len() - remaining.len()));
+        }
+    }
+    patterns.push(candidate);
+    Ok((candidate, candidate.len()))
+}
+
+fn utf8_locale(env: &BTreeMap<OsString, OsString>) -> bool {
+    ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .find_map(|name| value(env, name))
+        .and_then(|v| v.to_str())
+        .is_some_and(|s| {
+            let locale = s.split('@').next().unwrap_or_default();
+            let charset = locale.rsplit('.').next().unwrap_or_default();
+            charset.eq_ignore_ascii_case("utf-8") || charset.eq_ignore_ascii_case("utf8")
+        })
+}
+
+// Group only keys with a dotted default on this record. Remember the
+// literal patterns for these keys even if they appear before the first dot.
+fn dotted_keys(line: &[u8]) -> Result<BTreeMap<&[u8], Vec<&[u8]>>, Error> {
+    let mut keys = BTreeMap::new();
+    for part in line.split_inclusive(|b| *b == b'}') {
+        let Some(part) = part.strip_suffix(b"}") else {
+            break;
+        };
+        let Some(start) = part.windows(2).position(|w| w == b"${") else {
+            continue;
+        };
+        let expression = &part[start + 2..];
+        if let Some(i) = expression.windows(2).position(|w| w == b":-")
+            && expression[i + 2..].contains(&b'.')
+        {
+            keys.entry(&expression[..i]).or_default();
+            if keys.len() > crate::configuration::MAX_NODES {
+                return Err(Error::Limit);
+            }
+        }
+    }
+    Ok(keys)
+}
+
 fn substitute(
     input: &[u8],
     root: &Path,
@@ -205,10 +281,17 @@ fn substitute(
     }
     let mut output = Vec::new();
     let mut substitutions = 0usize;
+    let utf8 = utf8_locale(env);
+    // Charge comparisons across the entire file, independently of output size.
+    let mut work = MAX_BYTES;
     // awk prints each record with a newline, including a nonterminated last
     // record. A terminal newline does not create an additional empty record.
     for line in input.split_inclusive(|b| *b == b'\n') {
         let line = line.strip_suffix(b"\n").unwrap_or(line);
+        let mut patterns = dotted_keys(line)?;
+        if !patterns.is_empty() && utf8 && std::str::from_utf8(line).is_err() {
+            return Err(Error::Encoding);
+        }
         let mut rest = line;
         let record_start = output.len();
         while let Some(start) = rest.windows(2).position(|w| w == b"${") {
@@ -216,17 +299,26 @@ fn substitute(
                 break;
             };
             append(&mut output, &rest[..start])?;
-            let end = start + 2 + end;
+            let mut end = start + 2 + end;
             let expression = &rest[start + 2..end];
             let default_at = expression.windows(2).position(|w| w == b":-");
-            let (key, default) = match default_at {
+            let (key, mut default) = match default_at {
                 Some(i) => (&expression[..i], Some(&expression[i + 2..])),
                 None => (expression, None),
             };
             if !identifier(key) || expression.len() > 4096 {
                 return Err(Error::Unsupported("release substitution expression"));
             }
-            if default.is_some_and(|v| v.iter().any(|b| b".^$*+?()[]{}|\\&".contains(b))) {
+            if let Some(candidate) = default
+                && let Some(group) = patterns.get_mut(key)
+            {
+                let offset = end - candidate.len();
+                let (chosen, consumed) =
+                    record_default(group, candidate, &rest[offset..], utf8, &mut work)?;
+                default = Some(chosen);
+                end = offset + consumed;
+            }
+            if default.is_some_and(|v| v.iter().any(|b| b"^$*+?()[]{}|\\&".contains(b))) {
                 // The original interpolates the expression into an awk regex
                 // and interprets default replacement escapes. Do not silently
                 // substitute a different template language for these cases.

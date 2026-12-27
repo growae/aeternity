@@ -285,3 +285,37 @@ fn relative_release_output_is_prepared_before_vm_file_selection() {
     );
     assert!(!lab.0.join("data").exists());
 }
+
+#[test]
+fn release_template_expands_dotted_defaults_and_environment_overrides() {
+    let lab = Lab::new();
+    let config = lab.0.join("sys.config");
+    let src=br#"[{jobs,[{sample_interval,${PERIOD:-7300}}]},{marker,[{value,"${CONFIG:-node.yaml} ${CONFIG:-node-yaml}"}]}]."#;
+    fs::write(lab.0.join("sys.config.src"), src).unwrap();
+    for (value, expected) in [
+        ("", "node.yaml node.yaml"),
+        ("chosen.cfg", "chosen.cfg chosen.cfg"),
+    ] {
+        let (code, out, error) = call_with(
+            &lab,
+            &["--release-home", ".", "--execution-profile", "absent.json"],
+            |cmd| {
+                cmd.env("RELX_CONFIG_PATH", &config).env("CONFIG", value);
+            },
+        );
+        assert_ne!(code, 0);
+        assert!(out.is_empty());
+        assert!(
+            String::from_utf8(error)
+                .unwrap()
+                .contains("execution profile file")
+        );
+        assert_eq!(
+            fs::read_to_string(&config).unwrap(),
+            format!(
+                "[{{jobs,[{{sample_interval,7300}}]}},{{marker,[{{value,\"{expected}\"}}]}}].\n"
+            )
+        );
+        assert_eq!(fs::read(lab.0.join("sys.config.src")).unwrap(), src);
+    }
+}

@@ -193,7 +193,7 @@ fn literal_expansion_limits_and_unsupported_templates_precede_file_writes() {
         OsString::from("RELX_REPLACE_OS_VARS"),
         OsString::from("false"),
     )]);
-    for template in [b"${MISSING:-a.b}".as_slice(), b"${A[B]}", b"${VALUE}"] {
+    for template in [b"${MISSING:-a+b}".as_slice(), b"${A[B]}", b"${VALUE}"] {
         lab.write("sys.config", template);
         env.insert("VALUE".into(), "${OTHER}".into());
         let before = files(&lab.0);
@@ -439,5 +439,56 @@ fn release_includes_fall_back_to_the_vm_root_and_explicit_files_keep_caller_path
     assert_eq!(
         snapshot.application_config(),
         Some(Path::new("sibling.yaml"))
+    );
+}
+
+#[test]
+fn dotted_release_defaults_follow_the_first_matching_pattern_per_record() {
+    let lab = Lab::new();
+    let mut env = BTreeMap::new();
+    let input=b"${NAME:-a.b} ${NAME:-axb} ${NAME:-a}b} ${OTHER:-axb}\n${NAME:-axb} ${NAME:-a.b} ${NAME:-axb}\n${NAME:-a.b} ${NAME:-ax.} ${NAME:-axb} ${NAME:-b.b}";
+    assert_eq!(
+        substitute(input, &lab.0, &env).unwrap(),
+        b"a.b a.b a.b axb\naxb a.b axb\na.b ax. a.b b.b\n"
+    );
+    lab.write("sys.config", b"old\n");
+    lab.write(
+        "sys.config.src",
+        br#"[{aecore,[{config,"${CONFIG:-../node.yaml}"}]}]."#,
+    );
+    for (value, expected) in [
+        ("", "../node.yaml"),
+        ("site&region.yaml", "site&region.yaml"),
+    ] {
+        env.insert("CONFIG".into(), value.into());
+        let snapshot = Snapshot::capture(&[], &lab.0, &lab.0, &env).unwrap();
+        assert_eq!(snapshot.application_config(), Some(Path::new(expected)));
+    }
+}
+
+#[test]
+fn dotted_release_matching_obeys_character_width_and_work_limit() {
+    let lab = Lab::new();
+    let input = "${NAME:-a.b} ${NAME:-aéb}".as_bytes();
+    let mut env = BTreeMap::from([(OsString::from("LANG"), OsString::from("en_US.UTF-8"))]);
+    assert_eq!(substitute(input, &lab.0, &env).unwrap(), b"a.b a.b\n");
+    env.insert("LC_CTYPE".into(), "C".into());
+    assert_eq!(
+        substitute(input, &lab.0, &env).unwrap(),
+        "a.b aéb\n".as_bytes()
+    );
+    env.insert("LC_ALL".into(), "C.UTF-8".into());
+    assert_eq!(substitute(input, &lab.0, &env).unwrap(), b"a.b a.b\n");
+    let mut record = String::new();
+    for i in 0..2500 {
+        record.push_str(&format!("${{NAME:-name{i:04}.yaml}}"));
+    }
+    lab.write("sys.config", record.as_bytes());
+    env.insert("RELX_REPLACE_OS_VARS".into(), "1".into());
+    assert_eq!(prepare(&lab.0, &lab.0, None, &env), Err(Error::Limit));
+    assert!(!lab.0.join("sys.config.orig").exists());
+    assert_eq!(
+        std::fs::read(lab.0.join("sys.config")).unwrap(),
+        record.as_bytes()
     );
 }
