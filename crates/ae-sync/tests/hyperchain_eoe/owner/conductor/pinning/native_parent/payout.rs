@@ -3,12 +3,16 @@ use super::*;
 // step_eoe pays the preceding three-key epoch. The pin accepted at the
 // current boundary belongs to the next payout, even if its amount is equal.
 pub(super) fn distribution(node: &Node, height: u64) -> BigInt {
-    let (pin, expected) = match height {
-        9 => (14, 3_000_005_784_896_000_014u64),
-        12 => (7, 3_000_005_785_436_000_007u64),
-        15 => (7, 3_000_005_785_628_000_007u64),
-        18 | 21 => (7, 3_000_005_796_154_000_007u64),
-        24 | 27 => (7, 3_000_005_785_611_000_007u64),
+    let pin = if height == 9 { 14 } else { 7 };
+    let expected = match height {
+        9 => 3_000_005_784_896_000_014u64,
+        12 => 3_000_005_785_436_000_007u64,
+        15 => 3_000_005_785_628_000_007u64,
+        18 | 21 => 3_000_005_796_154_000_007u64,
+        24 | 27 => 3_000_005_785_611_000_007u64,
+        30 | 36 => 3_000_005_775_085_000_007u64,
+        33 => 3_000_005_775_081_000_007u64,
+        39 => 3_000_005_775_075_000_007u64,
         _ => unreachable!("fixture payout height"),
     };
     let view = node.db.view().unwrap();
@@ -81,7 +85,7 @@ pub(super) fn check_rewards(node: &Node, latest: u64) {
                 );
                 // The seventh reward goes to the previous producer. The
                 // eighth belongs to the restaking leader at the next payout.
-                if matches!(h, 24 | 27) {
+                if h >= 24 {
                     let expected = if h == 24 {
                         validators::PRODUCER
                     } else {

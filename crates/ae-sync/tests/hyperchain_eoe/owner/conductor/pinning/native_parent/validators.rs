@@ -13,6 +13,26 @@ const LOCKED_10: u64 = 2_000_002_358_178_201_000;
 // The new stake first applies to the lock for epoch 13.
 const LOCKED_13: u64 = LOCKED_10 + 957_122_200_000;
 
+// Key 25 has no fees to share with key 24. From that epoch onward
+// the single restaking leader earns every coinbase, fee share and pin.
+// Each payment at the end of epoch E is locked for E+4. Rebuild these
+// amounts from canonical fees, independently of the staking contract.
+fn weight(node: &Node, epoch: u64) -> u64 {
+    match epoch {
+        6..=8 => 1_000,
+        9 => LOCKED_9,
+        10..=12 => LOCKED_10,
+        13..=17 => {
+            let mut stake = BigInt::from(LOCKED_13);
+            for e in 10..=epoch - 4 {
+                stake += payout::distribution(node, 3 * e);
+            }
+            u64::try_from(stake).unwrap()
+        }
+        _ => unreachable!("fixture lock"),
+    }
+}
+
 fn address(bytes: Vec<u8>) -> Fate {
     Fate::Object(ObjectKind::Address, ObjectPayload::Bytes(bytes))
 }
@@ -33,10 +53,14 @@ pub(super) fn check(node: &Node, epoch: u64) {
         7 => (1_000_004_516_538_602_007u64, unchanged),
         8 => (4_000_010_312_692_602_014, unchanged),
         9 => (5_000_010_412_692_602_014, 14_000_025_731_731_203_035),
-        10 => (6_000_011_591_253_702_014, 16_000_029_381_658_903_042),
+        10..=14 => (6_000_011_591_253_702_014, 16_000_029_381_658_903_042),
         _ => unreachable!("validator snapshot"),
     };
-    let restaked = if epoch == 10 { LOCKED_13 } else { LOCKED_10 };
+    let restaked = weight(node, epoch + 3);
+    if epoch >= 11 {
+        // The first full restaking payout must not change locks 10..13.
+        assert_eq!(weight(node, 14), 5_000_009_090_385_401_007);
+    }
     for (owner, signer, balance, stake, restake) in [
         (2, RESTAKING, restaked, restaked, true),
         (3, RECIPIENT, recipient_balance, 2_000, false),
@@ -53,12 +77,7 @@ pub(super) fn check(node: &Node, epoch: u64) {
             .unwrap();
         let locked = (epoch - 1..=epoch + 3)
             .map(|e| {
-                let amount = match (restake, e) {
-                    (true, 6..=8) => 1_000,
-                    (true, 9) => LOCKED_9,
-                    (true, 10..=12) => LOCKED_10,
-                    _ => stake,
-                };
+                let amount = if restake { weight(node, e) } else { stake };
                 (Fate::Integer(e.into()), Fate::Integer(amount.into()))
             })
             .collect();
@@ -77,8 +96,8 @@ pub(super) fn check(node: &Node, epoch: u64) {
     if epoch >= 8 {
         // The election contract exposes at most two future epochs.
         // The staking map above includes one further lock.
-        for number in 9..=epoch + 2 {
-            let weight = if number == 9 { LOCKED_9 } else { LOCKED_10 };
+        for number in 9.max(epoch - 1)..=epoch + 2 {
+            let weight = weight(node, number);
             let info = reader
                 .epoch_info_for_epoch(&env, Fate::Integer(number.into()))
                 .unwrap();

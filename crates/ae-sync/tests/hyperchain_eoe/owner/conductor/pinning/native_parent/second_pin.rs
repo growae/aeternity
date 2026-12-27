@@ -435,12 +435,7 @@ pub(super) fn finish(
         .filter(|live| {
             matches!(
                 live.scenario,
-                Scenario::LivePayout
-                    | Scenario::FourthPin
-                    | Scenario::FifthPin
-                    | Scenario::SixthPin
-                    | Scenario::SeventhPin
-                    | Scenario::EighthPin
+                Scenario::LivePayout | Scenario::FourthPin | Scenario::ThroughPin(_)
             )
         })
         .map(|live| {

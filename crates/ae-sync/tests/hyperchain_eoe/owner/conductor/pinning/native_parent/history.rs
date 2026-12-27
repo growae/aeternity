@@ -32,7 +32,7 @@ pub(super) fn write(node: &Node, control: &Control) -> Value {
     let mut hash = status.tip.unwrap();
     let mut rows = vec![];
     loop {
-        assert!(rows.len() < 64);
+        assert!(rows.len() < 65);
         let block = view.require_block(hash).unwrap();
         let record = view.require_record(hash).unwrap();
         let trees = view.trees(hash, Default::default()).unwrap();

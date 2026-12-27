@@ -17,6 +17,22 @@ fn check_seeds(node: &Node, fifth: &str, sixth: &str, seventh: Option<&str>) {
     }
 }
 
+pub(super) fn pin_name(pin: u64) -> &'static str {
+    match pin {
+        4 => "fourth",
+        5 => "fifth",
+        6 => "sixth",
+        7 => "seventh",
+        8 => "eighth",
+        9 => "ninth",
+        10 => "tenth",
+        11 => "eleventh",
+        12 => "twelfth",
+        13 => "thirteenth",
+        _ => unreachable!("fixture pin"),
+    }
+}
+
 // Once the parent has included a pin, its child note and proof must be
 // admitted on successive keys without replacing earlier custody records.
 pub(super) fn admit(
@@ -28,14 +44,7 @@ pub(super) fn admit(
     parent_hash: &str,
     pin: u64,
 ) -> (Hash256, Vec<durable::Record>, durable::Record) {
-    let name = match pin {
-        4 => "fourth",
-        5 => "fifth",
-        6 => "sixth",
-        7 => "seventh",
-        8 => "eighth",
-        _ => unreachable!("fixture pin"),
-    };
+    let name = pin_name(pin);
     assert_eq!(previous.len() as u64, 2 * (pin - 1));
     assert_eq!(drive.key(node, owner.live()), (pin * 3 + 1, false));
     let noted = records(node);
@@ -274,10 +283,7 @@ pub(super) fn finish(
         "events":format!("{:?}",journal.events),"after":after,
         "staking_before":before_state,"staking_after":after_state,"distributed":distributed.to_string(),
     });
-    if matches!(
-        scenario,
-        Scenario::FifthPin | Scenario::SixthPin | Scenario::SeventhPin | Scenario::EighthPin
-    ) {
+    if matches!(scenario, Scenario::ThroughPin(_)) {
         return fifth::finish(node, control, endpoint, drive, result, &custody, scenario);
     }
     result["posts"] = json!(5);

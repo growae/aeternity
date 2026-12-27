@@ -32,10 +32,7 @@ enum Scenario {
     LiveElection,
     LivePayout,
     FourthPin,
-    FifthPin,
-    SixthPin,
-    SeventhPin,
-    EighthPin,
+    ThroughPin(u64),
     SecondPin,
     ProcessRecovery,
 }
@@ -66,7 +63,13 @@ impl Control {
     }
     fn write(&self, name: &str, value: &Value) {
         let raw = serde_json::to_vec(value).unwrap();
-        assert!(raw.len() <= 1 << 20);
+        // The child report retains each custody snapshot across all epochs.
+        let limit = if name == "child-result.json" {
+            2 << 20
+        } else {
+            1 << 20
+        };
+        assert!(raw.len() <= limit);
         let target = self.root.join(name);
         assert!(!target.exists());
         let temporary = target.with_extension("partial");
@@ -82,7 +85,7 @@ impl Control {
     }
     fn command(&mut self, operation: &str, hash: Option<&str>) -> Value {
         self.sequence += 1;
-        assert!(self.sequence <= 24);
+        assert!(self.sequence <= 32);
         self.write(
             &format!("command-{}.json", self.sequence),
             &json!({"sequence":self.sequence,"operation":operation,"hash":hash}),
@@ -384,25 +387,37 @@ fn live_native_ae_parent_fourth_pin_survives_a_fork_after_seed_selection() {
 #[test]
 #[ignore = "requires the pinned original AE parent with the fifth pin inclusion command"]
 fn live_native_ae_parent_fifth_pin_uses_the_retained_seed_and_pays_the_fourth() {
-    exercise(Scenario::FifthPin);
+    exercise(Scenario::ThroughPin(5));
 }
 
 #[test]
 #[ignore = "requires the pinned original AE parent with the sixth pin inclusion command"]
 fn live_native_ae_parent_sixth_pin_advances_the_schedule_and_pays_the_fifth() {
-    exercise(Scenario::SixthPin);
+    exercise(Scenario::ThroughPin(6));
 }
 
 #[test]
 #[ignore = "requires the pinned original AE parent with the seventh pin inclusion command"]
 fn live_native_ae_parent_seventh_pin_advances_the_schedule_and_pays_the_sixth() {
-    exercise(Scenario::SeventhPin);
+    exercise(Scenario::ThroughPin(7));
 }
 
 #[test]
 #[ignore = "requires the pinned original AE parent with the eighth pin inclusion command"]
 fn live_native_ae_parent_eighth_pin_uses_restaked_weights_and_pays_the_seventh() {
-    exercise(Scenario::EighthPin);
+    exercise(Scenario::ThroughPin(8));
+}
+
+#[test]
+#[ignore = "requires the pinned original AE parent through the ninth inclusion"]
+fn live_native_ae_parent_ninth_pin_pays_the_eighth_into_a_future_stake_lock() {
+    exercise(Scenario::ThroughPin(9));
+}
+
+#[test]
+#[ignore = "requires the pinned original AE parent through the twelfth inclusion"]
+fn live_native_ae_parent_later_pins_activate_the_epoch_thirteen_stake_lock() {
+    exercise(Scenario::ThroughPin(12));
 }
 
 #[test]
@@ -447,10 +462,7 @@ fn exercise(scenario: Scenario) {
             | Scenario::LiveElection
             | Scenario::LivePayout
             | Scenario::FourthPin
-            | Scenario::FifthPin
-            | Scenario::SixthPin
-            | Scenario::SeventhPin
-            | Scenario::EighthPin
+            | Scenario::ThroughPin(_)
             | Scenario::SecondPin
             | Scenario::ProcessRecovery
     ) {

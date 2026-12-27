@@ -89,32 +89,14 @@ fn advance(
     previous: &[durable::Record],
     number: u64,
 ) -> (Node, Vec<durable::Record>) {
-    let (prior_name, name, reloaded, inclusion) = match number {
-        5 => (
-            "fourth_pin",
-            "fifth",
-            "sixth-epoch-finalized-reopened",
-            28u64,
-        ),
-        6 => ("fifth_pin", "sixth", "seventh-epoch-finalized-reopened", 33),
-        7 => (
-            "sixth_pin",
-            "seventh",
-            "eighth-epoch-finalized-reopened",
-            38,
-        ),
-        8 => (
-            "seventh_pin",
-            "eighth",
-            "ninth-epoch-finalized-reopened",
-            43,
-        ),
-        _ => unreachable!("fixture pin"),
-    };
+    let prior_name = format!("{}_pin", fourth::pin_name(number - 1));
+    let name = fourth::pin_name(number);
+    let reloaded = format!("{}-epoch-finalized-reopened", fourth::pin_name(number + 1));
+    let inclusion = number * 5 + 3;
     let epoch = number + 1;
     let height = 3 * epoch;
     let first = height - 2;
-    let prior = &result[prior_name];
+    let prior = &result[&prior_name];
     let seed = |n: u64| prior[format!("epoch{n}_seed")].as_str().unwrap().to_owned();
     let original = seed(epoch);
     let replacement = (number == 5).then(|| prior["replacement16"].as_str().unwrap().to_owned());
@@ -140,10 +122,10 @@ fn advance(
     } else if number == 7 {
         assert_eq!(prior["epoch8_leaders"], json!(selected));
         validators::check(&node, 8);
-    } else if number == 8 {
-        assert_eq!(prior["epoch9_leaders"], json!(selected));
+    } else if number >= 8 {
+        assert_eq!(prior[format!("epoch{epoch}_leaders")], json!(selected));
         assert_eq!(selected, [validators::RESTAKING; 3]);
-        validators::check(&node, 9);
+        validators::check(&node, epoch);
     }
     let pending = &prior["parent_after"];
     let post = &pending["posted"][number as usize - 1];
@@ -230,7 +212,7 @@ fn advance(
     assert_eq!(hex::encode(note.intent.leader.0), selected[2]);
     assert_eq!(proof.intent.leader, note.intent.leader);
     let (before, before_state) = staking(&node, epoch);
-    assert_eq!(before_state, result[prior_name]["staking_after"]);
+    assert_eq!(before_state, result[&prior_name]["staking_after"]);
     result["observations"]
         .as_array_mut()
         .unwrap()
@@ -287,6 +269,9 @@ fn advance(
     } else if number == 8 {
         assert_eq!(before, BigInt::from(21_000_038_502_602_006_049u128));
         assert_eq!(balance, BigInt::from(24_000_044_288_213_006_056u128));
+    } else if number == 9 {
+        assert_eq!(before, BigInt::from(24_000_044_288_213_006_056u128));
+        assert_eq!(balance, BigInt::from(27_000_050_063_298_006_063u128));
     }
     let distributed = balance - before;
     assert_eq!(distributed, payout::distribution(&node, height));
@@ -316,16 +301,11 @@ fn advance(
                 ]
             );
             Some(leaders)
-        } else if number == 7 {
-            validators::check(node, 9);
-            // P31 now uses the much larger restaking weight locked at key 15.
-            let leaders = schedule(node, 9, &next_seed, None, &upcoming, None);
-            assert_eq!(leaders, [validators::RESTAKING; 3]);
-            Some(leaders)
-        } else if number == 8 {
-            validators::check(node, 10);
-            // P36 uses the epoch 10 lock. Today's restaking credit enters at 13.
-            let leaders = schedule(node, 10, &next_seed, None, &upcoming, None);
+        } else if number >= 7 {
+            // The seed selects the next epoch with its locked weights.
+            // Today's payout cannot influence that election yet.
+            validators::check(node, epoch + 1);
+            let leaders = schedule(node, epoch + 1, &next_seed, None, &upcoming, None);
             assert_eq!(leaders, [validators::RESTAKING; 3]);
             Some(leaders)
         } else {
@@ -344,7 +324,7 @@ fn advance(
     assert_eq!(next["snapshot"]["lookup"]["body"]["block_height"], -1);
     assert_eq!(next["snapshot"]["account"], parent["closed"]["account"]);
     assert_eq!(next["snapshot"]["members"], json!([post["hash"]]));
-    node = reopen(node, &mut owner, reloaded, result);
+    node = reopen(node, &mut owner, &reloaded, result);
     assert_eq!(
         node.db
             .view()
@@ -356,7 +336,7 @@ fn advance(
     assert_eq!(check(&node), next_leaders);
     check_leaders(&node, first, &selected);
     assert_eq!(staking(&node, epoch + 1).1, after_state);
-    if matches!(number, 7 | 8) {
+    if number >= 7 {
         // The next post is still pending. The reopened agent must retain
         // its hash and the new epoch's last leader before any note is sent.
         let pending = SignedTransaction::<Spend>::decode(
@@ -416,13 +396,12 @@ pub(super) fn finish(
     previous: &[durable::Record],
     scenario: Scenario,
 ) -> Value {
-    let (last, blocks) = match scenario {
-        Scenario::FifthPin => (5, 30),
-        Scenario::SixthPin => (6, 35),
-        Scenario::SeventhPin => (7, 40),
-        Scenario::EighthPin => (8, 45),
-        _ => unreachable!("fixture pin"),
+    let Scenario::ThroughPin(last @ 5..=12) = scenario else {
+        unreachable!("fixture pin")
     };
+    // Genesis and the first five epochs use 25 blocks. Each further
+    // epoch adds three keys and the note and proof microblocks.
+    let blocks = (last + 1) * 5;
     let (mut node, mut custody) = advance(node, control, endpoint, drive, &mut result, previous, 5);
     for number in 6..=last {
         (node, custody) = advance(
