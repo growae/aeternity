@@ -19,7 +19,7 @@ impl<T> Ticket<T> {
 }
 pub(super) trait Source: Send + Sync {
     fn check(&self) -> Result<(), Error>;
-    fn capacity(&self) -> (&blocking::Pool, usize);
+    fn capacity(&self) -> Result<(&blocking::Pool, usize), Error>;
     fn read_progress(
         self: Arc<Self>,
         slot: blocking::Reservation,
@@ -27,7 +27,7 @@ pub(super) trait Source: Send + Sync {
     fn read_height(self: Arc<Self>, slot: blocking::Reservation) -> Result<Ticket<u64>, Error>;
     fn try_reserve(&self) -> Result<blocking::Reservation, Error> {
         self.check()?;
-        let (pool, bytes) = self.capacity();
+        let (pool, bytes) = self.capacity()?;
         Ok(pool.reserve(bytes)?)
     }
     fn progress(self: Arc<Self>) -> Result<Ticket<lifecycle::Progress>, Error> {
@@ -51,7 +51,7 @@ async fn reserve_live(
     let (pool, bytes) = {
         let source = owner.upgrade().ok_or(Error::Closed)?;
         source.check()?;
-        let (pool, bytes) = source.capacity();
+        let (pool, bytes) = source.capacity()?;
         (pool.clone(), bytes)
     };
     let slot = tokio::select! {
@@ -127,11 +127,25 @@ impl<O: MapOrder + Send + Sync + 'static> Source for Context<O> {
         }
         self.importer.check_open().map_err(Error::Policy)
     }
-    fn capacity(&self) -> (&blocking::Pool, usize) {
-        (
-            &self.reads,
-            self.config.messages.body_bytes + self.config.messages.work_bytes,
-        )
+    fn capacity(&self) -> Result<(&blocking::Pool, usize), Error> {
+        // Live progress and height inspect one local header. A peer RPC
+        // already reserves its packet and decoder until the reply arrives.
+        // Charging that same 80 MiB again leaves neither query able to run
+        // alongside one pending request in the default 128 MiB pool.
+        let header = self
+            .importer
+            .context
+            .db
+            .read_config()
+            .header_read_weight()?;
+        // Book::join limits the lifecycle snapshot to one task per peer.
+        let bytes = self
+            .config
+            .peers
+            .checked_mul(std::mem::size_of::<lifecycle::Task>())
+            .and_then(|tasks| header.checked_add(tasks))
+            .ok_or(Error::ResourceLimit)?;
+        Ok((&self.reads, bytes))
     }
     fn read_progress(
         self: Arc<Self>,

@@ -2215,3 +2215,54 @@ async fn download_pool_account_permit_enforces_scope_limits_and_owner_binding() 
     foreign.stop();
     foreign.join().await;
 }
+
+#[tokio::test]
+async fn download_reads_wait_for_snapshot_with_no_free_import_slots() {
+    use tokio::time::timeout;
+
+    let (_temp, importer) = setup(Config {
+        jobs: 1,
+        ..Default::default()
+    });
+    let importer = importer.with_download_reads().unwrap();
+    let before = importer.available();
+    let selected = importer.current().unwrap().wait().await.unwrap();
+    let download = importer.reserve_generation().unwrap();
+    let full = importer.available();
+    assert_eq!(full.0, 0);
+
+    // A held read can release the snapshot worker even while the generation
+    // still owns the sole ordinary job. Waiters must not retain any permits.
+    let wait = Duration::from_secs(2);
+    let short = Duration::from_millis(15);
+    let held = importer.block_query().unwrap();
+    let mut first = Box::pin(importer.status_top_key(wait));
+    assert!(timeout(short, first.as_mut()).await.is_err());
+    assert_eq!(importer.available(), full);
+    drop(held);
+    assert_eq!(first.await.unwrap().selected, selected);
+
+    let held = importer.block_query().unwrap();
+    let mut second = Box::pin(importer.status_current(wait));
+    assert!(timeout(short, second.as_mut()).await.is_err());
+    drop(held);
+    assert_eq!(second.await.unwrap(), selected);
+    assert!(matches!(importer.current(), Err(Error::Busy)));
+    assert_eq!(importer.available(), full);
+
+    let held = importer.block_query().unwrap();
+    let mut pending = Box::pin(importer.admit_read(wait, || importer.block_query()));
+    assert!(timeout(short, pending.as_mut()).await.is_err());
+    drop(download);
+    drop(pending.await.unwrap());
+    drop(held);
+    assert_eq!(importer.available(), before);
+    let local = importer.reserve().unwrap();
+    assert!(matches!(
+        timeout(short, importer.status_current(wait)).await,
+        Ok(Err(Error::Busy))
+    ));
+    drop(local);
+    importer.stop();
+    importer.join().await;
+}

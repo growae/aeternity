@@ -193,7 +193,10 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
                 let active = *downloads.borrow_and_update();
                 self.check_open()?;
                 match reserve() {
-                    Err(Error::Busy) if active > 0 && self.available().0 > 0 => (),
+                    // A download can hold the last ordinary job. A snapshot
+                    // slot or the download itself can still finish before
+                    // the deadline, including on a single-job importer.
+                    Err(Error::Busy) if active > 0 => (),
                     result => return result,
                 }
                 tokio::select! {

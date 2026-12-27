@@ -574,7 +574,7 @@ async fn http_sync_status_uses_live_peer_progress_statistics_and_replacement_own
     if let node::Settings::OnDemand(s) = &mut settings {
         s.config.connections.sync.headers = 1;
         s.config.connections.sync.concurrent = 1;
-        s.config.connections.sync.read_bytes = 256 << 20;
+        assert_eq!(s.config.connections.sync.read_bytes, 128 << 20);
     }
     let mut running = prepared
         .launch(settings, || Ok(Default::default()))
@@ -637,11 +637,26 @@ async fn http_sync_status_uses_live_peer_progress_statistics_and_replacement_own
     .unwrap();
     within(client.request(&ping, None).unwrap()).await.unwrap();
     let mut requests = 0;
+    let mut checked_header = false;
+    let mut checked_successors = false;
     let held = within(async {
         loop {
             let Some(net::Event::Message(received)) = events.recv().await else {
                 continue;
             };
+            // Keep the peer reply pending throughout both HTTP versions. Its
+            // packet reservation occupies 80 MiB of the default 128 MiB pool.
+            match received.message().kind() {
+                WireKind::GetHeaderByHash if !checked_header => {
+                    status_pressure::pending_reply(address, &generation.sync, false).await;
+                    checked_header = true;
+                }
+                WireKind::GetSuccessors if !checked_successors => {
+                    status_pressure::pending_reply(address, &generation.sync, true).await;
+                    checked_successors = true;
+                }
+                _ => {}
+            }
             if received.message().kind() == WireKind::GetGeneration {
                 requests += 1;
                 if requests == 2 {
@@ -660,6 +675,7 @@ async fn http_sync_status_uses_live_peer_progress_statistics_and_replacement_own
         }
     })
     .await;
+    assert!(checked_header && checked_successors);
     let progress = within(async {
         loop {
             let progress = generation.sync.progress().unwrap().wait().await.unwrap();

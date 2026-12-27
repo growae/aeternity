@@ -451,3 +451,43 @@ async fn live_wait_timeout_cancellation_and_shutdown_return_all_credits() {
     assert_eq!(context.reads.available(), (2, context.config.read_bytes));
     finish(context, service).await;
 }
+
+#[tokio::test]
+async fn live_queries_charge_the_header_and_bounded_task_snapshot() {
+    let (_node, context, stop, service) = setup().await;
+    let owner = Arc::downgrade(&(context.clone() as Arc<dyn Source>));
+    let header = context
+        .importer
+        .database()
+        .read_config()
+        .header_read_weight()
+        .unwrap();
+    let bytes = header + context.config.peers * std::mem::size_of::<lifecycle::Task>();
+    let full = context.reads.available();
+    let held = context.reads.reserve(full.1 - bytes).unwrap();
+    let query = context.clone().progress().unwrap();
+    assert_eq!(context.reads.available(), (0, 0));
+    assert_eq!(
+        query.wait().await.unwrap(),
+        lifecycle::progress(&[], 0, 0).unwrap()
+    );
+    assert_eq!(context.reads.available(), (1, bytes));
+    let (source, slot) = reserve_live(&owner, stop.subscribe(), Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(source.read_height(slot).unwrap().wait().await, Ok(0));
+    drop(held);
+
+    // Neither the synchronous nor waiting entry point can borrow the
+    // decoder's last byte or exceed the configured slot count.
+    let held = context.reads.reserve(full.1 - bytes + 1).unwrap();
+    assert!(matches!(context.clone().height(), Err(Error::Busy)));
+    assert!(matches!(
+        reserve_live(&owner, stop.subscribe(), Duration::ZERO).await,
+        Err(Error::Busy)
+    ));
+    assert_eq!(context.reads.available(), (1, bytes - 1));
+    drop(held);
+    assert_eq!(context.reads.available(), full);
+    finish(context, service).await;
+}

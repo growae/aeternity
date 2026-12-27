@@ -70,3 +70,39 @@ pub(super) async fn verify(handle: &node::Handle, address: SocketAddr, progress:
             .unwrap();
     }
 }
+
+pub(super) async fn pending_reply(
+    address: SocketAddr,
+    owner: &ae_sync::chain::sync::Handle,
+    syncing: bool,
+) {
+    use ae_sync::chain::sync::{Error, statistics};
+    let live = owner.progress().unwrap().wait().await.unwrap();
+    assert_eq!(live.syncing, syncing);
+    for version in ["v2", "v3"] {
+        let (code, _, status) = get(address, &format!("/{version}/status")).await;
+        assert_eq!(code, 200, "{version} status while awaiting peer: {status}");
+        assert_eq!(status["syncing"], syncing);
+        let (code, _, progress) = get(address, &format!("/{version}/sync-status")).await;
+        if syncing {
+            // Before the first generation there is a task but no statistics
+            // window. aec_sync_stats:get_estimate/2 fails on hd(undefined).
+            // GetStatus itself does not depend on this estimate.
+            assert_eq!(live.target, 3);
+            assert_eq!(status["sync_progress"], json!(live.percent));
+            assert_eq!(
+                owner.estimate(live.task.unwrap()),
+                Err(Error::Statistics(statistics::Error::UndefinedEstimate))
+            );
+            assert_eq!(
+                (code, progress),
+                (500, json!({"reason":"Internal server error"}))
+            );
+        } else {
+            assert_eq!(
+                (code, progress),
+                (404, json!({"reason":"Node is not syncing"}))
+            );
+        }
+    }
+}
