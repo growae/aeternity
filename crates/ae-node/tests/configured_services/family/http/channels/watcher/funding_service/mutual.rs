@@ -9,6 +9,8 @@ use ae_node::channels::{
 };
 use ae_types::Hash256;
 
+#[path = "mutual/fallback.rs"]
+pub(super) mod fallback;
 #[path = "mutual/late.rs"]
 mod late;
 #[path = "mutual/outer.rs"]

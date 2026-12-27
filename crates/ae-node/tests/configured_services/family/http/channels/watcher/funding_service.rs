@@ -174,6 +174,7 @@ enum Case {
     UnlockHistory,
     SoloRejections,
     MutualClose,
+    MutualFallback(bool),
     MutualHistory {
         receipt_only: bool,
     },
@@ -723,6 +724,7 @@ async fn run_inner(case: Case) {
             | Case::DetachedClosing(_)
             | Case::ClosedZombie
             | Case::MutualClose
+            | Case::MutualFallback(_)
             | Case::MutualHistory { .. }
             | Case::MutualClosing
             | Case::MutualLate(_)
@@ -1124,6 +1126,7 @@ async fn run_inner(case: Case) {
             | Case::UnlockHistory
             | Case::SoloRejections
             | Case::MutualClose
+            | Case::MutualFallback(_)
             | Case::MutualHistory { .. }
             | Case::MutualClosing
             | Case::MutualLate(_)
@@ -1486,6 +1489,17 @@ async fn run_inner(case: Case) {
                 } else if matches!(case, Case::MutualDeadline) {
                     with_established(pair, |a, b| {
                         mutual::queued_deadline(&handle, &network, a, b, a_client, b_client)
+                    })
+                    .await;
+                } else if let Case::MutualFallback(retained) = case {
+                    with_established(pair, |a, b| {
+                        mutual::fallback::run(
+                            retained,
+                            &handle,
+                            &database,
+                            &network,
+                            (a, b, a_client, b_client),
+                        )
                     })
                     .await;
                 } else if matches!(case, Case::MutualWrongChannel) {

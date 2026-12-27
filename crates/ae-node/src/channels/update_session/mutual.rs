@@ -700,9 +700,17 @@ impl Session {
                             self.mutual.as_mut().unwrap().stage = Stage::ErrorCheck
                         }
                         Location::Deleted => {
-                            // A known rejection accepts the peer message before
-                            // reporting the conflict and returning to open.
+                            // check_shutdown_err_msg accepts a known rejection via
+                            // check_op_error_msg. Clear any imported half-signed
+                            // update only when the receipt can also be retained.
+                            let mut fallback = self.state();
+                            if fallback.latest_half_signed().is_ok() {
+                                Arc::make_mut(&mut fallback)
+                                    .fallback_to_stable()
+                                    .map_err(|_| Error::Phase)?;
+                            }
                             self.log_shutdown_error()?;
+                            self.established.channel.replace_ledger(fallback);
                             self.mutual_error_report(true, None);
                         }
                     }
