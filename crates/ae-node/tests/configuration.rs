@@ -318,6 +318,10 @@ fn release_checker_matches_native_exit_status_without_loading_environment_or_dat
             "{}: {output:?}",
             case["name"]
         );
+        if case["arguments"].is_array() {
+            assert_eq!(output.stdout, b"Usage: check_config file [schema]\n");
+            assert!(output.stderr.is_empty());
+        }
         if case["ok"] == true {
             assert_eq!(output.stdout, b"OK\n");
             assert!(output.stderr.is_empty());
@@ -350,6 +354,77 @@ fn release_checker_matches_native_exit_status_without_loading_environment_or_dat
             .unwrap();
         assert!(!output.status.success());
     }
+}
+
+#[test]
+fn relocated_checkers_choose_installed_schema_before_embedded_and_after_explicit() {
+    let dir = Directory::new();
+    let schema = "data/aeternity_config_schema.json";
+    let installed = r#"{"$schema":"http://json-schema.org/draft-04/schema#","type":"object","properties":{"period":{"type":"integer","minimum":2}},"required":["period"],"additionalProperties":false}"#;
+    let empty = r#"{"$schema":"http://json-schema.org/draft-04/schema#","type":"object","maxProperties":0}"#;
+    // The original check_config uses the script directory even if a
+    // same-named data file exists in the operator's working directory.
+    dir.file(schema, empty);
+    dir.file("explicit.schema", empty);
+    dir.file("accepted.json", r#"{"period":2}"#);
+    dir.file("accepted.yaml", "period: 3\n");
+    dir.file("too_small.json", r#"{"period":1}"#);
+    dir.file("empty.json", "{}");
+    let source = dir.0.join("bundle");
+    let root = dir.0.join("relocated release");
+    fs::create_dir_all(source.join("bin")).unwrap();
+    for executable in [
+        env!("CARGO_BIN_EXE_ae-node"),
+        env!("CARGO_BIN_EXE_ae-check-config"),
+    ] {
+        let path = std::path::Path::new(executable);
+        fs::copy(path, source.join("bin").join(path.file_name().unwrap())).unwrap();
+    }
+    fs::rename(source, &root).unwrap();
+    let check = |args: &[&str], valid: bool| {
+        for (name, release) in [("ae-node", true), ("ae-check-config", false)] {
+            let bin = root
+                .join("bin")
+                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            let mut command = Command::new(bin);
+            command.current_dir(&dir.0).env_clear();
+            if release {
+                command.arg("check_config");
+            }
+            let result = command.args(args).output().unwrap();
+            assert_eq!(
+                result.status.code(),
+                Some(if valid { 0 } else { 1 }),
+                "{name} {args:?}: {result:?}"
+            );
+            if valid {
+                let expected: &[u8] = if release {
+                    b"OK\n"
+                } else {
+                    b"Configuration is valid.\n"
+                };
+                assert_eq!(result.stdout, expected);
+                assert!(result.stderr.is_empty());
+            } else {
+                assert!(result.stdout.is_empty());
+                assert!(!result.stderr.is_empty());
+            }
+        }
+    };
+    // A binary-only Rust bundle uses the embedded schema.
+    check(&["accepted.json"], false);
+    check(&["empty.json"], true);
+    let path = dir.file(&format!("relocated release/{schema}"), installed);
+    check(&["accepted.json"], true);
+    check(&["accepted.yaml"], true);
+    check(&["too_small.json"], false);
+    check(&["empty.json"], false);
+    check(&["accepted.json", "explicit.schema"], false);
+    check(&["empty.json", "explicit.schema"], true);
+    fs::write(&path, "{").unwrap();
+    check(&["empty.json"], false);
+    check(&["empty.json", "explicit.schema"], true);
+    assert!(!dir.0.join("chain").exists());
 }
 
 #[test]

@@ -32,6 +32,7 @@ WORKDIR /home/aeternity/node
 COPY --from=builder /out/ bin/
 COPY LICENSE* licenses/
 COPY container/ resources/
+COPY crates/ae-node/src/configuration/schema.json data/aeternity_config_schema.json
 COPY crates/ae-state/data/mainnet_accounts.json resources/aecore/.genesis/accounts.json
 COPY crates/ae-state/data/uat_accounts.json resources/aecore/.genesis/accounts_uat.json
 COPY crates/ae-chain/data/mainnet_minerva_accounts.json resources/aecore/.minerva/accounts.json
@@ -61,6 +62,7 @@ COPY --chmod=0755 <<'LAUNCH' bin/aeternity
 set -eu
 root=/home/aeternity/node
 node=$root/bin/ae-node
+if [ "${0##*/}" = check_config ]; then exec "$node" check_config "$@"; fi
 # Lifecycle and admin requests use separate protocols. Keep both sockets
 # in the container's tmpfs so an unclean restart leaves no stale files.
 socket_dir=/dev/shm/aeternity
@@ -102,6 +104,7 @@ case ${1-} in
         if [ "${1-}" = --socket ]; then exec "$node" "$action" "$@"; fi
         exec "$node" "$action" --socket "$socket" "$@"
         ;;
+    bin/check_config|./bin/check_config) shift; exec "$node" check_config "$@" ;;
     --help|-h|--version|-V) exec "$node" "$@" ;;
     ""|-*) ;;
     *) exec "$node" "$@" ;;
@@ -133,6 +136,7 @@ if [ "$mode" = foreground ] || [ "$mode" = supervise ]; then
 fi
 exec "$node" "$mode" "$@"
 LAUNCH
+RUN ln -s aeternity bin/check_config && test "$(bin/check_config aeternity.yaml)" = OK
 
 COPY --chmod=0755 <<'HEALTH' /healthcheck.sh
 #!/bin/sh
