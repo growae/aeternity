@@ -5,7 +5,7 @@
 use ae_codec::rlp::{self, Rlp};
 use ae_crypto::blake2b_256;
 use ae_types::Hash256;
-use std::{collections::BTreeMap, fmt};
+use std::{collections::BTreeMap, fmt, sync::Arc};
 
 mod overlay;
 pub mod scan;
@@ -107,7 +107,9 @@ pub trait NodeWriter: NodeReader {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemoryStore {
-    nodes: BTreeMap<Hash256, Vec<u8>>,
+    // A state view may share the same store across all eight tries.
+    // Copy its nodes only when a snapshot first diverges.
+    nodes: Arc<BTreeMap<Hash256, Vec<u8>>>,
 }
 impl MemoryStore {
     pub fn nodes(&self) -> &BTreeMap<Hash256, Vec<u8>> {
@@ -124,7 +126,11 @@ impl NodeWriter for MemoryStore {
         if blake2b_256(&bytes) != hash {
             return Err(Error::HashMismatch(hash));
         }
-        self.nodes.insert(hash, bytes);
+        if let Some(nodes) = Arc::get_mut(&mut self.nodes) {
+            nodes.insert(hash, bytes);
+        } else if self.nodes.get(&hash) != Some(&bytes) {
+            Arc::make_mut(&mut self.nodes).insert(hash, bytes);
+        }
         Ok(())
     }
 }
@@ -651,6 +657,34 @@ pub fn verify_proof<S: NodeReader>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn memory_snapshots_share_nodes_until_the_first_distinct_write() {
+        let mut original = MemoryStore::default();
+        let data = vec![42; 64];
+        let hash = blake2b_256(&data);
+        original.put_node(hash, data.clone()).unwrap();
+        let mut next = original.clone();
+        let saved = next.clone();
+        let other = vec![43; 64];
+        let second = blake2b_256(&other);
+
+        assert!(std::ptr::eq(original.nodes(), next.nodes()));
+        next.put_node(hash, data.clone()).unwrap();
+        assert_eq!(
+            next.put_node(hash, other.clone()),
+            Err(Error::HashMismatch(hash))
+        );
+        assert!(std::ptr::eq(original.nodes(), next.nodes()));
+
+        next.put_node(second, other.clone()).unwrap();
+        assert!(!std::ptr::eq(original.nodes(), next.nodes()));
+        assert_eq!(next.node(&second).unwrap(), Some(other));
+        assert_eq!(next.node(&hash).unwrap(), Some(data));
+        assert_eq!(original.node(&second).unwrap(), None);
+        assert_eq!(saved, original);
+        assert!(std::ptr::eq(original.nodes(), saved.nodes()));
+    }
+
     #[test]
     fn compact_paths_preserve_odd_nibbles_and_leaf_flags() {
         for raw in [vec![], vec![1], vec![1, 2], vec![1, 2, 3]] {
