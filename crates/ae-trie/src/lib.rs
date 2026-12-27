@@ -568,11 +568,17 @@ impl<S: NodeReader> Trie<S> {
         let mut reference = self.root_reference();
         let mut remaining = key.as_slice();
         loop {
-            if let (Some(proof), Reference::Hash(hash)) = (proof.as_deref_mut(), &reference) {
-                let bytes = self.store.node(hash)?.ok_or(Error::MissingNode(*hash))?;
-                proof.put_node(*hash, bytes)?;
-            }
-            match read_node(&reference, &self.store)? {
+            let node = match (proof.as_deref_mut(), &reference) {
+                (Some(proof), Reference::Hash(hash)) => {
+                    // Decode the exact bytes accepted into the proof. Fetching the
+                    // same node again would charge a bounded reader twice.
+                    let bytes = self.store.node(hash)?.ok_or(Error::MissingNode(*hash))?;
+                    proof.put_node(*hash, bytes)?;
+                    decode_node(&proof.nodes()[hash], self.store.decode_limits())?
+                }
+                _ => read_node(&reference, &self.store)?,
+            };
+            match node {
                 Node::Empty => return Ok(None),
                 Node::Leaf { path, value } => {
                     return Ok((path == remaining).then_some(value));
@@ -740,6 +746,62 @@ mod tests {
         }
         assert_eq!(a.root_hash(), None);
     }
+    #[test]
+    fn collecting_a_proof_reads_the_same_nodes_once_as_a_plain_lookup() {
+        use std::cell::Cell;
+        struct Metered<'a> {
+            inner: &'a MemoryStore,
+            reads: Cell<usize>,
+            limit: usize,
+        }
+        impl NodeReader for Metered<'_> {
+            fn node(&self, hash: &Hash256) -> Result<Option<Vec<u8>>, Error> {
+                if self.reads.get() >= self.limit {
+                    return Err(Error::ResourceLimit);
+                }
+                self.reads.set(self.reads.get() + 1);
+                self.inner.node(hash)
+            }
+        }
+        let mut original = Trie::default();
+        for end in [0x10, 0x12, 0x20] {
+            original
+                .put(
+                    &Nibbles::from_bytes(&[0xa1, end]),
+                    Value::Bytes(vec![end; 64]),
+                )
+                .unwrap();
+        }
+        for end in [0x10, 0x11, 0x20, 0x30] {
+            let key = Nibbles::from_bytes(&[0xa1, end]);
+            let root = original.root_hash();
+            let view = |limit| {
+                Trie::from_root_lazy(
+                    root,
+                    Metered {
+                        inner: original.store(),
+                        reads: Cell::new(0),
+                        limit,
+                    },
+                )
+            };
+            let plain = view(usize::MAX);
+            let expected = plain.get(&key).unwrap();
+            let budget = plain.store().reads.get();
+            assert!(budget >= 2);
+            let bounded = view(budget);
+            let (found, proof) = bounded.lookup_with_proof(&key).unwrap();
+            assert_eq!(expected, found);
+            assert_eq!(bounded.store().reads.get(), budget);
+            assert_eq!(proof.nodes().len(), budget);
+            verify_proof(root, &key, found.as_ref(), proof).unwrap();
+            assert_eq!(
+                view(budget - 1).lookup_with_proof(&key),
+                Err(Error::ResourceLimit)
+            );
+        }
+    }
+
     #[test]
     fn presence_absence_and_incomplete_proofs_are_distinct() {
         let mut tree = Trie::default();
