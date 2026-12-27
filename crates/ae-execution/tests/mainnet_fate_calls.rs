@@ -103,6 +103,8 @@ fn sorted_snapshot(row: &J) -> J {
     }
     row
 }
+#[path = "mainnet_fate_calls/consecutive.rs"]
+mod consecutive;
 #[path = "mainnet_fate_calls/map_update.rs"]
 mod map_update;
 

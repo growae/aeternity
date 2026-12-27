@@ -40,7 +40,42 @@ fn projected(row: &J, signed: &SignedTransaction<Transaction>, after: bool) -> T
         panic!()
     };
     assert_eq!(tx.operation().abi_version(), 3.into());
-    let public = &row["call"]["public"];
+    let sender = if after {
+        &row["caller_after"]
+    } else {
+        &row["caller_before"]
+    };
+    let store = if after {
+        &row["after_metadata"]
+    } else {
+        &row["before_store"]
+    };
+    let mut rows = store.as_array().unwrap().clone();
+    if after {
+        // Each reference map row is byte-for-byte a pair in the signed
+        // calldata. Reuse these bytes instead of embedding a second copy.
+        let pairs = &tx.operation().call_data()[11..];
+        assert_eq!(pairs.len(), 259 * (37 + 29));
+        let map = row["map_prefix"].as_str().unwrap();
+        for pair in pairs.chunks_exact(37 + 29) {
+            let (key, value) = pair.split_at(37);
+            rows.push(json!([
+                format!("{map}{}", hex::encode(key)),
+                hex::encode(value)
+            ]));
+        }
+    }
+    projected_state(row, &row["call"], sender, &rows, after)
+}
+
+pub(super) fn projected_state(
+    row: &J,
+    call: &J,
+    sender: &J,
+    store: &[J],
+    include_call: bool,
+) -> Trees {
+    let public = &call["public"];
     let caller = api::decode_as(
         ApiType::AccountPubkey,
         public["caller_id"].as_str().unwrap(),
@@ -53,11 +88,6 @@ fn projected(row: &J, signed: &SignedTransaction<Transaction>, after: bool) -> T
     .unwrap()
     .try_into()
     .unwrap();
-    let sender = if after {
-        &row["caller_after"]
-    } else {
-        &row["caller_before"]
-    };
     let accounts = trie(&json!([
         {"key":hex::encode(caller),"value":sender},
         {"key":hex::encode(contract),"value":row["contract_account"]}
@@ -67,30 +97,15 @@ fn projected(row: &J, signed: &SignedTransaction<Transaction>, after: bool) -> T
         json!({"key":hex::encode(contract),"value":row["contract"]}),
         json!({"key":prefix,"value":"00"}),
     ];
-    let store = if after {
-        &row["after_metadata"]
-    } else {
-        &row["before_store"]
-    };
-    for pair in store.as_array().unwrap() {
+    for pair in store {
         records
             .push(json!({"key":format!("{prefix}{}",pair[0].as_str().unwrap()),"value":pair[1]}));
     }
     let mut calls = Trie::default();
-    if after {
-        // Each reference map row is byte-for-byte a pair in the signed
-        // calldata. Reuse these bytes instead of embedding a second copy.
-        let pairs = &tx.operation().call_data()[11..];
-        assert_eq!(pairs.len(), 259 * (37 + 29));
-        let map = row["map_prefix"].as_str().unwrap();
-        for pair in pairs.chunks_exact(37 + 29) {
-            let (key, value) = pair.split_at(37);
-            records.push(json!({"key":format!("{prefix}{map}{}", hex::encode(key)),"value":hex::encode(value)}));
-        }
-        let id = row["call"]["id"].as_str().unwrap();
-        calls = trie(
-            &json!([{"key":format!("{}{id}",hex::encode(contract)),"value":row["call"]["encoded"]}]),
-        );
+    if include_call {
+        let id = call["id"].as_str().unwrap();
+        calls =
+            trie(&json!([{"key":format!("{}{id}",hex::encode(contract)),"value":call["encoded"]}]));
     }
     let contracts = trie(&J::Array(records));
     let contracts = Contracts::from_root(contracts.root_hash(), contracts.into_store()).unwrap();
