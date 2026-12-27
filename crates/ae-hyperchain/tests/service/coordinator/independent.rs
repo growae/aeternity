@@ -701,3 +701,182 @@ fn standalone_machine_commits_state_only_after_independent_publication_capacity(
     assert!(publications.acknowledge().is_some());
     assert!(publications.peek().is_none());
 }
+
+struct PauseAfterPublish {
+    pool: pool::Client,
+    at: usize,
+    paused: AtomicUsize,
+    delayed: Vec<pool::Admission>,
+}
+
+impl ae_mempool::gossip::Transactional for PauseAfterPublish {
+    fn transact(&self, operation: ae_mempool::gossip::Transaction<'_>) {
+        // A cache hit suppresses the local inbox copy. Supply the exact same
+        // signed proposal from the independent pool only after its deadline.
+        assert!(operation(&mut |hash| self.delayed.iter().any(
+            |p| hc_votes::admission_hash(&p.signed, Default::default()).unwrap() == hash
+        )));
+        if self.paused.fetch_add(1, Ordering::AcqRel) + 1 == self.at {
+            assert_eq!(
+                self.pool.inspect(VotePool::len).unwrap(),
+                self.at - self.delayed.len()
+            );
+            // The other proposals have committed in both the pool and inbox.
+            // Stall the worker without holding the pool lock or changing time.
+            std::thread::sleep(Duration::from_millis(20));
+            for proposal in &self.delayed {
+                self.pool.admit(proposal.clone()).unwrap();
+            }
+            assert_eq!(self.pool.inspect(VotePool::len).unwrap(), self.at);
+        }
+    }
+}
+
+fn stalled_local_votes(at: usize, late: &[Mode]) {
+    let (hub, owner) = hub(Default::default());
+    let mut h = host(&[1, 2, 3], Default::default())
+        .with_independent_pool(hub.clone())
+        .unwrap();
+    add_parent(&mut h);
+    let mut service = Coordinator::new(h, 4_u64.into(), Default::default());
+    let gate = Arc::new(PauseAfterPublish {
+        pool: owner.client(),
+        at,
+        paused: AtomicUsize::new(0),
+        delayed: late.iter().map(|&mode| admission(mode, 7, false)).collect(),
+    });
+    service.set_live_gossip_cache(Some(gate.clone()));
+    let rt = runtime::Runtime::spawn(
+        service,
+        otp_order::profile(&COORDINATOR["profile"]),
+        Default::default(),
+    )
+    .unwrap();
+    assert!(
+        rt.try_submit(1, runtime::Command::Negotiate(negotiation(7)))
+            .is_ok()
+    );
+    let mut commands = std::collections::BTreeSet::new();
+    // Also exercise queued commands while both worker deadlines are due.
+    for id in 4..=19 {
+        assert!(
+            rt.try_submit(id, runtime::Command::CancelRequest(id))
+                .is_ok()
+        );
+    }
+    for request in [2, 3] {
+        assert!(
+            rt.try_submit(
+                request,
+                runtime::Command::Finalize {
+                    request,
+                    view: Arc::new(trees(5)),
+                }
+            )
+            .is_ok()
+        );
+        let mut answer = None;
+        let mut parents = 0;
+        let pair = loop {
+            match rt.recv_timeout(Duration::from_secs(3)).unwrap() {
+                runtime::Output::Service(ServiceOutput::Finalized {
+                    request: id,
+                    replies,
+                }) => {
+                    assert_eq!(request, id);
+                    assert!(answer.replace(replies).is_none());
+                }
+                runtime::Output::Service(ServiceOutput::Publication(Output::ParentBlock {
+                    epoch,
+                    block,
+                })) => {
+                    assert_eq!(epoch, 9.into());
+                    assert_eq!(
+                        block,
+                        ParentBlock {
+                            hash: key(99).to_vec(),
+                            height: 41.into(),
+                            previous_hash: Some(key(98).to_vec()),
+                            time: 12345.into(),
+                        }
+                    );
+                    parents += 1;
+                    assert!(parents <= 2);
+                }
+                runtime::Output::Applied {
+                    result: Ok(runtime::Applied::Unit),
+                    sequence,
+                } => {
+                    assert!(commands.insert(sequence));
+                }
+                other => panic!("unexpected EOE output {other:?}"),
+            }
+            if let Some(replies) = &answer {
+                let signed = replies
+                    .iter()
+                    .filter(|r| matches!(r, Reply::Finalized(Finalized::Signed(_))))
+                    .count();
+                assert!(parents <= signed);
+                if parents == signed {
+                    break answer.unwrap();
+                }
+            }
+        };
+        let results = pair.each_ref().map(|r| match r {
+            Reply::Finalized(Finalized::Signed(_)) => "signed",
+            Reply::NoConsensus => "no_consensus",
+            other => panic!("unexpected vote reply {other:?}"),
+        });
+        assert_eq!(
+            results,
+            [Mode::Fork, Mode::Length].map(|mode| if late.contains(&mode) {
+                "no_consensus"
+            } else {
+                "signed"
+            }),
+            "fork and length, stalled at publication {at}"
+        );
+        if request == 3 {
+            let row = COORDINATOR["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["name"] == "local")
+                .unwrap();
+            let mut expected = row["result"].clone();
+            for (i, mode) in [Mode::Fork, Mode::Length].iter().enumerate() {
+                if late.contains(mode) {
+                    expected[1][i] = tuple(vec![atom("error"), atom("no_consensus")]);
+                }
+            }
+            assert_eq!(pair_json(&pair), expected);
+        }
+    }
+    assert_eq!(commands, (1..=19).collect());
+    assert!(gate.paused.load(Ordering::Acquire) >= at);
+    assert_eq!(
+        owner.client().inspect(VotePool::len).unwrap(),
+        10 - 4 * late.len()
+    );
+    rt.shutdown().unwrap();
+}
+
+#[test]
+fn queued_length_proposal_precedes_its_timeout() {
+    stalled_local_votes(1, &[])
+}
+
+#[test]
+fn both_queued_proposals_precede_their_timeouts() {
+    stalled_local_votes(2, &[])
+}
+
+#[test]
+fn queued_fork_proposal_and_late_length_have_distinct_outcomes() {
+    stalled_local_votes(2, &[Mode::Length])
+}
+
+#[test]
+fn proposals_delivered_after_both_deadlines_do_not_preempt_expiry() {
+    stalled_local_votes(2, &[Mode::Length, Mode::Fork])
+}

@@ -553,12 +553,18 @@ impl<A: NodeReader + Clone, C: NodeReader + Clone> Coordinator<A, C> {
     // consumed timer is not re-enqueued. Native restarts discard the old
     // worker mailbox using generations; the sibling's queued work survives.
     pub fn advance(&mut self, now: u64) -> Result<(), Error> {
+        self.advance_through(now, now)
+    }
+    // Keep callback time current even when an older input is still waiting
+    // in the independent pool mailbox. Only timers through its arrival have
+    // a place ahead of that input in the worker queue.
+    pub(super) fn advance_through(&mut self, now: u64, through: u64) -> Result<(), Error> {
         self.transact(|next| {
             next.clock(now)?;
             for mode in [Mode::Length, Mode::Fork] {
                 let i = index(mode);
                 if let Some(timer) = next.timers[i]
-                    && timer.due <= now
+                    && timer.due <= through.min(now)
                 {
                     next.enqueue(mode, Event::Timeout(timer.kind))?;
                     next.queue.back_mut().unwrap().timer = Some(next.timer_generations[i]);

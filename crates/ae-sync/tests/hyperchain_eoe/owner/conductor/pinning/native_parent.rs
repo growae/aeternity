@@ -137,10 +137,9 @@ fn start_live(node: &Node, endpoint: &parent_pins::Node) -> Owned {
     );
     let mut cfg = configuration_at(node, endpoint);
     cfg.parent.hosts = backend.hosts();
-    // Keep the live selected-state targets and 4 ms consensus slots. Give
-    // each 4 ms vote deadline 500 ms of host scheduling time in this fixture.
+    // Ordinary constructor installs actual selected-state parent targets.
     Owned(Some(
-        Conductor::start_with_vote_clock(
+        Conductor::start(
             node.db.clone(),
             node.config.clone(),
             [12, 13, 14]
@@ -152,7 +151,6 @@ fn start_live(node: &Node, endpoint: &parent_pins::Node) -> Owned {
                 .collect(),
             cfg,
             backend,
-            |start| start.elapsed() / 125,
         )
         .unwrap(),
     ))

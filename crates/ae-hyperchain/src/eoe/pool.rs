@@ -10,6 +10,7 @@ use std::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
+    time::Instant,
 };
 
 mod wake;
@@ -104,8 +105,11 @@ struct Delivered {
     _charge: Charge,
 }
 #[derive(Debug, Clone)]
-pub struct Input(Arc<Delivered>);
+pub struct Input(Arc<Delivered>, Instant);
 impl Input {
+    pub(super) fn arrived(&self) -> Instant {
+        self.1
+    }
     pub fn event(&self) -> &Event {
         &self.0.event
     }
@@ -284,12 +288,12 @@ impl Hub {
             if subscriber.queue.len() >= self.0.config.maximum_inputs {
                 return Err(Error::ResourceLimit);
             }
-            Some(Input(Arc::new(Delivered {
+            Some(Arc::new(Delivered {
                 event: Event::NewEpoch(epoch.clone()),
                 generations: subscriber.children,
                 recipient: subscriber.identity.clone(),
                 _charge: subscriber.budget.reserve(bytes)?,
-            })))
+            }))
         } else {
             None
         };
@@ -301,7 +305,7 @@ impl Hub {
                 .subscriber
                 .as_mut()
                 .expect("reserved epoch subscriber");
-            subscriber.queue.push_back(input);
+            subscriber.queue.push_back(Input(input, Instant::now()));
             Some(subscriber.wake.clone())
         } else {
             None
@@ -548,12 +552,12 @@ impl Hub {
                 _charge: self.0.publications.reserve(bytes)?,
             }));
             if let Some(subscriber) = &state.subscriber {
-                inputs.push(Input(Arc::new(Delivered {
+                inputs.push(Arc::new(Delivered {
                     event: Event::Vote(publication.clone()),
                     generations: subscriber.children,
                     recipient: subscriber.identity.clone(),
                     _charge: subscriber.budget.reserve(bytes)?,
-                })));
+                }));
             }
             outcomes.push(result);
             outputs.push(publication);
@@ -564,7 +568,14 @@ impl Hub {
         state.publications.extend(outputs);
         let wake = if let Some(subscriber) = &mut state.subscriber {
             let wake = (!inputs.is_empty()).then(|| subscriber.wake.clone());
-            subscriber.queue.extend(inputs);
+            if !inputs.is_empty() {
+                // All admissions become visible at the same boundary. A callback
+                // can be descheduled before its worker drains this mailbox.
+                let arrived = Instant::now();
+                subscriber
+                    .queue
+                    .extend(inputs.into_iter().map(|input| Input(input, arrived)));
+            }
             if let Some((_, children)) = delivery {
                 subscriber.children = children;
             }

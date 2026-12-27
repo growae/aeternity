@@ -147,7 +147,7 @@ impl<A: NodeReader + Clone + Send + Sync + 'static, C: NodeReader + Clone + Send
         config: Config,
         capacity: Capacity,
     ) -> io::Result<Self> {
-        Self::spawn_with_clock(coordinator, order, config, capacity, None, Instant::elapsed)
+        Self::spawn_inner(coordinator, order, config, capacity, None, None)
     }
     pub fn spawn_managed_with_capacity(
         coordinator: Coordinator<A, C>,
@@ -156,24 +156,41 @@ impl<A: NodeReader + Clone + Send + Sync + 'static, C: NodeReader + Clone + Send
         capacity: Capacity,
         publication: Arc<dyn publication::Port>,
     ) -> io::Result<Self> {
-        Self::spawn_with_clock(
+        Self::spawn_inner(
             coordinator,
             order,
             config,
             capacity,
             Some(publication),
-            Instant::elapsed,
+            None,
         )
     }
     // Controlled networks can supply a monotonic timer without changing slot
     // lengths, vote data, or any other worker's clock.
     pub fn spawn_with_clock(
-        mut coordinator: Coordinator<A, C>,
+        coordinator: Coordinator<A, C>,
         order: impl MapOrder + Send + 'static,
         config: Config,
         capacity: Capacity,
         publication: Option<Arc<dyn publication::Port>>,
         elapsed: Elapsed,
+    ) -> io::Result<Self> {
+        Self::spawn_inner(
+            coordinator,
+            order,
+            config,
+            capacity,
+            publication,
+            Some(elapsed),
+        )
+    }
+    fn spawn_inner(
+        mut coordinator: Coordinator<A, C>,
+        order: impl MapOrder + Send + 'static,
+        config: Config,
+        capacity: Capacity,
+        publication: Option<Arc<dyn publication::Port>>,
+        elapsed: Option<Elapsed>,
     ) -> io::Result<Self> {
         capacity::validate(config)?;
         if !capacity.matches(config) {
@@ -376,7 +393,7 @@ fn command_size<A, C>(command: &Command<A, C>, maximum: usize) -> Result<(), Fai
     Ok(())
 }
 struct Driver<'a, A, C> {
-    elapsed: Elapsed,
+    elapsed: Option<Elapsed>,
     commands: &'a Receiver<Request<A, C>>,
     outputs: SyncSender<Output>,
     stop: Arc<AtomicBool>,
@@ -405,8 +422,28 @@ fn run<A: NodeReader + Clone, C: NodeReader + Clone>(
     } = driver;
     let started = Instant::now();
     let start_ms = service.now();
-    let clock = || {
-        start_ms.saturating_add(u64::try_from(elapsed(&started).as_millis()).unwrap_or(u64::MAX))
+    let millis = |duration: Duration| {
+        start_ms.saturating_add(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+    };
+    let clock = || millis(elapsed.unwrap_or(Instant::elapsed)(&started));
+    let arrival = |at: Instant| {
+        millis(match elapsed {
+            None => at.saturating_duration_since(started),
+            // The optional scaled clock measures both intervals at its own rate.
+            Some(elapsed) => {
+                let age = elapsed(&at);
+                elapsed(&started).saturating_sub(age)
+            }
+        })
+    };
+    let advance = |service: &mut Coordinator<A, C>, inbox: Option<&pool::Inbox>, now: u64| {
+        if service.next_deadline().is_some_and(|due| due <= now)
+            && let Some(first) = inbox.and_then(pool::Inbox::peek)
+        {
+            service.advance_through(now, arrival(first.arrived()))
+        } else {
+            service.advance(now)
+        }
     };
     let mut blocked = false;
     loop {
@@ -422,7 +459,7 @@ fn run<A: NodeReader + Clone, C: NodeReader + Clone>(
             return;
         }
         let now = clock();
-        if let Err(error) = service.advance(now) {
+        if let Err(error) = advance(service, inbox.as_ref(), now) {
             *control.health.lock().expect("EOE health") = Health::WorkStopped(error.clone());
             if !blocked && !pending.send(Output::WorkStopped(error), &outputs, &stop) {
                 return;
@@ -457,15 +494,25 @@ fn run<A: NodeReader + Clone, C: NodeReader + Clone>(
                     .map_or(1000, |due| due.saturating_sub(now).min(1000)),
             )
         };
-        match commands.try_recv() {
+        // A due timer can only wait for the finite prefix committed before
+        // its deadline. Give that prefix one input per pass before accepting
+        // more commands. Keep retry and shutdown available when blocked.
+        let now = clock();
+        let command = if !blocked
+            && service.next_deadline().is_some_and(|due| due <= now)
+            && inbox.as_ref().is_some_and(|i| i.peek().is_some())
+        {
+            Err(TryRecvError::Empty)
+        } else {
+            commands.try_recv()
+        };
+        match command {
             Ok(Request { reply, command }) => {
                 pending.command = Some(reply.submission());
-                let now = clock();
                 let command_stop = matches!(command, Command::Stop);
                 let retry = matches!(command, Command::Retry | Command::Configure(_));
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    service
-                        .advance(now)
+                    advance(service, inbox.as_ref(), now)
                         .and_then(|()| apply(service, command, now, &replies, control))
                 }))
                 .unwrap_or_else(|panic| {
@@ -508,7 +555,15 @@ fn run<A: NodeReader + Clone, C: NodeReader + Clone>(
             && let Some(inbox) = inbox.as_mut()
             && let Some(input) = inbox.peek()
         {
-            match service.receive(&input) {
+            // An input may arrive during command execution. Compare its own
+            // commit time, even if no message was ready at the top of the loop.
+            let now = clock();
+            let result = if service.next_deadline().is_some_and(|due| due <= now) {
+                service.advance_through(now, arrival(input.arrived()))
+            } else {
+                Ok(())
+            };
+            match result.and_then(|()| service.receive(&input)) {
                 Ok(()) => {
                     inbox.acknowledge();
                 }
@@ -532,12 +587,12 @@ fn run<A: NodeReader + Clone, C: NodeReader + Clone>(
                 {
                     break;
                 }
-                let result = service
-                    .advance(clock())
-                    .and_then(|()| match managed.as_mut() {
-                        Some(managed) => managed.step(service, &order, clock),
-                        None => service.timed_step(&order, clock),
-                    });
+                let result = advance(service, inbox.as_ref(), clock()).and_then(|()| match managed
+                    .as_mut()
+                {
+                    Some(managed) => managed.step(service, &order, clock),
+                    None => service.timed_step(&order, clock),
+                });
                 if let Err(error) = result {
                     blocked = true;
                     *control.health.lock().expect("EOE health") =
