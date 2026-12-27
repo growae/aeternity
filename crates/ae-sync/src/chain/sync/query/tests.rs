@@ -9,6 +9,24 @@ async fn setup() -> (
     watch::Sender<bool>,
     network::Service,
 ) {
+    let config = Config {
+        read_jobs: 2,
+        read_threads: 1,
+        read_bytes: 160 << 20,
+        timeout: Duration::from_secs(2),
+        ..Default::default()
+    };
+    setup_with(config).await
+}
+
+async fn setup_with(
+    config: Config,
+) -> (
+    Node,
+    Arc<Context<Otp26>>,
+    watch::Sender<bool>,
+    network::Service,
+) {
     let node = Node::new();
     let profile = NetworkProfile::mainnet();
     let importer = Importer::new(
@@ -34,14 +52,7 @@ async fn setup() -> (
     )
     .await
     .unwrap();
-    let config = Config {
-        read_jobs: 2,
-        read_threads: 1,
-        read_bytes: 160 << 20,
-        timeout: Duration::from_secs(2),
-        ..Default::default()
-    };
-    let reads = blocking::Pool::new(1, config.read_jobs, config.read_bytes).unwrap();
+    let reads = config.read_pool().unwrap();
     let (stop, requested) = watch::channel(false);
     let regulator_owner = crate::jobs::Owner::new(
         crate::chain::sync::default_regulator_policy(),
@@ -488,6 +499,38 @@ async fn live_queries_charge_the_header_and_bounded_task_snapshot() {
     ));
     assert_eq!(context.reads.available(), (1, bytes - 1));
     drop(held);
+    assert_eq!(context.reads.available(), full);
+    finish(context, service).await;
+}
+
+#[tokio::test]
+async fn queued_peer_reads_do_not_block_live_progress_and_height() {
+    use std::{future::Future, task::Poll};
+
+    let (_node, context, stop, service) = setup_with(Config::default()).await;
+    let owner = Arc::downgrade(&(context.clone() as Arc<dyn Source>));
+    let full = context.reads.available();
+    let weight = context.config.read_weight().unwrap();
+    assert!(weight <= full.1 && full.1 < weight * 2);
+    let peer = context.reads.reserve_wait(weight).await.unwrap();
+    let mut queued = Box::pin(context.reads.reserve_wait(weight));
+    std::future::poll_fn(|cx| {
+        assert!(queued.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+
+    let (source, slot) = reserve_live(&owner, stop.subscribe(), Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(
+        source.read_progress(slot).unwrap().wait().await.unwrap(),
+        lifecycle::progress(&[], 0, 0).unwrap()
+    );
+    assert_eq!(context.clone().height().unwrap().wait().await, Ok(0));
+    assert_eq!(context.reads.available(), (full.0 - 1, full.1 - weight));
+    drop(peer);
+    drop(queued.await.unwrap());
     assert_eq!(context.reads.available(), full);
     finish(context, service).await;
 }

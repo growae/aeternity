@@ -99,11 +99,25 @@ impl Config {
         }
     }
 
-    fn block_weight(&self) -> Option<usize> {
+    fn read_weight(&self) -> Option<usize> {
         self.messages
             .body_bytes
-            .checked_add(self.messages.work_bytes)?
-            .checked_mul(3)
+            .checked_add(self.messages.work_bytes)
+    }
+
+    fn block_weight(&self) -> Option<usize> {
+        self.read_weight()?.checked_mul(3)
+    }
+
+    fn read_pool(&self) -> Result<blocking::Pool, Error> {
+        let weight = self.read_weight().ok_or(Error::Configuration)?;
+        Ok(blocking::Pool::named_with_bulk(
+            "ae-chain-sync",
+            self.read_threads,
+            self.read_jobs,
+            self.read_bytes,
+            Some(weight.max(1)),
+        )?)
     }
 
     fn validate(&self) -> Result<(), Error> {
@@ -125,11 +139,7 @@ impl Config {
             || self.concurrent > self.peers
             || self.headers == 0
             || self.headers > self.maximum_successors
-            || self
-                .messages
-                .body_bytes
-                .checked_add(self.messages.work_bytes)
-                .is_none_or(|n| n > self.read_bytes)
+            || self.read_weight().is_none_or(|n| n > self.read_bytes)
         {
             return Err(Error::Configuration);
         }
@@ -568,12 +578,7 @@ fn create_inner<O: MapOrder + Send + Sync + 'static>(
     book.policy_source = policy_source.clone();
     let business_events = book.feed();
     let (metrics, logs, logs_origin) = metrics::Owner::new(config.events)?;
-    let reads = blocking::Pool::named(
-        "ae-chain-sync",
-        config.read_threads,
-        config.read_jobs,
-        config.read_bytes,
-    )?;
+    let reads = config.read_pool()?;
     let (send, events) = mpsc::channel(config.forwarded);
     let (stop, stopped) = watch::channel(false);
     let (resilience, policy_config) = watch::channel(config.resilience);

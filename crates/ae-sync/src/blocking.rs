@@ -43,7 +43,15 @@ struct Inner {
     slots: Arc<Semaphore>,
     bytes: Arc<Semaphore>,
     byte_limit: usize,
+    bulk: Option<Bulk>,
     work: Arc<Work>,
+}
+// Tokio's fair acquire_many can tie up the remaining bytes while waiting
+// for an earlier large read to finish. Queue excess reads of the fixed
+// weight first, before they claim any part of the shared budget.
+struct Bulk {
+    weight: usize,
+    slots: Arc<Semaphore>,
 }
 struct Work {
     state: Mutex<WorkState>,
@@ -76,6 +84,9 @@ impl Inner {
         queue.jobs.clear();
         self.slots.close();
         self.bytes.close();
+        if let Some(bulk) = &self.bulk {
+            bulk.slots.close();
+        }
         self.shared.wake.notify_all();
     }
     fn join(&self) {
@@ -101,6 +112,7 @@ struct Response<T> {
 pub struct Credits {
     _slot: OwnedSemaphorePermit,
     _bytes: OwnedSemaphorePermit,
+    _bulk: Option<OwnedSemaphorePermit>,
     // Fields drop in declaration order. Notify observers only after the job
     // and all its bytes have actually returned to the pool.
     tracked: Option<Tracked>,
@@ -277,12 +289,22 @@ impl Pool {
         jobs: usize,
         bytes: usize,
     ) -> Result<Self, Error> {
+        Self::named_with_bulk(name, threads, jobs, bytes, None)
+    }
+    pub(crate) fn named_with_bulk(
+        name: &'static str,
+        threads: usize,
+        jobs: usize,
+        bytes: usize,
+        bulk_weight: Option<usize>,
+    ) -> Result<Self, Error> {
         let maximum = Semaphore::MAX_PERMITS.min(u32::MAX as usize);
         if !(1..=32).contains(&threads)
             || jobs == 0
             || jobs > maximum
             || bytes == 0
             || bytes > maximum
+            || bulk_weight.is_some_and(|weight| weight == 0 || weight > bytes)
         {
             return Err(Error::Configuration);
         }
@@ -298,6 +320,10 @@ impl Pool {
             slots: Arc::new(Semaphore::new(jobs)),
             bytes: Arc::new(Semaphore::new(bytes)),
             byte_limit: bytes,
+            bulk: bulk_weight.map(|weight| Bulk {
+                weight,
+                slots: Arc::new(Semaphore::new(jobs.min(bytes / weight))),
+            }),
             work: Arc::new(Work {
                 state: Mutex::new(WorkState::default()),
                 changed: tokio::sync::watch::channel(()).0,
@@ -353,12 +379,23 @@ impl Pool {
     ) -> Result<Pending<T>, Error> {
         self.reserve(bytes)?.submit(operation)
     }
+    fn bulk_slots(&self, bytes: usize) -> Option<Arc<Semaphore>> {
+        self.0
+            .bulk
+            .as_ref()
+            .filter(|bulk| bulk.weight == bytes.max(1))
+            .map(|bulk| bulk.slots.clone())
+    }
     // A caller can charge work before acquiring input from an external peer.
     // Moving this reservation into the job does not release/reacquire capacity.
     pub fn reserve(&self, bytes: usize) -> Result<Reservation, Error> {
         if self.stopped() {
             return Err(Error::Stopped);
         }
+        let bulk = self
+            .bulk_slots(bytes)
+            .map(|slots| slots.try_acquire_owned().map_err(|_| Error::Busy))
+            .transpose()?;
         let slot = self
             .0
             .slots
@@ -377,6 +414,7 @@ impl Pool {
             credits: Credits {
                 _slot: slot,
                 _bytes: bytes,
+                _bulk: bulk,
                 tracked: None,
             },
         })
@@ -393,6 +431,10 @@ impl Pool {
         if bytes.max(1) > self.0.byte_limit {
             return Err(Error::Busy);
         }
+        let bulk = match self.bulk_slots(bytes) {
+            Some(slots) => Some(slots.acquire_owned().await.map_err(|_| Error::Stopped)?),
+            None => None,
+        };
         let slot = self
             .0
             .slots
@@ -412,6 +454,7 @@ impl Pool {
             credits: Credits {
                 _slot: slot,
                 _bytes: bytes,
+                _bulk: bulk,
                 tracked: None,
             },
         })
@@ -502,6 +545,58 @@ impl Pool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn queued_large_reads_leave_the_unused_budget_for_small_reads() {
+        let pool = Pool::named_with_bulk("read", 1, 8, 128, Some(80)).unwrap();
+        let first = pool.submit(80, |_| ()).unwrap().retained().await.unwrap();
+        let mut next = Box::pin(pool.reserve_wait(80));
+        std::future::poll_fn(|cx| {
+            assert!(next.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        assert_eq!(pool.available(), (7, 48));
+        assert!(matches!(pool.reserve(49), Err(Error::Busy)));
+        assert_eq!(pool.submit(48, |_| 42).unwrap().await, Ok(42));
+        drop(first);
+        let second = next.await.unwrap();
+        assert_eq!(pool.available(), (7, 48));
+        drop(second);
+        assert_eq!(pool.available(), (8, 128));
+        pool.stop();
+        pool.join().await;
+    }
+
+    #[tokio::test]
+    async fn bulk_waiters_cancel_and_stop_without_claiming_shared_credits() {
+        let pool = Pool::named_with_bulk("read", 1, 4, 180, Some(80)).unwrap();
+        let first = pool.reserve(80).unwrap();
+        let second = pool.reserve_wait(80).await.unwrap();
+        let mut cancelled = Box::pin(pool.reserve_wait(80));
+        let mut waiting = Box::pin(pool.reserve_wait(80));
+        std::future::poll_fn(|cx| {
+            assert!(cancelled.as_mut().poll(cx).is_pending());
+            assert!(waiting.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        drop(cancelled);
+        assert_eq!(pool.available(), (2, 20));
+        drop(first);
+        assert!(matches!(pool.reserve(80), Err(Error::Busy)));
+        let third = waiting.await.unwrap();
+        let mut stopped = Box::pin(pool.reserve_wait(80));
+        std::future::poll_fn(|cx| {
+            assert!(stopped.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        pool.stop();
+        assert!(matches!(stopped.await, Err(Error::Stopped)));
+        drop((second, third));
+        pool.join().await;
+    }
+
     #[tokio::test]
     async fn tracked_capacity_survives_deferred_completion_until_reply_release() {
         let pool = Pool::new(1, 3, 100).unwrap();
