@@ -204,3 +204,58 @@ fn original_reply_callbacks_and_wire_values_for_all_short_batches() {
     }
     assert_eq!(batches.len(), 1 + 6 + 36 + 216);
 }
+
+#[test]
+fn optional_hash_diagnostics_distinguish_wrong_type_and_bad_encoding() {
+    use ae_codec::api::{ApiType, encode};
+
+    let account = encode(ApiType::AccountPubkey, &[1; 32]);
+    let contract = encode(ApiType::ContractPubkey, &[2; 32]);
+    let code = encode(ApiType::ContractBytearray, &[3]);
+    let call = json!({"contract_id":contract,"abi_version":3,"amount":1,"call_data":code});
+    for (method, field, mut params) in [
+        ("channels.message", "from", json!({"to":account,"info":"x"})),
+        ("channels.deposit", "block_hash", json!({"amount":1})),
+        ("channels.withdraw", "block_hash", json!({"amount":1})),
+        (
+            "channels.update.new",
+            "block_hash",
+            json!({"from":account,"to":account,"amount":1}),
+        ),
+        (
+            "channels.update.new_contract",
+            "block_hash",
+            json!({"vm_version":5,"abi_version":3,"deposit":0,"code":code,"call_data":code}),
+        ),
+        ("channels.update.call_contract", "block_hash", call.clone()),
+        ("channels.dry_run.call_contract", "block_hash", call),
+    ] {
+        for value in [
+            json!(null),
+            json!(false),
+            json!(0),
+            json!(1.5),
+            json!([]),
+            json!({}),
+            json!(""),
+            json!("bad"),
+        ] {
+            let reason = if value.is_string() {
+                "broken_encoding"
+            } else {
+                "invalid"
+            };
+            params[field] = value;
+            let request = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+            let request = request.as_object().unwrap();
+            let Action::Error(error) = decode(request) else {
+                panic!("expected a parameter error for {request:?}");
+            };
+            assert_eq!(error, Error::field(field, reason), "{request:?}");
+            assert_eq!(
+                error_response(&error, Some(request), None).unwrap()["error"]["code"],
+                -32603
+            );
+        }
+    }
+}

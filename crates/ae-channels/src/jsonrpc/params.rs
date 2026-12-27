@@ -82,6 +82,8 @@ pub(super) fn options(method: &str, params: &Value) -> Result<BTreeMap<&'static 
         let Some(value) = map.get(name) else { continue };
         let invalid = || Failure::Error(Error::field(name, "invalid"));
         let parsed = match name {
+            // sc_ws_utils:parse_by_type only decodes hashes for binary values.
+            "block_hash" | "from" if !value.is_string() => return Err(invalid()),
             "block_hash" => Argument::Binary(
                 value
                     .as_str()
