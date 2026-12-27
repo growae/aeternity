@@ -161,7 +161,7 @@ pub(super) async fn reconcile(
         return Err(Failure::Local(super::Error::ResourceLimit));
     }
     let reply = t
-        .request(n, &format!("/v3/transactions/{hash}"), None)
+        .reconcile_transaction(n, &hash)
         .await
         .map_err(Failure::Local)?
         .ok_or(Failure::Recovered)?;

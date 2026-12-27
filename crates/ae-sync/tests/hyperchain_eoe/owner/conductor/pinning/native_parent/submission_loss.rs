@@ -128,7 +128,7 @@ pub(in super::super) fn check_reconciled(node: &Node, control: &Control) {
     assert!(records(node).is_empty());
 }
 
-pub(in super::super) fn exercise_submission_loss() {
+pub(in super::super) fn exercise_submission_loss(dropped: u64) {
     assert!(std::env::var_os(STAGE).is_none());
     let root = PathBuf::from(std::env::var("AE_NATIVE_PARENT_CONTROL").unwrap());
     assert!(root.is_absolute() && root.is_dir());
@@ -144,12 +144,40 @@ pub(in super::super) fn exercise_submission_loss() {
     assert!(control.root.join("rust-child").is_dir());
     assert!(!control.root.join("command-1.json").exists());
     assert_eq!(control.read("lost-reply.json")["sent"], false);
+    if dropped > 0 {
+        control.write("drop-lookups.json", &json!({"count":dropped}));
+    }
     let next = Worker::run(&control.root, RECONCILE, control.deadline);
     assert_ne!(first["pid"], next["pid"]);
     assert_eq!(control.read("reopened.json")["pid"], next["pid"]);
     let result = control.read("child-result.json");
     assert_eq!(result["history"]["blocks"], 110);
     assert_eq!(result["posts"], 22);
+    if dropped > 0 {
+        let expected = &control.read("withheld.json")["snapshot"]["lookup"];
+        for i in 1..=dropped + 1 {
+            let attempt = control.read(&format!("reconciliation-{i}.json"));
+            assert_eq!(attempt["sent"], i > dropped);
+            assert_eq!(attempt["operation"], "GET");
+            assert_eq!(
+                attempt["path"],
+                format!(
+                    "/v3/transactions/{}",
+                    result["parent_transaction"].as_str().unwrap()
+                )
+            );
+            assert_eq!(&attempt["response"], expected);
+        }
+        assert_eq!(result["finalization"]["accepted"], true);
+        assert_eq!(result["finalization"]["height"], 6);
+        assert_eq!(
+            result["observations"].as_array().unwrap().last().unwrap()["custody"]
+                .as_array()
+                .unwrap()
+                .len(),
+            42
+        );
+    }
     assert_eq!(result["second_pin"]["distributed"], "3000005784896000014");
     assert!(!control.root.join("rust-child").exists());
     control.write(

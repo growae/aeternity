@@ -10,12 +10,18 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncRead, AsyncWrite},
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader},
     net::TcpStream,
     time::timeout,
 };
 mod redirect;
 mod retry;
+
+enum Exchange {
+    Unavailable,
+    Invalid,
+    Received(http::Received),
+}
 
 trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
@@ -116,7 +122,8 @@ impl Transport {
         body: Option<&[u8]>,
         authorization: bool,
         remaining_body: usize,
-    ) -> Result<Option<http::Received>, Error> {
+        check_disconnect: bool,
+    ) -> Result<Exchange, Error> {
         if authorization && node.chain != super::Chain::Aeternity && node.credentials.is_none() {
             return Err(Error::Configuration);
         }
@@ -133,7 +140,7 @@ impl Transport {
             }
         }
         let Some(tcp) = stream else {
-            return Ok(None);
+            return Ok(Exchange::Unavailable);
         };
         let mut stream: Box<dyn Stream> = if target.origin.scheme() == "https" {
             let name = rustls::pki_types::ServerName::try_from(target.host.clone())
@@ -144,7 +151,7 @@ impl Transport {
             {
                 Ok(tls) => Box::new(tls),
                 Err(e) if exhausted(&e) => return Err(Error::ResourceLimit),
-                Err(_) => return Ok(None),
+                Err(_) => return Ok(Exchange::Invalid),
             }
         } else {
             Box::new(tcp)
@@ -182,7 +189,18 @@ impl Transport {
             match http::write(&mut stream, bytes).await {
                 Ok(()) => (),
                 Err(http::Error::Limit) => return Err(Error::ResourceLimit),
-                Err(_) => return Ok(None),
+                Err(_) => return Ok(Exchange::Unavailable),
+            }
+        }
+        if check_disconnect {
+            // Distinguish a closed connection before any reply from a malformed
+            // or truncated HTTP response. Leave the first byte for the parser.
+            let mut reader = BufReader::with_capacity(1, stream);
+            match reader.fill_buf().await {
+                Ok([]) => return Ok(Exchange::Unavailable),
+                Ok(_) => stream = Box::new(reader),
+                Err(e) if exhausted(&e) => return Err(Error::ResourceLimit),
+                Err(_) => return Ok(Exchange::Unavailable),
             }
         }
         match http::read_with_policy(
@@ -198,11 +216,11 @@ impl Transport {
         )
         .await
         {
-            Ok(reply) => Ok(Some(reply)),
+            Ok(reply) => Ok(Exchange::Received(reply)),
             Err(http::Error::Limit | http::Error::Io(std::io::ErrorKind::OutOfMemory)) => {
                 Err(Error::ResourceLimit)
             }
-            Err(_) => Ok(None),
+            Err(_) => Ok(Exchange::Invalid),
         }
     }
     pub(crate) async fn response(
@@ -210,6 +228,32 @@ impl Transport {
         node: &Node,
         path: &str,
         body: Option<&[u8]>,
+    ) -> Result<Option<http::Response>, Error> {
+        self.response_with_reconnect(node, path, body, &[]).await
+    }
+    // This read is only for an existing undecided parent spend. Ordinary
+    // lookups and broadcasts retain their original transport behavior.
+    pub(super) async fn reconcile_transaction(
+        &self,
+        node: &Node,
+        hash: &str,
+    ) -> Result<Option<serde_json::Value>, Error> {
+        let reply = self
+            .response_with_reconnect(
+                node,
+                &format!("/v3/transactions/{hash}"),
+                None,
+                &[Duration::from_millis(50), Duration::from_millis(100)],
+            )
+            .await?;
+        Self::json(reply)
+    }
+    async fn response_with_reconnect(
+        &self,
+        node: &Node,
+        path: &str,
+        body: Option<&[u8]>,
+        delays: &[Duration],
     ) -> Result<Option<http::Response>, Error> {
         if path
             .bytes()
@@ -226,12 +270,31 @@ impl Transport {
             let authorization = body.is_some();
             let mut remaining = self.config.maximum_body_bytes;
             let mut follows = 0;
+            // Share the reconnect budget across redirects and native retries.
+            // Even a redirect to GET cannot make a POST replayable.
+            let mut reconnect = if body.is_none() { delays } else { &[] };
             loop {
-                let Some(reply) = self
-                    .exchange(node, &target, body, authorization, remaining)
+                let reply = match self
+                    .exchange(
+                        node,
+                        &target,
+                        body,
+                        authorization,
+                        remaining,
+                        !reconnect.is_empty(),
+                    )
                     .await?
-                else {
-                    return Ok(None);
+                {
+                    Exchange::Received(reply) => reply,
+                    Exchange::Invalid => return Ok(None),
+                    Exchange::Unavailable => {
+                        let Some((delay, rest)) = reconnect.split_first() else {
+                            return Ok(None);
+                        };
+                        reconnect = rest;
+                        tokio::time::sleep(*delay).await;
+                        continue;
+                    }
                 };
                 remaining = remaining
                     .checked_sub(reply.response.body.len())
@@ -279,11 +342,10 @@ impl Transport {
         path: &str,
         body: Option<&[u8]>,
     ) -> Result<Option<serde_json::Value>, Error> {
-        let Some(reply) = self
-            .response(node, path, body)
-            .await?
-            .filter(|r| r.status == 200)
-        else {
+        Self::json(self.response(node, path, body).await?)
+    }
+    fn json(reply: Option<http::Response>) -> Result<Option<serde_json::Value>, Error> {
+        let Some(reply) = reply.filter(|r| r.status == 200) else {
             return Ok(None);
         };
         match serde_json::from_slice(&reply.body) {
