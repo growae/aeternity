@@ -24,6 +24,7 @@ use std::{
     time::Duration,
 };
 
+mod deadline;
 mod download;
 pub use download::Download;
 pub mod generation;
@@ -241,7 +242,7 @@ pub struct Importer<O = Otp26> {
 }
 pub struct Ticket {
     pending: blocking::Pending<Result<Report, Failure>>,
-    timeout: Duration,
+    deadline: deadline::Deadline,
 }
 impl Ticket {
     // Poll this receipt once to completion. An empty poll retains the same
@@ -259,16 +260,7 @@ impl Ticket {
         self.pending.cancel();
     }
     pub async fn wait(self) -> Result<Report, Failure> {
-        tokio::time::timeout(self.timeout, self.pending)
-            .await
-            .map_err(|_| Failure {
-                progress: None,
-                error: Error::Timeout,
-            })?
-            .map_err(|e| Failure {
-                progress: None,
-                error: e.into(),
-            })?
+        self.deadline.wait(self.pending).await
     }
 }
 impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
@@ -600,6 +592,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             requested,
             direction,
             now_ms,
+            tokio::time::Instant::now() + self.context.config.timeout,
         )
     }
     // A reconstructed or full gossip block still goes through standalone
@@ -640,7 +633,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             .submit(move |cancel| context.apply_created_key(header, now_ms, cancel, parent))
             .map(|pending| Ticket {
                 pending,
-                timeout: self.context.config.timeout,
+                deadline: deadline::Deadline::Single(self.context.config.timeout),
             })
             .map_err(Into::into)
     }
@@ -662,7 +655,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             .submit(move |cancel| context.apply_created_block_at(bytes, now_ms, cancel, parent))
             .map(|pending| Ticket {
                 pending,
-                timeout: self.context.config.timeout,
+                deadline: deadline::Deadline::Single(self.context.config.timeout),
             })
             .map_err(Into::into)
     }
@@ -683,7 +676,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
                 .submit(move |cancel| context.apply_block(bytes, now_ms, cancel, origin))
                 .map(|pending| Ticket {
                     pending,
-                    timeout: self.context.config.timeout,
+                    deadline: deadline::Deadline::Single(self.context.config.timeout),
                 })
                 .map_err(Into::into);
         }
@@ -733,11 +726,12 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         requested: Hash256,
         direction: Direction,
         now_ms: u64,
+        first: tokio::time::Instant,
     ) -> Result<Ticket, Error> {
         self.check_open()?;
         self.intake(
             reservation,
-            intake::Material::Generation(input, requested, direction),
+            intake::Material::Generation(input, requested, direction, first),
             now_ms,
             None,
             vec![],

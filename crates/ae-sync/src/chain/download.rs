@@ -39,12 +39,6 @@ fn empty(error: Error) -> Failure {
         error,
     }
 }
-fn unknown_timeout() -> Failure {
-    Failure {
-        progress: None,
-        error: Error::Timeout,
-    }
-}
 impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
     async fn admitted(&self, owner: &network::Handle, client: &net::Client) -> Result<(), Error> {
         self.check_open()?;
@@ -189,33 +183,45 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         download: Download<O>,
         now_ms: u64,
     ) -> Result<Report, Failure> {
-        let operation = async {
-            self.check_open().map_err(empty)?;
-            if !Arc::ptr_eq(&self.context, &download.owner) {
-                return Err(empty(Error::Configuration));
-            }
-            let mut shutdown = self.context.shutdown.subscribe();
-            tokio::select! {
-                biased;
-                _=shutdown.wait_for(|stopped|*stopped)=>return Err(empty(Error::Closed)),
-                result=self.admitted(owner,&download.live.client)=>result.map_err(empty)?,
-            }
-            let Download {
-                owner: _,
-                reservation,
-                live,
-                requested,
-                direction,
-            } = download;
-            self.submit(reservation, Input::Live(live), requested, direction, now_ms)
-                .map_err(empty)?
-                .wait()
-                .await
-        };
-        // Once submitted, cancellation/timeout can race a durable commit.
-        tokio::time::timeout(self.context.config.timeout, operation)
-            .await
-            .map_err(|_| unknown_timeout())?
+        let deadline = tokio::time::Instant::now() + self.context.config.timeout;
+        self.import_before(owner, download, now_ms, deadline).await
+    }
+    async fn import_before(
+        &self,
+        owner: &network::Handle,
+        download: Download<O>,
+        now_ms: u64,
+        first: tokio::time::Instant,
+    ) -> Result<Report, Failure> {
+        self.check_open().map_err(empty)?;
+        if !Arc::ptr_eq(&self.context, &download.owner) {
+            return Err(empty(Error::Configuration));
+        }
+        let mut shutdown = self.context.shutdown.subscribe();
+        tokio::select! {
+            biased;
+            _=shutdown.wait_for(|stopped|*stopped)=>return Err(empty(Error::Closed)),
+            _=tokio::time::sleep_until(first)=>return Err(empty(Error::Timeout)),
+            result=self.admitted(owner,&download.live.client)=>result.map_err(empty)?,
+        }
+        let Download {
+            owner: _,
+            reservation,
+            live,
+            requested,
+            direction,
+        } = download;
+        self.submit(
+            reservation,
+            Input::Live(live),
+            requested,
+            direction,
+            now_ms,
+            first,
+        )
+        .map_err(empty)?
+        .wait()
+        .await
     }
     pub async fn fetch(
         &self,
@@ -225,13 +231,10 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         direction: Direction,
         now_ms: u64,
     ) -> Result<Report, Failure> {
-        let operation = async {
-            let download = self.download(owner, client, requested, direction).await?;
-            self.import_download(owner, download, now_ms).await
-        };
-        // Preserve the existing whole-fetch deadline, including import time.
-        tokio::time::timeout(self.context.config.timeout, operation)
-            .await
-            .map_err(|_| unknown_timeout())?
+        // Keep the original first deadline through download, re-admission
+        // and queueing. Only the accepted generation can extend it.
+        let first = tokio::time::Instant::now() + self.context.config.timeout;
+        let download = self.download(owner, client, requested, direction).await?;
+        self.import_before(owner, download, now_ms, first).await
     }
 }

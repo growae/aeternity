@@ -293,6 +293,7 @@ impl<O: MapOrder> Context<O> {
         direction: Direction,
         now_ms: u64,
         cancel: blocking::Cancellation,
+        deadline: &deadline::Deadline,
     ) -> Result<Report, Failure> {
         let _poison = Poison(&self.recovery);
         let mut progress = Report::default();
@@ -308,7 +309,10 @@ impl<O: MapOrder> Context<O> {
         };
         for block in generation.blocks() {
             match self.insert(block, now_ms, &cancel, client, ledger::Origin::Sync) {
-                Ok(accepted) => progress.accepted.push(accepted),
+                Ok(accepted) => {
+                    progress.accepted.push(accepted);
+                    deadline.acknowledged();
+                }
                 Err(error) => {
                     return Err(Failure {
                         progress: Some(progress),

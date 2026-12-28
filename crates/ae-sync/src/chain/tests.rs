@@ -10,6 +10,7 @@ use std::sync::{Mutex, atomic::AtomicU64};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 mod consensus_switch;
+mod deadline;
 mod query;
 mod query_forks;
 mod query_scan;

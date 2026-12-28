@@ -5,7 +5,7 @@ type Task = blocking::Deferred<Result<Report, Failure>>;
 pub(super) enum Material {
     Encoded(Vec<u8>, ledger::Origin),
     Block(Box<Block>, ledger::Origin),
-    Generation(Input, Hash256, Direction),
+    Generation(Input, Hash256, Direction, tokio::time::Instant),
 }
 struct Job<O> {
     context: Arc<Context<O>>,
@@ -15,6 +15,7 @@ struct Job<O> {
     origin: ledger::Origin,
     now: u64,
     progress: Report,
+    deadline: deadline::Deadline,
     client: Option<net::Client>,
     held: Vec<Box<dyn Send>>,
     route: Route,
@@ -47,6 +48,13 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let deadline = match &material {
+            Material::Generation(_, _, _, first) => {
+                deadline::Deadline::generation(context.config.timeout, *first)
+            }
+            _ => deadline::Deadline::Single(context.config.timeout),
+        };
+        let clock = deadline.clone();
         let Some(route) = route else {
             let pending = reservation.submit(move |cancel| {
                 let result = match material {
@@ -60,17 +68,14 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
                         client.as_ref(),
                         origin,
                     ),
-                    Material::Generation(input, requested, direction) => {
-                        context.apply(input, requested, direction, now, cancel)
+                    Material::Generation(input, requested, direction, _) => {
+                        context.apply(input, requested, direction, now, cancel, &clock)
                     }
                 };
                 drop(held);
                 result
             })?;
-            return Ok(Ticket {
-                pending,
-                timeout: self.context.config.timeout,
-            });
+            return Ok(Ticket { pending, deadline });
         };
         let reads = self.jobs.executor();
         let writes = self.writes.executor();
@@ -84,6 +89,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
                 origin: ledger::Origin::Sync,
                 now,
                 progress: Report::default(),
+                deadline: clock,
                 client,
                 held,
                 route,
@@ -102,7 +108,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
                         job.origin = origin;
                         Ok(vec![*block])
                     }
-                    Material::Generation(input, requested, direction) => {
+                    Material::Generation(input, requested, direction, _) => {
                         let generation = job
                             .context
                             .decode(&input, requested, direction, now, &cancel)?;
@@ -122,10 +128,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
                 Err(error) => job.fail(task, error),
             }
         })?;
-        Ok(Ticket {
-            pending,
-            timeout: self.context.config.timeout,
-        })
+        Ok(Ticket { pending, deadline })
     }
     pub(super) fn created_reservation(&self) -> Result<blocking::Reservation, Error> {
         self.check_open()?;
@@ -200,6 +203,7 @@ impl<O: MapOrder + Send + Sync + 'static> Job<O> {
             let resume: Box<dyn FnOnce() + Send> = Box::new(move || match resume_result {
                 Ok(report) => {
                     self.progress.accepted.extend(report.accepted);
+                    self.deadline.acknowledged();
                     if self.blocks.len() == 0 {
                         // The actual last write result survives importer stop;
                         // no fresh worker submission is needed to deliver it.
