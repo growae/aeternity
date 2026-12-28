@@ -19,6 +19,10 @@ use ae_vm_fate::{
 use serde_json::{Value as J, json};
 use std::sync::{Arc, LazyLock};
 
+#[path = "mainnet_contract_create/canonical.rs"]
+mod canonical;
+#[path = "support/historical_state.rs"]
+mod historical_state;
 #[path = "../../ae-vm-fate/tests/support/otp_order.rs"]
 mod otp_order;
 static DATA: LazyLock<J> = LazyLock::new(|| {
@@ -388,7 +392,10 @@ fn check_preclaim_link(earlier: &J, later: &J) {
     assert!(end["accounts"].as_array().unwrap().contains(account));
 }
 
-fn check_headers(row: &J, body: &[SignedTransaction<Transaction>]) -> [u8; 32] {
+fn check_headers(
+    row: &J,
+    body: &[SignedTransaction<Transaction>],
+) -> ae_codec::headers::MicroHeader {
     let header = Header::decode(&bytes(&row["public_header"]), HeaderMode::ProofOfWork).unwrap();
     assert_eq!(
         header.hash().unwrap().0.as_slice(),
@@ -444,7 +451,26 @@ fn check_headers(row: &J, body: &[SignedTransaction<Transaction>]) -> [u8; 32] {
     );
     assert_eq!(micro.time, row["time"].as_u64().unwrap());
 
-    micro.common.state_hash
+    micro
+}
+
+fn check_effects(
+    batch: &transactions::batch::Receipt,
+    body: &[SignedTransaction<Transaction>],
+    steps: &[J],
+    observed: &J,
+) {
+    assert_eq!(
+        J::Array(batch.events.iter().map(event).collect()),
+        observed["events"]
+    );
+    assert!(batch.rejected.is_empty());
+    assert_eq!(batch.accepted.len(), steps.len());
+    for (i, (index, receipt)) in batch.accepted.iter().enumerate() {
+        assert_eq!(*index, i);
+        assert_eq!(receipt.transaction_hash, Some(body[i].hash()));
+        check_receipt(receipt, &steps[i]);
+    }
 }
 
 fn check_body(row: &J, observed: &J, profiles: &[&J]) -> (u64, usize) {
@@ -452,7 +478,7 @@ fn check_body(row: &J, observed: &J, profiles: &[&J]) -> (u64, usize) {
     let height = row["height"].as_u64().unwrap();
     let steps = row["steps"].as_array().unwrap();
     let body: Vec<_> = steps.iter().map(decode_signed).collect();
-    let global = check_headers(row, &body);
+    let global = check_headers(row, &body).common.state_hash;
     let seed=observed.get("preclaim").map(|pre| {
         let claim=body.iter().find(|tx| matches!(tx.transaction().leaf(),TransactionLeaf::Name(n) if matches!(n.operation(), NameOperation::Claim{..}))).unwrap();
         minerva_preclaim(pre,claim)
@@ -501,19 +527,9 @@ fn check_body(row: &J, observed: &J, profiles: &[&J]) -> (u64, usize) {
                 assert_eq!(result.fees, num_bigint::BigInt::from(fees));
                 let batch = result.transactions;
                 assert_eq!(batch.remaining_gas, Some((limit - gas).into()));
-                assert_eq!(
-                    J::Array(batch.events.iter().map(event).collect()),
-                    observed["events"]
-                );
-                assert!(batch.rejected.is_empty());
-                assert_eq!(batch.accepted.len(), steps.len());
-                for (i, (index, receipt)) in batch.accepted.iter().enumerate() {
-                    assert_eq!(*index, i);
-                    assert_eq!(receipt.transaction_hash, Some(body[i].hash()));
-                    check_receipt(receipt, &steps[i]);
-                }
-                // Only the selected accounts, commitments and contract
-                // state were available. The public state root is global.
+                check_effects(&batch, &body, steps, observed);
+                // The projected trees contain only the selected accounts,
+                // commitments and contract state.
                 assert_eq!(
                     snapshot(&state),
                     sorted_snapshot(&steps.last().unwrap()["after_state"])

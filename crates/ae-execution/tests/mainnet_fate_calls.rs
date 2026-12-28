@@ -24,6 +24,8 @@ use ae_vm_fate::{
 use serde_json::{Value as J, json};
 use std::sync::{Arc, LazyLock};
 
+#[path = "support/historical_state.rs"]
+mod historical_state;
 #[path = "../../ae-vm-fate/tests/support/otp_order.rs"]
 mod otp_order;
 static DATA: LazyLock<J> = LazyLock::new(|| {
