@@ -426,8 +426,7 @@ fn check_lookups(block: J, height: u64, first: usize, previous_bytes: usize) {
 // accounts and map are a projection. The map metadata records 32,768
 // entries and only touched keys are represented. The expected state roots
 // come from running this projection through the original node.
-#[test]
-fn lima_map_write_read_write_is_atomic_at_the_exact_gas_boundary() {
+fn map_batch() -> (J, Vec<SignedTransaction<Transaction>>, Trees) {
     let mut row: J = serde_json::from_str(include_str!("../fixtures/lima_map_batch.json")).unwrap();
     let raw: Vec<_> = row["signed"]
         .take()
@@ -452,6 +451,12 @@ fn lima_map_write_read_write_is_atomic_at_the_exact_gas_boundary() {
         false,
     );
     assert_eq!(pre.roots().hash().0, key(&row["opening_root"]));
+    (row, signed, pre)
+}
+
+#[test]
+fn lima_map_write_read_write_is_atomic_at_the_exact_gas_boundary() {
+    let (row, signed, pre) = map_batch();
     let limit = 1_810_729;
     let exact = batch::Options::strict_block(limit.into());
     let short = batch::Options::strict_block((limit - 1).into());
@@ -501,9 +506,95 @@ fn lima_map_write_read_write_is_atomic_at_the_exact_gas_boundary() {
                 "tx_nonce_already_used_for_account"
             );
             assert_eq!(selected.accepted.len(), 3);
+            for ((index, receipt), (source, tx)) in selected
+                .accepted
+                .iter()
+                .zip([0, 2, 3].into_iter().zip(&signed))
+            {
+                assert_eq!(*index, source);
+                assert_eq!(receipt.transaction_hash, Some(tx.hash()));
+            }
             assert_eq!(selected.remaining_gas, result.remaining_gas);
             assert_eq!(selected.events, result.events);
             assert_eq!(snapshot(&candidate), snapshot(&state));
+        });
+    }
+}
+
+// The historical lookup above misses every key written by its predecessor.
+// Branch after the first real transaction and run three local, unsigned VM
+// inputs against that same projection. Include repeated and missing keys.
+#[test]
+fn lima_map_readback_observes_the_write_and_a_later_overwrite() {
+    use ae_tx::CanonicalTransaction;
+    use ae_vm_fate::{abi, encoding, value::Value as Term};
+    fn argument(tx: &Transaction) -> Term {
+        let TransactionLeaf::Contract(call) = tx.leaf() else {
+            panic!()
+        };
+        let (_, mut args) =
+            abi::decode_vm_calldata(call.operation().call_data(), Default::default()).unwrap();
+        assert_eq!(args.len(), 1);
+        args.pop().unwrap()
+    }
+    let (row, signed, pre) = map_batch();
+    let steps: [J; 3] =
+        serde_json::from_str(include_str!("../fixtures/lima_map_readback.json")).unwrap();
+    for profile in DATA["profiles"].as_array().unwrap() {
+        with_config(&row, profile, |context, config| {
+            let mut state = pre.clone();
+            transactions::execute_signed(&signed[0], &mut state, context, &config).unwrap();
+            assert_eq!(state.roots().hash().0, key(&row["steps"][0]["root"]));
+            let Term::Map(mut written) = argument(signed[0].transaction()) else {
+                panic!()
+            };
+            assert_eq!(written.len(), 14);
+            for (i, step) in steps.iter().enumerate() {
+                let tx = Transaction::decode(&bytes(&step["tx"])).unwrap();
+                let before = entries(state.contracts.tree());
+                let result = transactions::process(&tx, &mut state, context, &config).unwrap();
+                assert_eq!(result.gas, number(&step["used_gas"]));
+                assert_eq!(state.roots().hash().0, key(&step["root"]));
+                let call = result.call.unwrap();
+                assert_eq!(
+                    ae_crypto::blake2b_256(&call.serialize().unwrap()).0,
+                    key(&step["call_digest"])
+                );
+                let value = encoding::decode(&call.return_value, Default::default()).unwrap();
+                let after = entries(state.contracts.tree());
+                if i == 1 {
+                    let Term::Map(update) = argument(&tx) else {
+                        panic!()
+                    };
+                    assert_eq!(update.len(), 1);
+                    let (k, v) = update.into_iter().next().unwrap();
+                    let old = written.insert(k, v.clone()).unwrap();
+                    assert_ne!(old, v);
+                    assert_eq!(value, Term::Boolean(true));
+                    assert_ne!(before, after);
+                } else {
+                    assert_eq!(before, after);
+                    let Term::List(keys) = argument(&tx) else {
+                        panic!()
+                    };
+                    assert_eq!(keys.len(), 17);
+                    assert!(written.keys().all(|k| keys.contains(k)));
+                    assert_eq!(keys.first(), keys.last());
+                    assert!(!written.contains_key(&keys[1]));
+                    let expected = keys
+                        .into_iter()
+                        .rev()
+                        .map(|k| {
+                            let v = written
+                                .get(&k)
+                                .cloned()
+                                .unwrap_or_else(|| Term::String(Vec::new()));
+                            Term::Tuple(vec![k, v])
+                        })
+                        .collect();
+                    assert_eq!(value, Term::List(expected));
+                }
+            }
         });
     }
 }
