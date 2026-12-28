@@ -241,3 +241,159 @@ async fn closed_reattachment_endpoint_is_logged_then_observed_without_leaking_re
     assert_eq!(session.bytes.available_permits(), BYTES);
     assert_eq!(session.history(64, None, None).len(), 2);
 }
+
+const RECONNECT_BYTES: usize = 512;
+const UP_BYTES: usize = 256 + "info".len() + 32;
+
+async fn disconnected_with_history(room: usize, info: bool) -> Session {
+    use ae_channels::codec;
+    let mut policy = Policy {
+        log_keep: 300,
+        ..Default::default()
+    };
+    policy.flags.set("info", info).unwrap();
+    let (mut session, receiver) = Session::new(policy, Some(token(7))).unwrap();
+    session.set_channel([42; 32]).unwrap();
+
+    // Fill the byte limit with shared, bounded peer entries while leaving
+    // plenty of slots in the count window. Include the monitored disconnect.
+    let size = 1 << 16;
+    let data = vec![0; size];
+    let message = |len| {
+        codec::Message::Error(codec::Data {
+            channel_id: &[42; 32],
+            data: &data[..len],
+        })
+    };
+    session.log_dropped_peer(&message(0)).unwrap();
+    let overhead = session.log.pop_oldest().unwrap().bytes;
+    session.log_dropped_peer(&message(size - overhead)).unwrap();
+    let row = session.log.iter().next().unwrap().clone();
+    assert_eq!(row.bytes, size);
+    for _ in 1..BYTES / size - 1 {
+        session.log.add(row.clone());
+    }
+    session
+        .log_dropped_peer(&message(size - overhead - 256 - room))
+        .unwrap();
+    drop(receiver);
+    tokio::time::timeout_at(deadline(), session.monitor().closed())
+        .await
+        .unwrap();
+    session.observe_client_down(true);
+    assert_eq!(session.client_id(), None);
+    assert_eq!(
+        session.log.iter().map(|e| e.bytes).sum::<usize>(),
+        BYTES - room
+    );
+    session
+}
+
+async fn rejoin(phase: &str, info: bool, room: usize) {
+    let mut session = disconnected_with_history(room, info).await;
+    let before = session.log.iter().count();
+    let (attachment, mut receiver) = Attachment::new().unwrap();
+    let client = attachment.id();
+    session
+        .reattach(phase, None, attachment, token(7), deadline())
+        .await
+        .unwrap();
+    assert_eq!(session.client_id(), Some(client));
+    let history = session.history(300, None, None);
+    let required = RECONNECT_BYTES + usize::from(info) * UP_BYTES;
+    let removed = usize::from(room < required);
+    assert_eq!(history.len(), before + 1 + usize::from(info) - removed);
+    assert!(history.iter().map(|e| e.bytes).sum::<usize>() <= BYTES);
+    let received = &history[usize::from(info)].entry;
+    assert_eq!(received.operation, "rcv");
+    assert_eq!(received.tag, "unknown");
+    assert!(
+        matches!(received.value.as_ref(), HistoryValue::ClientReconnect(request) if request.client == client)
+    );
+    assert_eq!(history[usize::from(info) + 1].entry.operation, "disconnect");
+    if info {
+        let report = receiver.recv(deadline()).await.unwrap().message;
+        assert_eq!(report.tag, "info");
+        assert_eq!(report.channel, Some([42; 32]));
+        assert!(matches!(report.info, Payload::FsmUp(_)));
+        assert!(Arc::ptr_eq(
+            history[0].entry.value.as_report().unwrap(),
+            &report
+        ));
+    }
+    assert!(receiver.0.try_recv().is_err());
+    assert_eq!(session.bytes.available_permits(), BYTES);
+}
+
+#[tokio::test]
+async fn reconnect_full_window_delivers_one_fsm_up_after_disconnect() {
+    rejoin("open", true, 0).await;
+}
+
+#[tokio::test]
+async fn reconnect_one_byte_short_keeps_request_and_report() {
+    rejoin("channel_closing", true, RECONNECT_BYTES + UP_BYTES - 1).await;
+}
+
+#[tokio::test]
+async fn reconnect_exact_fit_preserves_the_entire_history() {
+    rejoin("open", true, RECONNECT_BYTES + UP_BYTES).await;
+    rejoin("channel_closing", false, RECONNECT_BYTES).await;
+}
+
+#[tokio::test]
+async fn reconnect_muted_info_needs_just_the_request_entry() {
+    rejoin("open", false, 0).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn reconnect_expired_delivery_keeps_only_the_received_request_until_retry() {
+    retry_delivery(false).await;
+    retry_delivery(true).await;
+}
+
+async fn retry_delivery(stall_mailbox: bool) {
+    let mut session = disconnected_with_history(RECONNECT_BYTES, true).await;
+    let before = session.log.iter().count();
+    let (attachment, mut receiver) = Attachment::new().unwrap();
+    let slots = stall_mailbox.then(|| {
+        (0..MAILBOX)
+            .map(|_| attachment.sender.clone().try_reserve_owned().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let credit = (!stall_mailbox).then(|| {
+        session
+            .bytes
+            .clone()
+            .try_acquire_many_owned(BYTES as u32)
+            .unwrap()
+    });
+    let at = Instant::now() + Duration::from_millis(20);
+    assert!(matches!(
+        session
+            .reattach("open", None, attachment.clone(), token(7), at)
+            .await,
+        Err(Error::Timeout)
+    ));
+    assert_eq!(session.client_id(), None);
+    assert_eq!(session.log.iter().count(), before + 1);
+    assert_eq!(session.log.iter().next().unwrap().entry.operation, "rcv");
+    assert!(receiver.0.try_recv().is_err());
+    drop((slots, credit));
+    assert_eq!(session.bytes.available_permits(), BYTES);
+    assert_eq!(attachment.sender.capacity(), MAILBOX);
+    session
+        .reattach("open", None, attachment, token(7), deadline())
+        .await
+        .unwrap();
+    assert_eq!(session.client_id(), Some(receiver.id()));
+    let reports = session.history(300, Some(&["rpt".into()]), None);
+    assert_eq!(reports.len(), 1);
+    assert_eq!(session.history(300, Some(&["rcv".into()]), None).len(), 2);
+    let report = receiver.recv(deadline()).await.unwrap().message;
+    assert!(Arc::ptr_eq(
+        reports[0].entry.value.as_report().unwrap(),
+        &report
+    ));
+    assert!(receiver.0.try_recv().is_err());
+}

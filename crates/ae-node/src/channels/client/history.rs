@@ -168,7 +168,10 @@ impl Session {
         )
     }
     pub(super) fn prepare_reattachment(&self, request: Reattachment) -> Result<Prepared, Error> {
-        self.prepare_history(
+        // Reconnect records the request before deciding whether to attach.
+        // Reserve its row separately from the optional fsm_up report so
+        // cancelled delivery never commits a report or its eviction.
+        self.prepare_reserved_entry(
             "rcv",
             "unknown",
             HistoryValue::ClientReconnect(request),
@@ -180,7 +183,7 @@ impl Session {
         report: Arc<Report<Payload>>,
         weight: usize,
     ) -> Result<Prepared, Error> {
-        self.prepare_history("rpt", "info", HistoryValue::Report(report), weight)
+        self.prepare_reserved_entry("rpt", "info", HistoryValue::Report(report), weight)
     }
 
     pub(in crate::channels) fn log_dropped_peer(
