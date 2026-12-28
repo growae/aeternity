@@ -5,7 +5,7 @@ use transactions::batch::{self, Failure, Options, Rejection};
 
 // The original snapshots have only insertions and replacements across
 // each transaction group. Calls are pruned separately at each new key.
-fn apply_changes(previous: &J, changes: &J) -> J {
+pub(super) fn apply_changes(previous: &J, changes: &J) -> J {
     let mut state = previous.clone();
     for tree in [
         "accounts",

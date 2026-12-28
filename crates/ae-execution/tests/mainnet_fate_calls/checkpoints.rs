@@ -1,6 +1,8 @@
 use super::*;
 use ae_execution::transactions::batch;
 
+#[path = "checkpoints/accounts.rs"]
+mod accounts;
 #[path = "checkpoints/aevm.rs"]
 mod aevm;
 #[path = "checkpoints/canonical.rs"]
