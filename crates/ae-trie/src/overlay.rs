@@ -1,7 +1,14 @@
 use crate::{Error, NodeReader, NodeWriter};
 use ae_crypto::blake2b_256;
 use ae_types::Hash256;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 #[derive(Debug, Clone, Copy)]
 pub struct OverlayLimits {
@@ -16,12 +23,155 @@ impl Default for OverlayLimits {
         }
     }
 }
+type Nodes = BTreeMap<Hash256, Vec<u8>>;
+type Group = [Arc<Nodes>; 16];
+
+// Small overlays, and overlays with a single writer, keep the original tree.
+// Split only when a snapshot with many staged nodes first diverges.
+enum Index {
+    Flat(Nodes, AtomicBool),
+    Split(Box<Split>),
+}
+
+struct Split {
+    groups: [Arc<Group>; 16],
+    len: usize,
+    ordered: OnceLock<Nodes>,
+}
+
+impl Split {
+    fn new() -> Self {
+        let empty = Arc::new(Nodes::new());
+        let group = Arc::new(std::array::from_fn(|_| empty.clone()));
+        Self {
+            groups: std::array::from_fn(|_| group.clone()),
+            len: 0,
+            ordered: OnceLock::new(),
+        }
+    }
+
+    fn insert(&mut self, hash: Hash256, bytes: Vec<u8>) {
+        let i = usize::from(hash.0[0]);
+        let group = Arc::make_mut(&mut self.groups[i >> 4]);
+        Arc::make_mut(&mut group[i & 15]).insert(hash, bytes);
+        self.len += 1;
+    }
+}
+
+impl Default for Index {
+    fn default() -> Self {
+        Self::flat(Nodes::new())
+    }
+}
+
+impl Clone for Index {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Flat(nodes, observed)
+                if nodes.len() < 128 || observed.load(Ordering::Relaxed) =>
+            {
+                Self::flat(nodes.clone())
+            }
+            Self::Flat(nodes, _) => {
+                let mut parts = Box::new(Split::new());
+                for (hash, bytes) in nodes {
+                    parts.insert(*hash, bytes.clone());
+                }
+                Self::Split(parts)
+            }
+            Self::Split(parts) => {
+                if let Some(nodes) = parts.ordered.get() {
+                    return Self::flat(nodes.clone());
+                }
+                Self::Split(Box::new(Split {
+                    groups: parts.groups.clone(),
+                    len: parts.len,
+                    ordered: OnceLock::new(),
+                }))
+            }
+        }
+    }
+}
+
+impl fmt::Debug for Index {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Flat(nodes, _) => nodes.fmt(f),
+            Self::Split(parts) => f.debug_map().entries(parts.iter()).finish(),
+        }
+    }
+}
+
+impl Split {
+    fn iter(&self) -> impl Iterator<Item = (&Hash256, &Vec<u8>)> {
+        self.groups
+            .iter()
+            .flat_map(|group| group.iter())
+            .flat_map(|bucket| bucket.iter())
+    }
+}
+
+impl Index {
+    fn flat(nodes: Nodes) -> Self {
+        Self::Flat(nodes, AtomicBool::new(false))
+    }
+
+    fn ordered(&self) -> &Nodes {
+        match self {
+            Self::Flat(nodes, observed) => {
+                // Remember ordered consumers only until the next write. The
+                // hint affects allocation strategy, never contents or limits.
+                observed.store(true, Ordering::Relaxed);
+                nodes
+            }
+            Self::Split(parts) => parts.ordered.get_or_init(|| {
+                parts
+                    .iter()
+                    .map(|(hash, bytes)| (*hash, bytes.clone()))
+                    .collect()
+            }),
+        }
+    }
+
+    fn get(&self, hash: &Hash256) -> Option<&Vec<u8>> {
+        match self {
+            Self::Flat(nodes, _) => nodes.get(hash),
+            Self::Split(parts) => {
+                let i = usize::from(hash.0[0]);
+                parts.groups[i >> 4][i & 15].get(hash)
+            }
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Flat(nodes, _) => nodes.len(),
+            Self::Split(parts) => parts.len,
+        }
+    }
+
+    fn insert(&mut self, hash: Hash256, bytes: Vec<u8>) {
+        if let Self::Split(parts) = self
+            && let Some(nodes) = parts.ordered.take()
+        {
+            *self = Self::flat(nodes);
+        }
+        match self {
+            Self::Flat(nodes, observed) => {
+                *observed.get_mut() = false;
+                nodes.insert(hash, bytes);
+            }
+            Self::Split(parts) => parts.insert(hash, bytes),
+        }
+    }
+}
+
 // Clones share immutable staged nodes until a write. A discarded execution
 // cannot leak its changes into its parent or another transaction snapshot.
 #[derive(Debug, Clone)]
 pub struct Overlay<S> {
     base: S,
-    nodes: Arc<BTreeMap<Hash256, Vec<u8>>>,
+    nodes: Arc<Index>,
     bytes: usize,
     limits: OverlayLimits,
 }
@@ -34,8 +184,14 @@ impl<S> Overlay<S> {
             limits,
         }
     }
+    // Requesting the complete ordered map can retain a second copy of
+    // the staged payload. Use pending_node for reachable-path traversal.
     pub fn pending(&self) -> &BTreeMap<Hash256, Vec<u8>> {
-        &self.nodes
+        self.nodes.ordered()
+    }
+    // Read only this overlay, without consulting the backing store.
+    pub fn pending_node(&self, hash: &Hash256) -> Option<&[u8]> {
+        self.nodes.get(hash).map(Vec::as_slice)
     }
     pub fn base(&self) -> &S {
         &self.base
@@ -57,7 +213,7 @@ impl<S: NodeReader> NodeWriter for Overlay<S> {
         if blake2b_256(&bytes) != hash {
             return Err(Error::HashMismatch(hash));
         }
-        if self.nodes.contains_key(&hash) {
+        if self.nodes.get(&hash).is_some() {
             return Ok(());
         }
         let size = self
