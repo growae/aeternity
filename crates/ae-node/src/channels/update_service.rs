@@ -1701,15 +1701,22 @@ impl Driver {
                                     Error::Round(Box::new(round::Error::Client(Box::new(e))))
                                 })?;
                         }
-                        PeerEvent::Attach(request)
-                            if state == State::Open && !self.session.peer_connected() =>
-                        {
-                            self.session
-                                .begin_peer_attachment(*request, self.deadline())
-                                .map_err(|e| Error::Round(Box::new(e)))?;
-                        }
-                        PeerEvent::Attach(request) if state == State::Open || state.passive() => {
-                            request.reject(ae_channels::routing::Rejection::InvalidAttach)
+                        PeerEvent::Attach(request) => {
+                            match peer_attachment(state, self.role, self.session.peer_connected()) {
+                                PeerAttachment::Accept => self
+                                    .session
+                                    .begin_peer_attachment(*request, self.deadline())
+                                    .map_err(|e| Error::Round(Box::new(e)))?,
+                                PeerAttachment::Reject => {
+                                    request.reject(ae_channels::routing::Rejection::InvalidAttach)
+                                }
+                                PeerAttachment::Postpone => self.postpone(
+                                    state,
+                                    Input::Event(funding::Event::PendingPeer(PeerEvent::Attach(
+                                        request,
+                                    ))),
+                                )?,
+                            }
                         }
                         event => {
                             self.postpone(state, Input::Event(funding::Event::PendingPeer(event)))?
@@ -2091,6 +2098,23 @@ fn retryable(error: &round::Error) -> bool {
         _ => false,
     }
 }
+// A routed attachment is an attach_responder call. A retained listener can
+// outlive the transition from open to channel_closing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PeerAttachment {
+    Accept,
+    Reject,
+    Postpone,
+}
+fn peer_attachment(state: State, role: Role, peer_connected: bool) -> PeerAttachment {
+    match state {
+        State::Open if !peer_connected => PeerAttachment::Accept,
+        State::Closing if role == Role::Responder => PeerAttachment::Accept,
+        _ if state.postpones_unhandled_call() => PeerAttachment::Postpone,
+        _ => PeerAttachment::Reject,
+    }
+}
+
 // These states use handle_common_event(..., error, ...) in aesc_fsm.
 fn rejects_unhandled_cast(state: State) -> bool {
     matches!(

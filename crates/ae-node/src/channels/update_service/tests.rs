@@ -178,3 +178,66 @@ async fn peer_loss_during_closing_or_terminal_shutdown_does_not_reaccept() {
         ));
     }
 }
+
+#[test]
+fn retained_responder_can_attach_after_the_channel_starts_closing() {
+    use ae_channels::lifecycle::{Disconnect, disconnected};
+    assert_eq!(
+        disconnected(false, Role::Responder, true, true),
+        Disconnect::Reestablish
+    );
+    assert_eq!(
+        peer_attachment(State::Open, Role::Responder, false),
+        PeerAttachment::Accept
+    );
+    assert_eq!(
+        peer_attachment(State::Open, Role::Responder, true),
+        PeerAttachment::Reject
+    );
+    for connected in [false, true] {
+        assert_eq!(
+            peer_attachment(State::Closing, Role::Responder, connected),
+            PeerAttachment::Accept
+        );
+        assert_eq!(
+            peer_attachment(State::Closing, Role::Initiator, connected),
+            PeerAttachment::Reject
+        );
+        assert_eq!(
+            peer_attachment(State::Closed, Role::Responder, connected),
+            PeerAttachment::Reject
+        );
+    }
+}
+
+#[test]
+fn routed_attachment_follows_unhandled_call_policy_during_updates() {
+    use ae_channels::adjustment::Kind::{Deposit, Withdraw};
+    for state in [
+        State::SIGNING_UPDATE,
+        State::AwaitingAck,
+        State::AwaitingLeaveAck,
+        State::AdjustmentDepth(Deposit),
+        State::AdjustmentDepth(Withdraw),
+        State::MutualClosing,
+    ] {
+        assert_eq!(
+            peer_attachment(state, Role::Responder, false),
+            PeerAttachment::Postpone,
+            "{state:?}"
+        );
+    }
+    for state in [
+        State::AdjustmentHalf(Deposit),
+        State::AdjustmentHalf(Withdraw),
+        State::AdjustmentLocked(Deposit),
+        State::AdjustmentLocked(Withdraw),
+        State::MutualClosed,
+    ] {
+        assert_eq!(
+            peer_attachment(state, Role::Responder, false),
+            PeerAttachment::Reject,
+            "{state:?}"
+        );
+    }
+}
