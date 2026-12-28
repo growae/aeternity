@@ -506,9 +506,16 @@ fn name_account_consensus_and_expiry_write_faults_leave_all_roots_retryable() {
         let before = snapshot(&s);
         let h = Traced::default();
         let (_, next) = direct(row, &s, &h, Limits::default()).unwrap();
-        let desired = snapshot(&next);
+        let desired = logical(field(&row["result"]["value"][1][3], "chain_state").clone());
+        assert_eq!(snapshot(&next), desired);
         let writes = [a.writes.load(Relaxed), c.writes.load(Relaxed)];
-        assert!(writes.iter().all(|n| *n > 0));
+        // An unchanged account must also succeed at zero account writes.
+        // Compare with the original leaves, independently of the counters.
+        assert_eq!(
+            writes[0] > 0,
+            field(&before, "accounts") != field(&desired, "accounts")
+        );
+        assert!(writes[1] > 0);
         for (control, n) in [(&a, writes[0]), (&c, writes[1])] {
             for allowed in 0..=n {
                 control.remaining.store(allowed, Relaxed);

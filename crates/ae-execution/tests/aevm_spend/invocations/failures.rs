@@ -151,27 +151,78 @@ fn real_chain_resource_stops_preserve_roots_events_and_allow_retry() {
         complete(run(row, &s, Limits::default()).unwrap(), row);
     }
 }
-#[test]
-fn real_account_and_contract_backend_failures_discard_partial_vm_changes() {
-    let row = fixture();
-    let input = state(row, "invocations");
-    let a = Arc::new(Control::default());
-    let c = Arc::new(Control::default());
-    let s = State {
-        trees: wrapped(&input.trees, &a, &c),
-        onchain: input.onchain.as_ref().map(|t| Arc::new(wrapped(t, &a, &c))),
+fn with_controls(input: State, a: &Arc<Control>, c: &Arc<Control>) -> State<Backend, Backend> {
+    State {
+        trees: wrapped(&input.trees, a, c),
+        onchain: input.onchain.as_ref().map(|t| Arc::new(wrapped(t, a, c))),
         account: input.account,
         vm_version: input.vm_version,
         network_id: input.network_id,
         context: input.context,
         event_context: input.event_context,
         events: input.events,
-    };
+    }
+}
+
+#[test]
+fn contract_store_changes_fail_at_each_write_and_retry_from_the_original_state() {
+    let mut checked = 0;
+    let mut changing = 0;
+    for row in DATA["stores"].as_array().unwrap() {
+        if row["result"]["kind"] == "native" {
+            continue;
+        }
+        let a = Arc::new(Control::default());
+        let c = Arc::new(Control::default());
+        let s = with_controls(state(row, "stores"), &a, &c);
+        let before = logical(row["before"].clone());
+        let expected = logical(row["result"]["value"].clone());
+        let host = Host::default();
+        let store = heap_support::store(&row["writes"]);
+        let apply = || host.set_store(store.clone(), &s);
+        assert_eq!(chain_snapshot(&s), before);
+        a.remaining.store(0, Relaxed);
+        assert_eq!(chain_snapshot(&apply().unwrap()), expected);
+        let writes = c.writes.load(Relaxed);
+        let changed = field(&before, "root") != field(&expected, "root");
+        assert_eq!(writes > 0, changed);
+        for allowed in 0..=writes {
+            c.remaining.store(allowed, Relaxed);
+            let result = apply();
+            if allowed < writes {
+                assert!(matches!(result, Err(Fault::Host(_))));
+            } else {
+                assert_eq!(chain_snapshot(&result.unwrap()), expected);
+            }
+            assert_eq!(c.remaining.load(Relaxed), 0);
+            assert_eq!(chain_snapshot(&s), before);
+            c.remaining.store(usize::MAX, Relaxed);
+            assert_eq!(chain_snapshot(&apply().unwrap()), expected);
+        }
+        checked += 1;
+        changing += usize::from(changed);
+    }
+    assert_eq!(checked, 32);
+    assert!(changing > 0 && changing < checked);
+}
+
+#[test]
+fn real_account_and_contract_backend_failures_discard_partial_vm_changes() {
+    let row = fixture();
+    let input = state(row, "invocations");
+    let a = Arc::new(Control::default());
+    let c = Arc::new(Control::default());
+    let s = with_controls(input, &a, &c);
     let before = chain_snapshot(&s);
     let inner = s.onchain.as_ref().unwrap().roots();
     complete(run(row, &s, Limits::default()).unwrap(), row);
     let writes = [a.writes.load(Relaxed), c.writes.load(Relaxed)];
-    assert!(writes.iter().all(|n| *n > 1));
+    // Both spends change balances, but the invocation saves the same store.
+    let expected = logical(field(&row["result"]["value"][1][1], "chain_state").clone());
+    assert_ne!(field(&before, "accounts"), field(&expected, "accounts"));
+    assert_eq!(field(&before, "store"), field(&expected, "store"));
+    assert!(writes[0] > 1);
+    assert_eq!(writes[1], 0);
     for (control, count) in [(&a, writes[0]), (&c, writes[1])] {
         for allowed in 0..=count {
             control.remaining.store(allowed, Relaxed);
