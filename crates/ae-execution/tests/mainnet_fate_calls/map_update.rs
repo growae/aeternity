@@ -9,10 +9,20 @@ fn input() -> (J, SignedTransaction<Transaction>) {
     decode_input(row, 232_015)
 }
 
-fn decode_input(mut row: J, height: u64) -> (J, SignedTransaction<Transaction>) {
+fn decode_input(row: J, height: u64) -> (J, SignedTransaction<Transaction>) {
     let raw = api::decode_as(ApiType::Transaction, row["signed"].as_str().unwrap()).unwrap();
-    let signed = SignedTransaction::<Transaction>::decode(&raw).unwrap();
-    assert_eq!(signed.encode(), raw);
+    decode_block_call(row, height, &[raw], 0)
+}
+
+fn decode_block_call(
+    mut row: J,
+    height: u64,
+    transactions: &[Vec<u8>],
+    index: usize,
+) -> (J, SignedTransaction<Transaction>) {
+    let raw = &transactions[index];
+    let signed = SignedTransaction::<Transaction>::decode(raw).unwrap();
+    assert_eq!(&signed.encode(), raw);
     assert_eq!(
         signed.hash().0.as_slice(),
         api::decode_as(ApiType::TxHash, row["hash"].as_str().unwrap()).unwrap()
@@ -28,7 +38,9 @@ fn decode_input(mut row: J, height: u64) -> (J, SignedTransaction<Transaction>) 
     assert_eq!(header.common.height, height);
     assert_eq!(header.common.version, 4);
     assert_eq!(
-        ae_trie::transaction_root([raw.as_slice()]).unwrap().0,
+        ae_trie::transaction_root(transactions.iter().map(Vec::as_slice))
+            .unwrap()
+            .0,
         header.transactions_hash
     );
     row["height"] = json!(header.common.height);
@@ -248,4 +260,51 @@ fn lima_large_map_update_retries_after_exhausting_the_old_invocation_limit() {
         snapshot(&state),
         snapshot(&projected(&row, &signed, true, 464))
     );
+}
+
+// The fourth microblock has five transactions. Execute just its second
+// transaction against the original runtime's two-account projection. The
+// 2,000 missing keys leave the contract registers unchanged.
+#[test]
+fn lima_map_lookup_retries_with_the_same_state_and_matches_the_original_call() {
+    let row: J = serde_json::from_str(include_str!("../fixtures/lima_map_lookup.json")).unwrap();
+    let transactions: Vec<_> = row["signed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| api::decode_as(ApiType::Transaction, v.as_str().unwrap()).unwrap())
+        .collect();
+    assert_eq!(transactions.len(), 5);
+    let (row, signed) = decode_block_call(row, 255_538, &transactions, 1);
+    let store = row["before_store"].as_array().unwrap();
+    let mut state = projected_state(&row, &row["call"], &row["caller_before"], store, false);
+    let expected = projected_state(&row, &row["call"], &row["caller_after"], store, true);
+    let previous = ae_vm_fate::Limits {
+        max_nodes: 24_000_000,
+        max_bytes: 512 * 1024 * 1024,
+        ..Default::default()
+    };
+    check_limit(&row, &signed, &mut state, previous);
+    let result = with_config(&row, &DATA["profiles"][0], |context, config| {
+        batch::apply(
+            std::slice::from_ref(&signed),
+            &mut state,
+            context,
+            &config,
+            &batch::Options::strict_block(6_000_000.into()),
+        )
+        .unwrap()
+    });
+    assert!(result.rejected.is_empty());
+    let [(0, receipt)] = result.accepted.as_slice() else {
+        panic!()
+    };
+    assert_eq!(receipt.transaction_hash, Some(signed.hash()));
+    assert_eq!(receipt.gas, number(&row["used_gas"]));
+    assert_eq!(result.remaining_gas, Some((6_000_000 - 1_180_234).into()));
+    let call = receipt.call.as_ref().unwrap();
+    assert_eq!(call.gas_used, 531_274.into());
+    assert_eq!(call.return_value.len(), 27_344);
+    assert_eq!(call.serialize().unwrap(), bytes(&row["call"]["encoded"]));
+    assert_eq!(snapshot(&state), snapshot(&expected));
 }
