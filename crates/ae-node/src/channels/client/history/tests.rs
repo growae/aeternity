@@ -1230,58 +1230,6 @@ async fn check_adjustment_signing(peer: bool) {
             .collect();
         let tag = if peer { kind.created_tag() } else { kind.tag() };
         let request = signing::Request::new(tag, &signed, &updates, [4; 32]).unwrap();
-        let (mut reports, mut rx) = Session::new(
-            Policy {
-                log_keep: 64,
-                ..Default::default()
-            },
-            None,
-        )
-        .unwrap();
-        // Fill the window so the request, signature and peer frame each
-        // have to evict a distinct oldest row, even on a retry.
-        let request_bytes = request.weight() + tag.name().len() + 256;
-        let signature_bytes = raw.len() + 256;
-        for bytes in [
-            request_bytes,
-            signature_bytes,
-            MESSAGE - request_bytes - signature_bytes,
-        ] {
-            reports.log_close_error(&"x".repeat(bytes - 256)).unwrap();
-        }
-        reports.log_close_error(&"x".repeat(MESSAGE - 256)).unwrap();
-        let large = reports.log.iter().next().unwrap().clone();
-        for _ in 2..BYTES / MESSAGE {
-            reports.log.add(large.clone());
-        }
-        assert_eq!(reports.log.iter().map(|r| r.bytes).sum::<usize>(), BYTES);
-        if peer {
-            reports
-                .stage_signing(
-                    request.clone(),
-                    signing::Source::Signed,
-                    [1; 32],
-                    ae_types::AccountPublicKey([2; 32]),
-                    false,
-                )
-                .unwrap();
-        } else {
-            reports
-                .replace_unsigned_signing(
-                    request.clone(),
-                    [1; 32],
-                    ae_types::AccountPublicKey([2; 32]),
-                )
-                .unwrap();
-        }
-        let deadline = Instant::now() + std::time::Duration::from_secs(2);
-        assert!(reports.deliver_signature_request(deadline).await.unwrap());
-        assert_eq!(
-            rx.recv(deadline).await.unwrap().message.info,
-            Payload::Sign(request)
-        );
-        assert_eq!(reports.log.iter().map(|r| r.bytes).sum::<usize>(), BYTES);
-        let before = reports.log.clone();
         let reply = codec::Signed {
             channel_id: &[1; 32],
             block_hash: &[4; 32],
@@ -1303,31 +1251,133 @@ async fn check_adjustment_signing(peer: bool) {
             (Kind::Deposit, false) => codec::Message::DepositCreated(offer),
             (Kind::Withdraw, false) => codec::Message::WithdrawCreated(offer),
         };
-        let stage = |s: &Session| {
-            let signature = s.prepare_signature(tag, &signed).unwrap();
-            s.prepare_peer_after(Some(signature), Direction::Sent, &message)
-                .unwrap()
+        check_signed_frame(peer, request, &signed, &message).await;
+    }
+}
+
+#[tokio::test]
+async fn mutual_close_signing_retries_keep_the_request_and_stage_both_post_rows() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../ae-channels/tests/fixtures/erlang_channel_mutual_prepare.json"
+    ))
+    .unwrap();
+    let raw = hex::decode(fixture["cases"][0]["result"]["signed"].as_str().unwrap()).unwrap();
+    let signed = ae_execution::channels::state::Signed::decode(&raw).unwrap();
+    for peer in [false, true] {
+        let frame = codec::Signed {
+            channel_id: &[1; 32],
+            block_hash: &[4; 32],
+            tx: &raw,
         };
-        drop(stage(&reports));
-        assert!(reports.log.iter().eq(before.iter()));
-        let accepted = stage(&reports);
-        reports.commit_history(accepted);
-        assert!(
-            reports
-                .log
-                .iter()
-                .skip(3)
-                .eq(before.iter().skip(1).take(BYTES / MESSAGE - 1))
-        );
-        let rows: Vec<_> = reports
+        let (tag, message) = if peer {
+            (
+                signing::Tag::ShutdownAck,
+                codec::Message::ShutdownAck(frame),
+            )
+        } else {
+            (signing::Tag::Shutdown, codec::Message::Shutdown(frame))
+        };
+        let request = signing::Request::new(tag, &signed, &[], [4; 32]).unwrap();
+        check_signed_frame(peer, request, &signed, &message).await;
+    }
+}
+
+async fn check_signed_frame(
+    peer: bool,
+    request: Arc<signing::Request>,
+    signed: &ae_execution::channels::state::Signed,
+    message: &codec::Message<'_>,
+) {
+    let tag = request.tag;
+    let (mut reports, mut rx) = Session::new(
+        Policy {
+            log_keep: 64,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    // Fill the window so the request, signature and peer frame each
+    // have to evict a distinct oldest row, even on a retry.
+    let request_bytes = request.weight() + tag.name().len() + 256;
+    let signature_bytes = signed.encode().len() + 256;
+    for bytes in [
+        request_bytes,
+        signature_bytes,
+        MESSAGE - request_bytes - signature_bytes,
+    ] {
+        reports.log_close_error(&"x".repeat(bytes - 256)).unwrap();
+    }
+    reports.log_close_error(&"x".repeat(MESSAGE - 256)).unwrap();
+    let large = reports.log.iter().next().unwrap().clone();
+    for _ in 2..BYTES / MESSAGE {
+        reports.log.add(large.clone());
+    }
+    assert_eq!(reports.log.iter().map(|r| r.bytes).sum::<usize>(), BYTES);
+    if peer {
+        reports
+            .stage_signing(
+                request.clone(),
+                signing::Source::Signed,
+                [1; 32],
+                ae_types::AccountPublicKey([2; 32]),
+                false,
+            )
+            .unwrap();
+    } else {
+        reports
+            .replace_unsigned_signing(
+                request.clone(),
+                [1; 32],
+                ae_types::AccountPublicKey([2; 32]),
+            )
+            .unwrap();
+    }
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    assert!(reports.deliver_signature_request(deadline).await.unwrap());
+    assert_eq!(
+        rx.recv(deadline).await.unwrap().message.info,
+        Payload::Sign(request)
+    );
+    assert_eq!(reports.log.iter().map(|r| r.bytes).sum::<usize>(), BYTES);
+    let before = reports.log.clone();
+    let stage = |s: &Session| {
+        let signature = s.prepare_signature(tag, signed).unwrap();
+        s.prepare_peer_after(Some(signature), Direction::Sent, message)
+            .unwrap()
+    };
+    drop(stage(&reports));
+    assert!(reports.log.iter().eq(before.iter()));
+    let accepted = stage(&reports);
+    reports.commit_history(accepted);
+    assert!(
+        reports
             .log
             .iter()
-            .take(3)
-            .map(|r| r.entry.tag.as_str())
-            .collect();
-        assert_eq!(rows, [message.name(), "signed", "sign"]);
-        assert!(reports.log.iter().map(|row| row.bytes).sum::<usize>() <= BYTES);
+            .skip(3)
+            .eq(before.iter().skip(1).take(BYTES / MESSAGE - 1))
+    );
+    let rows: Vec<_> = reports
+        .log
+        .iter()
+        .take(3)
+        .map(|r| r.entry.tag.as_str())
+        .collect();
+    assert_eq!(rows, [message.name(), "signed", "sign"]);
+    assert!(reports.log.iter().map(|row| row.bytes).sum::<usize>() <= BYTES);
+}
+
+#[test]
+fn mutual_close_offers_and_sent_ack_keep_the_exact_frame_at_capacity() {
+    let frame = codec::Signed {
+        channel_id: &[4; 32],
+        block_hash: &[5; 32],
+        tx: &[6; 512],
+    };
+    for direction in [Direction::Sent, Direction::Received] {
+        check_peer_history(direction, codec::Message::Shutdown(frame.clone()));
     }
+    check_peer_history(Direction::Sent, codec::Message::ShutdownAck(frame));
 }
 
 #[test]

@@ -243,7 +243,7 @@ impl Session {
         // A validated co-signed response precedes pool submission.
         // Reserve its row here and the eventual report only once the
         // pool outcome is known.
-        // For adjustments, admit received offers and replies immediately.
+        // Admit received adjustment and mutual close messages immediately.
         // Stage outgoing offers and replies with the local signature so a
         // failed post discards both rows and their evictions.
         let previous = if matches!(
@@ -256,12 +256,11 @@ impl Session {
                 | codec::Message::WithdrawCreated(_)
                 | codec::Message::DepositSigned(_)
                 | codec::Message::WithdrawSigned(_)
+                | codec::Message::Shutdown(_)
+                | codec::Message::ShutdownAck(_)
         ) || matches!(
             (direction, message),
-            (
-                Direction::Received,
-                codec::Message::ShutdownError(_) | codec::Message::ShutdownAck(_)
-            )
+            (Direction::Received, codec::Message::ShutdownError(_))
         ) {
             let mut next = previous.unwrap_or_else(|| self.history_checkpoint());
             Self::reserve_space_in(&mut next.0, peer.logical.retained_bytes())?;
@@ -312,6 +311,8 @@ impl Session {
                 | signing::Tag::Withdraw
                 | signing::Tag::DepositCreated
                 | signing::Tag::WithdrawCreated
+                | signing::Tag::Shutdown
+                | signing::Tag::ShutdownAck
         )
     }
     pub(in crate::channels) fn prepare_signature(
@@ -322,7 +323,7 @@ impl Session {
         signing::transaction_weight(signed).map_err(|_| Error::Capacity)?;
         let raw = signed.encode();
         let weight = raw.len() + 256;
-        // Both sides record their own signature before posting the update.
+        // Both sides record their own signature before posting the frame.
         let previous = if Self::reserves_signing_history(tag) {
             let mut next = self.history_checkpoint();
             Self::reserve_space_in(&mut next.0, weight)?;

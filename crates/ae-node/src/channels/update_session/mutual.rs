@@ -238,12 +238,7 @@ impl Session {
         if !p.info_reported {
             self.established
                 .reports
-                .report(
-                    "info",
-                    client::Payload::Info("shutdown".into()),
-                    None,
-                    deadline,
-                )
+                .report_transition("info", client::Payload::Info("shutdown".into()), deadline)
                 .await
                 .map_err(|e| Error::Client(Box::new(e)))?;
             self.mutual.as_mut().unwrap().info_reported = true;
