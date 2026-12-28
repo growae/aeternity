@@ -151,6 +151,8 @@ fn replay(
     };
     let mut config = transactions::Config::primitives(&network);
     config.fate = Some(&fate);
+    let legacy = aevm();
+    config.aevm = Some(&legacy);
 
     let mut fees = num_bigint::BigInt::ZERO;
     let (mut micros, mut txs, mut events, mut payouts) = (0, 0, 0, 0u64);
@@ -312,6 +314,62 @@ fn fortuna_migration_and_first_developer_payment_use_the_same_chain() {
                 (miner, value("306504053941140002823")),
                 (developer, value("37496010998100000575")),
             ],
+        ]
+    );
+}
+
+#[test]
+fn fortuna_settles_authorization_gas_without_the_failed_inner_spend_fee() {
+    // Key 142419 closes a generation with a single GA meta transaction.
+    // Authorization consumed 169 gas, but the inner spend failed.
+    let earned = 455_060_000_000_000u64 + 169 * 1_000_000_000;
+    let mut settled = Vec::new();
+    let counts = replay(
+        include_bytes!("../fixtures/fortuna_142397.rlp"),
+        142_397,
+        142_601,
+        FeeProbe {
+            source: 142_419,
+            original: earned,
+            replacement: earned + 16_800_000_000_000,
+        },
+        |height, award, history| {
+            let record = &history[&award.second];
+            match record.header.common.height {
+                // The two attachments close together. The next five keys
+                // below close generations containing authorized spends.
+                142_399 | 142_410 | 142_411 | 142_412 | 142_416 | 142_419 => {
+                    settled.push((height, record.fees.clone().unwrap()));
+                }
+                _ => {}
+            }
+            if height == 142_599 {
+                let amounts: Vec<_> = award
+                    .beneficiaries
+                    .iter()
+                    .map(|(_, value)| value.clone())
+                    .collect();
+                assert_eq!(
+                    amounts,
+                    [
+                        162_243_615_600_000u64.into(),
+                        Unsigned::from_decimal("249480243365423400000").unwrap(),
+                        Unsigned::from_decimal("30520049619961000000").unwrap(),
+                    ]
+                );
+            }
+        },
+    );
+    assert_eq!(counts, (946, 1618, 3258));
+    assert_eq!(
+        settled,
+        [
+            (142_579, 5_188_306_000_000_000u64.into()),
+            (142_590, 7_532_696_000_000_000u64.into()),
+            (142_591, 1_782_414_000_000_000u64.into()),
+            (142_592, 841_529_000_000_000u64.into()),
+            (142_596, 1_038_152_000_001_760u64.into()),
+            (142_599, earned.into()),
         ]
     );
 }
