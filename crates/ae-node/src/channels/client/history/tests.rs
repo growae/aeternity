@@ -1493,3 +1493,86 @@ async fn unilateral_signing_keeps_the_request_and_stages_the_reply_at_capacity()
         assert!(reports.log.iter().map(|r| r.bytes).sum::<usize>() <= BYTES);
     }
 }
+
+fn check_late_cast(
+    tag: &str,
+    value: HistoryValue,
+    bytes: usize,
+    discard: impl Fn(&mut Session) -> Result<(), Error>,
+) {
+    for room in [bytes, bytes - 1, 0] {
+        let (mut reports, _rx) = Session::new(Policy::default(), None).unwrap();
+        for (i, charge) in [(0, bytes), (1, BYTES - bytes - room)] {
+            reports.log.add(Logged {
+                entry: Entry {
+                    operation: "evt".into(),
+                    tag: "close".into(),
+                    timestamp: (1, 0, i),
+                    value: Arc::new(HistoryValue::Event(Event::CloseAtom(format!("old-{i}")))),
+                },
+                bytes: charge,
+            });
+        }
+        let prior = reports.history_snapshot(&Query::default()).unwrap();
+        discard(&mut reports).unwrap();
+        let mut rows = reports.log.iter();
+        let newest = rows.next().unwrap();
+        assert_eq!(newest.bytes, bytes);
+        assert_eq!(newest.entry.operation, "drop");
+        assert_eq!(newest.entry.tag, tag);
+        assert_eq!(newest.entry.value.as_ref(), &value);
+        assert!(rows.eq(prior.entries().iter().take(1 + usize::from(room == bytes))));
+        assert!(reports.log.iter().map(|r| r.bytes).sum::<usize>() <= BYTES);
+        drop(prior);
+        let query = Query::new(1, Some(vec!["drop".into()]), Some(vec![tag.into()])).unwrap();
+        assert_eq!(
+            reports.history_snapshot(&query).unwrap().entries(),
+            std::slice::from_ref(newest)
+        );
+    }
+}
+
+#[test]
+fn late_signature_at_capacity_keeps_the_transaction_and_state_specific_tag() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../ae-channels/tests/fixtures/erlang_channel_mutual_prepare.json"
+    ))
+    .unwrap();
+    let raw = hex::decode(fixture["cases"][0]["result"]["signed"].as_str().unwrap()).unwrap();
+    let signed = ae_execution::channels::state::Signed::decode(&raw).unwrap();
+    let tag = signing::Tag::Shutdown;
+    for label in ["signed", "unknown"] {
+        check_late_cast(
+            label,
+            HistoryValue::Signature {
+                tag,
+                transaction: raw.clone().into(),
+            },
+            raw.len() + 256,
+            |s| s.log_dropped_signature(label, tag, &signed),
+        );
+    }
+}
+
+#[test]
+fn late_signature_error_at_capacity_preserves_the_raw_code() {
+    let tag = signing::Tag::ForceProgress;
+    for label in ["signed", "unknown"] {
+        check_late_cast(
+            label,
+            HistoryValue::SignatureError { tag, code: 42 },
+            256,
+            |s| s.log_dropped_signature_error(label, tag, 42),
+        );
+    }
+}
+
+#[test]
+fn late_connection_notice_at_capacity_stays_an_unknown_drop() {
+    check_late_cast(
+        "unknown",
+        HistoryValue::NoiseConnected,
+        256,
+        Session::log_dropped_noise_connected,
+    );
+}

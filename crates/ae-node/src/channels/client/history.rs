@@ -142,11 +142,15 @@ impl Session {
             bytes,
         )
     }
-    pub(in crate::channels) fn log_dropped_noise_connected(&mut self) -> Result<(), Error> {
-        let prepared =
-            self.prepare_history("drop", "unknown", HistoryValue::NoiseConnected, 256)?;
+    // A late cast is diagnostic only. Evict stale history as needed so
+    // discarding it cannot terminate an open channel or interrupt a watch.
+    fn log_dropped(&mut self, tag: &str, value: HistoryValue, bytes: usize) -> Result<(), Error> {
+        let prepared = self.prepare_reserved_entry("drop", tag, value, bytes)?;
         self.commit_history(prepared);
         Ok(())
+    }
+    pub(in crate::channels) fn log_dropped_noise_connected(&mut self) -> Result<(), Error> {
+        self.log_dropped("unknown", HistoryValue::NoiseConnected, 256)
     }
     pub(in crate::channels) fn prepare_snapshot_solo(&self) -> Result<Prepared, Error> {
         self.check_owner()?;
@@ -192,12 +196,7 @@ impl Session {
     ) -> Result<(), Error> {
         let peer = PeerMessage::new(message)?;
         let weight = peer.logical.retained_bytes();
-        // A discarded peer cast must leave the channel running even when
-        // the byte budget fills before the count window rotates.
-        let prepared =
-            self.prepare_reserved_entry("drop", message.name(), HistoryValue::Peer(peer), weight)?;
-        self.commit_history(prepared);
-        Ok(())
+        self.log_dropped(message.name(), HistoryValue::Peer(peer), weight)
     }
     pub(in crate::channels) fn prepare_peer(
         &self,
@@ -357,17 +356,14 @@ impl Session {
         signing::transaction_weight(signed).map_err(|_| Error::Capacity)?;
         let raw = signed.encode();
         let weight = raw.len() + 256;
-        let prepared = self.prepare_history(
-            "drop",
+        self.log_dropped(
             history_tag,
             HistoryValue::Signature {
                 tag,
                 transaction: raw.into(),
             },
             weight,
-        )?;
-        self.commit_history(prepared);
-        Ok(())
+        )
     }
     pub(in crate::channels) fn log_dropped_signature_error(
         &mut self,
@@ -375,14 +371,7 @@ impl Session {
         tag: signing::Tag,
         code: u16,
     ) -> Result<(), Error> {
-        let prepared = self.prepare_history(
-            "drop",
-            history_tag,
-            HistoryValue::SignatureError { tag, code },
-            256,
-        )?;
-        self.commit_history(prepared);
-        Ok(())
+        self.log_dropped(history_tag, HistoryValue::SignatureError { tag, code }, 256)
     }
     // Stage eviction with the new row so failed sends and rollbacks cannot
     // evict diagnostics from the live window.
