@@ -150,7 +150,7 @@ impl Session {
     }
     pub(in crate::channels) fn prepare_snapshot_solo(&self) -> Result<Prepared, Error> {
         self.check_owner()?;
-        self.prepare_history("rcv", "snapshot_solo", HistoryValue::SnapshotSolo, 256)
+        self.prepare_reserved_entry("rcv", "snapshot_solo", HistoryValue::SnapshotSolo, 256)
     }
     pub(in crate::channels) fn prepare_unbound_message(
         &self,
@@ -313,6 +313,11 @@ impl Session {
                 | signing::Tag::WithdrawCreated
                 | signing::Tag::Shutdown
                 | signing::Tag::ShutdownAck
+                | signing::Tag::CloseSolo
+                | signing::Tag::SnapshotSolo
+                | signing::Tag::ForceProgress
+                | signing::Tag::Slash
+                | signing::Tag::Settle
         )
     }
     pub(in crate::channels) fn prepare_signature(
@@ -323,7 +328,8 @@ impl Session {
         signing::transaction_weight(signed).map_err(|_| Error::Capacity)?;
         let raw = signed.encode();
         let weight = raw.len() + 256;
-        // Both sides record their own signature before posting the frame.
+        // Stage eviction until the callback commits its reply. For example,
+        // slash records the signature only when the pool accepts it.
         let previous = if Self::reserves_signing_history(tag) {
             let mut next = self.history_checkpoint();
             Self::reserve_space_in(&mut next.0, weight)?;

@@ -1394,3 +1394,102 @@ fn local_adjustment_offers_keep_the_exact_frame_at_capacity() {
     );
     check_peer_history(Direction::Sent, codec::Message::WithdrawCreated(created));
 }
+
+#[test]
+fn snapshot_solo_command_at_capacity_can_be_abandoned_before_eligibility_is_known() {
+    let (mut reports, _rx) = Session::new(Policy::default(), None).unwrap();
+    for room in [256, 255, 0] {
+        reports.log = Window::new(4).unwrap();
+        reports.log_close_error("old").unwrap();
+        let mut large = reports.log.iter().next().unwrap().clone();
+        large.bytes = BYTES - large.bytes - room;
+        reports.log.add(large);
+        let before = reports.log.clone();
+        drop(reports.prepare_snapshot_solo().unwrap());
+        assert!(reports.log.iter().eq(before.iter()));
+        reports.commit_history(reports.prepare_snapshot_solo().unwrap());
+        let mut rows = reports.log.iter();
+        let command = rows.next().unwrap();
+        assert_eq!(command.entry.operation, "rcv");
+        assert_eq!(command.entry.tag, "snapshot_solo");
+        assert_eq!(command.entry.value.as_ref(), &HistoryValue::SnapshotSolo);
+        assert_eq!(command.bytes, 256);
+        assert!(rows.eq(before.iter().take(1 + usize::from(room == 256))));
+    }
+}
+
+#[tokio::test]
+async fn unilateral_signing_keeps_the_request_and_stages_the_reply_at_capacity() {
+    use signing::Tag;
+    let solo: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../ae-channels/tests/fixtures/erlang_channel_solo_service.json"
+    ))
+    .unwrap();
+    let force: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../ae-channels/tests/fixtures/erlang_channel_force_command.json"
+    ))
+    .unwrap();
+    for tag in [
+        Tag::CloseSolo,
+        Tag::SnapshotSolo,
+        Tag::ForceProgress,
+        Tag::Slash,
+        Tag::Settle,
+    ] {
+        let row = if tag == Tag::ForceProgress {
+            &force["cases"][0]["result"]
+        } else {
+            solo["signed"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["tag"] == tag.name())
+                .unwrap()
+        };
+        let raw = hex::decode(row["signed"].as_str().unwrap()).unwrap();
+        let signed = ae_execution::channels::state::Signed::decode(&raw).unwrap();
+        let updates: Vec<_> = row["update"]
+            .as_str()
+            .into_iter()
+            .map(|s| ae_tx::channels::Update::decode(&hex::decode(s).unwrap()).unwrap())
+            .collect();
+        let request = signing::Request::new(tag, &signed, &updates, [4; 32]).unwrap();
+        let (mut reports, mut rx) = Session::new(Policy::default(), None).unwrap();
+        // Give the oldest row the exact weight of the signing request so
+        // the signature must stage its own eviction on a full window.
+        let weight = request.weight() + tag.name().len() + 256;
+        reports.log_close_error(&"x".repeat(weight - 256)).unwrap();
+        let mut large = reports.log.iter().next().unwrap().clone();
+        large.bytes = BYTES - weight;
+        reports.log.add(large);
+        reports
+            .replace_unsigned_signing(
+                request.clone(),
+                [1; 32],
+                ae_types::AccountPublicKey([2; 32]),
+            )
+            .unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        assert!(reports.deliver_signature_request(deadline).await.unwrap());
+        assert_eq!(
+            rx.recv(deadline).await.unwrap().message.info,
+            Payload::Sign(request)
+        );
+        let before = reports.log.clone();
+        assert_eq!(before.iter().map(|r| r.bytes).sum::<usize>(), BYTES);
+        drop(reports.prepare_signature(tag, &signed).unwrap());
+        assert!(reports.log.iter().eq(before.iter()));
+        reports.commit_history(reports.prepare_signature(tag, &signed).unwrap());
+        let mut rows = reports.log.iter();
+        let entry = rows.next().unwrap();
+        assert_eq!(
+            entry.entry.value.as_ref(),
+            &HistoryValue::Signature {
+                tag,
+                transaction: raw.into()
+            }
+        );
+        assert!(rows.eq(before.iter().take(1)));
+        assert!(reports.log.iter().map(|r| r.bytes).sum::<usize>() <= BYTES);
+    }
+}
