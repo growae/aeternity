@@ -55,7 +55,7 @@ fn seed() -> (Lab, ae_storage::Database) {
     seed_with_backend(None)
 }
 
-fn seed_with_backend(backend: Option<&str>) -> (Lab, ae_storage::Database) {
+fn archive_lab(backend: Option<&str>) -> Lab {
     let source: Value = serde_json::from_str(include_str!(
         "../../../ae-storage/tests/fixtures/erlang_replay.json"
     ))
@@ -98,6 +98,10 @@ fn seed_with_backend(backend: Option<&str>) -> (Lab, ae_storage::Database) {
         )
         .unwrap();
     }
+    lab
+}
+fn seed_with_backend(backend: Option<&str>) -> (Lab, ae_storage::Database) {
+    let lab = archive_lab(backend);
     let mut args = vec!["import".into(), "--archive".into(), "archive".into()];
     args.extend(base_arguments());
     let command::Command::Import(args) = command::Command::parse(args).unwrap() else {
@@ -394,4 +398,108 @@ fn offline_repair_checks_disk_selection_and_preserves_the_existing_chain() {
             before
         );
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+#[test]
+fn packaged_import_and_repair_recalculate_open_file_limits_without_changing_the_chain() {
+    use repo::Read;
+    use rustix::process::{Resource, getrlimit};
+    let lab = archive_lab(None);
+    let executable = std::path::Path::new(env!("CARGO_BIN_EXE_ae-node"));
+    let directory = lab.0.join("chain");
+    let budget = || {
+        let latest = std::fs::read_dir(&directory)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("OPTIONS-")
+            })
+            .max()
+            .unwrap();
+        std::fs::read_to_string(latest)
+            .unwrap()
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("max_open_files="))
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
+    let mut environment = BTreeMap::from([
+        (OsString::from("HOME"), lab.0.clone().into()),
+        ("AE_OPEN_FILES_LIMIT".into(), "".into()),
+        ("AE_OPEN_FILES_RESERVE".into(), "".into()),
+    ]);
+    let start = |environment: &BTreeMap<OsString, OsString>| {
+        let mut args = vec!["import".into(), "--archive".into(), "archive".into()];
+        args.extend(base_arguments());
+        args.extend(["--release-home".into(), ".".into()]);
+        let command::Command::Import(args) = command::Command::parse(args).unwrap() else {
+            panic!()
+        };
+        args.prepare(&lab.0, environment, executable, Default::default())
+            .unwrap()
+            .start()
+            .unwrap()
+    };
+    let mut import = start(&environment);
+    let current = getrlimit(Resource::Nofile).current;
+    let soft = current.unwrap_or(u64::MAX);
+    let automatic = (soft / 4).clamp(64, 256);
+    let expected = current
+        .filter(|limit| *limit > 512)
+        .map_or(automatic, |limit| (limit - 512).clamp(20, i32::MAX as u64));
+    assert_eq!(budget(), expected);
+    import.step(1, 1_900_000_000_000).unwrap();
+    let progress = import.progress().clone();
+    assert_eq!(progress.blocks, 1);
+    drop(import);
+    environment.insert("AE_OPEN_FILES_LIMIT".into(), "563".into());
+    let mut resumed = start(&environment);
+    assert_eq!(budget(), 51);
+    assert_eq!(resumed.progress(), &progress);
+    for _ in 0..128 {
+        if resumed.progress().phase == ae_storage::replay::Phase::Complete {
+            break;
+        }
+        resumed.step(4, 1_900_000_000_000).unwrap();
+    }
+    let db = resumed.finish().unwrap();
+    let blocks = chain(&db);
+    let identity = db.view().unwrap().identity().clone();
+    let status = db.view().unwrap().status();
+    let records = db.view().unwrap().source().prefix(&[], 100_000).unwrap();
+    drop(db);
+    for (is_micro, reserve) in [(false, 522_u64), (true, 525)] {
+        let block = blocks
+            .iter()
+            .find(|b| matches!(b, Block::Micro(_)) == is_micro)
+            .unwrap();
+        let mut args = arguments(target(block));
+        args.extend(["--release-home".into(), ".".into()]);
+        let command::Command::Repair(args) = command::Command::parse(args).unwrap() else {
+            panic!()
+        };
+        environment.insert("AE_OPEN_FILES_RESERVE".into(), reserve.to_string().into());
+        let receipt = args
+            .prepare(&lab.0, &environment, executable, Default::default())
+            .unwrap()
+            .run()
+            .unwrap();
+        assert_eq!(budget(), 563 - reserve);
+        assert_eq!(receipt.status, status);
+        assert_eq!(receipt.target, block.hash().unwrap());
+        assert_eq!(
+            receipt.roots.state.hash().0,
+            block.header().common().state_hash
+        );
+    }
+    let db = ae_storage::Database::open(directory, identity).unwrap();
+    assert_eq!(
+        db.view().unwrap().source().prefix(&[], 100_000).unwrap(),
+        records
+    );
 }

@@ -403,10 +403,10 @@ fn database_open_files(
         .map(OsString::as_os_str);
     let limit = match limit.filter(|s| !s.is_empty()) {
         Some(raw) => integer(raw)?,
-        // Only the release hook supplies ulimit -n. Keep the Rust fallback
-        // when the operator has requested no adjustment.
+        // hooks/pre_start.sh uses the soft limit for both unset and
+        // empty values. A direct VM invocation bypasses that hook.
         #[cfg(unix)]
-        None if packaged && reserve.is_some_and(|s| !s.is_empty()) => {
+        None if packaged => {
             use rustix::process::{Resource, getrlimit};
             BigInt::from(getrlimit(Resource::Nofile).current?)
         }
