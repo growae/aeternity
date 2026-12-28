@@ -102,12 +102,20 @@ impl Budget {
         Ok(serde_json::from_str(&decimal).expect("unsigned integer JSON"))
     }
     fn encoded_cost(&self, kind: ApiType, bytes: &[u8]) -> Result<(), Error> {
-        self.charge(bytes.len().saturating_mul(2).saturating_add(128))?;
-        self.work(if kind.is_base64() {
-            bytes.len()
+        let size = bytes.len();
+        let checked = size.saturating_add(4);
+        let mut width = size.saturating_mul(2);
+        let work = if kind.is_base64() {
+            // The payload and encoded_tx may both carry the same large bytes.
+            // Charge each padded Base64 body including its checksum. Keep the
+            // existing small-value allowance when the fixed margin covers it.
+            width = width.min(checked.div_ceil(3).saturating_mul(4));
+            size
         } else {
-            bytes.len().saturating_add(4).saturating_pow(2)
-        })
+            checked.saturating_pow(2)
+        };
+        self.charge(width.saturating_add(128))?;
+        self.work(work)
     }
     fn encoded(&self, kind: ApiType, bytes: &[u8]) -> Result<Value, Error> {
         self.encoded_cost(kind, bytes)?;

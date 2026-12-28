@@ -143,6 +143,37 @@ fn transaction_client_limits_reject_without_changing_canonical_data() {
 }
 
 #[test]
+fn pending_lists_budget_both_payload_and_encoded_transaction_as_base64() {
+    let limits = Limits {
+        json_bytes: 8 << 20,
+        work_bytes: 64 << 20,
+        ..Default::default()
+    };
+    let txs: Vec<_> = (1..=24u64)
+        .map(|nonce| {
+            let mut spend =
+                Spend::new(AccountPublicKey([1; 32]), Id::new(IdTag::Account, [2; 32])).unwrap();
+            spend.set_nonce(nonce.into());
+            spend.set_payload(vec![b'Q'; 128 << 10]);
+            SignedTransaction::new(Transaction::new(TransactionLeaf::Spend(spend)), vec![])
+        })
+        .collect();
+    let page = list(&txs[..16], Location::Pending, limits).unwrap();
+    let rows = page["transactions"].as_array().unwrap();
+    assert_eq!(rows.len(), 16);
+    assert_eq!(
+        rows[15],
+        signed(&txs[15], Location::Pending, limits).unwrap()
+    );
+    assert!(serde_json::to_vec(&page).unwrap().len() <= limits.json_bytes);
+    // At 24 entries the two Base64 strings alone exceed 8 MiB with padding.
+    assert_eq!(
+        list(&txs, Location::Pending, limits),
+        Err(Error::ResourceLimit)
+    );
+}
+
+#[test]
 fn mined_list_shares_only_block_metadata_and_preserves_limits() {
     let make = |sender| {
         let mut spend = Spend::new(
