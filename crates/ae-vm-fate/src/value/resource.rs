@@ -32,12 +32,21 @@ pub(crate) struct CachedValue {
     cost: OnceLock<Cost>,
 }
 
+// A successor shares only the elements, never an earlier register's full
+// materialization. An old snapshot can be read even after the next CONS.
+struct Prefix {
+    head: Value,
+    rest: Option<Arc<Prefix>>,
+    len: u8,
+    tail_cost: Option<Cost>,
+}
+
 enum Contents {
     Owned(Value),
     // A bounded prefix of CONS cells can share an immutable flat list.
     // Materializing a view never fills the caches of its predecessors.
     Cons {
-        head: Box<Value>,
+        prefix: Arc<Prefix>,
         tail: Arc<CachedValue>,
         full: OnceLock<Box<Value>>,
     },
@@ -80,9 +89,21 @@ impl CachedValue {
     }
     pub(crate) fn cons(head: Value, tail: Arc<Self>) -> Self {
         debug_assert!(tail.can_prepend());
+        let tail_cost = tail.cost.get().copied();
+        let (rest, len, tail) = match &tail.value {
+            Contents::Cons { prefix, tail, .. } => {
+                (Some(prefix.clone()), prefix.len + 1, tail.clone())
+            }
+            _ => (None, 1, tail),
+        };
         Self {
             value: Contents::Cons {
-                head: Box::new(head),
+                prefix: Arc::new(Prefix {
+                    head,
+                    rest,
+                    len,
+                    tail_cost,
+                }),
                 tail,
                 full: OnceLock::new(),
             },
@@ -107,34 +128,29 @@ impl CachedValue {
     // Flatten periodically to bound retained prefixes and recursive Arc drops,
     // independently of the length of the logical list.
     pub(crate) fn can_prepend(&self) -> bool {
-        let mut cell = self;
-        const MAX_PREFIX: usize = 32;
-        for _ in 0..MAX_PREFIX {
-            match &cell.value {
-                Contents::Owned(Value::List(_)) => return true,
-                Contents::Cons { tail, .. } => cell = tail,
-                _ => return false,
-            }
+        const MAX_PREFIX: u8 = 32;
+        match &self.value {
+            Contents::Owned(Value::List(_)) => true,
+            Contents::Cons { prefix, .. } => prefix.len < MAX_PREFIX,
+            _ => false,
         }
-        false
     }
 
     fn cons_items(&self) -> impl Iterator<Item = &Value> {
-        let mut cell = self;
-        let mut rest = None;
-        std::iter::from_fn(move || {
-            if let Contents::Cons { head, tail, .. } = &cell.value {
-                cell = tail;
-                return Some(head.as_ref());
-            }
-            rest.get_or_insert_with(|| cell.owned_list().unwrap().iter())
-                .next()
-        })
+        let Contents::Cons { prefix, tail, .. } = &self.value else {
+            unreachable!()
+        };
+        std::iter::successors(Some(prefix.as_ref()), |node| node.rest.as_deref())
+            .map(|node| &node.head)
+            .chain(tail.owned_list().unwrap())
     }
 
     pub(crate) fn copy_list(&self) -> Value {
-        if matches!(self.value, Contents::Cons { .. }) {
-            Value::List(self.cons_items().cloned().collect())
+        if let Contents::Cons { prefix, tail, .. } = &self.value {
+            let len = usize::from(prefix.len) + tail.owned_list().unwrap().len();
+            let mut items = Vec::with_capacity(len);
+            items.extend(self.cons_items().cloned());
+            Value::List(items)
         } else {
             Value::List(self.list().unwrap().to_vec())
         }
@@ -158,11 +174,16 @@ impl CachedValue {
         }
     }
     pub(crate) fn tail(self: &Arc<Self>) -> Option<Self> {
-        if let Contents::Cons { tail, .. } = &self.value {
-            // Tail views always point at flat lists. Otherwise a later
-            // budget failure could materialize a prefix just to walk it.
-            if tail.owned_list().is_none() {
-                return Some(Self::new(tail.copy_list()));
+        if let Contents::Cons { prefix, tail, .. } = &self.value {
+            if let Some(rest) = &prefix.rest {
+                return Some(Self {
+                    value: Contents::Cons {
+                        prefix: rest.clone(),
+                        tail: tail.clone(),
+                        full: OnceLock::new(),
+                    },
+                    cost: prefix.tail_cost.map(OnceLock::from).unwrap_or_default(),
+                });
             }
             let Some(cost) = tail.cost.get() else {
                 return Some(Self::new(tail.get().clone()));
@@ -228,7 +249,14 @@ impl CachedValue {
                 value: Contents::Owned(value),
                 ..
             }) => value,
-            Ok(cell) => cell.get().clone(),
+            Ok(mut cell) => {
+                let (Contents::Cons { full, .. } | Contents::Tail { full, .. }) = &mut cell.value
+                else {
+                    unreachable!()
+                };
+                full.take().map_or_else(|| cell.copy_list(), |value| *value)
+            }
+            Err(shared) if shared.is_list() => shared.copy_list(),
             Err(shared) => shared.get().clone(),
         }
     }
@@ -240,15 +268,14 @@ impl CachedValue {
         // diagnostics. Never record a partial walk as the cost of a value.
         let rest = match &self.value {
             Contents::Owned(v) => check_limits_detailed(v, limits)?,
-            Contents::Cons { head, tail, .. } => {
+            Contents::Cons { prefix, .. } => {
                 // The tail's list root and child depths are unchanged. Only
                 // the head is new. On any failure, walk in logical list order
                 // to recover the exact first failing node, depth and bytes.
-                let charged = tail
-                    .cost
-                    .get()
+                let charged = prefix
+                    .tail_cost
                     .and_then(|cost| cost.charge(limits))
-                    .and_then(|left| checked_walk(left, |walk| walk.value(head, 1)).ok());
+                    .and_then(|left| checked_walk(left, |walk| walk.value(&prefix.head, 1)).ok());
                 if let Some(left) = charged {
                     left
                 } else {
@@ -525,6 +552,33 @@ mod tests {
         assert!(full.get().is_none());
         assert_eq!(result.get(), &expected);
     }
+    #[test]
+    fn warm_list_views_are_released_when_only_the_successor_survives() {
+        let mut items = vec![Value::Bytes(vec![5; 4096])];
+        let mut list = Arc::new(CachedValue::new(Value::List(items.clone())));
+        let flat = Arc::downgrade(&list);
+        for i in 0..32 {
+            let prior = Arc::downgrade(&list);
+            let head = Value::Integer(i.into());
+            if i % 2 == 0 {
+                assert_eq!(list.list(), Some(items.as_slice()));
+            }
+            list.check(Limits::default()).unwrap();
+            let next = Arc::new(CachedValue::cons(head.clone(), list.clone()));
+            // A snapshot can still be read after the next register was produced.
+            assert_eq!(list.list(), Some(items.as_slice()));
+            list = next;
+            if i > 0 {
+                assert!(prior.upgrade().is_none(), "held view at prefix {i}");
+            }
+            assert!(flat.upgrade().is_some());
+            assert_eq!(list.tail().unwrap().list(), Some(items.as_slice()));
+            items.insert(0, head);
+        }
+        assert_eq!(list.extract(), Value::List(items));
+        assert!(flat.upgrade().is_none());
+    }
+
     #[test]
     fn shared_prefix_checks_first_failures_and_flattens_only_at_the_bound() {
         let mut items = vec![Value::Void, Value::Bytes(vec![1; 6])];
