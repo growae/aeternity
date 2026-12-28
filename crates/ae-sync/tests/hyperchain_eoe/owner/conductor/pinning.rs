@@ -109,9 +109,19 @@ impl Wallet {
                 } else if head.contains("/next-nonce ") {
                     json!({"next_nonce":1})
                 } else if head.starts_with("GET /v3/transactions/") {
+                    let held = m.load(Ordering::Acquire) == 4;
                     seen.lock()
                         .unwrap()
                         .push(head.split_whitespace().nth(1).unwrap().to_owned());
+                    if held {
+                        // Do not answer until the owner closes the request.
+                        match s.read(&mut [0]) {
+                            Ok(0) => (),
+                            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => (),
+                            other => panic!("expected lookup cancellation: {other:?}"),
+                        }
+                        continue;
+                    }
                     let txs = txs.lock().unwrap();
                     let tx = txs.last().unwrap();
                     json!({"tx":{"payload":api::encode(ApiType::Bytearray,tx.transaction().payload())},"block_height":if m.load(Ordering::Acquire)==1{-1}else{7}})

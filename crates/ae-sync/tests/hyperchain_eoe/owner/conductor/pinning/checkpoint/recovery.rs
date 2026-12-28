@@ -127,12 +127,39 @@ async fn killed_agents_resume_parent_note_and_proof_boundaries_without_duplicate
         child.0.kill().unwrap();
         child.0.wait().unwrap();
         wallet.mode.store(0, Ordering::Release);
-        let node = Node::at_path(path.0.clone(), 0);
+        let mut node = Node::at_path(path.0.clone(), 0);
         let before = saved(&node);
         let original = stored_children(&node);
         if phase == "parent" {
             let op = &before.pending.as_ref().unwrap().operation;
             assert!(op.post.is_some() && op.parent.is_none());
+            wallet.mode.store(4, Ordering::Release);
+            for attempt in 1..=2 {
+                let owner = configured(&node, &wallet, |_| {});
+                wait(|| wallet.lookups.lock().unwrap().len() == attempt);
+                let exit = shutdown(owner).pinning.take().unwrap().unwrap();
+                assert!(
+                    exit.retained
+                        .iter()
+                        .chain(&exit.outputs)
+                        .flat_map(|report| &report.effects)
+                        .any(|effect| matches!(
+                            effect,
+                            pinning::Effect::Parent(parent_pins::posting::Outcome::Unknown {
+                                reason: parent_pins::posting::Failure::Local(
+                                    parent_pins::Error::Closed
+                                ),
+                                ..
+                            })
+                        ))
+                );
+                drop(exit);
+                node = node.reopen();
+                assert_eq!(saved(&node), before, "cancelled lookup {attempt}");
+                assert!(stored_children(&node).is_empty());
+                assert_eq!(wallet.posted.lock().unwrap().len(), 1);
+            }
+            wallet.mode.store(0, Ordering::Release);
         } else {
             assert_eq!(original.len(), if phase == "proof" { 2 } else { 1 });
         }
@@ -147,7 +174,10 @@ async fn killed_agents_resume_parent_note_and_proof_boundaries_without_duplicate
             remaining(&node, &mut c, 6, &mut reports).await;
         }
         assert_eq!(wallet.posted.lock().unwrap().len(), 1);
-        assert_eq!(wallet.requests.load(Ordering::Acquire), 3);
+        assert_eq!(
+            wallet.requests.load(Ordering::Acquire),
+            if phase == "parent" { 5 } else { 3 }
+        );
         if phase == "parent" {
             // This wallet returns only the payload and height. A lookup without
             // the signed transaction cannot resolve the interrupted submission.
@@ -155,7 +185,7 @@ async fn killed_agents_resume_parent_note_and_proof_boundaries_without_duplicate
             let hash = api::encode(ApiType::TxHash, &posted[0].hash().0);
             assert_eq!(
                 wallet.lookups.lock().unwrap().as_slice(),
-                [format!("/v3/transactions/{hash}")]
+                vec![format!("/v3/transactions/{hash}"); 3]
             );
             let records = node
                 .db

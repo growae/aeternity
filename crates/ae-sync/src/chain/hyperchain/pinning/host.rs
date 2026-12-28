@@ -102,6 +102,16 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Host<O> {
             .map(|p| p.operation.clone())
             .ok_or(Error::State("missing pending event"))
     }
+    fn parent_record(
+        &self,
+        intent: ae_types::Hash256,
+    ) -> Result<Option<ae_storage::parent_posts::Record>, Error> {
+        self.database
+            .parent_posts()
+            .map_err(|e| Error::Journal(e.into()))?
+            .get(intent, 4 << 20)
+            .map_err(|e| Error::Journal(e.into()))
+    }
     fn child_intent(
         &self,
         kind: ChildKind,
@@ -422,11 +432,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> core::Host for Host<O> {
                     return Err(Error::State("parent intent changed"));
                 }
                 let record = self
-                    .database
-                    .parent_posts()
-                    .map_err(|e| Error::Journal(e.into()))?
-                    .get(*intent, 4 << 20)
-                    .map_err(|e| Error::Journal(e.into()))?
+                    .parent_record(*intent)?
                     .ok_or(Error::State("missing completed parent record"))?;
                 if let durable::ParentResult::Submitted { hash, .. } = result
                     && record.response.as_ref() != Some(hash)
@@ -471,11 +477,13 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> core::Host for Host<O> {
                 .map_err(Error::Journal)?;
             post
         };
-        let intent = journal::parent_intent(
-            &self.parent.metadata().map_err(Error::Utilities)?,
-            &prepared,
-            65536,
-        )?;
+        let metadata = self.parent.metadata().map_err(Error::Utilities)?;
+        let intent = journal::parent_intent(&metadata, &prepared, 65536)?;
+        // A prepared request alone can still lead to its first broadcast.
+        // Only a pre-existing journal entry guarantees a read-only recovery.
+        let resuming_spend = recovering
+            && metadata.chain == parent_pins::Chain::Aeternity
+            && self.parent_record(intent)?.is_some();
         let post = parent_pins::posting::Post {
             pin: prepared.pin,
             account: prepared.account,
@@ -501,6 +509,22 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> core::Host for Host<O> {
                 request.cancel();
             }
             if let Some(outcome) = request.try_result() {
+                // A shutdown can cancel a queued or in-flight reconciliation.
+                // Retain the observation for the exiting owner, but leave the
+                // operation undecided so the next owner can read it again.
+                use parent_pins::posting::{Failure, Outcome};
+                if resuming_spend
+                    && matches!(
+                        &outcome,
+                        Outcome::Unknown {
+                            reason: Failure::Local(parent_pins::Error::Closed),
+                            ..
+                        } | Outcome::NotSubmitted(Failure::Local(parent_pins::Error::Closed))
+                    )
+                {
+                    self.effects.push(Effect::Parent(outcome));
+                    return Err(interrupted.unwrap_or(Error::Parent(parent_pins::Error::Closed)));
+                }
                 let hash = match &outcome {
                     parent_pins::posting::Outcome::Submitted { hash, .. } => Some(hash.clone()),
                     _ => None,

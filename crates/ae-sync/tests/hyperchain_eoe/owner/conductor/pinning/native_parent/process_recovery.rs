@@ -7,6 +7,7 @@ const STAGE: &str = "AE_NATIVE_PARENT_PROCESS_STAGE";
 const INTERRUPT: &str = "sixth-pin-pending";
 const RECOVER: &str = "resume-sixth-pin";
 const WAITING: &str = "first-parent-response";
+const CANCEL_LOOKUP: &str = "stop-during-lookup";
 const RECONCILE: &str = "reconcile-first-parent";
 
 #[path = "submission_loss.rs"]
@@ -315,6 +316,7 @@ fn resume(continuation: Scenario) {
 #[ignore = "owned worker for the bounded native parent process recovery controller"]
 fn process_worker() {
     match std::env::var(STAGE).unwrap().as_str() {
+        CANCEL_LOOKUP => submission_loss::stop_during_lookup(),
         WAITING | RECONCILE => super::exercise(Scenario::ThroughPin(21)),
         INTERRUPT => super::exercise(Scenario::ThroughPin(18)),
         RECOVER => resume(Scenario::ThroughPin(18)),

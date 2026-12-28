@@ -487,13 +487,19 @@ fn live_native_ae_parent_process_restart_pays_second_pin_and_preserves_staking_r
 #[test]
 #[ignore = "requires the pinned original AE parent and a withheld first POST response"]
 fn live_native_ae_parent_process_loss_before_parent_reply_preserves_first_pin_and_rewards() {
-    process_recovery::exercise_submission_loss(0);
+    process_recovery::exercise_submission_loss(0, false);
 }
 
 #[test]
 #[ignore = "requires the original AE parent with dropped transaction lookup connections"]
 fn live_native_ae_parent_recovery_retries_only_unanswered_spend_lookups() {
-    process_recovery::exercise_submission_loss(2);
+    process_recovery::exercise_submission_loss(2, false);
+}
+
+#[test]
+#[ignore = "requires the original AE parent to hold the recovery GET during shutdown"]
+fn live_native_ae_parent_shutdown_during_recovery_preserves_the_undecided_spend() {
+    process_recovery::exercise_submission_loss(3, true);
 }
 
 fn exercise(scenario: Scenario) {

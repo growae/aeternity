@@ -128,7 +128,47 @@ pub(in super::super) fn check_reconciled(node: &Node, control: &Control) {
     assert!(records(node).is_empty());
 }
 
-pub(in super::super) fn exercise_submission_loss(dropped: u64) {
+// Reopen after the lost POST reply and shut down while the parent has
+// the exact lookup in hand. This worker must exit without a decision.
+pub(super) fn stop_during_lookup() {
+    let control = Control {
+        root: PathBuf::from(std::env::var("AE_NATIVE_PARENT_CONTROL").unwrap()),
+        sequence: 0,
+        deadline: Instant::now() + Duration::from_secs(20),
+    };
+    let port = control.read("ready.json")["port"].as_u64().unwrap();
+    let endpoint = parent_pins::Node::new(
+        parent_pins::Chain::Aeternity,
+        &format!("http://127.0.0.1:{port}"),
+        None,
+    )
+    .unwrap();
+    let path = control.root.join("rust-child");
+    let node = Node::at_path(path.clone(), 1);
+    let before = pending(&node, &control);
+    assert_eq!(before, control.read("process-resume.json")["state"]);
+    let mut owner = start_live(&node, &endpoint);
+    let lookup = control.read("reconciliation-1.json");
+    assert_eq!(lookup["operation"], "GET");
+    assert_eq!(lookup["sent"], false);
+    owner.join();
+    assert_eq!(control.read("lookup-cancelled.json")["closed"], true);
+    let saved = checkpoint(&node);
+    let operation = &saved.pending.as_ref().unwrap().operation;
+    assert_eq!(
+        operation.parent, None,
+        "cancelled lookup consumed the prepared post"
+    );
+    let after = pending(&node, &control);
+    assert_eq!(before, after);
+    assert_eq!(node.close_for_process_restart(), path);
+    control.write(
+        "preserved.json",
+        &json!({"pid":std::process::id(),"state":after}),
+    );
+}
+
+pub(in super::super) fn exercise_submission_loss(dropped: u64, stop_lookup: bool) {
     assert!(std::env::var_os(STAGE).is_none());
     let root = PathBuf::from(std::env::var("AE_NATIVE_PARENT_CONTROL").unwrap());
     assert!(root.is_absolute() && root.is_dir());
@@ -146,6 +186,15 @@ pub(in super::super) fn exercise_submission_loss(dropped: u64) {
     assert_eq!(control.read("lost-reply.json")["sent"], false);
     if dropped > 0 {
         control.write("drop-lookups.json", &json!({"count":dropped}));
+    }
+    let mut workers = vec![first.clone()];
+    if stop_lookup {
+        control.write("hold-lookup.json", &json!({"attempt":1}));
+        let stopped = Worker::run(&control.root, CANCEL_LOOKUP, control.deadline);
+        assert_eq!(control.read("preserved.json")["pid"], stopped["pid"]);
+        assert!(!control.root.join("reconciliation-2.json").exists());
+        assert!(!control.root.join("command-1.json").exists());
+        workers.push(stopped);
     }
     let next = Worker::run(&control.root, RECONCILE, control.deadline);
     assert_ne!(first["pid"], next["pid"]);
@@ -180,9 +229,10 @@ pub(in super::super) fn exercise_submission_loss(dropped: u64) {
     }
     assert_eq!(result["second_pin"]["distributed"], "3000005784896000014");
     assert!(!control.root.join("rust-child").exists());
+    workers.push(next);
     control.write(
         "process-workers.json",
-        &json!({"workers":[first,next],
+        &json!({"workers":workers,
         "sequential_exit_before_start":true,"controller_pid":std::process::id()}),
     );
 }
