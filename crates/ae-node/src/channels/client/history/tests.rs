@@ -1087,3 +1087,59 @@ fn rejected_mutual_and_solo_submissions_can_start_recovery_at_history_capacity()
         });
     }
 }
+
+fn check_signed_peer_history(message: codec::Message<'_>) {
+    let (mut reports, _receiver) = Session::new(Policy::default(), None).unwrap();
+    let weight = PeerMessage::new(&message).unwrap().logical.retained_bytes();
+    for room in [weight, weight - 1, 0] {
+        // The submission outcome is still unknown. Only the validated
+        // co-signed response needs a history row at this point.
+        reports.log = Window::new(4).unwrap();
+        for (i, bytes) in [(0, weight), (1, BYTES - weight - room)] {
+            reports.log.add(Logged {
+                entry: Entry {
+                    operation: "evt".into(),
+                    tag: "close".into(),
+                    timestamp: (1, 0, i),
+                    value: Arc::new(HistoryValue::Event(Event::CloseAtom(format!("old-{i}")))),
+                },
+                bytes,
+            });
+        }
+        let before = reports.log.clone();
+        let prepared = reports.prepare_peer(Direction::Received, &message).unwrap();
+        assert!(reports.log.iter().eq(before.iter()));
+        reports.commit_history(prepared);
+        let mut rows = reports.log.iter();
+        let newest = rows.next().unwrap();
+        assert_eq!(newest.bytes, weight);
+        assert_eq!(newest.entry.operation, "rcv");
+        assert_eq!(newest.entry.tag, message.name());
+        let HistoryValue::Peer(peer) = newest.entry.value.as_ref() else {
+            panic!("missing acknowledgment")
+        };
+        assert_eq!(peer.message().unwrap(), message);
+        assert!(rows.eq(before.iter().take(1 + usize::from(room == weight))));
+        assert!(reports.log.iter().map(|r| r.bytes).sum::<usize>() <= BYTES);
+    }
+}
+
+#[test]
+fn received_adjustment_signatures_at_capacity_keep_the_exact_frame() {
+    let signed = codec::Signed {
+        channel_id: &[1; 32],
+        block_hash: &[2; 32],
+        tx: &[3; 512],
+    };
+    check_signed_peer_history(codec::Message::DepositSigned(signed.clone()));
+    check_signed_peer_history(codec::Message::WithdrawSigned(signed));
+}
+
+#[test]
+fn received_shutdown_ack_at_capacity_keeps_the_exact_frame() {
+    check_signed_peer_history(codec::Message::ShutdownAck(codec::Signed {
+        channel_id: &[4; 32],
+        block_hash: &[5; 32],
+        tx: &[6; 512],
+    }));
+}

@@ -654,14 +654,13 @@ impl Session {
                     if !self.mutual.as_ref().unwrap().onchain_reported {
                         self.established
                             .reports
-                            .report(
+                            .report_transition(
                                 "on_chain_tx",
                                 client::Payload::OnChain {
                                     transaction: signed.encode().into(),
                                     transaction_type: "channel_close_mutual_tx".into(),
                                     info: "close_mutual".into(),
                                 },
-                                None,
                                 deadline,
                             )
                             .await

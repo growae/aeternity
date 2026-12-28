@@ -699,7 +699,7 @@ impl Session {
                         .map_err(|e| Error::Client(Box::new(e)))?;
                     self.established
                         .reports
-                        .report("on_chain_tx", payload, None, deadline)
+                        .report_transition("on_chain_tx", payload, deadline)
                         .await
                         .map_err(|e| Error::Client(Box::new(e)))?;
                     self.adjustment.as_mut().unwrap().stage = Stage::Depth;

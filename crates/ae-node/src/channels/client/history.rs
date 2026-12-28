@@ -240,6 +240,9 @@ impl Session {
         // candidate window. Publish neither if posting the update fails.
         // A received shutdown_error can precede or follow its conflict
         // notice. Reserve its own row at the point the callback records it.
+        // A validated co-signed response precedes pool submission.
+        // Reserve its row here and the eventual report only once the
+        // pool outcome is known.
         // In-band traffic can displace older diagnostics in either
         // direction. A failed outgoing post discards this candidate window.
         let previous = if matches!(
@@ -247,7 +250,13 @@ impl Session {
             codec::Message::Update(_) | codec::Message::Inband { .. }
         ) || matches!(
             (direction, message),
-            (Direction::Received, codec::Message::ShutdownError(_))
+            (
+                Direction::Received,
+                codec::Message::ShutdownError(_)
+                    | codec::Message::DepositSigned(_)
+                    | codec::Message::WithdrawSigned(_)
+                    | codec::Message::ShutdownAck(_)
+            )
         ) {
             let mut next = previous.unwrap_or_else(|| self.history_checkpoint());
             Self::reserve_space_in(&mut next.0, peer.logical.retained_bytes())?;
