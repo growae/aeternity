@@ -675,3 +675,70 @@ fn vm_config_groups_preserve_runtime_boundaries_and_share_the_file_limit() {
         .is_err()
     );
 }
+
+#[test]
+fn config_path_is_checked_only_after_selection_and_setup_expansion() {
+    let lab = Lab::new();
+    let sys = lab.0.join("sys.config");
+    fs::write(lab.0.join("valid.json"), "{}").unwrap();
+    fs::write(lab.0.join("broken.json"), "{broken").unwrap();
+    // Invalid fallback ensures that silently skipping a typed value fails.
+    fs::write(lab.0.join("aeternity.json"), "{broken").unwrap();
+    let check = |input: &str, extra: &[&str], env: Option<&str>, stage: &str| {
+        fs::write(&sys, input).unwrap();
+        let mut args = vec!["--release-home", ".", "--execution-profile", "absent.json"];
+        args.extend_from_slice(extra);
+        let (code, out, err) = call_with(&lab, &args, |cmd| {
+            if let Some(file) = env {
+                cmd.env("AETERNITY_CONFIG", file);
+            }
+        });
+        assert_ne!(code, 0);
+        assert!(out.is_empty());
+        let error = String::from_utf8(err).unwrap();
+        assert!(error.contains(stage), "{input} {extra:?} {env:?}: {error}");
+    };
+    let loaded = "execution profile file";
+    let typed = r#"[{aecore,[{config,{'$value',"$env(file)"}},{file,"valid.json"}]}]."#;
+    check(typed, &[], None, loaded);
+    check(
+        typed,
+        &["-aecore", "file", r#""broken.json""#],
+        None,
+        "configuration file",
+    );
+    check(
+        r#"[{aecore,[{config,{'$string',"$env(file)"}},{file,<<"valid.json">>}]}]."#,
+        &["-config", "sys"],
+        None,
+        loaded,
+    );
+    check(
+        r#"[{setup,[{vars,[{"CFG",{value,"valid.json"}}]}]},{aecore,[{config,{'$value',"$CFG"}}]}]."#,
+        &[],
+        None,
+        loaded,
+    );
+    let invalid = "[{aecore,[{config,23}]}].";
+    check(invalid, &[], None, "operator application input");
+    check(invalid, &[], Some("valid.json"), loaded);
+    check(
+        invalid,
+        &["--config", "valid.json"],
+        Some("broken.json"),
+        loaded,
+    );
+    check(
+        r#"[{aecore,[{config,{'$value',"$env(file)"}},{file,23}]}]."#,
+        &[],
+        None,
+        "operator application input",
+    );
+    // Higher priority paths do not suppress malformed application input.
+    check(
+        "[bad].",
+        &["--config", "valid.json"],
+        None,
+        "operator application input",
+    );
+}

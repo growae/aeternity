@@ -205,6 +205,8 @@ impl Snapshot {
     pub fn environment(&self) -> Option<&Environment> {
         self.environment.as_deref()
     }
+    /// Unexpanded text when the raw setting is a representable filename.
+    /// A setup expression may provide a path even when this returns None.
     pub fn application_config(&self) -> Option<&Path> {
         self.projection.user_file.as_deref()
     }
@@ -345,20 +347,20 @@ impl Projection {
                 result.timing.push((key, value));
             }
         }
-        if let Some(term) = env.get("aecore", "config") {
-            let value = term
-                .text()
+        // aeu_env:default_config_file/0 consults setup:get_env only if neither
+        // --config nor AETERNITY_CONFIG selected the file. Keep the raw hint
+        // for embedders. Context::operator_path validates the selected value
+        // after typed setup expansion, including {'$value', "$env(file)"}.
+        result.user_file = env.get("aecore", "config").and_then(|term| {
+            term.text()
                 .or_else(|| {
                     term.binary()
                         .and_then(|b| std::str::from_utf8(b).ok())
                         .map(str::to_owned)
                 })
-                .ok_or(Error::Unsupported("aecore.config filename"))?;
-            if value.contains('\0') {
-                return Err(Error::Shape);
-            }
-            result.user_file = Some(value.into());
-        }
+                .filter(|path| !path.contains('\0'))
+                .map(PathBuf::from)
+        });
         Ok(result)
     }
 }
