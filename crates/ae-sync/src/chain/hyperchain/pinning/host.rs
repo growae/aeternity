@@ -307,6 +307,10 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Host<O> {
         record: children::Record,
         tx: Arc<ae_mempool::pool::Signed>,
     ) -> Result<(), Error> {
+        // aec_tx_pool:push/2 consults the gossip cache once for tx_received.
+        // A miss inserts the hash, so a saturated mailbox or pool handoff
+        // must not repeat the check and turn that miss into a false hit.
+        let mut cached = None;
         let ticket = loop {
             if let Err(error) = self.check() {
                 self.effects.push(Effect::Child {
@@ -327,7 +331,8 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Host<O> {
                     return Err(error);
                 }
             };
-            match client.push(tx.clone(), ae_mempool::pool::Event::Received, false) {
+            let hit = *cached.get_or_insert_with(|| client.gossip_cache().check(tx.hash()));
+            match client.push(tx.clone(), ae_mempool::pool::Event::Received, hit) {
                 Ok(t) => break t,
                 Err(pool::worker::Error::Saturated) => thread::sleep(self.config.poll),
                 Err(pool::worker::Error::Stopped) if self.pool.managed() => {

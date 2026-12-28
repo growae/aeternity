@@ -219,3 +219,6 @@ async fn journal_quotas_stop_child_admission_without_dropping_prior_intents() {
 
 #[path = "children/recovery.rs"]
 mod recovery;
+
+#[path = "children/gossip.rs"]
+mod gossip;

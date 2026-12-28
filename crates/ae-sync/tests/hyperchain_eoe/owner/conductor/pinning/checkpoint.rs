@@ -4,7 +4,7 @@ use ae_storage::pinning_agent as journal;
 fn saved(node: &Node) -> journal::Checkpoint {
     node.db.pinning_agent(Default::default()).unwrap().unwrap()
 }
-async fn remaining(
+pub(super) async fn remaining(
     node: &Node,
     c: &mut Conductor<Otp26>,
     from: usize,
