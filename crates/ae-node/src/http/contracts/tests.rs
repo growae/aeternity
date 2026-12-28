@@ -148,6 +148,20 @@ fn original_contract_response_schemas_and_integer_query_versions_match() {
     }
 }
 #[test]
+fn contract_proofs_use_padded_base64_width_without_truncation() {
+    let max = (JSON_BYTES - 128) / 4 * 3 - 4;
+    let proof = vec![0xfb; max];
+    let value = body(Reply::Proof(proof.clone())).unwrap();
+    let encoded = value["poi"].as_str().unwrap();
+    assert_eq!(encoded.len(), JSON_BYTES - 128 + "pi_".len());
+    assert!(api::decode_as(ApiType::Poi, encoded).unwrap() == proof);
+    // One additional byte requires an entire new block of four characters.
+    assert_eq!(
+        body(Reply::Proof(vec![0; max + 1])).unwrap_err().status,
+        503
+    );
+}
+#[test]
 fn contract_routes_and_operational_limits_do_not_truncate_proofs_or_alias_identifiers() {
     let mut config = Config::default();
     config.groups.clear();
@@ -185,7 +199,7 @@ fn contract_routes_and_operational_limits_do_not_truncate_proofs_or_alias_identi
     }
     for reply in [
         Reply::Code(vec![0; JSON_BYTES / 2]),
-        Reply::Proof(vec![0; JSON_BYTES / 2]),
+        Reply::Proof(vec![0; 6 << 20]),
     ] {
         assert_eq!(body(reply).unwrap_err().status, 503);
     }

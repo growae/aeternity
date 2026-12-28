@@ -101,7 +101,14 @@ fn body(reply: Reply) -> Result<Value, Response> {
     })
 }
 fn encoded(bytes: Vec<u8>, proof: bool) -> Result<Value, Response> {
-    if bytes.len().saturating_mul(2).saturating_add(128) > JSON_BYTES {
+    // A PoI can span many store records. Charge the padded Base64 width
+    // including the four checksum bytes, keeping the single-code budget.
+    let width = if proof {
+        bytes.len().saturating_add(4).div_ceil(3).saturating_mul(4)
+    } else {
+        bytes.len().saturating_mul(2)
+    };
+    if width.saturating_add(128) > JSON_BYTES {
         return Err(Response::unavailable(true));
     }
     Ok(if proof {
