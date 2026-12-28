@@ -68,11 +68,7 @@ pub(super) fn prepare(
     // Validate the supported template and output budget before backup/truncate.
     // Native helper error-side partial writes are not claimed equivalent.
     let expanded = if expand {
-        // The Unix launcher resolves the physical release root with pwd -P.
-        let root = release
-            .canonicalize()
-            .unwrap_or_else(|_| release.to_owned());
-        Some(substitute(&bytes, &root, env)?)
+        Some(substitute(&bytes, release, env)?)
     } else {
         None
     };
@@ -358,25 +354,39 @@ fn legacy_timeout(value: &OsStr) -> Option<OsString> {
     Some((millis / 1000).to_string().into())
 }
 
-// scripts/aeternity_bin exports these before check_replace_os_vars. The
+// Bindings visible to awk in scripts/aeternity_bin at check_replace_os_vars. The
 // packaged launch wrapper invokes bin/aeternity by its absolute path.
 // Bindings are local to this template capture, never process-wide.
 struct Launcher<'a> {
     root: &'a Path,
     program: PathBuf,
+    bin: PathBuf,
+    version_dir: PathBuf,
+    log_dir: PathBuf,
     env: &'a BTreeMap<OsString, OsString>,
     rpc_default: Option<OsString>,
 }
 
 impl<'a> Launcher<'a> {
-    fn new(root: &'a Path, env: &'a BTreeMap<OsString, OsString>) -> Self {
+    fn new(root: &'a Path, release: &Path, env: &'a BTreeMap<OsString, OsString>) -> Self {
         let rpc_default = match value(env, "NODETOOL_TIMEOUT") {
             Some(millis) => legacy_timeout(millis),
             None => Some("60".into()),
         };
+        // For a regular bin/aeternity, Darwin's readlink falls back to
+        // $0. The other branch uses readlink -f and resolves parent links.
+        let darwin = env
+            .get(OsStr::new("OSTYPE"))
+            .map_or(cfg!(target_os = "macos"), |v| {
+                v.as_encoded_bytes().starts_with(b"darwin")
+            });
+        let program_root = if darwin { release } else { root };
         Self {
             root,
-            program: root.join("bin").join("aeternity"),
+            program: program_root.join("bin").join("aeternity"),
+            bin: root.join("bin"),
+            version_dir: root.join("releases").join(env!("CARGO_PKG_VERSION")),
+            log_dir: root.join("log"),
             env,
             rpc_default,
         }
@@ -386,6 +396,15 @@ impl<'a> Launcher<'a> {
         let inherited = self.env.get(OsStr::new(key)).map(OsString::as_os_str);
         let nonempty = inherited.filter(|v| !v.is_empty());
         let selected = match key {
+            // Plain shell assignments keep an inherited export flag, even
+            // when the inherited value was empty. With no export the
+            // variable stays local to the shell and absent from awk ENVIRON.
+            "RELEASE_ROOT_DIR" if inherited.is_some() => self.root.as_os_str(),
+            "REL_DIR" if inherited.is_some() => self.version_dir.as_os_str(),
+            "REL_VSN" if inherited.is_some() => OsStr::new(env!("CARGO_PKG_VERSION")),
+            "SCRIPT" if inherited.is_some() => self.program.as_os_str(),
+            "SCRIPT_DIR" if inherited.is_some() => self.bin.as_os_str(),
+            "RUNNER_LOG_DIR" if inherited.is_some() => nonempty.unwrap_or(self.log_dir.as_os_str()),
             "ROOTDIR" => self.root.as_os_str(),
             "REL_NAME" | "RELEASE_NAME" => OsStr::new("aeternity"),
             "RELEASE_VSN" => OsStr::new(env!("CARGO_PKG_VERSION")),
@@ -498,7 +517,9 @@ fn substitute(
     if input.contains(&0) {
         return Err(Error::Unsupported("NUL release template"));
     }
-    let launcher = Launcher::new(root, env);
+    // The Unix launcher resolves its release and script directories with pwd -P.
+    let physical = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+    let launcher = Launcher::new(&physical, root, env);
     let mut output = Vec::new();
     let mut remaining = crate::configuration::MAX_NODES;
     let utf8 = utf8_locale(env);

@@ -724,3 +724,106 @@ fn launcher_timeout_uses_integer_literals_and_checks_unsupported_input_before_wr
         assert_eq!(files(&lab.0), before);
     }
 }
+
+#[test]
+fn launcher_rebinds_only_inherited_shell_variables_for_substitution() {
+    let root = Path::new("current release");
+    let bin = root.join("bin");
+    let program = bin.join("aeternity");
+    let installed = root.join("releases").join(env!("CARGO_PKG_VERSION"));
+    let log = root.join("log");
+    for (name, expected) in [
+        ("RELEASE_ROOT_DIR", root.as_os_str()),
+        ("REL_DIR", installed.as_os_str()),
+        ("REL_VSN", OsStr::new(env!("CARGO_PKG_VERSION"))),
+        ("SCRIPT", program.as_os_str()),
+        ("SCRIPT_DIR", bin.as_os_str()),
+        ("RUNNER_LOG_DIR", log.as_os_str()),
+    ] {
+        let expression = format!("${{{name}:-missing}}|${{{name}}}");
+        let mut env = BTreeMap::new();
+        assert_eq!(
+            substitute(expression.as_bytes(), root, &env).unwrap(),
+            b"missing|\n"
+        );
+        for inherited in ["", "previous"] {
+            env.insert(OsString::from(name), OsString::from(inherited));
+            let value = if name == "RUNNER_LOG_DIR" && !inherited.is_empty() {
+                inherited
+            } else {
+                expected.to_str().unwrap()
+            };
+            assert_eq!(
+                substitute(expression.as_bytes(), root, &env).unwrap(),
+                format!("{value}|{value}\n").as_bytes(),
+                "{name} with inherited value {inherited:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn inherited_release_paths_select_the_current_config_without_changing_caller_values() {
+    let lab = Lab::new();
+    let version = format!("releases/{}", env!("CARGO_PKG_VERSION"));
+    lab.write(
+        &format!("{version}/sys.config.src"),
+        br#"[{aecore,[{config,"${CONFIG_DIR}/node.json"}]}]."#,
+    );
+    let mut env = BTreeMap::from([
+        (
+            OsString::from("CONFIG_DIR"),
+            OsString::from("${REL_DIR:-fallback}"),
+        ),
+        ("REL_DIR".into(), "previous".into()),
+    ]);
+    let caller = env.clone();
+    let first = Snapshot::capture(&[], &lab.0, &lab.0, &env).unwrap();
+    assert_eq!(env, caller);
+    env.remove(OsStr::new("REL_DIR"));
+    let next = Snapshot::capture(&[], &lab.0, &lab.0, &env).unwrap();
+    assert_eq!(
+        next.application_config(),
+        Some(Path::new("fallback/node.json"))
+    );
+    let current = lab
+        .0
+        .canonicalize()
+        .unwrap()
+        .join(version)
+        .join("node.json");
+    assert_eq!(first.application_config(), Some(current.as_path()));
+}
+
+#[cfg(unix)]
+#[test]
+fn launcher_uses_physical_directories_even_when_darwin_keeps_the_invocation_path() {
+    let lab = Lab::new();
+    lab.write("current/sys.config", b"[].");
+    lab.write(
+        "current/sys.config.src",
+        b"${SCRIPT}|${RELEASE_PROG}|${SCRIPT_DIR}|${RELEASE_ROOT_DIR}",
+    );
+    let alias = lab.0.join("alias");
+    let physical = lab.0.join("current").canonicalize().unwrap();
+    std::os::unix::fs::symlink(&physical, &alias).unwrap();
+    for (os, invocation) in [("darwin", &alias), ("linux", &physical)] {
+        let env = BTreeMap::from([
+            (OsString::from("OSTYPE"), OsString::from(os)),
+            ("SCRIPT".into(), "".into()),
+            ("SCRIPT_DIR".into(), "".into()),
+            ("RELEASE_ROOT_DIR".into(), "".into()),
+        ]);
+        let selected = prepare(&lab.0, &alias, None, &env).unwrap().unwrap();
+        let program = invocation.join("bin/aeternity");
+        let program = program.display();
+        assert_eq!(
+            std::fs::read_to_string(selected).unwrap(),
+            format!(
+                "{program}|{program}|{}|{}\n",
+                physical.join("bin").display(),
+                physical.display()
+            )
+        );
+    }
+}
