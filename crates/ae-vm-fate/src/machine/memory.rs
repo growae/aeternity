@@ -1,5 +1,5 @@
 use super::{
-    DataError, Limits, Register, Value,
+    DataError, Limits, Operand, Register, Sign, Value,
     resources::{Checkpoint, Phase},
     value::CachedValue,
 };
@@ -24,7 +24,25 @@ impl Memory {
     }
 
     pub fn insert(&mut self, key: Register, value: Value) {
-        Arc::make_mut(&mut self.0).insert(key, Arc::new(CachedValue::new(value)));
+        self.insert_cell(key, CachedValue::new(value));
+    }
+
+    pub(super) fn insert_cell(&mut self, key: Register, value: CachedValue) {
+        Arc::make_mut(&mut self.0).insert(key, Arc::new(value));
+    }
+
+    // Only local lists have an immutable view. Leave stack pops, persistent
+    // variables and all unsuccessful lookups to the ordinary operand reader.
+    pub(super) fn list_operand(&self, operand: &Operand) -> Option<(Register, Arc<CachedValue>)> {
+        let key = match operand {
+            Operand::Argument(k) => Register::Argument(k.clone()),
+            Operand::Variable(Value::Integer(n)) if n.sign() == Sign::Minus => return None,
+            Operand::Variable(k) => Register::Variable(k.clone()),
+            _ => return None,
+        };
+        let cell = self.0.get(&key)?;
+        cell.list()?;
+        Some((key, Arc::clone(cell)))
     }
 
     pub(super) fn budget(&self, mut limits: Limits) -> Result<Limits, DataError> {

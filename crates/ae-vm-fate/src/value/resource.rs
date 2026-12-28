@@ -28,8 +28,20 @@ pub struct ResourceFailure {
 // A rollback snapshot and the running machine can hold the same immutable
 // operand. Its cached cost is independent of stack position and register key.
 pub(crate) struct CachedValue {
-    value: Value,
+    value: Contents,
     cost: OnceLock<Cost>,
+}
+
+enum Contents {
+    Owned(Value),
+    // TL can advance over one immutable list without copying every remaining
+    // element on every step. Always point to the original list, never another
+    // slice. General-purpose register readers still see an ordinary Value.
+    Tail {
+        source: Arc<CachedValue>,
+        start: usize,
+        full: OnceLock<Box<Value>>,
+    },
 }
 
 struct Cost {
@@ -54,17 +66,79 @@ impl Cost {
 impl CachedValue {
     pub(crate) fn new(value: Value) -> Self {
         Self {
-            value,
+            value: Contents::Owned(value),
             cost: OnceLock::new(),
         }
     }
     pub(crate) fn get(&self) -> &Value {
-        &self.value
+        match &self.value {
+            Contents::Owned(v) => v,
+            Contents::Tail { full, .. } => {
+                full.get_or_init(|| Box::new(Value::List(self.list().unwrap().to_vec())))
+            }
+        }
+    }
+    pub(crate) fn list(&self) -> Option<&[Value]> {
+        match &self.value {
+            Contents::Owned(Value::List(values)) => Some(values),
+            Contents::Owned(_) => None,
+            Contents::Tail { source, start, .. } => Some(&source.list().unwrap()[*start..]),
+        }
+    }
+    pub(crate) fn tail(self: &Arc<Self>) -> Option<Self> {
+        let (first, rest) = self.list()?.split_first()?;
+        let owned = || Self::new(Value::List(rest.to_vec()));
+        let Some(cost) = self.cost.get() else {
+            return Some(owned());
+        };
+        // The list node and depth of every retained term are unchanged. Remove
+        // only the first subtree's charge, keeping the conservative depth bound.
+        let Ok(left) = check_limits_detailed(
+            first,
+            Limits {
+                max_depth: cost.admitted_depth,
+                max_nodes: cost.nodes,
+                max_bytes: cost.bytes,
+            },
+        ) else {
+            return Some(owned());
+        };
+        let (source, start) = match &self.value {
+            Contents::Owned(_) => (self, 1),
+            Contents::Tail { source, start, .. } => (source, start + 1),
+        };
+        // Detach geometrically and release a large discarded prefix promptly,
+        // even if most of the list consisted of one very large element.
+        let original = source.cost.get().unwrap();
+        let value = if start >= rest.len()
+            || left.max_nodes < original.nodes.div_ceil(2)
+            || left.max_bytes < original.bytes.div_ceil(2)
+        {
+            Contents::Owned(Value::List(rest.to_vec()))
+        } else {
+            Contents::Tail {
+                source: Arc::clone(source),
+                start,
+                full: OnceLock::new(),
+            }
+        };
+        Some(Self {
+            value,
+            cost: OnceLock::from(Cost {
+                admitted_depth: cost.admitted_depth,
+                nodes: left.max_nodes,
+                bytes: left.max_bytes,
+            }),
+        })
     }
     pub(crate) fn extract(self: Arc<Self>) -> Value {
         match Arc::try_unwrap(self) {
-            Ok(cell) => cell.value,
-            Err(shared) => shared.value.clone(),
+            Ok(Self {
+                value: Contents::Owned(value),
+                ..
+            }) => value,
+            Ok(cell) => cell.get().clone(),
+            Err(shared) => shared.get().clone(),
         }
     }
     pub(crate) fn check(&self, limits: Limits) -> Result<Limits, ResourceFailure> {
@@ -73,7 +147,14 @@ impl CachedValue {
         }
         // A smaller budget needs the original traversal for exact first-failure
         // diagnostics. Never record a partial walk as the cost of a value.
-        let rest = check_limits_detailed(&self.value, limits)?;
+        let rest = match &self.value {
+            Contents::Owned(v) => check_limits_detailed(v, limits)?,
+            // A failed check must not allocate a materialized copy of the tail.
+            Contents::Tail { .. } => checked_walk(limits, |walk| {
+                walk.visit(0)?;
+                walk.values(self.list().unwrap(), 1)
+            })?,
+        };
         self.cost.get_or_init(|| Cost {
             admitted_depth: limits.max_depth,
             nodes: limits.max_nodes - rest.max_nodes,
@@ -85,12 +166,12 @@ impl CachedValue {
 
 impl fmt::Debug for CachedValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.value.fmt(f)
+        self.get().fmt(f)
     }
 }
 impl PartialEq for CachedValue {
     fn eq(&self, other: &Self) -> bool {
-        self.value == other.value
+        self.get() == other.get()
     }
 }
 impl Eq for CachedValue {}
@@ -99,12 +180,18 @@ pub fn check_limits(value: &Value, limits: Limits) -> Result<Limits, Error> {
     check_limits_detailed(value, limits).map_err(|_| Error::ResourceLimit)
 }
 pub fn check_limits_detailed(value: &Value, limits: Limits) -> Result<Limits, ResourceFailure> {
+    checked_walk(limits, |walk| walk.value(value, 0))
+}
+fn checked_walk(
+    limits: Limits,
+    check: impl FnOnce(&mut Walk) -> Result<(), ResourceFailure>,
+) -> Result<Limits, ResourceFailure> {
     let mut walk = Walk {
         budget: Budget::new(limits),
         bytes: 0,
         depth: 0,
     };
-    walk.value(value, 0)?;
+    check(&mut walk)?;
     Ok(Limits {
         max_nodes: limits.max_nodes - walk.budget.nodes,
         max_bytes: limits.max_bytes - walk.bytes,
@@ -264,6 +351,62 @@ impl Walk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_tails_keep_the_exact_walk_and_release_discarded_prefixes() {
+        let item = Value::Tuple(vec![Value::Void, Value::Bytes(vec![1; 2])]);
+        let mut items = vec![item; 9];
+        items[3] = Value::List(vec![Value::List(vec![Value::Boolean(true)])]);
+        let original = Arc::new(CachedValue::new(Value::List(items.clone())));
+        original.check(Limits::default()).unwrap();
+        let mut cursor = original.clone();
+        for start in 1..=items.len() {
+            cursor = Arc::new(cursor.tail().unwrap());
+            let expected = Value::List(items[start..].to_vec());
+            for max_depth in 0..=4 {
+                for max_nodes in 0..=30 {
+                    for max_bytes in 0..=18 {
+                        let limits = Limits {
+                            max_depth,
+                            max_nodes,
+                            max_bytes,
+                        };
+                        assert_eq!(
+                            cursor.check(limits).map(|v| (v.max_nodes, v.max_bytes)),
+                            check_limits_detailed(&expected, limits)
+                                .map(|v| (v.max_nodes, v.max_bytes)),
+                        );
+                    }
+                }
+            }
+            if start <= 4 {
+                let Contents::Tail { source, full, .. } = &cursor.value else {
+                    panic!()
+                };
+                assert!(Arc::ptr_eq(source, &original));
+                assert!(full.get().is_none());
+            } else {
+                assert_eq!(Arc::strong_count(&original), 1);
+            }
+            assert_eq!(cursor.get(), &expected);
+            assert_eq!(cursor.clone().extract(), expected);
+        }
+        assert!(cursor.tail().is_none());
+        assert_eq!(original.get(), &Value::List(items));
+
+        for large in [
+            Value::Bytes(vec![1; 4096]),
+            Value::List(vec![Value::Void; 32]),
+        ] {
+            let mut items = vec![Value::Boolean(true); 8];
+            items[0] = large;
+            let first = Arc::new(CachedValue::new(Value::List(items)));
+            first.check(Limits::default()).unwrap();
+            let tail = first.tail().unwrap();
+            assert!(matches!(tail.value, Contents::Owned(_)));
+            assert_eq!(Arc::strong_count(&first), 1);
+        }
+    }
     #[test]
     fn detailed_walk_preserves_decisions_and_reports_local_exhaustion() {
         let nested = Value::List(vec![Value::Integer(1.into())]);

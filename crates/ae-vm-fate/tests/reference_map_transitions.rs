@@ -87,10 +87,9 @@ fn meter(state: &State<NoStore>, expected: &Json) {
     assert!(state.accumulator.rest.is_empty());
 }
 
-#[test]
-fn map_growth_replacement_and_record_comparisons_follow_the_active_fork() {
-    let traces: Json =
-        serde_json::from_str(include_str!("fixtures/erlang_fate_map_transitions.json")).unwrap();
+fn each_profile(
+    mut check: impl FnMut(&Executor<'_, NoStore, ae_vm_fate::maps::order::Otp26>, State<NoStore>),
+) {
     // The HAMT keys here are binaries and independent of dynamic atom indices.
     let order = otp_order::profile(
         &serde_json::from_str(include_str!("fixtures/erlang_fate_order_0.json")).unwrap(),
@@ -107,11 +106,6 @@ fn map_growth_replacement_and_record_comparisons_follow_the_active_fork() {
         (7, Vm::Two),
         (7, Vm::Three),
     ] {
-        let trace = &traces[if protocol == 4 {
-            "lima"
-        } else {
-            "iris_and_later"
-        }];
         let context = Context {
             current_contract: [1; 32],
             vm_version,
@@ -140,6 +134,22 @@ fn map_growth_replacement_and_record_comparisons_follow_the_active_fork() {
                 metering_floor: None,
             },
         };
+        check(&executor, initial);
+    }
+}
+
+#[test]
+fn map_growth_replacement_and_record_comparisons_follow_the_active_fork() {
+    let traces: Json =
+        serde_json::from_str(include_str!("fixtures/erlang_fate_map_transitions.json")).unwrap();
+    each_profile(|executor, initial| {
+        let protocol = initial.meter.protocol;
+        let vm_version = executor.context.vm_version;
+        let trace = &traces[if protocol == 4 {
+            "lima"
+        } else {
+            "iris_and_later"
+        }];
         let step = |state: &State<NoStore>, opcode: Opcode, operands: Vec<Operand>| {
             let instruction = Instruction { opcode, operands };
             match executor
@@ -265,5 +275,116 @@ fn map_growth_replacement_and_record_comparisons_follow_the_active_fork() {
                 );
             }
         }
-    }
+    });
+}
+
+#[test]
+fn walking_map_pairs_in_place_matches_separate_registers_at_each_limit() {
+    use ae_vm_fate::machine::{Error, Register};
+    each_profile(|executor, initial| {
+        let pairs: Vec<_> = (1..=12).map(|i| pair(i, i.into())).collect();
+        for (input, key) in [
+            (
+                Operand::Argument(integer(1)),
+                Register::Argument(integer(1)),
+            ),
+            (
+                Operand::Variable(integer(1)),
+                Register::Variable(integer(1)),
+            ),
+        ] {
+            // Both indices have the same walk cost. A separate destination
+            // produces the old, fully materialized TL result on every step.
+            let separate = Register::Argument(integer(2));
+            let tl = |dst| Instruction {
+                opcode: Tl,
+                operands: vec![dst, input.clone()],
+            };
+            let inplace = tl(input.clone());
+            let copy = tl(Operand::Argument(integer(2)));
+            let mut state = initial.clone();
+            state.memory.insert(key.clone(), Value::List(pairs.clone()));
+            let snapshot = state.clone();
+            for (i, first) in pairs.iter().enumerate() {
+                for (opcode, expected) in [(Hd, first.clone()), (IsNil, Value::Boolean(false))] {
+                    let ins = Instruction {
+                        opcode,
+                        operands: vec![Stack, input.clone()],
+                    };
+                    let Outcome::Continue { state: probe, .. } =
+                        executor.step(&state, &ins, Limits::default()).unwrap()
+                    else {
+                        panic!()
+                    };
+                    assert_eq!(&probe.accumulator.top, &expected);
+                }
+                let limits = Limits::default();
+                let Outcome::Continue {
+                    state: plain,
+                    remaining_limits: rest,
+                    ..
+                } = executor.step(&state, &copy, limits).unwrap()
+                else {
+                    panic!()
+                };
+                let exact = Limits {
+                    max_nodes: limits.max_nodes - rest.max_nodes,
+                    max_bytes: limits.max_bytes - rest.max_bytes,
+                    max_depth: 2,
+                };
+                for low in [
+                    Limits {
+                        max_bytes: exact.max_bytes - 1,
+                        ..exact
+                    },
+                    Limits {
+                        max_nodes: exact.max_nodes - 1,
+                        ..exact
+                    },
+                    Limits {
+                        max_depth: 1,
+                        ..exact
+                    },
+                ] {
+                    for ins in [&inplace, &copy] {
+                        assert!(matches!(
+                            executor.step(&state, ins, low),
+                            Err(Error::Data(ae_vm_fate::Error::ResourceLimit))
+                        ));
+                    }
+                }
+                let Outcome::Continue {
+                    state: next,
+                    remaining_limits,
+                    ..
+                } = executor.step(&state, &inplace, exact).unwrap()
+                else {
+                    panic!()
+                };
+                assert_eq!(
+                    (remaining_limits.max_nodes, remaining_limits.max_bytes),
+                    (0, 0)
+                );
+                assert_eq!(next.meter, plain.meter);
+                assert_eq!(next.memory.get(&key), plain.memory.get(&separate));
+                assert_eq!(
+                    next.memory.get(&key),
+                    Some(&Value::List(pairs[i + 1..].to_vec()))
+                );
+                assert_eq!(
+                    state.memory.get(&key),
+                    Some(&Value::List(pairs[i..].to_vec()))
+                );
+                state = next;
+            }
+            assert!(matches!(
+                executor.step(&state, &inplace, Limits::default()),
+                Ok(Outcome::Abort {
+                    reason: Reason::TailEmpty,
+                    ..
+                })
+            ));
+            assert_eq!(snapshot.memory.get(&key), Some(&Value::List(pairs.clone())));
+        }
+    });
 }

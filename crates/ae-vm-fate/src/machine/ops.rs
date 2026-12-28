@@ -269,12 +269,30 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                     return Err(Fault::Abort(Reason::Unavailable("length")));
                 }
                 use std::borrow::Cow;
-                let vs = match self.read_operand(&a[1])? {
-                    Cow::Borrowed(Value::List(vs)) => Cow::Borrowed(vs.as_slice()),
-                    Cow::Owned(Value::List(vs)) => Cow::Owned(vs),
-                    other => {
-                        let v = other.into_owned();
-                        return Err(self.type_error(name, vec![v]));
+                let local = self.state.memory.list_operand(&a[1]);
+                let vs = if let Some((key, cell)) = &local {
+                    self.remaining = cell
+                        .check(self.remaining)
+                        .map_err(|_| DataError::ResourceLimit)?;
+                    if op == Tl && a[0] == a[1] {
+                        // Preserve both the operand read and destination write
+                        // charges before replacing the register in this step.
+                        let tail = cell.tail().ok_or(Fault::Abort(Reason::TailEmpty))?;
+                        self.remaining = tail
+                            .check(self.remaining)
+                            .map_err(|_| DataError::ResourceLimit)?;
+                        self.state.memory.insert_cell(key.clone(), tail);
+                        return Ok(Control::Next);
+                    }
+                    Cow::Borrowed(cell.list().unwrap())
+                } else {
+                    match self.read_operand(&a[1])? {
+                        Cow::Borrowed(Value::List(vs)) => Cow::Borrowed(vs.as_slice()),
+                        Cow::Owned(Value::List(vs)) => Cow::Owned(vs),
+                        other => {
+                            let v = other.into_owned();
+                            return Err(self.type_error(name, vec![v]));
+                        }
                     }
                 };
                 let result = match op {
