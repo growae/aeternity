@@ -275,6 +275,25 @@ fn name_encoding_error(
     Ok(detail)
 }
 
+// A named contract call resolves its pointer before entering either VM.
+// Both routes retain the same primitive failure as a direct name lookup.
+fn transaction_primitive<A, C>(error: &transactions::Error<A, C>) -> Option<&ae_execution::Error> {
+    use ae_vm_aevm::{outer_call::Fault, runtime::Fault as Runtime};
+    let contract = match error {
+        transactions::Error::Primitive(error) => return Some(error),
+        transactions::Error::Contract(error) => error.as_ref(),
+        transactions::Error::Aevm(error) => match error.as_ref() {
+            Fault::Runtime(Runtime::Host(contracts::aevm::HostError::Transaction(error))) => error,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    match contract {
+        contracts::Error::Primitive(error) => Some(error),
+        _ => None,
+    }
+}
+
 // Strict aec_trees execution returns {Class, Reason}. The pool's fallback
 // atom 'crash' would discard the cause of an individual dry-run failure.
 fn primitive_exception<'a, A, C>(
@@ -285,10 +304,10 @@ fn primitive_exception<'a, A, C>(
     let batch::Failure::Transaction(error) = failure else {
         return Ok(None);
     };
-    let transactions::Error::Primitive(ae_execution::Error::ReferenceException {
+    let Some(ae_execution::Error::ReferenceException {
         class: "error",
         reason,
-    }) = error.as_ref()
+    }) = transaction_primitive(error)
     else {
         return Ok(None);
     };

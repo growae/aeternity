@@ -552,18 +552,40 @@ fn dry_run_pending_sponsored_claim_keeps_native_reason() {
 
 #[test]
 fn dry_run_name_data_pointer_matches_strict_oracle_error() {
+    assert_data_pointer_error(
+        "tx_+G8iAqEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEIoQIiB6x+Zbi2uLUaW+0ZtMXL0MEhJeYr1V77s9a/KVGCVIIDttvajW9yYWNsZV9wdWJrZXmLAnByaWNlIGZlZWQUhlrzEHpAAACvOV6V",
+        "tx_+FwXAaEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEJoQIiB6x+Zbi2uLUaW+0ZtMXL0MEhJeYr1V77s9a/KVGCVIVwcmljZYIB9AAUAAqGWvMQekAAABIDGWM=",
+        "oracle_query",
+    );
+}
+
+#[test]
+fn dry_run_name_data_pointer_matches_strict_contract_error() {
+    // Store data at contract_pubkey, then call demo.chain using ABI 3 and ABI 1.
+    let update = "tx_+GsiAqEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEIoQIiB6x+Zbi2uLUaW+0ZtMXL0MEhJeYr1V77s9a/KVGCVIIDttfWj2NvbnRyYWN0X3B1YmtleYUCZGVtbxSGWvMQekAAAPrJuLY=";
+    for call in [
+        "tx_+GIrAaEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEJoQIiB6x+Zbi2uLUaW+0ZtMXL0MEhJeYr1V77s9a/KVGCVAOGWvMQekAAAACDAYaghDuaygCHKxEAAAABP8ogaPQ=",
+        "tx_+GIrAaEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEJoQIiB6x+Zbi2uLUaW+0ZtMXL0MEhJeYr1V77s9a/KVGCVAGGWvMQekAAAACDAYaghDuaygCHKxEAAAABP45Sj9Q=",
+    ] {
+        assert_data_pointer_error(update, call, "contract_call");
+    }
+}
+
+fn assert_data_pointer_error(update: &str, lookup: &str, kind: &str) {
     use ae_codec::api::{self, ApiType};
     use ae_state::names::{Name, hashing::name_hash};
     use ae_tx::CanonicalTransaction;
     use ae_types::AccountPublicKey;
 
-    let row = FIXTURE["rows"]
+    let mut row = FIXTURE["rows"]
         .as_array()
         .unwrap()
         .iter()
         .find(|row| row["input"]["protocol"] == 6 && row["input"]["name"] == "spend_success")
-        .unwrap();
-    let mut source = Backend::new(row);
+        .unwrap()
+        .clone();
+    row["input"]["with_aevm"] = json!(true);
+    let mut source = Backend::new(&row);
     let mut owner = [0u8; 32];
     owner[31] = 1;
     source
@@ -577,11 +599,10 @@ fn dry_run_name_data_pointer_matches_strict_oracle_error() {
         .unwrap();
     let roots = source.trees.roots();
 
-    // Update the oracle_pubkey pointer on demo.chain to a data value,
-    // query by name, then reuse the rejected query's nonce for a spend.
+    // Reuse the failed lookup's nonce for the trailing spend.
     let wires = [
-        "tx_+G8iAqEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEIoQIiB6x+Zbi2uLUaW+0ZtMXL0MEhJeYr1V77s9a/KVGCVIIDttvajW9yYWNsZV9wdWJrZXmLAnByaWNlIGZlZWQUhlrzEHpAAACvOV6V",
-        "tx_+FwXAaEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEJoQIiB6x+Zbi2uLUaW+0ZtMXL0MEhJeYr1V77s9a/KVGCVIVwcmljZYIB9AAUAAqGWvMQekAAABIDGWM=",
+        update,
+        lookup,
         row["input"]["body"]["txs"][1]["tx"].as_str().unwrap(),
     ];
     let inputs = wires
@@ -622,7 +643,7 @@ fn dry_run_name_data_pointer_matches_strict_oracle_error() {
         json!({
             "results":[
                 {"type":"name_update","result":"ok"},
-                {"type":"oracle_query","result":"error","reason":"Internal error:\n  {error,function_clause}\n"},
+                {"type":kind,"result":"error","reason":"Internal error:\n  {error,function_clause}\n"},
                 {"type":"spend","result":"ok"}
             ],
             "tx_events":[]
