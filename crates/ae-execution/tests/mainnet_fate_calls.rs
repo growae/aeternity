@@ -105,6 +105,8 @@ fn sorted_snapshot(row: &J) -> J {
     }
     row
 }
+#[path = "mainnet_fate_calls/checkpoints.rs"]
+mod checkpoints;
 #[path = "mainnet_fate_calls/consecutive.rs"]
 mod consecutive;
 #[path = "support/historical_event.rs"]
