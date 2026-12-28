@@ -181,6 +181,143 @@ fn event(e: &Json) -> Event {
     }
 }
 
+fn bidder(n: u8) -> AccountPublicKey {
+    let mut key = AccountPublicKey::ZERO;
+    key.0[31] = n;
+    key
+}
+
+fn auction_accounts() -> Accounts {
+    let mut accounts = Accounts::default();
+    for actor in [1, 2] {
+        let balance = Unsigned::from_decimal("1000000000000000000000000000000").unwrap();
+        accounts
+            .enter(&Account::new(bidder(actor), balance))
+            .unwrap();
+    }
+    accounts
+}
+
+#[test]
+fn fortuna_preclaims_cross_lima_and_a_legacy_name_expires_at_auction_settlement() {
+    use ae_state::names::hashing;
+
+    let rows: Vec<Json> =
+        serde_json::from_str(include_str!("fixtures/erlang_lima_name_boundary.json")).unwrap();
+    let network = ae_protocol::NetworkProfile::mainnet();
+    let mut accounts = auction_accounts();
+    let mut names = Names::default();
+    let roots = |accounts: &Accounts, names: &Names| {
+        (
+            accounts.root_hash(),
+            names.root_hash(),
+            names.cache_root_hash(),
+        )
+    };
+    let short = hashing::name_hash(b"twelveletter.chain").0;
+    let long = hashing::name_hash(b"thirteenbytes.chain").0;
+    let old = hashing::name_hash(b"thirteenbytes.test").0;
+    let auction = hashing::auction_hash(short);
+    let mut last = 160_848;
+    let mut errors = Vec::new();
+    let mut settlements = 0;
+    assert_eq!(rows.len(), 35);
+    for row in &rows {
+        let height = row["height"].as_u64().unwrap();
+        let protocol = network.protocol_at(height).unwrap();
+        assert_eq!(row["protocol"], protocol as u32);
+        // Every intervening key must leave both the state and the expiry index intact.
+        let tx = row.get("transaction");
+        let before = roots(&accounts, &names);
+        let prune_through = if tx.is_some() { height } else { height - 1 };
+        for h in last + 1..=prune_through {
+            let p = network.protocol_at(h).unwrap();
+            assert!(
+                names::prune(&mut accounts, &mut names, h, p)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(roots(&accounts, &names), before, "unexpected prune at {h}");
+        }
+        last = height;
+        let events = if let Some(raw) = tx {
+            let tx = NameTransaction::decode(&bytes(raw)).unwrap();
+            assert_eq!(tx.encode(), bytes(raw));
+            let context = Context::transaction(height, protocol);
+            match names::process(&tx, &mut accounts, &mut names, &context) {
+                Ok(receipt) => {
+                    assert!(row["error"].is_null());
+                    receipt.events
+                }
+                Err(e) => {
+                    assert_eq!(row["error"], reason(&e));
+                    errors.push((height, row["error"].as_str().unwrap()));
+                    Vec::new()
+                }
+            }
+        } else {
+            names::prune(&mut accounts, &mut names, height, protocol).unwrap()
+        };
+        let state = snapshot(&accounts, &names);
+        assert_eq!(state["root"], row["root"], "height {height}");
+        assert_eq!(state["cache_root"], row["cache_root"], "height {height}");
+        let expected: Vec<_> = row["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(event)
+            .collect();
+        assert_eq!(events, expected, "height {height}");
+        match height {
+            161_151 => {
+                // Both redeemed .chain commitments were 300 blocks old at activation.
+                assert_eq!(
+                    names.auction(auction).unwrap().unwrap().expires_by,
+                    161_630.into()
+                );
+                assert_eq!(
+                    names.name(long).unwrap().unwrap().expires_by,
+                    211_150.into()
+                );
+            }
+            161_631 => {
+                // The first bid was one unit above the floor, so the 5% raise rounds up.
+                let bid = names.auction(auction).unwrap().unwrap();
+                assert_eq!(bid.bid, 3_008_985_000_000_000_002u64.into());
+                assert_eq!(bid.expires_by, 162_110.into());
+            }
+            162_111 => {
+                assert!(names.auction(auction).unwrap().is_none());
+                let won = names.name(short).unwrap().unwrap();
+                assert_eq!(won.owner.value, bidder(2).0);
+                assert_eq!(won.expires_by, 212_110.into());
+                let legacy = names.name(old).unwrap().unwrap();
+                assert_eq!(legacy.status, b"revoked");
+                assert_eq!(legacy.expires_by, 164_126.into());
+                settlements += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        errors,
+        [
+            (161_149, "invalid_at_protocol"),
+            (161_149, "invalid_registrar"),
+            (161_150, "invalid_registrar"),
+            (161_150, "name_not_preclaimed"),
+            (161_150, "bad_transaction"),
+            (161_150, "invalid_name_fee"),
+            (161_150, "invalid_name_fee"),
+            (161_630, "name_fee_increment_too_low"),
+        ]
+    );
+    assert_eq!(settlements, 1);
+    assert_eq!(last, 214_127);
+    assert!(names.root_hash().is_none());
+    assert!(names.cache_root_hash().is_none());
+}
+
 #[test]
 fn auction_settlement_and_overbids_across_iris_and_ceres_match_erlang() {
     use ae_state::names::hashing;
@@ -198,14 +335,8 @@ fn auction_settlement_and_overbids_across_iris_and_ceres_match_erlang() {
     ];
     assert_eq!(cases.len(), expected.len());
     for (case, (settlement, expiry, count)) in cases.iter().zip(expected) {
-        let mut accounts = Accounts::default();
+        let mut accounts = auction_accounts();
         let mut names = Names::default();
-        for actor in [1, 2] {
-            let mut owner = AccountPublicKey::ZERO;
-            owner.0[31] = actor;
-            let balance = Unsigned::from_decimal("1000000000000000000000000000000").unwrap();
-            accounts.enter(&Account::new(owner, balance)).unwrap();
-        }
         let hash = hashing::name_hash(case["name"].as_str().unwrap().as_bytes()).0;
         let auction = hashing::auction_hash(hash);
         let steps = case["steps"].as_array().unwrap();
