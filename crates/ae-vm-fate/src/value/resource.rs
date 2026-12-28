@@ -34,8 +34,8 @@ pub(crate) struct CachedValue {
 
 enum Contents {
     Owned(Value),
-    // A local CONS can reuse the immutable list below the accumulator.
-    // That stack cell owns a flat list, so this never forms a cons chain.
+    // A bounded prefix of CONS cells can share an immutable flat list.
+    // Materializing a view never fills the caches of its predecessors.
     Cons {
         head: Box<Value>,
         tail: Arc<CachedValue>,
@@ -79,7 +79,7 @@ impl CachedValue {
         }
     }
     pub(crate) fn cons(head: Value, tail: Arc<Self>) -> Self {
-        debug_assert!(tail.owned_list().is_some());
+        debug_assert!(tail.can_prepend());
         Self {
             value: Contents::Cons {
                 head: Box::new(head),
@@ -95,19 +95,46 @@ impl CachedValue {
             _ => None,
         }
     }
+    pub(crate) fn is_void(&self) -> bool {
+        matches!(self.value, Contents::Owned(Value::Void))
+    }
     pub(crate) fn is_list(&self) -> bool {
         matches!(
             self.value,
             Contents::Owned(Value::List(_)) | Contents::Tail { .. } | Contents::Cons { .. }
         )
     }
+    // Flatten periodically to bound retained prefixes and recursive Arc drops,
+    // independently of the length of the logical list.
+    pub(crate) fn can_prepend(&self) -> bool {
+        let mut cell = self;
+        const MAX_PREFIX: usize = 32;
+        for _ in 0..MAX_PREFIX {
+            match &cell.value {
+                Contents::Owned(Value::List(_)) => return true,
+                Contents::Cons { tail, .. } => cell = tail,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    fn cons_items(&self) -> impl Iterator<Item = &Value> {
+        let mut cell = self;
+        let mut rest = None;
+        std::iter::from_fn(move || {
+            if let Contents::Cons { head, tail, .. } = &cell.value {
+                cell = tail;
+                return Some(head.as_ref());
+            }
+            rest.get_or_insert_with(|| cell.owned_list().unwrap().iter())
+                .next()
+        })
+    }
+
     pub(crate) fn copy_list(&self) -> Value {
-        if let Contents::Cons { head, tail, .. } = &self.value {
-            let tail = tail.owned_list().unwrap();
-            let mut list = Vec::with_capacity(1 + tail.len());
-            list.push((**head).clone());
-            list.extend_from_slice(tail);
-            Value::List(list)
+        if matches!(self.value, Contents::Cons { .. }) {
+            Value::List(self.cons_items().cloned().collect())
         } else {
             Value::List(self.list().unwrap().to_vec())
         }
@@ -132,6 +159,11 @@ impl CachedValue {
     }
     pub(crate) fn tail(self: &Arc<Self>) -> Option<Self> {
         if let Contents::Cons { tail, .. } = &self.value {
+            // Tail views always point at flat lists. Otherwise a later
+            // budget failure could materialize a prefix just to walk it.
+            if tail.owned_list().is_none() {
+                return Some(Self::new(tail.copy_list()));
+            }
             let Some(cost) = tail.cost.get() else {
                 return Some(Self::new(tail.get().clone()));
             };
@@ -222,8 +254,10 @@ impl CachedValue {
                 } else {
                     checked_walk(limits, |walk| {
                         walk.visit(0)?;
-                        walk.value(head, 1)?;
-                        walk.values(tail.owned_list().unwrap(), 1)
+                        for item in self.cons_items() {
+                            walk.value(item, 1)?;
+                        }
+                        Ok(())
                     })?
                 }
             }
@@ -492,6 +526,80 @@ mod tests {
         assert_eq!(result.get(), &expected);
     }
     #[test]
+    fn shared_prefix_checks_first_failures_and_flattens_only_at_the_bound() {
+        let mut items = vec![Value::Void, Value::Bytes(vec![1; 6])];
+        let mut list = Arc::new(CachedValue::new(Value::List(items.clone())));
+        let limits = Limits {
+            max_depth: 4,
+            max_nodes: 200,
+            max_bytes: 200,
+        };
+        let charge = |l: Limits| (l.max_nodes, l.max_bytes);
+        list.check(limits).unwrap();
+        let mut prior = Vec::new();
+        for i in 0..32 {
+            assert!(list.can_prepend());
+            let head = Value::Tuple(vec![Value::Integer(i.into()), Value::String(vec![42; 3])]);
+            prior.push(list.clone());
+            list = Arc::new(CachedValue::cons(head.clone(), list));
+            items.insert(0, head);
+            let expected = Value::List(items.clone());
+            assert_eq!(
+                list.check(limits).map(charge),
+                check_limits_detailed(&expected, limits).map(charge)
+            );
+        }
+        assert!(!list.can_prepend());
+        let expected = Value::List(items);
+        for max_depth in 0..=4 {
+            for n in 0..=200 {
+                for request in [
+                    Limits {
+                        max_depth,
+                        max_bytes: n,
+                        ..limits
+                    },
+                    Limits {
+                        max_depth,
+                        max_nodes: n,
+                        ..limits
+                    },
+                ] {
+                    assert_eq!(
+                        list.check(request).map(charge),
+                        check_limits_detailed(&expected, request).map(charge)
+                    );
+                }
+            }
+        }
+        let mut stack = crate::stack::Accumulator::default();
+        let mut meter = crate::gas::Meter {
+            gas: 100.into(),
+            created_cells: 0.into(),
+            protocol: 4,
+            metering_floor: None,
+        };
+        let cell = prior.last().unwrap();
+        stack.push_list(cell, &mut meter, limits, true).unwrap();
+        assert!(std::ptr::eq(stack.shared_top().unwrap(), cell.as_ref()));
+        stack
+            .push(Value::Boolean(true), &mut meter, limits)
+            .unwrap();
+        let mut saved = stack.save_caller(1, &mut meter);
+        assert!(Arc::ptr_eq(&saved.pop_list_cell().unwrap(), cell));
+        stack.push_list(&list, &mut meter, limits, true).unwrap();
+        assert!(stack.shared_top().is_none());
+        assert_eq!(stack.top, expected);
+        for snapshot in &prior {
+            if let Contents::Cons { full, .. } = &snapshot.value {
+                assert!(full.get().is_none())
+            }
+        }
+        assert_eq!(list.tail().unwrap().get(), cell.get());
+        assert_eq!(list.copy_list(), expected);
+    }
+
+    #[test]
     fn list_tails_keep_the_exact_walk_and_release_discarded_prefixes() {
         let item = Value::Tuple(vec![Value::Void, Value::Bytes(vec![1; 2])]);
         let mut items = vec![item; 9];
@@ -532,7 +640,7 @@ mod tests {
                     metering_floor: None,
                 };
                 stack
-                    .push_list(&cursor, &mut meter, Limits::default())
+                    .push_list(&cursor, &mut meter, Limits::default(), false)
                     .unwrap();
                 assert_eq!(stack.top, expected);
                 assert!(full.get().is_none());

@@ -212,6 +212,7 @@ struct Step<'a, 'b, S, O, H = ()> {
     reserved_gas: BigInt,
     context: Context,
     defer_program_jumps: bool,
+    hold_pushed_list: bool,
     reset_debug_on_jump: bool,
 }
 impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
@@ -385,6 +386,7 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
             entry_host: host.clone(),
             host,
             defer_program_jumps: false,
+            hold_pushed_list: false,
             reset_debug_on_jump: true,
             context: self.context.clone(),
             state: state.clone(),
@@ -404,7 +406,11 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
             step.state.accumulator.restore_top();
         }
         let result = eval(&mut step);
-        step.state.accumulator.restore_top();
+        // Only a successful PUSH into an opaque continuation may defer
+        // materialization. Every abort exposes the actual post-push top.
+        if !step.hold_pushed_list || result.is_err() {
+            step.state.accumulator.restore_top();
+        }
         let outcome = match result {
             Ok(control) => Ok(Outcome::Continue {
                 state: step.state,

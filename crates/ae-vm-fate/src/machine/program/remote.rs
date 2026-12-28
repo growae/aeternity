@@ -263,6 +263,14 @@ impl<S, H> FramedOutcome<S, H, Vec<Frame>> {
         self.outcome
     }
 }
+fn pushes_argument_head(ins: &Instruction) -> bool {
+    ins.opcode == Opcode::Hd
+        && matches!(
+            ins.operands.as_slice(),
+            [Operand::Stack, Operand::Argument(_)]
+        )
+}
+
 impl<S, H> FramedOutcome<S, H, frames::SharedFrames> {
     fn into_owned(
         self,
@@ -292,8 +300,7 @@ impl<S, H> FramedOutcome<S, H, frames::SharedFrames> {
                     .get(&state.session.current_contract)
                 && let Some(ins) =
                     block(&loaded.code, cursor).and_then(|b| b.get(cursor.instruction))
-                && ins.opcode == Opcode::Hd
-                && let [Operand::Stack, Operand::Argument(_)] = ins.operands.as_slice()
+                && pushes_argument_head(ins)
             {
                 acc.share_list_top();
             }
@@ -521,6 +528,7 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
         self.advance_remote_program_with_frames(
             input,
             &input.program.cursor.frames,
+            false,
             limits,
             checkpoint,
         )
@@ -532,14 +540,21 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
         limits: Limits,
         checkpoint: &mut resources::Checkpoint,
     ) -> Result<OwnedOutcome<S, H>, Error<S::Error>> {
-        self.advance_remote_program_with_frames(&input.state, &input.frames, limits, checkpoint)?
-            .into_owned(checkpoint)
-            .map_err(Error::Data)
+        self.advance_remote_program_with_frames(
+            &input.state,
+            &input.frames,
+            true,
+            limits,
+            checkpoint,
+        )?
+        .into_owned(checkpoint)
+        .map_err(Error::Data)
     }
     fn advance_remote_program_with_frames<H: Host<S::Error>, F: FrameStorage>(
         &self,
         input: &State<S, H>,
         input_frames: &F,
+        owned: bool,
         limits: Limits,
         checkpoint: &mut resources::Checkpoint,
     ) -> Result<FramedOutcome<S, H, F>, Error<S::Error>> {
@@ -630,6 +645,14 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
                 checkpoint,
                 |step| {
                     step.defer_program_jumps = true;
+                    // A following HD pushes without reading or replacing the
+                    // list. Keep the register cell through both instructions.
+                    step.hold_pushed_list = owned
+                        && ins.opcode == Opcode::Push
+                        && cursor.debug.is_none()
+                        && instructions
+                            .and_then(|is| is.get(cursor.instruction + 1))
+                            .is_some_and(pushes_argument_head);
                     let result = step
                         .remote_instruction(&code, &mut cursor, &mut session, ins)
                         .and_then(|()| step.debug_after_instruction(&mut cursor));

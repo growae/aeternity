@@ -62,30 +62,40 @@ impl Accumulator {
     }
     pub fn push(&mut self, value: Value, meter: &mut Meter, limits: Limits) -> Result<(), Error> {
         let remaining = value::check_limits(&value, limits)?;
-        self.push_checked(|| value, meter, remaining)
+        self.push_checked(|acc| acc.top = value, meter, remaining)
     }
     pub(crate) fn push_list(
         &mut self,
-        cell: &value::CachedValue,
+        cell: &std::sync::Arc<value::CachedValue>,
         meter: &mut Meter,
         limits: Limits,
+        hold: bool,
     ) -> Result<(), Error> {
         let remaining = cell.check(limits).map_err(|_| DataError::ResourceLimit)?;
-        // Copy only the visible list, without materializing a second copy
-        // in a shared register.
-        self.push_checked(|| cell.copy_list(), meter, remaining)
+        self.push_checked(
+            |acc| {
+                if hold && cell.can_prepend() {
+                    acc.hold_list(cell.clone());
+                } else {
+                    acc.top = cell.copy_list();
+                }
+            },
+            meter,
+            remaining,
+        )
     }
     fn push_checked(
         &mut self,
-        value: impl FnOnce() -> Value,
+        install: impl FnOnce(&mut Self),
         meter: &mut Meter,
         remaining: Limits,
     ) -> Result<(), Error> {
         if self.rest.len() >= remaining.max_nodes {
             return Err(DataError::ResourceLimit.into());
         }
-        let previous = std::mem::replace(&mut self.top, value());
+        let previous = std::mem::replace(&mut self.top, Value::Void);
         self.push_previous(previous);
+        install(self);
         new_cell(meter)
     }
     pub fn duplicate(
@@ -164,7 +174,9 @@ impl Accumulator {
             rest.discard_front(n - 1);
             // As in drop_n followed by saving top, omit only a Void at
             // the promoted position. Deeper Void operands remain visible.
-            if !rest.is_empty() && rest[0] == Value::Void {
+            // A pending CONS already proves the top is non-void. Looking
+            // through the public index here would copy the entire prefix.
+            if rest.cells().next().is_some_and(value::CachedValue::is_void) {
                 rest.discard_front(1);
             }
             meter.created_cells -= BigInt::from(n);

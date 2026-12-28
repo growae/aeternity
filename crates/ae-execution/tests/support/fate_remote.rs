@@ -1289,6 +1289,44 @@ fn owned_hd_push_matches_borrowed_dispatch_and_protected_unwind() {
             .memory
             .insert(register(2), list.clone());
         let protocol = entry.program.machine.meter.protocol;
+        // If PUSH exhausts gas before HD, the abort must expose the same
+        // stack the borrowed dispatcher sees. Also cover the protected
+        // handler unwinding from the entry state before PUSH.
+        for gas in [0, Opcode::Push.gas_at_protocol(protocol)] {
+            let mut initial = entry.clone();
+            initial.program.machine.meter.gas = gas.into();
+            let expected = executor.advance_remote_program(&initial, limits).unwrap();
+            let (owned, allowance) = remote::OwnedState::from_state(initial, limits).unwrap();
+            let mut checkpoint = owned.checkpoint(allowance);
+            let actual = match executor
+                .advance_owned_remote_program(&owned, allowance, &mut checkpoint)
+                .unwrap()
+            {
+                remote::OwnedOutcome::Continue {
+                    state,
+                    remaining_limits,
+                } => {
+                    let (state, remaining_limits) = state.into_state(remaining_limits).unwrap();
+                    remote::Outcome::Continue {
+                        state,
+                        remaining_limits,
+                    }
+                }
+                remote::OwnedOutcome::Terminal(result) => result,
+            };
+            assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
+            if !protected && gas != 0 {
+                let remote::Outcome::Abort {
+                    state,
+                    reason: Reason::OutOfGas,
+                    ..
+                } = actual
+                else {
+                    panic!()
+                };
+                assert_eq!(state.program.machine.accumulator.top, list);
+            }
+        }
         let hd = Opcode::Hd.gas_at_protocol(protocol);
         let mut hit_top = false;
         let mut hit_unwind = false;

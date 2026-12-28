@@ -71,6 +71,7 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                         &cell,
                         &mut self.state.meter,
                         self.remaining,
+                        self.hold_pushed_list,
                     );
                     self.native_meter()?;
                     result.map_err(Self::stack_fault)?;
@@ -392,6 +393,7 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                         host: self.entry_host.clone(),
                         entry_host: self.entry_host.clone(),
                         defer_program_jumps: self.defer_program_jumps,
+                        hold_pushed_list: false,
                         reset_debug_on_jump: self.reset_debug_on_jump,
                         context: self.context.clone(),
                         reserved_gas: self.reserved_gas.clone(),
