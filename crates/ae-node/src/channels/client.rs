@@ -651,7 +651,7 @@ impl Session {
         self.bind(owner)?;
         self.token = None; // initialize_cache clears the initial FSM token.
         if !self.open_reported {
-            self.report("info", Payload::Info("open".into()), None, deadline)
+            self.report_transition("info", Payload::Info("open".into()), deadline)
                 .await?;
             self.open_reported = true;
         }
@@ -662,10 +662,9 @@ impl Session {
         closing: bool,
         deadline: Instant,
     ) -> Result<(), Error> {
-        self.report(
+        self.report_transition(
             "info",
             Payload::Info(if closing { "closing" } else { "open" }.into()),
-            None,
             deadline,
         )
         .await?;
@@ -683,9 +682,12 @@ impl Session {
         if self.up.is_some() {
             return Err(Error::Pending);
         }
-        if self.owner != Some(owner.id()) {
+        // A cache key can be reused. A pending report still belongs to the
+        // exact owner that staged its signed state.
+        if !self.bound_to(owner) {
             return Err(Error::Binding);
         }
+        self.check_owner()?;
         if self
             .update
             .as_ref()
@@ -699,6 +701,11 @@ impl Session {
                 .state
                 .latest_signed()
                 .map_err(|e| Error::State(Box::new(e)))?;
+            if ae_execution::channels::channel_key(signed).map_err(|_| Error::Binding)?
+                != owner.id().channel
+            {
+                return Err(Error::Binding);
+            }
             if self.last_round.as_ref() == Some(&round) {
                 return Ok(());
             }
@@ -776,10 +783,9 @@ impl Session {
         deadline: Instant,
     ) -> Result<(), Error> {
         if !self.update.as_ref().unwrap().attempted {
-            self.report(
+            self.report_transition(
                 "update",
                 self.update.as_ref().unwrap().payload.clone(),
-                None,
                 deadline,
             )
             .await?;

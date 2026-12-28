@@ -433,3 +433,227 @@ async fn report_delivery_bounds_cancellation_and_disconnected_history() {
             .is_empty()
     );
 }
+
+mod recovered_update {
+    use super::*;
+    use crate::channels::supervision::tests::{Node, deadline};
+
+    fn states() -> (Arc<State>, Arc<State>, cache::Id) {
+        let data: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../ae-execution/tests/fixtures/erlang_channel_recovery.json"
+        ))
+        .unwrap();
+        let row = &data["vms"][0];
+        let decode = |s: &serde_json::Value| {
+            Arc::new(
+                State::deserialize(
+                    &hex::decode(s.as_str().unwrap()).unwrap(),
+                    Default::default(),
+                    Default::default(),
+                )
+                .unwrap(),
+            )
+        };
+        let saved = decode(&row["before"]);
+        let live = decode(&row["result"]["state"]);
+        let channel =
+            ae_execution::channels::channel_key(saved.latest_signed().unwrap().1).unwrap();
+        assert_ne!(
+            saved.latest_signed().unwrap().0,
+            live.latest_signed().unwrap().0
+        );
+        (
+            saved,
+            live,
+            cache::Id {
+                channel,
+                account: AccountPublicKey([1; 32]),
+            },
+        )
+    }
+
+    async fn cache_state(node: &Node, id: cache::Id, state: Arc<State>) -> cache::Lease {
+        node.handle
+            .cache_channel(
+                id,
+                state,
+                cache::Options::new(),
+                cache::Token::from_bytes([1; 32]),
+                deadline(),
+            )
+            .await
+            .unwrap()
+    }
+
+    fn full_history(reports: &mut Session) {
+        reports.change_log_keep(64).unwrap();
+        reports.log_close_error(&"x".repeat(MESSAGE - 256)).unwrap();
+        let row = reports.log.iter().next().unwrap().clone();
+        for _ in 1..BYTES / MESSAGE {
+            reports.log.add(row.clone());
+        }
+        assert_eq!(reports.log.iter().map(|r| r.bytes).sum::<usize>(), BYTES);
+    }
+
+    #[tokio::test]
+    async fn phase_and_signed_state_are_delivered_once_even_with_full_history() {
+        let node = Node::start().await;
+        let (saved, live, id) = states();
+        let owner = cache_state(&node, id, saved.clone()).await;
+        for closing in [false, true] {
+            let (mut reports, mut rx) =
+                Session::restored(&owner, Policy::default(), &cache::Options::new()).unwrap();
+            full_history(&mut reports);
+            if closing {
+                reports.reestablished_phase(true, deadline()).await.unwrap();
+                reports
+                    .report_live_update(&owner, saved.clone(), live.clone(), deadline())
+                    .await
+                    .unwrap();
+            } else {
+                reports.open(&owner, deadline()).await.unwrap();
+            }
+            let state = if closing { &live } else { &saved };
+            assert_eq!(
+                rx.recv(deadline()).await.unwrap().message.info,
+                Payload::Info(if closing { "closing" } else { "open" }.into())
+            );
+            let update = rx.recv(deadline()).await.unwrap().message;
+            assert_eq!(
+                update.info,
+                signed_payload(state.latest_signed().unwrap().1).unwrap()
+            );
+            assert!(Arc::ptr_eq(
+                &owner.fetch(deadline()).await.unwrap().state,
+                state
+            ));
+            reports.report_update(&owner, deadline()).await.unwrap();
+            assert!(rx.0.try_recv().is_err());
+            let rows = reports.history(64, None, None);
+            assert_eq!(rows.len(), BYTES / MESSAGE + 1);
+            assert!(Arc::ptr_eq(
+                rows[0].entry.value.as_report().unwrap(),
+                &update
+            ));
+            assert_eq!(rows[1].entry.tag, "info");
+            assert!(rows.iter().map(|r| r.bytes).sum::<usize>() <= BYTES);
+        }
+        drop(owner);
+        node.stop().await;
+    }
+
+    #[tokio::test]
+    async fn blocked_live_delivery_preserves_full_history_and_cache_until_retry() {
+        let node = Node::start().await;
+        let (saved, live, id) = states();
+        let owner = cache_state(&node, id, saved.clone()).await;
+        let (mut reports, mut rx) =
+            Session::restored(&owner, Policy::default(), &cache::Options::new()).unwrap();
+        full_history(&mut reports);
+        let credit = reports
+            .bytes
+            .clone()
+            .acquire_many_owned(BYTES as u32)
+            .await
+            .unwrap();
+        let result = reports
+            .report_live_update(
+                &owner,
+                saved.clone(),
+                live.clone(),
+                Instant::now() + Duration::from_millis(25),
+            )
+            .await;
+        assert!(matches!(result, Err(Error::Timeout)), "{result:?}");
+        assert!(Arc::ptr_eq(
+            &owner.fetch(deadline()).await.unwrap().state,
+            &saved
+        ));
+        assert_eq!(reports.log.iter().map(|r| r.bytes).sum::<usize>(), BYTES);
+        assert!(reports.last_round.is_none());
+        assert!(rx.0.try_recv().is_err());
+        drop(credit);
+        for _ in 0..2 {
+            reports
+                .report_live_update(&owner, saved.clone(), live.clone(), deadline())
+                .await
+                .unwrap();
+        }
+        assert!(Arc::ptr_eq(
+            &owner.fetch(deadline()).await.unwrap().state,
+            &live
+        ));
+        let update = rx.recv(deadline()).await.unwrap().message;
+        assert_eq!(
+            update.info,
+            signed_payload(live.latest_signed().unwrap().1).unwrap()
+        );
+        assert!(rx.0.try_recv().is_err());
+        assert_eq!(reports.history(64, Some(&["rpt".into()]), None).len(), 1);
+        drop(owner);
+        node.stop().await;
+    }
+
+    #[tokio::test]
+    async fn matching_cache_id_does_not_transfer_an_update_between_owners() {
+        let a = Node::start().await;
+        let b = Node::start().await;
+        let (saved, live, id) = states();
+        let owner = cache_state(&a, id, saved.clone()).await;
+        let other = cache_state(&b, id, live.clone()).await;
+        for pending in [false, true] {
+            let (mut reports, mut rx) =
+                Session::restored(&owner, Policy::default(), &cache::Options::new()).unwrap();
+            if pending {
+                let credit = reports
+                    .bytes
+                    .clone()
+                    .acquire_many_owned(BYTES as u32)
+                    .await
+                    .unwrap();
+                let limit = Instant::now() + Duration::from_millis(50);
+                assert!(matches!(
+                    reports.report_update(&owner, limit).await,
+                    Err(Error::Timeout)
+                ));
+                assert!(reports.update.is_some());
+                drop(credit);
+            }
+            let result = reports.report_update(&other, deadline()).await;
+            assert!(matches!(result, Err(Error::Binding)), "{result:?}");
+            assert_eq!(reports.update.is_some(), pending);
+            assert!(reports.last_round.is_none());
+            assert!(reports.log.is_empty());
+            assert!(rx.0.try_recv().is_err());
+            reports.report_update(&owner, deadline()).await.unwrap();
+            assert_eq!(
+                rx.recv(deadline()).await.unwrap().message.info,
+                signed_payload(saved.latest_signed().unwrap().1).unwrap()
+            );
+            assert!(rx.0.try_recv().is_err());
+            let untouched = other.fetch(deadline()).await.unwrap();
+            assert!(Arc::ptr_eq(&untouched.state, &live));
+            assert!(untouched.options.is_empty());
+        }
+        drop((owner, other));
+        a.stop().await;
+        b.stop().await;
+    }
+
+    #[tokio::test]
+    async fn different_signed_channel_is_rejected_before_delivery() {
+        let node = Node::start().await;
+        let (saved, _, mut id) = states();
+        id.channel[0] ^= 1;
+        let owner = cache_state(&node, id, saved).await;
+        let (mut reports, mut rx) =
+            Session::restored(&owner, Policy::default(), &cache::Options::new()).unwrap();
+        let result = reports.report_update(&owner, deadline()).await;
+        assert!(matches!(result, Err(Error::Binding)), "{result:?}");
+        assert!(reports.update.is_none() && reports.last_round.is_none());
+        assert!(reports.log.is_empty());
+        assert!(rx.0.try_recv().is_err());
+        drop(owner);
+        node.stop().await;
+    }
+}
