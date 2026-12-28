@@ -7,9 +7,19 @@ use transactions::batch::{self, Failure, Options, Rejection};
 // each transaction group. Calls are pruned separately at each new key.
 fn apply_changes(previous: &J, changes: &J) -> J {
     let mut state = previous.clone();
-    for tree in ["accounts", "contracts", "calls", "names", "name_expiry"] {
+    for tree in [
+        "accounts",
+        "contracts",
+        "calls",
+        "names",
+        "name_expiry",
+        "oracles",
+        "oracle_expiry",
+    ] {
         let rows = state[tree].as_array_mut().unwrap();
-        if matches!(tree, "names" | "name_expiry") && changes.get(tree).is_none() {
+        if matches!(tree, "names" | "name_expiry" | "oracles" | "oracle_expiry")
+            && changes.get(tree).is_none()
+        {
             assert!(rows.is_empty());
             continue;
         }
@@ -127,6 +137,63 @@ fn ceres_nested_ga_spends_follow_name_ownership_and_revocation() {
     }
 }
 
+// Two generalized accounts sponsor each other and themselves.
+// A stale inner counter preserves only the outer authorization and its charge.
+// The owner changes the oracle pointer while the first query is open.
+// The oracle can still answer it, and only unanswered queries refund.
+#[test]
+fn two_ga_payers_preserve_named_oracle_escrow_and_refunds() {
+    let fixture: J =
+        serde_json::from_str(include_str!("../fixtures/ceres_ga_oracles.json")).unwrap();
+    assert_eq!(fixture["history"].as_array().unwrap().len(), 9);
+    assert_eq!(
+        fixture["pruning"].as_array().unwrap().last().unwrap()["through"],
+        941_735
+    );
+    check_history(&fixture, None);
+}
+
+fn oracle_cache(state: &Trees) -> J {
+    json!(
+        state
+            .oracles
+            .cache_root_hash()
+            .map(|root| hex::encode(root.0))
+    )
+}
+
+// Model oracle pruning alone. Consecutive heights with identical roots
+// share a checkpoint. Stale expiry entries can change just the cache.
+fn check_pruning(state: &mut Trees, mut height: u64, checkpoints: &[J]) {
+    state.calls = Calls::default();
+    for step in checkpoints {
+        let through = step["through"].as_u64().unwrap();
+        assert!(through > height);
+        let expected: Vec<_> = step["refunds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|refund| ae_execution::Event::OracleRefund {
+                account: AccountPublicKey(key(&refund[0])),
+                amount: number(&refund[1]),
+            })
+            .collect();
+        while height < through {
+            height += 1;
+            let refunds =
+                ae_execution::oracles::prune(&mut state.accounts, &mut state.oracles, height)
+                    .unwrap();
+            assert_eq!(refunds, expected, "height {height}");
+            assert_eq!(
+                hex::encode(state.roots().hash().0),
+                step["state_root"],
+                "height {height}"
+            );
+            assert_eq!(oracle_cache(state), step["cache"], "height {height}");
+        }
+    }
+}
+
 fn check_history(fixture: &J, activation: Option<(u64, Protocol)>) {
     let history = fixture["history"].as_array().unwrap();
     for profile in DATA["profiles"].as_array().unwrap() {
@@ -199,6 +266,9 @@ fn check_history(fixture: &J, activation: Option<(u64, Protocol)>) {
                 if let Some(expiry) = row.get("prefix_expiry") {
                     assert_eq!(entries(candidate.names.cache()), *expiry);
                 }
+                if let Some(cache) = row.get("prefix_oracle_cache") {
+                    assert_eq!(oracle_cache(&candidate), *cache);
+                }
                 let exact =
                     batch::apply_micro(&body, &mut state, context, &config, gas.into(), 0.into())
                         .unwrap();
@@ -217,6 +287,13 @@ fn check_history(fixture: &J, activation: Option<(u64, Protocol)>) {
                 .unwrap();
                 assert_eq!(snapshot(&candidate), expected);
             });
+        }
+        if let Some(checkpoints) = fixture.get("pruning") {
+            check_pruning(
+                &mut state,
+                last_height.unwrap(),
+                checkpoints.as_array().unwrap(),
+            );
         }
     }
 }

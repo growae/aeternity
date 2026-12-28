@@ -20,6 +20,9 @@ pub(super) fn event(e: &transactions::batch::Event) -> J {
             ]);
         }
         E::Primitive(P::FeeDebit { account, amount }) => (*account, amount, true, "Chain.fee"),
+        E::Primitive(P::OracleQueryFee { account, amount }) => {
+            (*account, amount, false, "Oracle.queryfee")
+        }
         E::Primitive(P::NameDebit { account, amount }) => (*account, amount, true, "Name.lock"),
         E::Primitive(P::NameFeeLocked { amount }) => {
             (AccountPublicKey::ZERO, amount, false, "Chain.lock")
