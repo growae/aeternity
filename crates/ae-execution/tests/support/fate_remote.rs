@@ -1206,3 +1206,210 @@ fn owned_prefixes_preserve_borrowed_and_native_recovery_states() {
     assert_eq!(advanced, 106);
     assert_eq!(missing_retries, 1);
 }
+
+#[test]
+fn owned_hd_push_matches_borrowed_dispatch_and_protected_unwind() {
+    use ae_vm_fate::machine::resources::{Allowance, Checkpoint, Phase, Site};
+
+    let order = otp_order::profile(&REMOTE["profile"]);
+    let overrides = Overrides::default();
+    let sources = sources();
+    let lima = rows(&REMOTE["cases"])
+        .iter()
+        .find(|r| r["name"] == "store_body" && r["protocol"] == 4)
+        .unwrap();
+    let list = Value::List(vec![
+        Value::Tuple(vec![
+            Value::String(vec![4; 65]),
+            Value::Void
+        ]);
+        4
+    ]);
+    let head = Value::String(vec![7; 61]);
+    for (row, protected) in [(lima, false), (selected("store_body"), true)] {
+        let mut context = context(row);
+        context.current_contract = small(1);
+        let executor = Executor {
+            context: &context,
+            order: &order,
+            overrides: &overrides,
+            contracts: &sources,
+        };
+        let run = rows(&row["runs"]).last().unwrap();
+        let (mut entry, limits) = start(&executor, row, &run["gas"], chain(row));
+        if protected {
+            // Use the real CALL_PGR snapshot and return frames from the fixture.
+            for _ in 0..2 {
+                let remote::Outcome::Continue { state, .. } =
+                    executor.advance_remote_program(&entry, limits).unwrap()
+                else {
+                    panic!()
+                };
+                entry = state;
+            }
+            assert_eq!(entry.session.current_contract, small(2));
+            assert!(!entry.session.snapshots.is_empty());
+        }
+        // PUSH is important here. Entering through from_state at HD would
+        // bypass the signed continuation's lookahead and top sharing.
+        let loaded = entry
+            .session
+            .code_cache
+            .get_mut(&entry.session.current_contract)
+            .unwrap();
+        let Value::String(id) = &entry.program.cursor.function else {
+            panic!()
+        };
+        let function = Arc::make_mut(&mut loaded.code)
+            .functions
+            .get_mut(id)
+            .unwrap();
+        let arg = |n: u8| Operand::Argument(Value::Integer(n.into()));
+        function.blocks.insert(
+            0,
+            vec![
+                Instruction {
+                    opcode: Opcode::Push,
+                    operands: vec![arg(2)],
+                },
+                Instruction {
+                    opcode: Opcode::Hd,
+                    operands: vec![Operand::Stack, arg(1)],
+                },
+                Instruction {
+                    opcode: Opcode::Return,
+                    operands: vec![],
+                },
+            ],
+        );
+        let register = |n: u8| Register::Argument(Value::Integer(n.into()));
+        entry
+            .program
+            .machine
+            .memory
+            .insert(register(2), list.clone());
+        let protocol = entry.program.machine.meter.protocol;
+        let hd = Opcode::Hd.gas_at_protocol(protocol);
+        let mut hit_top = false;
+        let mut hit_unwind = false;
+        for input in [
+            None,
+            Some(Value::Boolean(false)),
+            Some(Value::List(vec![])),
+            Some(Value::List(vec![head.clone()])),
+        ] {
+            // Include out-of-gas both before HD and when allocating its cell.
+            for gas in [0, hd, hd + 1, hd + 100] {
+                let mut initial = entry.clone();
+                let machine = &mut initial.program.machine;
+                machine.meter.gas = (Opcode::Push.gas_at_protocol(protocol) + 1 + gas).into();
+                if let Some(value) = &input {
+                    machine.memory.insert(register(1), value.clone());
+                }
+                let remote::Outcome::Continue { state: plain, .. } =
+                    executor.advance_remote_program(&initial, limits).unwrap()
+                else {
+                    panic!()
+                };
+                let (owned, allowance) = remote::OwnedState::from_state(initial, limits).unwrap();
+                let mut checkpoint = owned.checkpoint(allowance);
+                let remote::OwnedOutcome::Continue { state: held, .. } = executor
+                    .advance_owned_remote_program(&owned, allowance, &mut checkpoint)
+                    .unwrap()
+                else {
+                    panic!()
+                };
+                assert_eq!(plain.program.machine.meter.gas, gas.into());
+                let before = format!("{held:?}");
+                // Retry the same entry under the full allowance after all cuts.
+                let caps = std::iter::once(Limits {
+                    max_depth: 1,
+                    ..limits
+                })
+                .chain((0..=64).step_by(4).map(|max_nodes| Limits {
+                    max_nodes,
+                    ..limits
+                }))
+                .chain((0..=1000).step_by(22).map(|max_bytes| Limits {
+                    max_bytes,
+                    ..limits
+                }))
+                .chain([limits]);
+                for cap in caps {
+                    let mut a = Checkpoint::new(small(1), cap);
+                    let mut b = a;
+                    let expected =
+                        executor.advance_remote_program_with_checkpoint(&plain, cap, &mut a);
+                    let actual = executor
+                        .advance_owned_remote_program(&held, cap, &mut b)
+                        .map(|out| match out {
+                            remote::OwnedOutcome::Continue {
+                                state,
+                                remaining_limits,
+                            } => {
+                                let (state, remaining_limits) =
+                                    state.into_state(remaining_limits).unwrap();
+                                remote::Outcome::Continue {
+                                    state,
+                                    remaining_limits,
+                                }
+                            }
+                            remote::OwnedOutcome::Terminal(outcome) => outcome,
+                        });
+                    hit_top |= a.phase == Phase::Accumulator(0) && a.value_walk.is_some();
+                    hit_unwind |= a.site == Site::ProtectedUnwind;
+                    // Reifying a terminal owned frame vector publishes one
+                    // final cursor checkpoint after instruction dispatch.
+                    if let Ok(remote::Outcome::Abort {
+                        state,
+                        remaining_limits,
+                        ..
+                    }) = &expected
+                    {
+                        a = Checkpoint::at_cursor(
+                            state.session.current_contract,
+                            &state.program.cursor,
+                            *remaining_limits,
+                        );
+                        a.phase(Phase::Cursor, *remaining_limits);
+                    }
+                    assert_eq!(a, b);
+                    assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
+                    if Allowance::from(cap) == Allowance::from(limits) {
+                        let valid = matches!(&input,Some(Value::List(xs)) if !xs.is_empty());
+                        match actual.unwrap() {
+                            remote::Outcome::Continue { state, .. } if valid && gas > hd => {
+                                let machine = state.program.machine;
+                                assert_eq!(machine.meter.gas, (gas - hd - 1).into());
+                                assert_eq!(machine.accumulator.top, head);
+                                assert_eq!(machine.accumulator.rest[0], list);
+                            }
+                            remote::Outcome::Continue { state, .. } if protected => {
+                                assert_eq!(state.session.current_contract, small(1));
+                                assert!(state.session.snapshots.is_empty());
+                            }
+                            remote::Outcome::Abort { state, reason, .. } if !protected => {
+                                let acc = state.program.machine.accumulator;
+                                if valid && gas == hd {
+                                    assert_eq!(acc.top, head);
+                                    assert_eq!(acc.rest[0], list);
+                                } else {
+                                    assert_eq!(acc.top, list);
+                                }
+                                if gas < hd || valid {
+                                    assert_eq!(reason, Reason::OutOfGas);
+                                }
+                            }
+                            other => panic!("unexpected HD result: {other:?}"),
+                        }
+                    }
+                }
+                assert_eq!(format!("{held:?}"), before);
+                let (entry, left) = held.into_state(limits).unwrap();
+                assert_eq!(format!("{entry:?}"), format!("{plain:?}"));
+                assert_eq!(Allowance::from(left), Allowance::from(limits));
+            }
+        }
+        assert!(hit_top && hit_unwind);
+    }
+}
