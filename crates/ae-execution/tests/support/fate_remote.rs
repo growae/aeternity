@@ -331,6 +331,78 @@ impl Host<ae_execution::fate_chain::Error> for FailingHost {
     }
 }
 #[test]
+fn owned_host_shares_local_steps_and_isolates_failed_transfers() {
+    let row = selected("store_body");
+    let run = rows(&row["runs"]).last().unwrap();
+    let order = otp_order::profile(&REMOTE["profile"]);
+    let overrides = Overrides::default();
+    let sources = sources();
+    let mut context = context(row);
+    context.current_contract = small(1);
+    context.reserved_gas = number(&row["reserved"]);
+    let executor = Executor {
+        context: &context,
+        order: &order,
+        overrides: &overrides,
+        contracts: &sources,
+    };
+    let initial = Arc::new(FailingHost {
+        inner: chain(row),
+        code_failure: false,
+        transfer_failure: true,
+    });
+    let before = format!("{initial:?}");
+    let (entry, limits) = start(&executor, row, &run["gas"], initial.clone());
+    let (owned, limits) = remote::OwnedState::from_state(entry, limits).unwrap();
+    let mut checkpoint = owned.checkpoint(limits);
+    let remote::OwnedOutcome::Continue {
+        state: at_call,
+        remaining_limits,
+    } = executor
+        .advance_owned_remote_program(&owned, limits, &mut checkpoint)
+        .unwrap()
+    else {
+        panic!("local instruction failed")
+    };
+    assert!(Arc::ptr_eq(at_call.host(), &initial));
+    // The backend performs the transfer before reporting the error.
+    assert!(matches!(
+        executor.advance_owned_remote_program(&at_call, remaining_limits, &mut checkpoint),
+        Err(Error::Backend(_))
+    ));
+    assert!(Arc::ptr_eq(at_call.host(), &initial));
+    assert_eq!(format!("{initial:?}"), before);
+    let (mut retry, limits) = at_call.into_state(remaining_limits).unwrap();
+    Arc::make_mut(&mut retry.session.host).transfer_failure = false;
+    let (retry, limits) = remote::OwnedState::from_state(retry, limits).unwrap();
+    let remote::OwnedOutcome::Continue {
+        state: entered,
+        remaining_limits,
+    } = executor
+        .advance_owned_remote_program(&retry, limits, &mut checkpoint)
+        .unwrap()
+    else {
+        panic!("retry did not enter callee")
+    };
+    assert!(!Arc::ptr_eq(entered.host(), retry.host()));
+    let (state, limits) = entered.into_state(remaining_limits).unwrap();
+    let remote::Outcome::Returned { state, .. } =
+        executor.run_remote_program(&state, limits, 100).unwrap()
+    else {
+        panic!("retry did not return")
+    };
+    let expected = &REMOTE["results"][run["terminal"].as_u64().unwrap() as usize]["state"];
+    assert_eq!(
+        state.program.machine.accumulator.top,
+        value(&expected["top"])
+    );
+    assert_eq!(state.program.machine.meter.gas, number(&expected["gas"]));
+    assert_chain(&state.session.host.inner, &expected["chain"]);
+    assert_stores(&state.program.machine.stores, &expected["stores"]);
+    assert_eq!(format!("{initial:?}"), before);
+}
+
+#[test]
 fn protected_call_does_not_swallow_host_failures_or_publish_a_mutated_host_attempt() {
     let row = selected("store_body");
     let run = rows(&row["runs"]).last().unwrap();

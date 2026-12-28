@@ -371,7 +371,7 @@ fn execute_with_views_inner<A: NodeWriter + Clone, C: NodeWriter + Clone, O: Map
     let terminal = run(
         &spec,
         &env,
-        &host,
+        Arc::new(host),
         config,
         limits,
         maximum_steps,
@@ -469,9 +469,7 @@ fn execute_with_views_inner<A: NodeWriter + Clone, C: NodeWriter + Clone, O: Map
         Ok(Completion {
             call,
             trees,
-            events: state
-                .session
-                .host
+            events: Arc::unwrap_or_clone(state.session.host)
                 .events
                 .into_iter()
                 .map(Event::Internal)
@@ -533,12 +531,12 @@ type VmStore<C> = Store<OwnedReadView<C>>;
 fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     spec: &invocation::Spec<'_, VmStore<C>>,
     env: &invocation::Environment,
-    host: &Host<A, C>,
+    host: Arc<Host<A, C>>,
     config: &Config<'_, O>,
     limits: Limits,
     maximum_steps: usize,
     mut observation: Option<&mut ResourceUsage>,
-) -> Result<remote::Outcome<VmStore<C>, Host<A, C>>, Error> {
+) -> Result<remote::Outcome<VmStore<C>, Arc<Host<A, C>>>, Error> {
     config.check()?;
     let mut machine_context = config.context.clone();
     if host.onchain.is_some() {
@@ -554,7 +552,7 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
         overrides: config.overrides,
         contracts: &sources,
     })
-    .setup_invocation(spec, env, host, setup.limit)
+    .setup_invocation(spec, env, &host, setup.limit)
     .map_err(|error| {
         resource_error(
             error.into(),
@@ -565,6 +563,7 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
             checkpoint,
         )
     })?;
+    drop(host);
     let out = setup.outcome(out)?;
     if let Some(usage) = observation.as_deref_mut() {
         usage.outcome(Stage::SetupComplete, &out);

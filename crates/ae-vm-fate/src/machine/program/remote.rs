@@ -13,6 +13,7 @@ pub mod hosts;
 pub mod invocation;
 pub mod names;
 pub mod oracle_write;
+mod shared_host;
 use context::{AddressTest, Environment, Log};
 
 #[derive(Debug, Clone)]
@@ -733,17 +734,12 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
             result
         };
         // Actual basic-block lookup remains outside the protected dispatch catch.
-        let FramedOutcome {
-            outcome: result,
-            frames,
-        } = result;
-        if let Outcome::Continue {
-            mut state,
-            remaining_limits,
-        } = result
-        {
-            let mut cursor = WorkingCursor::new(state.program.cursor, frames);
-            if cursor.instruction == 0 {
+        match result.outcome {
+            Outcome::Continue {
+                state,
+                remaining_limits,
+            } if state.program.cursor.instruction == 0 => {
+                let mut cursor = WorkingCursor::new(state.program.cursor, result.frames);
                 let code = state.session.code()?;
                 let context = Context {
                     current_contract: state.session.current_contract,
@@ -777,22 +773,9 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
                         step.jump_program(&code, &mut cursor, target)
                     },
                 )?;
-                return Ok(framed_outcome(out, cursor, state.session));
+                Ok(framed_outcome(out, cursor, state.session))
             }
-            let (cursor, frames) = cursor.into_parts();
-            state.program.cursor = cursor;
-            Ok(FramedOutcome {
-                outcome: Outcome::Continue {
-                    state,
-                    remaining_limits,
-                },
-                frames,
-            })
-        } else {
-            Ok(FramedOutcome {
-                outcome: result,
-                frames,
-            })
+            _ => Ok(result),
         }
     }
 
