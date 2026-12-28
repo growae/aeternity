@@ -356,18 +356,23 @@ fn common(a: &[u8], b: &[u8]) -> usize {
     a.iter().zip(b).take_while(|(a, b)| a == b).count()
 }
 
+// None propagates an unchanged subtree without staging any ancestor writes.
+// A deletion that removes the subtree returns Some(Reference::Empty).
 fn put<S: NodeWriter>(
-    reference: Reference,
+    reference: &Reference,
     key: &[u8],
     value: Value,
     store: &mut S,
-) -> Result<Reference, Error> {
-    match read_node(&reference, store)? {
-        Node::Empty => leaf(key, value, store),
+) -> Result<Option<Reference>, Error> {
+    match read_node(reference, store)? {
+        Node::Empty => leaf(key, value, store).map(Some),
         Node::Leaf { path, value: old } => {
             let n = common(key, &path);
             if n == key.len() && n == path.len() {
-                return leaf(key, value, store);
+                if value == old {
+                    return Ok(None);
+                }
+                return leaf(key, value, store).map(Some);
             }
             let mut children = Box::new(std::array::from_fn(|_| Reference::Empty));
             let mut branch_value = Value::empty();
@@ -388,13 +393,15 @@ fn put<S: NodeWriter>(
                 },
                 store,
             )?;
-            extension(&key[..n], branch, store)
+            extension(&key[..n], branch, store).map(Some)
         }
         Node::Extension { path, child } => {
             let n = common(key, &path);
             if n == path.len() {
-                let child = put(Reference::Hash(child), &key[n..], value, store)?;
-                return extension(&path, child, store);
+                let Some(child) = put(&Reference::Hash(child), &key[n..], value, store)? else {
+                    return Ok(None);
+                };
+                return extension(&path, child, store).map(Some);
             }
             let mut children = Box::new(std::array::from_fn(|_| Reference::Empty));
             children[usize::from(path[n])] =
@@ -412,7 +419,7 @@ fn put<S: NodeWriter>(
                 },
                 store,
             )?;
-            extension(&key[..n], branch, store)
+            extension(&key[..n], branch, store).map(Some)
         }
         Node::Branch {
             mut children,
@@ -420,12 +427,17 @@ fn put<S: NodeWriter>(
         } => {
             let value = if let Some((first, rest)) = key.split_first() {
                 let slot = &mut children[usize::from(*first)];
-                *slot = put(slot.clone(), rest, value, store)?;
+                let Some(child) = put(slot, rest, value, store)? else {
+                    return Ok(None);
+                };
+                *slot = child;
                 old
+            } else if old == value {
+                return Ok(None);
             } else {
                 value
             };
-            store_node(Node::Branch { children, value }, store)
+            store_node(Node::Branch { children, value }, store).map(Some)
         }
     }
 }
@@ -467,25 +479,21 @@ fn reduce_branch<S: NodeWriter>(
     store_node(Node::Branch { children, value }, store)
 }
 fn delete<S: NodeWriter>(
-    reference: Reference,
+    reference: &Reference,
     key: &[u8],
     store: &mut S,
-) -> Result<Reference, Error> {
-    match read_node(&reference, store)? {
-        Node::Empty => Ok(reference),
-        Node::Leaf { path, .. } => {
-            if key == path {
-                Ok(Reference::Empty)
-            } else {
-                Ok(reference)
-            }
-        }
+) -> Result<Option<Reference>, Error> {
+    match read_node(reference, store)? {
+        Node::Empty => Ok(None),
+        Node::Leaf { path, .. } => Ok((key == path).then_some(Reference::Empty)),
         Node::Extension { path, child } => {
             if !key.starts_with(&path) {
-                return Ok(reference);
+                return Ok(None);
             }
-            let child = delete(Reference::Hash(child), &key[path.len()..], store)?;
-            prepend(&path, child, store)
+            let Some(child) = delete(&Reference::Hash(child), &key[path.len()..], store)? else {
+                return Ok(None);
+            };
+            prepend(&path, child, store).map(Some)
         }
         Node::Branch {
             mut children,
@@ -493,11 +501,16 @@ fn delete<S: NodeWriter>(
         } => {
             if let Some((first, rest)) = key.split_first() {
                 let slot = &mut children[usize::from(*first)];
-                *slot = delete(slot.clone(), rest, store)?;
+                let Some(child) = delete(slot, rest, store)? else {
+                    return Ok(None);
+                };
+                *slot = child;
+            } else if value.is_empty() {
+                return Ok(None);
             } else {
                 value = Value::empty();
             }
-            reduce_branch(children, value, store)
+            reduce_branch(children, value, store).map(Some)
         }
     }
 }
@@ -625,17 +638,20 @@ impl<S: NodeWriter> Trie<S> {
         if value.is_empty() {
             return self.delete(key);
         }
-        let root = put(
-            self.root_reference(),
+        if let Some(root) = put(
+            &self.root_reference(),
             key.as_slice(),
             value,
             &mut self.store,
-        )?;
-        self.root = Some(force_hash(root, &mut self.store)?);
+        )? {
+            self.root = Some(force_hash(root, &mut self.store)?);
+        }
         Ok(())
     }
     pub fn delete(&mut self, key: &Nibbles) -> Result<(), Error> {
-        let root = delete(self.root_reference(), key.as_slice(), &mut self.store)?;
+        let Some(root) = delete(&self.root_reference(), key.as_slice(), &mut self.store)? else {
+            return Ok(());
+        };
         let hash = if root.is_empty() {
             None
         } else {
