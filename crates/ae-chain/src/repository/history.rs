@@ -35,6 +35,16 @@ impl<'a, S: Read> TipView<'a, S> {
         self.view
     }
 
+    // Only an insertion that already checked the entire parent may use
+    // this shortcut. Repair starts with an unchecked view.
+    pub(super) fn extends_checked_tip_without_upgrade(&self, child: &KeyHeader) -> bool {
+        self.view.status().tip == Some(Hash256(child.common.previous_hash))
+            && self
+                .checked
+                .as_ref()
+                .is_some_and(|parent| child.common.version == parent.common().version)
+    }
+
     pub(super) fn tip_header(&mut self) -> Result<&Header, Error> {
         match self.checked {
             Some(ref header) => Ok(header),

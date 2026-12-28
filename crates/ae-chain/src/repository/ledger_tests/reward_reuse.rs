@@ -455,3 +455,77 @@ fn only_direct_primitive_microblocks_omit_the_vm_window() {
     assert_eq!(fork.selected[&3], selected[3].0);
     assert_eq!(fork.headers[&side[4].0].previous_key, side[3].0);
 }
+
+#[test]
+fn ordinary_selected_keys_only_load_history_for_rewards() {
+    let network = NetworkProfile::custom(
+        b"ae_key_history".to_vec(),
+        vec![Activation {
+            height: 0,
+            protocol: Protocol::Roma,
+        }],
+    )
+    .unwrap();
+    let (mut db, rules, selected, side) = branches(&network);
+    let reads = ReadTrace::default();
+    db.reads = Some(reads.clone());
+    let view = View::load(db.clone()).unwrap();
+    let machine = vm(&network);
+    let plain = transactions::Config::primitives(&network);
+    let mut config = transactions::Config::primitives(&network);
+    config.aevm = Some(&machine);
+
+    let next = header(selected[5], 10, 6);
+    let candidate = Block::Key(next.clone());
+    let attempt = |cfg| {
+        reads.lock().unwrap().clear();
+        let plan = prepare(&view, &candidate, cfg, &rules, Limits::default()).unwrap();
+        let trace = reads.lock().unwrap().clone();
+        (plan, trace)
+    };
+    let (expected, plain_reads) = attempt(&plain);
+    let (actual, vm_reads) = attempt(&config);
+    assert_eq!(actual.writes(), expected.writes());
+    assert_eq!(actual.events(), expected.events());
+    assert_eq!(actual.change().new_tip, candidate.hash().unwrap());
+    assert_eq!(vm_reads.len(), plain_reads.len());
+    assert_eq!(vm_reads, plain_reads);
+
+    // The record holding the matured generation's fees is still mandatory.
+    let mut missing = db.clone();
+    Arc::make_mut(&mut missing.kv)
+        .remove(&key(RECORDS, selected[3].0))
+        .unwrap();
+    let missing = View::load(missing).unwrap();
+    assert!(matches!(
+        prepare(&missing, &candidate, &config, &rules, Limits::default()),
+        Err(InsertError::Repository(Error::Missing(h))) if h == selected[3]
+    ));
+
+    let window = |k: KeyHeader, limit: usize, checked: bool| {
+        let mut input = crate::repository::history::TipView::from(&view);
+        if checked {
+            input.tip_header().unwrap();
+        }
+        let branch = require_key(&view, Hash256(k.common.previous_key_hash)).unwrap();
+        RewardHistory::for_execution(input, &Block::Key(k), &branch, &config, 3, limit)
+            .map(|(vm, _)| vm)
+    };
+    let empty = window(next.clone(), 7, true).unwrap();
+    assert!(empty.headers.is_empty() && empty.selected.is_empty());
+    assert!(matches!(
+        window(next.clone(), 6, true),
+        Err(Error::ResourceLimit)
+    ));
+    // Unchecked (repair), fork and migration paths retain VM history.
+    let retained = |k, checked| {
+        let vm = window(k, 32, checked).unwrap();
+        assert!(vm.headers.contains_key(&selected[0].0));
+        assert_eq!(vm.selected[&3], selected[3].0);
+    };
+    retained(next.clone(), false);
+    retained(header(side[4], 20, 5), true);
+    let mut activation = next;
+    activation.common.version = 2;
+    retained(activation, true);
+}
