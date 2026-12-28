@@ -1257,7 +1257,9 @@ impl Session {
             let updates::Outcome::Applied(state) = result.outcome else {
                 return Err(Error::Phase);
             };
-            self.pending.as_mut().unwrap().next = Some(Arc::from(state));
+            let next = Arc::from(state);
+            self.established.channel.replace_ledger(Arc::clone(&next));
+            self.pending.as_mut().unwrap().next = Some(next);
         }
         self.check(deadline)?;
         if let Some(peer) = &self.pending.as_ref().unwrap().ack_history {
@@ -1274,26 +1276,17 @@ impl Session {
         }
         let p = self.pending.as_ref().unwrap();
         let next = p.next.as_ref().unwrap().clone();
-        self.cache()
-            .replace_state_if_current(
-                self.established
-                    .channel
-                    .cached_base
-                    .clone()
-                    .ok_or(Error::Binding)?,
-                next.clone(),
-                cache::Options::new(),
-                deadline,
-            )
-            .await
-            .map_err(Error::Cache)?;
-        self.established.channel.cached_base = Some(next.clone());
-        self.established.channel.replace_ledger(next);
-        self.established
-            .reports
-            .open(self.established.channel.cache(), deadline)
-            .await
-            .map_err(|e| Error::Client(Box::new(e)))?;
+        let channel = &mut self.established.channel;
+        let previous = channel.cached_base.clone().ok_or(Error::Binding)?;
+        let saved = publish_commit(
+            &mut self.established.reports,
+            channel.cache(),
+            previous,
+            next,
+            deadline,
+        )
+        .await?;
+        channel.cached_base = Some(saved);
         self.pending = None;
         Ok(())
     }
@@ -1502,3 +1495,22 @@ impl Session {
             .map_err(|e| Error::Funding(Box::new(e)))
     }
 }
+
+// Both acknowledgment paths enter open with the new live state. Keep the
+// saved base until report_update finishes or suppresses a duplicate round.
+async fn publish_commit(
+    reports: &mut client::Session,
+    owner: &cache::Lease,
+    previous: Arc<State>,
+    next: Arc<State>,
+    deadline: Instant,
+) -> Result<Arc<State>, Error> {
+    let published = reports
+        .publish_live_update(owner, previous.clone(), next.clone(), deadline)
+        .await
+        .map_err(|e| Error::Client(Box::new(e)))?;
+    Ok(if published { next } else { previous })
+}
+
+#[cfg(test)]
+mod tests;
