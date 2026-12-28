@@ -236,3 +236,164 @@ async fn wildcard_attachment_records_only_the_local_reason_and_reuses_the_live_l
         eventually(|| a.admitted().unwrap() == 0 && b.available() == (MEMORY, MEMORY)).await;
     }
 }
+
+#[tokio::test]
+async fn retired_opening_request_skips_lookup_and_retries_the_same_peer() {
+    for initiator in [routing::Initiator::Exact(key(1)), routing::Initiator::Any] {
+        let (a, r, m, b) = resources();
+        let mut old = listen(&a, &r, &m, setup(), initiator);
+        let addr = old.local_addr();
+        let peer = incoming(addr, a.clone(), b.clone());
+        let stale = timeout_at(deadline(), old.receive_attachment())
+            .await
+            .unwrap()
+            .unwrap();
+        let current = Responder::listen(
+            addr,
+            initiator,
+            setup(),
+            &a,
+            &m.handle(),
+            &r,
+            Config::default(),
+        )
+        .unwrap();
+        drop(old);
+        let AttachmentOutcome::Rejected(current) =
+            current.attach_request(stale, no_lookup).await.unwrap()
+        else {
+            panic!("a retired registration must not attach")
+        };
+        assert_eq!(m.snapshot().unwrap().owned_leases, 1);
+        assert_eq!(a.admitted().unwrap(), 2);
+        let mut lookups = Vec::new();
+        let (peer, server) = tokio::join!(
+            peer,
+            current.wait(
+                |key| {
+                    lookups.push(key);
+                    async { Ok(true) }
+                },
+                deadline()
+            )
+        );
+        let (peer, server) = (peer.unwrap().unwrap(), server.unwrap());
+        assert_eq!(
+            lookups,
+            if initiator == routing::Initiator::Any {
+                vec![key(1)]
+            } else {
+                vec![]
+            }
+        );
+        assert_eq!(server.negotiation().parameters().initiator, key(1));
+        tokio::join!(peer.shutdown(), server.shutdown());
+        m.shutdown().await;
+        eventually(|| a.admitted().unwrap() == 0 && b.available() == (MEMORY, MEMORY)).await;
+    }
+}
+
+#[tokio::test]
+async fn expired_wildcard_lookup_leaves_no_account_or_ledger_for_the_next_open() {
+    let (a, r, m, b) = super::reconnect::short_route_resources();
+    let mut original = setup();
+    original.terms.initiator = key(4);
+    let mut responder = listen(&a, &r, &m, original, routing::Initiator::Any);
+    let addr = responder.local_addr();
+    let late = incoming(addr, a.clone(), b.clone());
+    let request = timeout_at(deadline(), responder.receive_attachment())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut late = Some(late);
+    let AttachmentOutcome::Rejected(responder) = responder
+        .attach_request(request, |account| {
+            assert_eq!(account, key(1));
+            let peer = late.take().unwrap();
+            async move {
+                // Wait for the router to expire this actual request during lookup.
+                assert!(matches!(peer.await.unwrap(), Err(Error::Closed)));
+                Ok(true)
+            }
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expired route must not be accepted")
+    };
+    assert!(late.is_none());
+    assert_eq!(responder.local_addr(), addr);
+    assert_eq!(responder.setup.terms.initiator, key(4));
+    assert!(responder.data.is_none());
+    assert_eq!(m.snapshot().unwrap().owned_leases, 1);
+    assert_eq!(a.admitted().unwrap(), 1);
+    let mut replacement = setup();
+    replacement.terms.initiator = key(3);
+    let expected = Negotiation::new(replacement.clone(), noise::Role::Responder)
+        .unwrap()
+        .ledger()
+        .hash();
+    let (peer, server) = tokio::join!(
+        connect(
+            addr,
+            key(8),
+            replacement,
+            &a,
+            b.clone(),
+            Config::default(),
+            deadline()
+        ),
+        responder.wait(
+            |account| async move {
+                assert_eq!(account, key(3));
+                Ok(true)
+            },
+            deadline()
+        )
+    );
+    let (peer, server) = (peer.unwrap(), server.unwrap());
+    assert_eq!(server.negotiation().parameters().initiator, key(3));
+    assert_eq!(server.negotiation().ledger().hash(), expected);
+    tokio::join!(peer.shutdown(), server.shutdown());
+    m.shutdown().await;
+    eventually(|| a.admitted().unwrap() == 0 && b.available() == (MEMORY, MEMORY)).await;
+}
+
+#[tokio::test]
+async fn expired_opening_request_keeps_live_registration_but_shutdown_is_terminal() {
+    for shutdown in [false, true] {
+        let (a, r, m, b) = super::reconnect::short_route_resources();
+        let mut responder = listen(&a, &r, &m, setup(), routing::Initiator::Exact(key(1)));
+        let addr = responder.local_addr();
+        let late = incoming(addr, a.clone(), b.clone());
+        let request = timeout_at(deadline(), responder.receive_attachment())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(late.await.unwrap(), Err(Error::Closed)));
+        if shutdown {
+            r.close();
+        }
+        let result = responder.attach_request(request, no_lookup).await;
+        if shutdown {
+            assert!(matches!(
+                result,
+                Err(Error::Routing(routing::Error::Closed))
+            ));
+        } else {
+            let AttachmentOutcome::Rejected(responder) = result.unwrap() else {
+                panic!("expired route attached")
+            };
+            let (peer, server) = tokio::join!(
+                incoming(addr, a.clone(), b.clone()),
+                responder.wait(no_lookup, deadline())
+            );
+            tokio::join!(
+                peer.unwrap().unwrap().shutdown(),
+                server.unwrap().shutdown()
+            );
+        }
+        m.shutdown().await;
+        eventually(|| a.admitted().unwrap() == 0 && b.available() == (MEMORY, MEMORY)).await;
+    }
+}

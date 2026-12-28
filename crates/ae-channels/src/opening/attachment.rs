@@ -66,34 +66,56 @@ impl Responder {
         F: FnMut([u8; 32]) -> Fut,
         Fut: Future<Output = Result<bool, Error>>,
     {
+        // The original checks the registration before invoking the FSM.
+        // Do not query an account for an expired or replaced request.
+        if let Err(error) = self.registration.check_request(&request) {
+            return self.route_error(error);
+        }
         let attachment =
             match check_attachment(self.initiator, self.setup.terms.responder, request.query()) {
                 Ok(attachment) => attachment,
                 Err(e) => return Ok(self.reject_attachment(request, e.reason())),
             };
-        if let Attachment::CheckAccount(initiator) = attachment {
+        // Initialize a wildcard ledger before replying, but keep it provisional.
+        // The route can expire while the account lookup is in progress.
+        let wildcard = if let Attachment::CheckAccount(initiator) = attachment {
             if !timeout_at(deadline, account_exists(initiator))
                 .await
                 .map_err(|_| Error::Timeout)??
             {
                 return Ok(self.reject_attachment(request, "initiator_not_found"));
             }
-            self.setup.terms.initiator = initiator;
+            let mut setup = self.setup.clone();
+            setup.terms.initiator = initiator;
+            Some(Negotiation::new(setup, noise::Role::Responder)?)
+        } else {
+            None
+        };
+        let transfer = match self.registration.accept(request) {
+            Ok(transfer) => transfer,
+            Err(error) => return self.route_error(error),
+        };
+        if let Some(data) = wildcard {
+            self.setup.terms.initiator = data.parameters().initiator;
+            self.data = Some(data);
         }
-        // Wildcard state initialization is part of the native callback and
-        // precedes its success reply. Transport delivery happens afterwards.
-        if self.data.is_none() {
-            self.data = Some(Negotiation::new(
-                self.setup.clone(),
-                noise::Role::Responder,
-            )?);
-        }
-        let transfer = self.registration.accept(request).map_err(Error::Routing)?;
         Ok(AttachmentOutcome::Accepted(Box::new(AcceptedAttachment {
             responder: self,
             transfer,
             deadline,
         })))
+    }
+    fn route_error(self, error: routing::Error) -> Result<AttachmentOutcome, Error> {
+        if matches!(error, routing::Error::WrongOwner | routing::Error::Closed)
+            && self.registration.is_live()
+            && self.lease.is_live()
+        {
+            // Dropping the request reports Taken. The router may try the
+            // current owner. A consumed registration cannot be reused.
+            Ok(AttachmentOutcome::Rejected(Box::new(self)))
+        } else {
+            Err(Error::Routing(error))
+        }
     }
 }
 impl AcceptedAttachment {

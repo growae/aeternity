@@ -383,7 +383,7 @@ impl Registration {
             None => None,
         }
     }
-    pub fn accept(&mut self, mut request: Request) -> Result<PendingAttachment, Error> {
+    pub(crate) fn check_request(&self, request: &Request) -> Result<(), Error> {
         if request.owner != self.id || !request.registry.ptr_eq(&Arc::downgrade(&self.shared)) {
             return Err(Error::WrongOwner);
         }
@@ -394,6 +394,10 @@ impl Registration {
         {
             return Err(Error::Closed);
         }
+        Ok(())
+    }
+    pub fn accept(&mut self, mut request: Request) -> Result<PendingAttachment, Error> {
+        self.check_request(&request)?;
         let mut s = self.shared.state.lock().map_err(|_| Error::Closed)?;
         if s.closed {
             return Err(Error::Closed);

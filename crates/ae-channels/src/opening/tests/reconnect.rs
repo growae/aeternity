@@ -618,7 +618,7 @@ async fn retained_route_preflight_preserves_transport_on_busy_phase_or_full_regi
     drop(TcpListener::bind(address).await.unwrap());
 }
 
-fn short_route_resources() -> (admission::Admission, routing::Router, Manager, Budget) {
+pub(super) fn short_route_resources() -> (admission::Admission, routing::Router, Manager, Budget) {
     let admission = admission::Admission::new(2, 2);
     let router = routing::Router::new(routing::Config {
         attach_timeout: Duration::from_millis(100),
