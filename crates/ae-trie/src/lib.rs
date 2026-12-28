@@ -206,18 +206,27 @@ pub fn decode_compact_path(bytes: &[u8]) -> Result<(Nibbles, bool), Error> {
 }
 
 fn read_node<S: NodeReader>(reference: &Reference, store: &S) -> Result<Node, Error> {
-    let raw = match reference {
-        Reference::Empty => return Ok(Node::Empty),
-        Reference::Inline(b) => b.clone(),
+    read_node_with(reference, store, |_, _| {})
+}
+
+fn read_node_with<S: NodeReader>(
+    reference: &Reference,
+    store: &S,
+    capture: impl FnOnce(Hash256, Vec<u8>),
+) -> Result<Node, Error> {
+    match reference {
+        Reference::Empty => Ok(Node::Empty),
+        Reference::Inline(b) => decode_node(b, store.decode_limits()),
         Reference::Hash(hash) => {
             let bytes = store.node(hash)?.ok_or(Error::MissingNode(*hash))?;
             if store.verify_node_hashes() && blake2b_256(&bytes) != *hash {
                 return Err(Error::HashMismatch(*hash));
             }
-            bytes
+            let node = decode_node(&bytes, store.decode_limits())?;
+            capture(*hash, bytes);
+            Ok(node)
         }
-    };
-    decode_node(&raw, store.decode_limits())
+    }
 }
 
 fn decode_node(raw: &[u8], limits: rlp::DecodeLimits) -> Result<Node, Error> {

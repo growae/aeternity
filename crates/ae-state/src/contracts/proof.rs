@@ -75,24 +75,18 @@ impl<S: NodeReader> Contracts<S> {
         if self.root_hash() != Some(proof.root) {
             return Err(Error::WrongRootHash);
         }
-        let (record, mut additional) = self.tree().lookup_with_proof(&Nibbles::from_bytes(&key))?;
+        let (record, additional) = self.tree().lookup_with_proof(&Nibbles::from_bytes(&key))?;
         if record.is_none() {
             return Err(Error::NotPresent);
         }
         let prefix = Nibbles::from_bytes(&store_id(key));
         // iterator_from is exclusive: the store marker itself is not added.
-        for row in self.tree().iter_with_options(IteratorOptions {
+        let storage = self.tree().proof_for_range(IteratorOptions {
             after: Some(prefix.clone()),
             prefix: Some(prefix),
             max_nibbles: None,
-        }) {
-            let (k, _) = row?;
-            let (_, nodes) = self.tree().lookup_with_proof(&k)?;
-            for (hash, bytes) in nodes.nodes() {
-                additional.put_node(*hash, bytes.clone())?;
-            }
-        }
-        for (hash, bytes) in additional.nodes() {
+        })?;
+        for (hash, bytes) in additional.nodes().iter().chain(storage.nodes()) {
             proof.nodes.put_node(*hash, bytes.clone())?;
         }
         Ok(())

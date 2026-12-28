@@ -109,6 +109,9 @@ fn database(row: &Json) -> (Memory, Hash256) {
         roots.hash().0.to_vec(),
         hex::decode(row["state_hash"].as_str().unwrap()).unwrap()
     );
+    bound_database(db, roots, row["input"]["scenario"].as_str().unwrap())
+}
+fn bound_database(mut db: Memory, roots: StateRoots, scenario: &str) -> (Memory, Hash256) {
     let record = Record {
         roots: Roots {
             state: roots,
@@ -153,7 +156,7 @@ fn database(row: &Json) -> (Memory, Hash256) {
         }
         .encode(),
     );
-    match row["input"]["scenario"].as_str().unwrap() {
+    match scenario {
         "no_top" => db.put(
             repo::STATUS.to_vec(),
             Status {
@@ -323,6 +326,60 @@ fn contract_queries_bound_reads_proofs_and_decode_before_copy_without_partial_re
             .query(key(), Kind::Proof)
             .is_ok()
     );
+}
+#[test]
+fn contract_proof_fits_the_point_read_budget_with_hundreds_of_store_entries() {
+    let mut row = fixture()["dispatcher"][0].take();
+    let prefix = ae_state::contracts::store_id(key());
+    let mut expected = BTreeMap::new();
+    for i in 0..534u32 {
+        let suffix = i.to_be_bytes();
+        let bytes = suffix.repeat(10);
+        let mut full = prefix.to_vec();
+        full.extend(suffix);
+        row["contracts"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!([hex::encode(full), hex::encode(&bytes)]));
+        expected.insert(suffix.to_vec(), bytes);
+    }
+    let mut db = Memory::default();
+    let roots = StateRoots {
+        accounts: db.root(&row["accounts"]),
+        contracts: db.root(&row["contracts"]),
+        ..Default::default()
+    };
+    let state = roots.hash();
+    let (db, _) = bound_database(db, roots, "present");
+    let view = View::load(db.clone()).unwrap();
+    let query = |limits| Reader::new(&view, limits)?.query(key(), Kind::Proof);
+    let mut limits = Limits::default();
+    db.trace.borrow_mut().clear();
+    let Reply::Proof(bytes) = query(limits).unwrap() else {
+        panic!("expected a contract proof");
+    };
+    let reads = db.trace.borrow().len();
+    let proof = Proofs::deserialize(&bytes, limits.proof).unwrap();
+    assert_eq!(proof.hash(), state);
+    let (contract, contents) = proof.lookup_contract(key(), limits.proof).unwrap().unwrap();
+    assert_eq!(contents.len(), expected.len() + 3);
+    for (k, v) in expected {
+        assert_eq!(contents.get(&k), Some(&v));
+    }
+    proof
+        .verify_contract(key(), &contract, &contents, limits.proof)
+        .unwrap();
+    let account = proof
+        .lookup_account(AccountPublicKey(key()), limits.proof)
+        .unwrap()
+        .unwrap();
+    proof
+        .verify_account(AccountPublicKey(key()), &account, limits.proof)
+        .unwrap();
+    limits.reads.reads = reads - 1;
+    assert_eq!(query(limits), Err(Error::ResourceLimit));
+    limits.reads.reads = reads;
+    assert_eq!(query(limits), Ok(Reply::Proof(bytes)));
 }
 #[test]
 fn contract_queries_preserve_snapshot_and_distinguish_missing_records_nodes_and_corruption() {

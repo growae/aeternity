@@ -14,6 +14,30 @@ impl<S: NodeReader> Trie<S> {
         }
     }
 
+    // The union of the point proofs for the returned keys. This does not
+    // prove absence at the range boundaries.
+    pub fn proof_for_range(&self, options: IteratorOptions) -> Result<MemoryStore, Error> {
+        let mut iter = self.iter_with_options(options);
+        let mut proof = MemoryStore::default();
+        let mut pending = Vec::new();
+        while let Some(row) = iter.next_with(|depth, reference| {
+            // A compressed path may turn out to miss the range. Keep only
+            // uncommitted ancestors of the current node on the DFS stack.
+            while pending.last().is_some_and(|(d, _, _)| *d >= depth) {
+                pending.pop();
+            }
+            read_node_with(reference, &self.store, |hash, bytes| {
+                pending.push((depth, hash, bytes));
+            })
+        }) {
+            row?;
+            for (_, hash, bytes) in pending.drain(..) {
+                proof.put_node(hash, bytes)?;
+            }
+        }
+        Ok(proof)
+    }
+
     pub fn reachable_nodes(&self) -> Result<MemoryStore, Error> {
         let mut output = MemoryStore::default();
         let mut pending = vec![self.root_reference()];
@@ -190,6 +214,15 @@ impl<S: NodeReader> TrieIterator<'_, S> {
 impl<S: NodeReader> Iterator for TrieIterator<'_, S> {
     type Item = Result<(Nibbles, Value), Error>;
     fn next(&mut self) -> Option<Self::Item> {
+        let store = self.store;
+        self.next_with(|_, reference| read_node(reference, store))
+    }
+}
+impl<S: NodeReader> TrieIterator<'_, S> {
+    fn next_with(
+        &mut self,
+        mut read: impl FnMut(usize, &Reference) -> Result<Node, Error>,
+    ) -> Option<Result<(Nibbles, Value), Error>> {
         if self.failed {
             return None;
         }
@@ -215,7 +248,7 @@ impl<S: NodeReader> Iterator for TrieIterator<'_, S> {
             {
                 continue;
             }
-            let node = match read_node(&reference, self.store) {
+            let node = match read(path.len(), &reference) {
                 Ok(node) => node,
                 Err(e) => {
                     self.failed = true;
@@ -330,6 +363,59 @@ mod tests {
                 .unwrap();
         }
         tree
+    }
+    #[test]
+    fn range_proof_matches_only_paths_of_returned_keys() {
+        let mut tree = fixture();
+        for (index, key) in [
+            vec![1, 2, 3, 4, 1],
+            vec![1, 2, 3, 4, 2],
+            vec![1, 3, 4, 5, 6],
+            vec![1, 4, 1, 2, 3],
+            vec![1, 5],
+            vec![3, 1, 0],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tree.put(&Nibbles(key), Value::Bytes(vec![index as u8; 40]))
+                .unwrap();
+        }
+        let all = tree.iter().collect::<Result<Vec<_>, _>>().unwrap();
+        for after in [
+            None,
+            Some(vec![1]),
+            Some(vec![1, 2, 3, 4, 1]),
+            Some(vec![4]),
+        ] {
+            for prefix in [
+                None,
+                Some(vec![1]),
+                Some(vec![1, 2, 3, 4]),
+                Some(vec![1, 4, 2]),
+            ] {
+                for max in [None, Some(0), Some(2), Some(4), Some(5)] {
+                    let mut expected = MemoryStore::default();
+                    for (k, _) in &all {
+                        if after.as_ref().is_some_and(|a| k.0 <= *a)
+                            || prefix.as_ref().is_some_and(|p| !k.0.starts_with(p))
+                            || max.is_some_and(|m| k.0.len() > m)
+                        {
+                            continue;
+                        }
+                        for (hash, bytes) in tree.lookup_with_proof(k).unwrap().1.nodes() {
+                            expected.put_node(*hash, bytes.clone()).unwrap();
+                        }
+                    }
+                    let options = IteratorOptions {
+                        after: after.clone().map(Nibbles),
+                        prefix: prefix.clone().map(Nibbles),
+                        max_nibbles: max,
+                    };
+                    assert_eq!(tree.proof_for_range(options).unwrap(), expected);
+                }
+            }
+        }
     }
     #[test]
     fn ordered_ranges_and_read_only_subtree_exclude_prefix_value() {
