@@ -131,7 +131,7 @@ impl Session {
         if bytes > MESSAGE {
             return Err(Error::Capacity);
         }
-        self.prepare_recovery_entry(
+        self.prepare_reserved_entry(
             "snd",
             tag,
             HistoryValue::AbortError {
@@ -189,8 +189,10 @@ impl Session {
     ) -> Result<(), Error> {
         let peer = PeerMessage::new(message)?;
         let weight = peer.logical.retained_bytes();
+        // A discarded peer cast must leave the channel running even when
+        // the byte budget fills before the count window rotates.
         let prepared =
-            self.prepare_history("drop", message.name(), HistoryValue::Peer(peer), weight)?;
+            self.prepare_reserved_entry("drop", message.name(), HistoryValue::Peer(peer), weight)?;
         self.commit_history(prepared);
         Ok(())
     }
@@ -343,10 +345,9 @@ impl Session {
         self.commit_history(prepared);
         Ok(())
     }
-    // An accepted cancellation or signing error must reach its stable
-    // state. Reserve only the row being staged so a failed send or rollback
-    // cannot evict diagnostics from the live window.
-    fn prepare_recovery_entry(
+    // Stage eviction with the new row so failed sends and rollbacks cannot
+    // evict diagnostics from the live window.
+    fn prepare_reserved_entry(
         &self,
         operation: &str,
         tag: &str,
@@ -362,7 +363,7 @@ impl Session {
         tag: signing::Tag,
         code: u16,
     ) -> Result<Prepared, Error> {
-        self.prepare_recovery_entry(
+        self.prepare_reserved_entry(
             "rcv",
             "unknown",
             HistoryValue::SignatureError { tag, code },
@@ -404,7 +405,7 @@ impl Session {
     ) -> Result<Prepared, Error> {
         let peer = PeerMessage::new(message)?;
         let weight = peer.logical.retained_bytes();
-        self.prepare_recovery_entry("snd", tag, HistoryValue::Peer(peer), weight)
+        self.prepare_reserved_entry("snd", tag, HistoryValue::Peer(peer), weight)
     }
 
     pub(in crate::channels) fn log_channel_closed(

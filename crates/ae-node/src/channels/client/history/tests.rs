@@ -677,3 +677,77 @@ async fn terminal_peer_close_at_history_capacity_retains_error_and_single_reply(
     }
     transport.shutdown_until(deadline).await;
 }
+
+#[test]
+fn discarded_peer_errors_at_history_capacity_keep_the_newest_diagnostics_without_reporting() {
+    let (mut session, mut receiver) = Session::new(
+        Policy {
+            log_keep: 300,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    let channel = [3; 32];
+    session.set_channel(channel).unwrap();
+    fn generic<'a>(channel: &'a [u8; 32], data: &'a [u8]) -> codec::Message<'a> {
+        codec::Message::Error(codec::Data {
+            channel_id: channel,
+            data,
+        })
+    }
+    let weight = 1 << 16;
+    let overhead = PeerMessage::new(&generic(&channel, &[]))
+        .unwrap()
+        .logical
+        .retained_bytes();
+    let mut data = vec![0; weight - overhead];
+    // Fill the logical budget with distinct, decodable peer frames. Neither
+    // the approximate count window nor the client mailbox is full.
+    for i in 0..BYTES / weight {
+        data[..2].copy_from_slice(&(i as u16).to_be_bytes());
+        let wire = generic(&channel, &data).encode(Default::default()).unwrap();
+        session
+            .log_dropped_peer(&codec::decode(&wire, Default::default()).unwrap())
+            .unwrap();
+    }
+    let full = session.log.clone();
+    assert_eq!(full.iter().map(|row| row.bytes).sum::<usize>(), BYTES);
+    let rejected = codec::Rejected {
+        channel_id: &channel,
+        round: 42.into(),
+        error_code: 4.into(),
+    };
+    for message in [
+        generic(&channel, b"late"),
+        codec::Message::DepositError(rejected.clone()),
+        codec::Message::WithdrawError(rejected.clone()),
+        codec::Message::UpdateError(rejected.clone()),
+        codec::Message::ShutdownError(rejected),
+    ] {
+        session.log = full.clone();
+        session.log_dropped_peer(&message).unwrap();
+        let mut rows = session.log.iter();
+        let newest = rows.next().unwrap();
+        assert_eq!(newest.entry.operation, "drop");
+        assert_eq!(newest.entry.tag, message.name());
+        let HistoryValue::Peer(peer) = newest.entry.value.as_ref() else {
+            panic!("expected peer message")
+        };
+        assert_eq!(peer.message().unwrap(), message);
+        assert!(rows.eq(full.iter().take(full.len() - 1)));
+        assert!(session.log.iter().map(|row| row.bytes).sum::<usize>() <= BYTES);
+        assert!(matches!(
+            receiver.0.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
+    // A failed capture must not evict anything.
+    session.log = full.clone();
+    let oversized = vec![0; MESSAGE];
+    assert!(matches!(
+        session.log_dropped_peer(&generic(&channel, &oversized)),
+        Err(Error::Codec(_))
+    ));
+    assert!(session.log.iter().eq(full.iter()));
+}
