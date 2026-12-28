@@ -62,10 +62,9 @@ impl Accumulator {
         limits: Limits,
     ) -> Result<(), Error> {
         let remaining = cell.check(limits).map_err(|_| DataError::ResourceLimit)?;
-        // Copy only the visible suffix. Going through get() would also retain
-        // a materialized list in a sliced register.
-        let list = || Value::List(cell.list().expect("list operand").to_vec());
-        self.push_checked(list, meter, remaining)
+        // Copy only the visible list, without materializing a second copy
+        // in a shared register.
+        self.push_checked(|| cell.copy_list(), meter, remaining)
     }
     fn push_checked(
         &mut self,

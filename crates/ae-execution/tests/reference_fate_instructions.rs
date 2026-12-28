@@ -1547,6 +1547,150 @@ fn list_push_preserves_all_three_checks_across_sliced_registers_and_gas_abort() 
 }
 
 #[test]
+fn stack_cons_preserves_register_writes_pops_and_abort_order() {
+    let mut ctx = context(&FIXTURE["cases"][0]);
+    ctx.vm_version = VmVersion::One;
+    let executor = Executor {
+        context: &ctx,
+        order: &otp_order::profile(&FIXTURE["profile"]),
+        overrides: &Overrides::default(),
+        contracts: &BTreeMap::new(),
+    };
+    let index = Value::Integer(1.into());
+    let head = Value::Tuple(vec![Value::String(b"abc".to_vec()), index.clone()]);
+    let item = Value::String(vec![4; 5]);
+    let tail = Value::List(vec![item.clone(); 2]);
+    let expected = Value::List(vec![head.clone(), item.clone(), item]);
+    for (protocol, key, operand) in [
+        (
+            4,
+            Register::Argument(index.clone()),
+            Operand::Argument(index.clone()),
+        ),
+        (
+            5,
+            Register::Variable(index.clone()),
+            Operand::Variable(index.clone()),
+        ),
+    ] {
+        let mut input = State::<Backend> {
+            accumulator: Accumulator {
+                top: head.clone(),
+                rest: [tail.clone(), Value::Boolean(true), Value::Void].into(),
+            },
+            meter: Meter {
+                protocol,
+                gas: 12.into(),
+                created_cells: 0.into(),
+                metering_floor: None,
+            },
+            stores: Stores::new(Version::for_protocol(protocol)),
+            memory: Default::default(),
+        };
+        let ins = Instruction {
+            opcode: Opcode::Cons,
+            operands: vec![operand.clone(), Operand::Stack, Operand::Stack],
+        };
+        // Entry takes 9 nodes and 15 bytes. The result adds 6 nodes and
+        // 14 bytes, with the tuple's elements now at depth two.
+        let exact = Limits {
+            max_depth: 2,
+            max_nodes: 15,
+            max_bytes: 29,
+        };
+        for small in [
+            Limits {
+                max_depth: 1,
+                ..exact
+            },
+            Limits {
+                max_nodes: 14,
+                ..exact
+            },
+            Limits {
+                max_bytes: 28,
+                ..exact
+            },
+        ] {
+            assert!(matches!(
+                executor.step(&input, &ins, small),
+                Err(Error::Data(ae_vm_fate::Error::ResourceLimit))
+            ));
+        }
+        for gas in [11, 12] {
+            input.meter.gas = gas.into();
+            let (mut state, left) = match executor.step(&input, &ins, exact).unwrap() {
+                Outcome::Continue {
+                    state,
+                    remaining_limits,
+                    ..
+                } if gas == 12 => (state, remaining_limits),
+                Outcome::Abort {
+                    state,
+                    reason: Reason::OutOfGas,
+                    remaining_limits,
+                } if gas == 11 => (state, remaining_limits),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!((left.max_nodes, left.max_bytes), (0, 0));
+            assert_eq!(state.meter.created_cells, 0.into());
+            assert_eq!(
+                state.meter.gas,
+                if gas == 11 {
+                    ctx.reserved_gas.clone()
+                } else {
+                    0.into()
+                }
+            );
+            assert_eq!(state.accumulator.top, Value::Boolean(true));
+            assert_eq!(state.accumulator.rest, [Value::Void].into());
+            state.meter.gas = 100.into();
+            let tl = Instruction {
+                opcode: Opcode::Tl,
+                operands: vec![operand.clone(), operand.clone()],
+            };
+            let Outcome::Continue { state: after, .. } =
+                executor.step(&state, &tl, Limits::default()).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(after.memory.get(&key), Some(&tail));
+            assert_eq!(state.memory.get(&key), Some(&expected));
+            assert_eq!(input.accumulator.top, head);
+            assert_eq!(input.accumulator.rest[0], tail);
+            assert_eq!(input.memory.get(&key), None);
+        }
+        input.accumulator = Accumulator {
+            top: Value::Void,
+            rest: [Value::List(vec![])].into(),
+        };
+        let Outcome::Continue { state, .. } =
+            executor.step(&input, &ins, Limits::default()).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            state.memory.get(&key),
+            Some(&Value::List(vec![Value::Void]))
+        );
+        assert_eq!(state.accumulator, Accumulator::default());
+        input.accumulator.rest = [Value::Boolean(false)].into();
+        let Outcome::Abort {
+            reason:
+                Reason::Type {
+                    operation: "cons",
+                    arguments,
+                },
+            ..
+        } = executor.step(&input, &ins, Limits::default()).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(arguments, vec![Value::Void, Value::Boolean(false)]);
+    }
+}
+
+#[test]
 fn unary_list_register_reads_charge_the_entire_source_before_aliasing_the_write() {
     let mut ctx = context(&FIXTURE["cases"][0]);
     ctx.vm_version = VmVersion::One;

@@ -34,6 +34,13 @@ pub(crate) struct CachedValue {
 
 enum Contents {
     Owned(Value),
+    // A local CONS can reuse the immutable list below the accumulator.
+    // That stack cell owns a flat list, so this never forms a cons chain.
+    Cons {
+        head: Box<Value>,
+        tail: Arc<CachedValue>,
+        full: OnceLock<Box<Value>>,
+    },
     // TL can advance over one immutable list without copying every remaining
     // element on every step. Always point to the original list, never another
     // slice. General-purpose register readers still see an ordinary Value.
@@ -44,6 +51,7 @@ enum Contents {
     },
 }
 
+#[derive(Clone, Copy)]
 struct Cost {
     admitted_depth: usize,
     nodes: usize,
@@ -70,22 +78,72 @@ impl CachedValue {
             cost: OnceLock::new(),
         }
     }
+    pub(crate) fn cons(head: Value, tail: Arc<Self>) -> Self {
+        debug_assert!(tail.owned_list().is_some());
+        Self {
+            value: Contents::Cons {
+                head: Box::new(head),
+                tail,
+                full: OnceLock::new(),
+            },
+            cost: OnceLock::new(),
+        }
+    }
+    pub(crate) fn owned_list(&self) -> Option<&[Value]> {
+        match &self.value {
+            Contents::Owned(Value::List(values)) => Some(values),
+            _ => None,
+        }
+    }
+    pub(crate) fn is_list(&self) -> bool {
+        matches!(
+            self.value,
+            Contents::Owned(Value::List(_)) | Contents::Tail { .. } | Contents::Cons { .. }
+        )
+    }
+    pub(crate) fn copy_list(&self) -> Value {
+        if let Contents::Cons { head, tail, .. } = &self.value {
+            let tail = tail.owned_list().unwrap();
+            let mut list = Vec::with_capacity(1 + tail.len());
+            list.push((**head).clone());
+            list.extend_from_slice(tail);
+            Value::List(list)
+        } else {
+            Value::List(self.list().unwrap().to_vec())
+        }
+    }
     pub(crate) fn get(&self) -> &Value {
         match &self.value {
             Contents::Owned(v) => v,
-            Contents::Tail { full, .. } => {
-                full.get_or_init(|| Box::new(Value::List(self.list().unwrap().to_vec())))
+            Contents::Tail { full, .. } | Contents::Cons { full, .. } => {
+                full.get_or_init(|| Box::new(self.copy_list()))
             }
         }
     }
     pub(crate) fn list(&self) -> Option<&[Value]> {
         match &self.value {
-            Contents::Owned(Value::List(values)) => Some(values),
-            Contents::Owned(_) => None,
+            Contents::Owned(_) => self.owned_list(),
+            Contents::Cons { .. } => match self.get() {
+                Value::List(values) => Some(values),
+                _ => unreachable!(),
+            },
             Contents::Tail { source, start, .. } => Some(&source.list().unwrap()[*start..]),
         }
     }
     pub(crate) fn tail(self: &Arc<Self>) -> Option<Self> {
+        if let Contents::Cons { tail, .. } = &self.value {
+            let Some(cost) = tail.cost.get() else {
+                return Some(Self::new(tail.get().clone()));
+            };
+            return Some(Self {
+                value: Contents::Tail {
+                    source: Arc::clone(tail),
+                    start: 0,
+                    full: OnceLock::new(),
+                },
+                cost: OnceLock::from(*cost),
+            });
+        }
         let (first, rest) = self.list()?.split_first()?;
         let owned = || Self::new(Value::List(rest.to_vec()));
         let Some(cost) = self.cost.get() else {
@@ -104,6 +162,7 @@ impl CachedValue {
             return Some(owned());
         };
         let (source, start) = match &self.value {
+            Contents::Cons { .. } => unreachable!(),
             Contents::Owned(_) => (self, 1),
             Contents::Tail { source, start, .. } => (source, start + 1),
         };
@@ -149,6 +208,25 @@ impl CachedValue {
         // diagnostics. Never record a partial walk as the cost of a value.
         let rest = match &self.value {
             Contents::Owned(v) => check_limits_detailed(v, limits)?,
+            Contents::Cons { head, tail, .. } => {
+                // The tail's list root and child depths are unchanged. Only
+                // the head is new. On any failure, walk in logical list order
+                // to recover the exact first failing node, depth and bytes.
+                let charged = tail
+                    .cost
+                    .get()
+                    .and_then(|cost| cost.charge(limits))
+                    .and_then(|left| checked_walk(left, |walk| walk.value(head, 1)).ok());
+                if let Some(left) = charged {
+                    left
+                } else {
+                    checked_walk(limits, |walk| {
+                        walk.visit(0)?;
+                        walk.value(head, 1)?;
+                        walk.values(tail.owned_list().unwrap(), 1)
+                    })?
+                }
+            }
             // A failed check must not allocate a materialized copy of the tail.
             Contents::Tail { .. } => checked_walk(limits, |walk| {
                 walk.visit(0)?;
@@ -352,6 +430,67 @@ impl Walk {
 mod tests {
     use super::*;
 
+    #[test]
+    fn cons_reuses_a_flat_stack_list_and_preserves_first_failures() {
+        let items = vec![
+            Value::Void,
+            Value::Bytes(vec![3; 4]),
+            Value::Tuple(vec![Value::Boolean(true)]),
+        ];
+        let head = Value::List(vec![Value::String(vec![5; 3])]);
+        let tail = Arc::new(CachedValue::new(Value::List(items.clone())));
+        let expected = Value::List(std::iter::once(head.clone()).chain(items.clone()).collect());
+        let before = Arc::new(CachedValue::cons(head.clone(), tail.clone()));
+        assert_eq!(before.tail().unwrap().get(), tail.get());
+        let limits = Limits {
+            max_depth: 2,
+            max_nodes: 7,
+            max_bytes: 7,
+        };
+        tail.check(limits).unwrap();
+        let result = Arc::new(CachedValue::cons(head, tail.clone()));
+        let check = |budget| {
+            let pair = |v: Limits| (v.max_nodes, v.max_bytes);
+            assert_eq!(
+                result.check(budget).map(pair),
+                check_limits_detailed(&expected, budget).map(pair)
+            );
+        };
+        check(Limits {
+            max_bytes: 6,
+            ..limits
+        });
+        check(limits);
+        for max_depth in 0..=3 {
+            for max_nodes in 0..=9 {
+                for max_bytes in 0..=9 {
+                    check(Limits {
+                        max_depth,
+                        max_nodes,
+                        max_bytes,
+                    });
+                }
+            }
+        }
+        let Contents::Cons {
+            tail: backing,
+            full,
+            ..
+        } = &result.value
+        else {
+            panic!()
+        };
+        assert!(Arc::ptr_eq(backing, &tail));
+        assert_eq!(result.copy_list(), expected);
+        let first = Arc::new(result.tail().unwrap());
+        assert_eq!(first.get(), tail.get());
+        assert_eq!(
+            first.tail().unwrap().get(),
+            &Value::List(items[1..].to_vec())
+        );
+        assert!(full.get().is_none());
+        assert_eq!(result.get(), &expected);
+    }
     #[test]
     fn list_tails_keep_the_exact_walk_and_release_discarded_prefixes() {
         let item = Value::Tuple(vec![Value::Void, Value::Bytes(vec![1; 2])]);

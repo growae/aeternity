@@ -341,6 +341,30 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                 self.write(&a[0], result)?;
             }
             Cons | Append => {
+                if op == Cons
+                    && a[1] == Operand::Stack
+                    && a[2] == Operand::Stack
+                    && let Some(key) = Memory::local_key(&a[0])
+                    && let Some(tail) = self.state.accumulator.rest.pop_list_cell()
+                {
+                    // Both pops are known to be valid, even for a Void head:
+                    // a list was immediately below it. Keep the two native
+                    // meter checks, then publish the write before charging gas.
+                    let acc = &mut self.state.accumulator;
+                    let next = acc.rest.pop_front().unwrap_or(Value::Void);
+                    let head = std::mem::replace(&mut acc.top, next);
+                    for _ in 0..2 {
+                        self.state.meter.created_cells -= 1;
+                        self.native_meter()?;
+                    }
+                    let cell = value::CachedValue::cons(head, tail);
+                    self.remaining = cell
+                        .check(self.remaining)
+                        .map_err(|_| DataError::ResourceLimit)?;
+                    self.state.memory.insert_cell(key, cell);
+                    self.cells(2.into())?;
+                    return Ok(Control::Next);
+                }
                 let x = self.read(&a[1])?;
                 let y = self.read(&a[2])?;
                 let result = match (op, x, y) {

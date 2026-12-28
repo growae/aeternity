@@ -31,18 +31,21 @@ impl Memory {
         Arc::make_mut(&mut self.0).insert(key, Arc::new(value));
     }
 
-    // Only local lists have an immutable view. Leave stack pops, persistent
-    // variables and all unsuccessful lookups to the ordinary operand reader.
-    pub(super) fn list_operand(&self, operand: &Operand) -> Option<(Register, Arc<CachedValue>)> {
-        let key = match operand {
+    pub(super) fn local_key(operand: &Operand) -> Option<Register> {
+        Some(match operand {
             Operand::Argument(k) => Register::Argument(k.clone()),
             Operand::Variable(Value::Integer(n)) if n.sign() == Sign::Minus => return None,
             Operand::Variable(k) => Register::Variable(k.clone()),
             _ => return None,
-        };
+        })
+    }
+
+    // Only local lists have an immutable view. Leave stack pops, persistent
+    // variables and all unsuccessful lookups to the ordinary operand reader.
+    pub(super) fn list_operand(&self, operand: &Operand) -> Option<(Register, Arc<CachedValue>)> {
+        let key = Self::local_key(operand)?;
         let cell = self.0.get(&key)?;
-        cell.list()?;
-        Some((key, Arc::clone(cell)))
+        cell.is_list().then(|| (key, Arc::clone(cell)))
     }
 
     pub(super) fn budget(&self, mut limits: Limits) -> Result<Limits, DataError> {

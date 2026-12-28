@@ -31,6 +31,12 @@ impl Operands {
     pub fn push_front(&mut self, v: Value) {
         self.0.push_front(Arc::new(CachedValue::new(v)));
     }
+    // Stack cells always own their values. A CONS view cannot itself be
+    // retained as another view's backing list.
+    pub(crate) fn pop_list_cell(&mut self) -> Option<Arc<CachedValue>> {
+        self.0.front()?.owned_list()?;
+        self.0.pop_front()
+    }
     pub fn pop_front(&mut self) -> Option<Value> {
         self.0.pop_front().map(CachedValue::extract)
     }
