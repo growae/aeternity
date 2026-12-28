@@ -3,7 +3,9 @@ use ae_types::AccountPublicKey;
 use serde_json::{Value as J, json};
 
 pub(super) fn event(e: &transactions::batch::Event) -> J {
+    use ae_execution::fate_chain::TransferEvent;
     use ae_execution::{Event as P, contracts::Event as C, transactions::Event as E};
+    use ae_tx::CanonicalTransaction;
     use num_bigint::{BigInt, Sign};
     let tx = hex::encode(e.transaction_hash.0);
     let ty = e.transaction_type.native_name();
@@ -22,6 +24,15 @@ pub(super) fn event(e: &transactions::batch::Event) -> J {
         E::Primitive(P::FeeDebit { account, amount }) => (*account, amount, true, "Chain.fee"),
         E::Primitive(P::OracleQueryFee { account, amount }) => {
             (*account, amount, false, "Oracle.queryfee")
+        }
+        E::Contract(C::Internal(TransferEvent::Delta {
+            account,
+            amount,
+            debit,
+        })) => (*account, amount, *debit, "Spend.amount"),
+        E::Contract(C::Internal(TransferEvent::InternalCall(spend))) => {
+            let label = std::str::from_utf8(spend.payload()).unwrap();
+            return json!([tx, ty, label, hex::encode(spend.encode())]);
         }
         E::Primitive(P::NameDebit { account, amount }) => (*account, amount, true, "Name.lock"),
         E::Primitive(P::NameFeeLocked { amount }) => {

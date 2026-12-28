@@ -194,6 +194,43 @@ fn check_pruning(state: &mut Trees, mut height: u64, checkpoints: &[J]) {
     }
 }
 
+// Two GAs deploy contracts and pay for each other's calls. The callee
+// updates its register, spends and logs before returning, reverting or
+// exiting. A protected failure can preserve the callee log while undoing
+// the callee's writes, transfer and spend.
+#[test]
+fn sponsored_ga_remote_calls_preserve_transaction_boundaries() {
+    let mut fixture: J =
+        serde_json::from_str(include_str!("../fixtures/ceres_ga_remote.json")).unwrap();
+    assert_eq!(fixture["history"].as_array().unwrap().len(), 9);
+    check_history(&fixture, None);
+
+    // Override just the second transaction context with the original
+    // Arcus and Salus controls. The same signed calls now have a different
+    // store read cost, which changes which frame runs out of gas.
+    let history = fixture["history"].as_array_mut().unwrap();
+    // At 19,538 gas Ceres catches the child failure. Under the later
+    // rules the child finishes but the caller runs out of gas. At 19,539
+    // the later call commits. The Ceres pair then crosses 23,323/23,324.
+    assert_eq!(history[3]["height"], 941_701);
+    for row in &mut history[3..] {
+        let alternate = row["later"].take();
+        for key in [
+            "gas",
+            "prefix_events",
+            "events",
+            "before",
+            "prefix",
+            "changes",
+        ] {
+            row[key] = alternate[key].clone();
+        }
+    }
+    for protocol in [Protocol::Arcus, Protocol::Salus] {
+        check_history(&fixture, Some((941_701, protocol)));
+    }
+}
+
 fn check_history(fixture: &J, activation: Option<(u64, Protocol)>) {
     let history = fixture["history"].as_array().unwrap();
     for profile in DATA["profiles"].as_array().unwrap() {
