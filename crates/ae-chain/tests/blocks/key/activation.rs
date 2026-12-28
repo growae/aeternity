@@ -172,6 +172,21 @@ fn fortuna_and_lima_reproduce_mainnet_state_with_pruning_and_delayed_rewards() {
 fn lima_oracle_expiry_and_refunds_match_key_states_after_nonempty_generations() {
     let fixture: J =
         serde_json::from_str(include_str!("../../fixtures/lima_oracle_keys.json")).unwrap();
+    replay_lima_keys(&fixture, [283820, 283831, 283832]);
+}
+
+#[test]
+fn lima_stale_bid_deadlines_and_settlement_match_mainnet_key_states() {
+    let fixture: J =
+        serde_json::from_str(include_str!("../../fixtures/lima_auction_keys.json")).unwrap();
+    replay_lima_keys(&fixture, [161737, 162204, 162211]);
+}
+
+fn replay_lima_keys(fixture: &J, heights: [u64; 3]) {
+    use ae_state::names::hashing;
+    use ae_types::AccountPublicKey;
+    let name = hashing::name_hash(b"kryptokrauts.chain").0;
+    let auction = hashing::auction_hash(name);
     let headers = fixture["headers"].as_array().unwrap();
     let cases = fixture["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 3);
@@ -182,9 +197,12 @@ fn lima_oracle_expiry_and_refunds_match_key_states_after_nonempty_generations() 
         let node = bytes(raw);
         store.put_node(ae_crypto::blake2b_256(&node), node).unwrap();
     }
-    for (row, height) in cases.iter().zip([283820u64, 283831, 283832]) {
+    for (row, height) in cases.iter().zip(heights) {
         assert_eq!(row["height"], height);
-        let index = (height - 283639) as usize;
+        let index = row
+            .get("index")
+            .map(|i| i.as_u64().unwrap())
+            .unwrap_or_else(|| height - 283639) as usize;
         let current = key_header(&headers[index]);
         assert_eq!(current.common.height, height);
         let (mut history, recent, ids) =
@@ -218,6 +236,23 @@ fn lima_oracle_expiry_and_refunds_match_key_states_after_nonempty_generations() 
             Unsigned::from(total - fees)
         );
 
+        let opening_bid = row.get("auction").map(|raw| {
+            let bid = state.names.auction(auction).unwrap().unwrap();
+            assert_eq!(bid.serialize().unwrap(), bytes(raw));
+            assert_eq!(bid.expires_by, 162210u64.into());
+            assert_eq!(bid.bid, 4_200_000_000_000_000_000u64.into());
+            let locked = state
+                .accounts
+                .lookup(AccountPublicKey::ZERO)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                locked.balance(),
+                &Unsigned::from_decimal(row["locked"].as_str().unwrap()).unwrap()
+            );
+            (bid, locked.balance().clone())
+        });
+
         // The delayed fee belongs to the key 180 generations back. Even
         // a one-unit discrepancy must roll back pruning and reward credits.
         let delayed = row["reward_fees"].as_u64().unwrap();
@@ -237,6 +272,27 @@ fn lima_oracle_expiry_and_refunds_match_key_states_after_nonempty_generations() 
         let closing = Roots::of(&state);
         assert_eq!(closing, roots(&row["closing"]));
         assert!(closing.state.calls.is_none());
+        if let Some((bid, locked)) = opening_bid {
+            assert_ne!(opening.names, closing.names);
+            let balance = state
+                .accounts
+                .lookup(AccountPublicKey::ZERO)
+                .unwrap()
+                .unwrap();
+            if height == 162211 {
+                assert!(state.names.auction(auction).unwrap().is_none());
+                let owned = state.names.name(name).unwrap().unwrap();
+                assert_eq!(owned.serialize().unwrap(), bytes(&row["owned"]));
+                assert_eq!(owned.owner, bid.bidder);
+                assert_eq!(owned.expires_by, 212210u64.into());
+                assert_eq!(balance.balance(), &locked.add(&bid.bid));
+            } else {
+                assert_eq!(state.names.auction(auction).unwrap(), Some(bid));
+                assert_eq!(opening.state.names, closing.state.names);
+                assert_eq!(balance.balance(), &locked);
+            }
+            continue;
+        }
         assert_ne!(opening.oracles, closing.oracles);
         assert_eq!(
             opening.state.oracles == closing.state.oracles,
