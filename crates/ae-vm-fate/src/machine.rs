@@ -359,13 +359,12 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
         eval: impl FnOnce(&mut Step<'_, '_, S, O, H>) -> Result<C, Fault<S::Error>>,
     ) -> ActionResult<S, H, C> {
         use resources::Phase;
-        let mut remaining = limits;
-        for (index, value) in std::iter::once(&state.accumulator.top)
-            .chain(state.accumulator.rest.iter())
-            .enumerate()
-        {
+        let mut remaining = checkpoint
+            .value(Phase::Accumulator(0), &state.accumulator.top, limits)
+            .map_err(Error::Data)?;
+        for (index, cell) in state.accumulator.rest.cells().enumerate() {
             remaining = checkpoint
-                .value(Phase::Accumulator(index), value, remaining)
+                .cached(Phase::Accumulator(index + 1), cell, remaining)
                 .map_err(Error::Data)?;
         }
         remaining = state
@@ -619,9 +618,8 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                 let v = self
                     .state
                     .memory
-                    .get(&register)
-                    .ok_or_else(|| Fault::Abort(Reason::Undefined(register.clone())))?;
-                self.remaining = value::check_limits(v, self.remaining)?;
+                    .read(&register, &mut self.remaining)?
+                    .ok_or_else(|| Fault::Abort(Reason::Undefined(register)))?;
                 Ok(Cow::Borrowed(v))
             }
         }

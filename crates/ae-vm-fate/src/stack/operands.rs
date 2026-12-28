@@ -1,10 +1,11 @@
-use super::Value;
+use super::{DataError, Limits, Value};
+use crate::value::CachedValue;
 use std::{collections::VecDeque, sync::Arc};
 
 // An instruction and its rollback snapshot have independent stack positions.
 // Keep deep values shared until an operand actually becomes the accumulator.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Operands(VecDeque<Arc<Value>>);
+pub struct Operands(VecDeque<Arc<CachedValue>>);
 
 impl Operands {
     pub fn len(&self) -> usize {
@@ -14,13 +15,24 @@ impl Operands {
         self.0.is_empty()
     }
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Value> + ExactSizeIterator {
+        self.cells().map(CachedValue::get)
+    }
+    pub(crate) fn cells(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = &CachedValue> + ExactSizeIterator {
         self.0.iter().map(AsRef::as_ref)
     }
+    pub(crate) fn budget(&self, mut limits: Limits) -> Result<Limits, DataError> {
+        for cell in self.cells() {
+            limits = cell.check(limits).map_err(|_| DataError::ResourceLimit)?;
+        }
+        Ok(limits)
+    }
     pub fn push_front(&mut self, v: Value) {
-        self.0.push_front(Arc::new(v));
+        self.0.push_front(Arc::new(CachedValue::new(v)));
     }
     pub fn pop_front(&mut self) -> Option<Value> {
-        self.0.pop_front().map(Arc::unwrap_or_clone)
+        self.0.pop_front().map(CachedValue::extract)
     }
 
     pub(super) fn discard_front(&mut self, count: usize) {
@@ -33,11 +45,11 @@ impl Operands {
             self.0.clear();
             return None;
         }
-        self.0.drain(..n).next_back().map(Arc::unwrap_or_clone)
+        self.0.drain(..n).next_back().map(CachedValue::extract)
     }
 
     pub(super) fn push_twice(&mut self, v: Value) {
-        let v = Arc::new(v);
+        let v = Arc::new(CachedValue::new(v));
         self.0.push_front(Arc::clone(&v));
         self.0.push_front(v);
     }
@@ -46,13 +58,19 @@ impl Operands {
 impl std::ops::Index<usize> for Operands {
     type Output = Value;
     fn index(&self, index: usize) -> &Value {
-        &self.0[index]
+        self.0[index].get()
     }
 }
 
 impl FromIterator<Value> for Operands {
     fn from_iter<I: IntoIterator<Item = Value>>(values: I) -> Self {
-        Self(values.into_iter().map(Arc::new).collect())
+        Self(
+            values
+                .into_iter()
+                .map(CachedValue::new)
+                .map(Arc::new)
+                .collect(),
+        )
     }
 }
 impl<const N: usize> From<[Value; N]> for Operands {
@@ -129,5 +147,63 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn saved_operand_costs_follow_values_across_stack_positions_and_limits() {
+        use crate::machine::resources::{Allowance, Checkpoint, Phase};
+        let item = Value::List(vec![
+            Value::Tuple(vec![
+                Value::String(vec![7; 3]),
+                Value::Void
+            ]);
+            2
+        ]);
+        let mut stack = Operands::default();
+        stack.push_twice(item.clone());
+        let snapshot = stack.clone();
+        let before = format!("{snapshot:?}");
+        let measure = |s: &Operands, limits, cached: bool| {
+            let mut cp = Checkpoint::new([1; 32], limits);
+            let result = s.cells().enumerate().try_fold(limits, |left, (i, v)| {
+                let phase = Phase::Accumulator(i + 1);
+                if cached {
+                    cp.cached(phase, v, left)
+                } else {
+                    cp.value(phase, v.get(), left)
+                }
+            });
+            (result.map(Allowance::from), cp)
+        };
+        let full = Limits {
+            max_depth: 2,
+            max_nodes: 14,
+            max_bytes: 12,
+        };
+        let exact = measure(&stack, full, true);
+        assert_eq!(exact, measure(&stack, full, false));
+        let left = exact.0.unwrap();
+        assert_eq!((left.nodes, left.bytes), (0, 0));
+        assert_eq!(stack.pop_front(), Some(item));
+        stack.push_front(Value::String(vec![0; 1]));
+        stack.push_front(Value::Void);
+        for current in [&snapshot, &stack] {
+            for max_depth in 0..=3 {
+                for max_nodes in 0..=15 {
+                    for max_bytes in 0..=13 {
+                        let limits = Limits {
+                            max_depth,
+                            max_nodes,
+                            max_bytes,
+                        };
+                        let expected = measure(current, limits, false);
+                        assert_eq!(measure(current, limits, true), expected);
+                        assert_eq!(current.budget(limits).map(Allowance::from), expected.0);
+                    }
+                }
+            }
+        }
+        assert_eq!(before, format!("{snapshot:?}"));
+        assert_ne!(stack, snapshot);
     }
 }

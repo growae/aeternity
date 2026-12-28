@@ -101,14 +101,32 @@ impl Checkpoint {
             initial.bytes.checked_sub(self.allowance.bytes)?,
         ))
     }
+    pub(crate) fn cached(
+        &mut self,
+        phase: Phase,
+        cell: &value::CachedValue,
+        limits: Limits,
+    ) -> Result<Limits, DataError> {
+        self.walk(phase, limits, |limits| cell.check(limits))
+    }
     pub(crate) fn value(
         &mut self,
         phase: Phase,
         value: &Value,
         limits: Limits,
     ) -> Result<Limits, DataError> {
+        self.walk(phase, limits, |limits| {
+            value::check_limits_detailed(value, limits)
+        })
+    }
+    fn walk(
+        &mut self,
+        phase: Phase,
+        limits: Limits,
+        check: impl FnOnce(Limits) -> Result<Limits, value::ResourceFailure>,
+    ) -> Result<Limits, DataError> {
         self.phase(phase, limits);
-        value::check_limits_detailed(value, limits).map_err(|detail| {
+        check(limits).map_err(|detail| {
             self.value_walk = Some(detail);
             DataError::ResourceLimit
         })

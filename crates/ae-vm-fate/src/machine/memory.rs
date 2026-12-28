@@ -1,69 +1,18 @@
 use super::{
     DataError, Limits, Register, Value,
     resources::{Checkpoint, Phase},
+    value::CachedValue,
 };
-use std::{
-    collections::BTreeMap,
-    fmt,
-    sync::{Arc, OnceLock},
-};
+use std::{collections::BTreeMap, fmt, sync::Arc};
 
 // A step retains its entry state for rollback. Share immutable register values
 // across steps and saved frames, copying only the index on the first write.
 #[derive(Clone, Default)]
-pub struct Memory(Arc<BTreeMap<Register, Arc<Cell>>>);
-
-struct Cell {
-    value: Value,
-    cost: OnceLock<Cost>,
-}
-
-struct Cost {
-    admitted_depth: usize,
-    nodes: usize,
-    bytes: usize,
-}
-
-impl Cost {
-    fn charge(&self, limits: Limits) -> Option<Limits> {
-        if limits.max_depth < self.admitted_depth {
-            return None;
-        }
-        Some(Limits {
-            max_nodes: limits.max_nodes.checked_sub(self.nodes)?,
-            max_bytes: limits.max_bytes.checked_sub(self.bytes)?,
-            ..limits
-        })
-    }
-}
-
-impl Cell {
-    fn charge(
-        &self,
-        checkpoint: &mut Checkpoint,
-        index: usize,
-        limits: Limits,
-    ) -> Result<Limits, DataError> {
-        let phase = Phase::MemoryValue(index);
-        if let Some(rest) = self.cost.get().and_then(|cost| cost.charge(limits)) {
-            checkpoint.phase(phase, limits);
-            return Ok(rest);
-        }
-        // Only reuse a successful walk when the entire value still fits. Smaller
-        // budgets need the original walk to report the exact first failure.
-        let rest = checkpoint.value(phase, &self.value, limits)?;
-        self.cost.get_or_init(|| Cost {
-            admitted_depth: limits.max_depth,
-            nodes: limits.max_nodes - rest.max_nodes,
-            bytes: limits.max_bytes - rest.max_bytes,
-        });
-        Ok(rest)
-    }
-}
+pub struct Memory(Arc<BTreeMap<Register, Arc<CachedValue>>>);
 
 impl Memory {
     pub fn iter(&self) -> impl Iterator<Item = (&Register, &Value)> {
-        self.0.iter().map(|(key, cell)| (key, &cell.value))
+        self.0.iter().map(|(key, cell)| (key, cell.get()))
     }
 
     pub fn keys(&self) -> impl Iterator<Item = &Register> {
@@ -71,15 +20,34 @@ impl Memory {
     }
 
     pub fn get(&self, key: &Register) -> Option<&Value> {
-        self.0.get(key).map(|cell| &cell.value)
+        self.0.get(key).map(|cell| cell.get())
     }
 
     pub fn insert(&mut self, key: Register, value: Value) {
-        let cell = Cell {
-            value,
-            cost: OnceLock::new(),
+        Arc::make_mut(&mut self.0).insert(key, Arc::new(CachedValue::new(value)));
+    }
+
+    pub(super) fn budget(&self, mut limits: Limits) -> Result<Limits, DataError> {
+        for (key, cell) in self.0.iter() {
+            let (Register::Argument(k) | Register::Variable(k)) = key;
+            limits = super::value::check_limits(k, limits)?;
+            limits = cell.check(limits).map_err(|_| DataError::ResourceLimit)?;
+        }
+        Ok(limits)
+    }
+
+    pub(super) fn read(
+        &self,
+        key: &Register,
+        remaining: &mut Limits,
+    ) -> Result<Option<&Value>, DataError> {
+        let Some(cell) = self.0.get(key) else {
+            return Ok(None);
         };
-        Arc::make_mut(&mut self.0).insert(key, Arc::new(cell));
+        *remaining = cell
+            .check(*remaining)
+            .map_err(|_| DataError::ResourceLimit)?;
+        Ok(Some(cell.get()))
     }
 
     pub(super) fn charge(
@@ -90,7 +58,7 @@ impl Memory {
         for (index, (key, cell)) in self.0.iter().enumerate() {
             let (Register::Argument(k) | Register::Variable(k)) = key;
             limits = checkpoint.value(Phase::MemoryKey(index), k, limits)?;
-            limits = cell.charge(checkpoint, index, limits)?;
+            limits = checkpoint.cached(Phase::MemoryValue(index), cell, limits)?;
         }
         Ok(limits)
     }
@@ -204,5 +172,57 @@ mod tests {
         assert_eq!(check(&memory, full), exact);
         assert_eq!(memory, sample());
         assert_eq!(before, format!("{memory:?}"));
+    }
+
+    #[test]
+    fn register_reads_debit_each_alias_and_failed_reads_preserve_the_allowance() {
+        let memory = sample();
+        let mut updated = memory.clone();
+        let exact = Limits {
+            max_depth: 2,
+            max_nodes: 9,
+            max_bytes: 20,
+        };
+        let mut limits = Limits {
+            max_nodes: 18,
+            max_bytes: 40,
+            ..exact
+        };
+        assert_eq!(
+            memory.read(&key(1), &mut limits).unwrap(),
+            memory.get(&key(1))
+        );
+        let after = Allowance::from(limits);
+        assert_eq!(after, Allowance::from(exact));
+        assert_eq!(updated.read(&key(2), &mut limits).unwrap(), None);
+        assert_eq!(Allowance::from(limits), after);
+        updated.insert(key(1), Value::String(vec![7; 21]));
+        assert_eq!(
+            updated.read(&key(1), &mut limits),
+            Err(DataError::ResourceLimit)
+        );
+        assert_eq!(Allowance::from(limits), after);
+        memory.read(&key(1), &mut limits).unwrap().unwrap();
+        assert_eq!((limits.max_nodes, limits.max_bytes), (0, 0));
+        let mut shallow = Limits {
+            max_depth: 1,
+            ..exact
+        };
+        assert_eq!(
+            memory.read(&key(1), &mut shallow),
+            Err(DataError::ResourceLimit)
+        );
+        assert_eq!((shallow.max_nodes, shallow.max_bytes), (9, 20));
+        let full = Limits {
+            max_depth: 2,
+            max_nodes: 12,
+            max_bytes: 21,
+        };
+        let rest = memory.budget(full).unwrap();
+        assert_eq!((rest.max_nodes, rest.max_bytes), (0, 0));
+        assert!(matches!(
+            updated.budget(full),
+            Err(DataError::ResourceLimit)
+        ));
     }
 }

@@ -4,6 +4,7 @@ use crate::{Budget, Error, Limits, types::Type};
 use num_bigint::{BigInt, Sign};
 use std::{cmp::Ordering, collections::BTreeMap};
 mod resource;
+pub(crate) use resource::CachedValue;
 pub(crate) use resource::check_payload_limits;
 pub(crate) use resource::check_type_limits;
 pub use resource::{ResourceDimension, ResourceFailure, check_limits, check_limits_detailed};

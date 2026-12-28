@@ -1,6 +1,10 @@
 // Operational value-graph accounting, independent of consensus gas and codecs.
 use super::{ObjectPayload, Value};
 use crate::{Budget, Error, Limits, types::Type};
+use std::{
+    fmt,
+    sync::{Arc, OnceLock},
+};
 
 // This also admits runtime-only and non-serializable values. Encoding a value
 // merely to bound a copy would incorrectly reject such intermediate states.
@@ -20,6 +24,77 @@ pub struct ResourceFailure {
     pub attempted_bytes: usize,
     pub depth: usize,
 }
+
+// A rollback snapshot and the running machine can hold the same immutable
+// operand. Its cached cost is independent of stack position and register key.
+pub(crate) struct CachedValue {
+    value: Value,
+    cost: OnceLock<Cost>,
+}
+
+struct Cost {
+    admitted_depth: usize,
+    nodes: usize,
+    bytes: usize,
+}
+
+impl Cost {
+    fn charge(&self, limits: Limits) -> Option<Limits> {
+        if limits.max_depth < self.admitted_depth {
+            return None;
+        }
+        Some(Limits {
+            max_nodes: limits.max_nodes.checked_sub(self.nodes)?,
+            max_bytes: limits.max_bytes.checked_sub(self.bytes)?,
+            ..limits
+        })
+    }
+}
+
+impl CachedValue {
+    pub(crate) fn new(value: Value) -> Self {
+        Self {
+            value,
+            cost: OnceLock::new(),
+        }
+    }
+    pub(crate) fn get(&self) -> &Value {
+        &self.value
+    }
+    pub(crate) fn extract(self: Arc<Self>) -> Value {
+        match Arc::try_unwrap(self) {
+            Ok(cell) => cell.value,
+            Err(shared) => shared.value.clone(),
+        }
+    }
+    pub(crate) fn check(&self, limits: Limits) -> Result<Limits, ResourceFailure> {
+        if let Some(rest) = self.cost.get().and_then(|cost| cost.charge(limits)) {
+            return Ok(rest);
+        }
+        // A smaller budget needs the original traversal for exact first-failure
+        // diagnostics. Never record a partial walk as the cost of a value.
+        let rest = check_limits_detailed(&self.value, limits)?;
+        self.cost.get_or_init(|| Cost {
+            admitted_depth: limits.max_depth,
+            nodes: limits.max_nodes - rest.max_nodes,
+            bytes: limits.max_bytes - rest.max_bytes,
+        });
+        Ok(rest)
+    }
+}
+
+impl fmt::Debug for CachedValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.value.fmt(f)
+    }
+}
+impl PartialEq for CachedValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value
+    }
+}
+impl Eq for CachedValue {}
+
 pub fn check_limits(value: &Value, limits: Limits) -> Result<Limits, Error> {
     check_limits_detailed(value, limits).map_err(|_| Error::ResourceLimit)
 }

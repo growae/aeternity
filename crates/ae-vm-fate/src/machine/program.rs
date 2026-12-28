@@ -100,14 +100,6 @@ fn bindings_budget(bindings: &Bindings, mut limits: Limits) -> Result<Limits, Da
     }
     Ok(limits)
 }
-fn memory_budget(memory: &Memory, mut limits: Limits) -> Result<Limits, DataError> {
-    for (key, v) in memory.iter() {
-        let (Register::Argument(k) | Register::Variable(k)) = key;
-        limits = value::check_limits(k, limits)?;
-        limits = value::check_limits(v, limits)?;
-    }
-    Ok(limits)
-}
 fn integer_budget(n: &BigInt, mut limits: Limits) -> Result<Limits, DataError> {
     limits.max_nodes = limits
         .max_nodes
@@ -134,10 +126,8 @@ impl Frame {
                 limits = value::check_limits(&f.return_block, limits)?;
                 limits = bindings_budget(&f.bindings, limits)?;
                 limits = integer_budget(&f.call_value, limits)?;
-                for v in f.stack.iter() {
-                    limits = value::check_limits(v, limits)?;
-                }
-                limits = memory_budget(&f.memory, limits)?;
+                limits = f.stack.budget(limits)?;
+                limits = f.memory.budget(limits)?;
             }
             Frame::Remote(f) => {
                 limits = f.budget(limits)?;
