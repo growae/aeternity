@@ -310,19 +310,52 @@ impl Session {
         .await?;
         Ok(())
     }
+    // Funding admission cannot wait for the diagnostic window to clear.
+    // The owner has already accepted the local or peer lock event.
+    pub(super) async fn report_funding_lock(
+        &mut self,
+        direction: Direction,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        let event = match direction {
+            Direction::Sent => "own_funding_locked",
+            Direction::Received => "funding_locked",
+        };
+        self.report_transition("info", Payload::Info(event.into()), deadline)
+            .await?;
+        Ok(())
+    }
+    pub(super) async fn report_assumed_depth(
+        &mut self,
+        transaction: ae_types::Hash256,
+        tag: &str,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        self.report_transition_with_notice(
+            "info",
+            Payload::MinimumDepth {
+                event: "minimum_depth_achieved".into(),
+                transaction_type: ae_channels::assume_depth::transaction_type(tag).into(),
+                transaction,
+            },
+            Some("already_assumed".into()),
+            deadline,
+        )
+        .await?;
+        Ok(())
+    }
     pub(super) async fn report_snapshot_depth(
         &mut self,
         transaction: ae_types::Hash256,
         deadline: Instant,
     ) -> Result<(), Error> {
-        self.report(
+        self.report_transition(
             "info",
             Payload::MinimumDepth {
                 event: "min_depth_achieved".into(),
                 transaction_type: "channel_snapshot_solo_tx".into(),
                 transaction,
             },
-            None,
             deadline,
         )
         .await?;

@@ -1156,6 +1156,99 @@ fn received_shutdown_ack_at_capacity_keeps_the_exact_frame() {
 }
 
 #[test]
+fn funding_locks_at_capacity_keep_both_directions() {
+    for direction in [Direction::Sent, Direction::Received] {
+        check_peer_history(
+            direction,
+            codec::Message::FundingLocked {
+                temporary_channel_id: &[1; 32],
+                channel_id: &[2; 32],
+            },
+        );
+    }
+}
+
+#[tokio::test]
+async fn depth_reports_at_capacity_only_evict_on_delivery() {
+    use std::time::Duration;
+    let transaction = ae_types::Hash256([7; 32]);
+    for (payload, notice) in [
+        (Payload::Info("own_funding_locked".into()), None),
+        (Payload::Info("funding_locked".into()), None),
+        (
+            Payload::MinimumDepth {
+                event: "min_depth_achieved".into(),
+                transaction_type: "channel_snapshot_solo_tx".into(),
+                transaction,
+            },
+            None,
+        ),
+        (
+            Payload::MinimumDepth {
+                event: "minimum_depth_achieved".into(),
+                transaction_type: "channel_deposit_tx".into(),
+                transaction,
+            },
+            Some("already_assumed"),
+        ),
+    ] {
+        let (mut reports, mut receiver) = Session::new(Policy::default(), None).unwrap();
+        for (i, bytes) in [(0, 4096), (1, BYTES - 4096)] {
+            reports.log.add(Logged {
+                entry: Entry {
+                    operation: "evt".into(),
+                    tag: "close".into(),
+                    timestamp: (1, 0, i),
+                    value: Arc::new(HistoryValue::Event(Event::CloseAtom(format!("old-{i}")))),
+                },
+                bytes,
+            });
+        }
+        let before = reports.log.clone();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let notify = async |reports: &mut Session| match &payload {
+            Payload::Info(event) => {
+                let direction = if event == "own_funding_locked" {
+                    Direction::Sent
+                } else {
+                    Direction::Received
+                };
+                reports.report_funding_lock(direction, deadline).await
+            }
+            _ if notice.is_some() => {
+                reports
+                    .report_assumed_depth(transaction, "deposit", deadline)
+                    .await
+            }
+            _ => reports.report_snapshot_depth(transaction, deadline).await,
+        };
+        let blocked = reports
+            .bytes
+            .clone()
+            .try_acquire_many_owned(BYTES as u32)
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(5), notify(&mut reports))
+                .await
+                .is_err()
+        );
+        assert!(reports.log.iter().eq(before.iter()));
+        assert!(receiver.0.try_recv().is_err());
+        drop(blocked);
+        notify(&mut reports).await.unwrap();
+        let sent = receiver.recv(deadline).await.unwrap().message;
+        assert_eq!(sent.info, payload);
+        assert_eq!(sent.notice.as_deref(), notice);
+        assert!(receiver.0.try_recv().is_err());
+        let mut rows = reports.log.iter();
+        let newest = rows.next().unwrap();
+        assert_eq!(newest.entry.value.as_ref(), &HistoryValue::Report(sent));
+        assert!(rows.eq(before.iter().take(1)));
+        assert!(reports.log.iter().map(|r| r.bytes).sum::<usize>() <= BYTES);
+    }
+}
+
+#[test]
 fn adjustment_locks_at_capacity_keep_both_directions() {
     let data = codec::Data {
         channel_id: &[1; 32],

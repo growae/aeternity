@@ -249,6 +249,7 @@ impl Session {
             message,
             codec::Message::Update(_)
                 | codec::Message::Inband { .. }
+                | codec::Message::FundingLocked { .. }
                 | codec::Message::DepositLocked(_)
                 | codec::Message::WithdrawLocked(_)
                 | codec::Message::DepositCreated(_)

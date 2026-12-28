@@ -721,17 +721,7 @@ impl Session {
             Plan::AssumedDepth { transaction, tag } => {
                 self.established
                     .reports
-                    .report(
-                        "info",
-                        client::Payload::MinimumDepth {
-                            event: "minimum_depth_achieved".into(),
-                            transaction_type: ae_channels::assume_depth::transaction_type(&tag)
-                                .into(),
-                            transaction,
-                        },
-                        Some("already_assumed".into()),
-                        deadline,
-                    )
+                    .report_assumed_depth(transaction, &tag, deadline)
                     .await
                     .map_err(|e| Error::Client(Box::new(e)))?;
             }

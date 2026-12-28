@@ -975,7 +975,10 @@ impl Driver {
                         .map_err(|e| Error::Funding(Box::new(e)))?;
                 }
                 Input::Event(funding::Event::OwnLocked { channel, .. }) => {
-                    self.info("own_funding_locked").await?;
+                    self.reports
+                        .report_funding_lock(client::Direction::Sent, self.deadline())
+                        .await
+                        .map_err(|e| Error::Client(Box::new(e)))?;
                     let temporary = funding
                         .exchange()
                         .opening()
@@ -1177,17 +1180,7 @@ impl Driver {
                     ..
                 })) if funding.depth_state.was_assumed(transaction) => {
                     self.reports
-                        .report(
-                            "info",
-                            client::Payload::MinimumDepth {
-                                event: "minimum_depth_achieved".into(),
-                                transaction_type: ae_channels::assume_depth::transaction_type(&tag)
-                                    .into(),
-                                transaction,
-                            },
-                            Some("already_assumed".into()),
-                            self.deadline(),
-                        )
+                        .report_assumed_depth(transaction, &tag, self.deadline())
                         .await
                         .map_err(|e| Error::Client(Box::new(e)))?;
                     funding.depth_state.take_assumed(transaction);
@@ -1263,7 +1256,10 @@ impl Driver {
                             )
                             .map_err(|e| Error::Client(Box::new(e)))?;
                         self.reports.commit_history(logged);
-                        self.info("funding_locked").await?;
+                        self.reports
+                            .report_funding_lock(client::Direction::Received, self.deadline())
+                            .await
+                            .map_err(|e| Error::Client(Box::new(e)))?;
                         self.reports
                             .complete_funding(
                                 funding,
