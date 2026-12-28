@@ -2,6 +2,7 @@
 //! separate from Erlang parsing and runs only when a generation is captured.
 use super::{Error, MAX_BYTES};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs::{File, OpenOptions},
@@ -284,12 +285,50 @@ fn parse_expression(expression: &[u8]) -> Result<(&[u8], Option<&[u8]>), Error> 
     Ok((key, default))
 }
 
+// replace_os_vars first quotes ampersands in ENVIRON and then passes that
+// replacement to gsub. The Unix awk used by the release preserves ordinary
+// backslashes, except in POSIX mode where each pair becomes one. Just before
+// an ampersand, the additional quote consumes one backslash in normal mode.
+fn environment_bytes(bytes: &[u8], posix: bool) -> Result<Cow<'_, [u8]>, Error> {
+    if bytes.len() > MAX_BYTES {
+        return Err(Error::Limit);
+    }
+    if bytes.contains(&0) {
+        return Err(Error::Unsupported("NUL substitution value"));
+    }
+    if !bytes.contains(&b'\\') || (!posix && !bytes.windows(2).any(|w| w == b"\\&")) {
+        return Ok(Cow::Borrowed(bytes));
+    }
+
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while let Some(start) = rest.iter().position(|b| *b == b'\\') {
+        out.extend_from_slice(&rest[..start]);
+        rest = &rest[start..];
+        let count = rest.iter().take_while(|b| **b == b'\\').count();
+        let ampersand = rest.get(count) == Some(&b'&');
+        if ampersand && !count.is_multiple_of(2) {
+            // The ampersand would insert the matched expression again.
+            return Err(Error::Unsupported("recursive ampersand substitution"));
+        }
+        let keep = if posix {
+            count.div_ceil(2)
+        } else {
+            count - usize::from(ampersand)
+        };
+        out.extend_from_slice(&rest[..keep]);
+        rest = &rest[count..];
+    }
+    out.extend_from_slice(rest);
+    Ok(Cow::Owned(out))
+}
+
 fn replacement<'a>(
     key: &[u8],
     default: Option<&'a [u8]>,
     root: &'a Path,
     env: &'a BTreeMap<OsString, OsString>,
-) -> Result<&'a [u8], Error> {
+) -> Result<Cow<'a, [u8]>, Error> {
     if default.is_some_and(|v| v.iter().any(|b| b"^$*+?()[]{}|\\&".contains(b))) {
         // The original interpolates the expression into an awk regex
         // and interprets default replacement escapes. Do not silently
@@ -305,20 +344,16 @@ fn replacement<'a>(
         "RELEASE_VSN" => Some(OsStr::new(env!("CARGO_PKG_VERSION"))),
         _ => env.get(OsStr::new(key)).map(OsString::as_os_str),
     };
-    let bytes = match value.filter(|v| !v.is_empty()) {
+    match value.filter(|v| !v.is_empty()) {
         Some(value) => {
             let bytes = value
                 .to_str()
                 .ok_or(Error::Unsupported("non-UTF-8 substitution value"))?
                 .as_bytes();
-            if bytes.contains(&b'\\') || bytes.contains(&0) {
-                return Err(Error::Unsupported("escaped substitution value"));
-            }
-            bytes
+            environment_bytes(bytes, env.contains_key(OsStr::new("POSIXLY_CORRECT")))
         }
-        None => default.unwrap_or_default(),
-    };
-    Ok(bytes)
+        None => Ok(Cow::Borrowed(default.unwrap_or_default())),
+    }
 }
 
 // An environment value can introduce more expressions, including one
@@ -360,7 +395,7 @@ fn expand_record(
             *work = work.checked_sub(pattern.len() + 1).ok_or(Error::Limit)?;
             if let Some(n) = pattern_len(pattern, rest, utf8) {
                 *remaining = remaining.checked_sub(1).ok_or(Error::Limit)?;
-                append(&mut next, bytes)?;
+                append(&mut next, &bytes)?;
                 rest = &rest[n + 1..];
             } else {
                 append(&mut next, b"${")?;
@@ -433,7 +468,7 @@ fn substitute(
                 break;
             }
             remaining = remaining.checked_sub(1).ok_or(Error::Limit)?;
-            append(&mut output, bytes)?;
+            append(&mut output, &bytes)?;
         }
         append(&mut output, rest)?;
         append(&mut output, b"\n")?;

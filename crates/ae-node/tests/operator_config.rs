@@ -349,3 +349,42 @@ fn release_template_expands_environment_indirection_before_loading() {
     );
     assert_eq!(fs::read(lab.0.join("sys.config.src")).unwrap(), src);
 }
+
+#[test]
+fn release_template_uses_the_configuration_path_after_environment_escapes() {
+    let lab = Lab::new();
+    let config = lab.0.join("sys.config");
+    let src = br#"[{aecore,[{config,"${FILE}"}]}]."#;
+    fs::write(lab.0.join("sys.config.src"), src).unwrap();
+    for (present, expected) in [
+        (true, "execution profile file"),
+        (false, "configuration file"),
+    ] {
+        let file = lab.0.join("one&two.json");
+        if present {
+            fs::write(&file, b"{}").unwrap();
+        } else {
+            fs::remove_file(&file).unwrap();
+        }
+        let (code, out, error) = call_with(
+            &lab,
+            &["--release-home", ".", "--execution-profile", "absent.json"],
+            |cmd| {
+                cmd.env("RELX_CONFIG_PATH", &config)
+                    .env("FILE", "${SETTINGS}")
+                    .env("SETTINGS", r"one\\&two\x2Ejson");
+            },
+        );
+        assert_ne!(code, 0);
+        assert!(out.is_empty());
+        assert!(
+            String::from_utf8(error).unwrap().contains(expected),
+            "{expected}"
+        );
+        assert_eq!(
+            fs::read_to_string(&config).unwrap(),
+            concat!(r#"[{aecore,[{config,"one\&two\x2Ejson"}]}]."#, "\n")
+        );
+        assert_eq!(fs::read(lab.0.join("sys.config.src")).unwrap(), src);
+    }
+}

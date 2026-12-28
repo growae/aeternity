@@ -190,7 +190,7 @@ fn literal_expansion_limits_and_unsupported_templates_precede_file_writes() {
     )]);
     for template in [b"${MISSING:-a+b}".as_slice(), b"${A[B]}", b"${VALUE}"] {
         lab.write("sys.config", template);
-        env.insert("VALUE".into(), r"one\two".into());
+        env.insert("VALUE".into(), r"one\&two".into());
         let before = files(&lab.0);
         assert!(matches!(
             prepare(&lab.0, &lab.0, None, &env),
@@ -544,4 +544,81 @@ fn repeated_references_stop_at_limits_before_writing_configuration() {
         Err(Error::Unsupported(_))
     ));
     assert_eq!(files(&lab.0), before);
+}
+
+#[test]
+fn release_environment_escapes_reach_the_application_term_parser() {
+    let lab = Lab::new();
+    lab.write("sys.config", b"unused");
+    lab.write(
+        "sys.config.src",
+        br#"[{aecore,[{config,"${FILE:-node.yaml}"}]}]."#,
+    );
+    let mut env = BTreeMap::from([
+        (OsString::from("FILE"), OsString::from(r"data\\${NAME}")),
+        ("NAME".into(), r#"node\"settings\"\x2Eyaml"#.into()),
+    ]);
+    let result = Snapshot::capture(&[], &lab.0, &lab.0, &env).unwrap();
+    assert_eq!(
+        result.application_config(),
+        Some(Path::new(r#"data\node"settings".yaml"#))
+    );
+    assert_eq!(
+        std::fs::read_to_string(lab.0.join("sys.config")).unwrap(),
+        concat!(
+            r#"[{aecore,[{config,"data\\node\"settings\"\x2Eyaml"}]}]."#,
+            "\n"
+        )
+    );
+    env.insert("FILE".into(), r"node\056json".into());
+    let next = Snapshot::capture(&[], &lab.0, &lab.0, &env).unwrap();
+    assert_eq!(next.application_config(), Some(Path::new("node.json")));
+    assert_eq!(
+        result.application_config(),
+        Some(Path::new(r#"data\node"settings".yaml"#))
+    );
+}
+
+#[test]
+fn release_replacement_tracks_awk_backslash_runs_and_posix_mode() {
+    let root = Path::new("release");
+    let mut env = BTreeMap::from([
+        (OsString::from("A"), OsString::from(r"a\\b&c\\&d\\\\&e\\")),
+        ("B".into(), r"head${A}".into()),
+    ]);
+    assert_eq!(
+        substitute(b"${B}", root, &env).unwrap(),
+        concat!(r"heada\\b&c\&d\\\&e\\", "\n").as_bytes()
+    );
+    for flag in ["", "0", "1"] {
+        env.insert("POSIXLY_CORRECT".into(), flag.into());
+        assert_eq!(
+            substitute(b"${B}", root, &env).unwrap(),
+            concat!(r"heada\b&c\&d\\&e\", "\n").as_bytes()
+        );
+    }
+}
+
+#[test]
+fn release_refuses_reintroduced_ampersand_matches_before_file_changes() {
+    let lab = Lab::new();
+    lab.write("sys.config", b"${VALUE}");
+    let mut env = BTreeMap::from([
+        (OsString::from("RELX_REPLACE_OS_VARS"), OsString::from("1")),
+        ("VALUE".into(), "${INDIRECT}".into()),
+    ]);
+    let before = files(&lab.0);
+    for flag in [None, Some("1")] {
+        if let Some(flag) = flag {
+            env.insert("POSIXLY_CORRECT".into(), flag.into());
+        }
+        for value in [r"\&", r"one\\\&two", "one\0two"] {
+            env.insert("INDIRECT".into(), value.into());
+            assert!(matches!(
+                prepare(&lab.0, &lab.0, None, &env),
+                Err(Error::Unsupported(_))
+            ));
+            assert_eq!(files(&lab.0), before);
+        }
+    }
 }
