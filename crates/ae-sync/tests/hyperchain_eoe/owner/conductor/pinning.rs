@@ -51,6 +51,9 @@ fn request(s: &mut TcpStream) -> (String, serde_json::Value) {
 }
 impl Wallet {
     fn new() -> Self {
+        Self::with_interim(|_| b"")
+    }
+    fn with_interim(headers: fn(&str) -> &'static [u8]) -> Self {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         l.set_nonblocking(true).unwrap();
         let node = parent_pins::Node::new(
@@ -74,6 +77,7 @@ impl Wallet {
                 };
                 let (head, body) = request(&mut s);
                 count.fetch_add(1, Ordering::AcqRel);
+                let _ = s.write_all(headers(&head));
                 let response = if head.starts_with("GET /v3/key-blocks/") {
                     let path = head.split_whitespace().nth(1).unwrap();
                     let h = if path == "/v3/key-blocks/current" {
@@ -706,3 +710,6 @@ mod supervision;
 
 #[path = "pinning/native_parent.rs"]
 mod native_parent;
+
+#[path = "pinning/interim.rs"]
+mod interim;

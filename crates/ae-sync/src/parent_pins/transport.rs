@@ -210,6 +210,9 @@ impl Transport {
                 body_bytes: remaining_body,
             },
             http::ReadPolicy {
+                // OTP httpc ignores informational replies and waits for the
+                // final response. All headers share one cumulative byte limit.
+                interim_responses: self.config.maximum_header_bytes,
                 native_retry_after: true,
                 ..Default::default()
             },
