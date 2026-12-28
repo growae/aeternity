@@ -99,3 +99,36 @@ async fn offchain_commit_keeps_the_saved_round_until_delivery() {
     drop(owner);
     node.stop().await;
 }
+
+#[test]
+fn responder_recovery_clears_the_imported_half_without_mutating_the_saved_state() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../ae-execution/tests/fixtures/erlang_channel_session_state.json"
+    ))
+    .unwrap();
+    let deserialize =
+        |raw: &[u8]| State::deserialize(raw, Default::default(), Default::default()).unwrap();
+    let cases = fixture["updates"].as_array().unwrap();
+    assert_eq!(cases.len(), 8);
+    for case in cases {
+        let steps = &case["steps"];
+        let committed = hex::decode(steps[0]["state"]["bytes"].as_str().unwrap()).unwrap();
+        let next =
+            Signed::decode(&hex::decode(steps[1]["signed"].as_str().unwrap()).unwrap()).unwrap();
+        let half = Signed::new(next.transaction().clone(), next.signatures()[..1].to_vec());
+        let mut state = deserialize(&committed);
+        state.set_half_signed(half);
+        let encoded = state.serialize(Default::default()).unwrap();
+        let saved = Arc::new(deserialize(&encoded));
+
+        let recovered = stable_ledger(saved.clone()).unwrap();
+        assert!(recovered.latest_half_signed().is_err());
+        assert_eq!(recovered.serialize(Default::default()).unwrap(), committed);
+        assert_eq!(saved.serialize(Default::default()).unwrap(), encoded);
+        assert!(saved.latest_half_signed().is_ok());
+        assert!(Arc::ptr_eq(
+            &stable_ledger(recovered.clone()).unwrap(),
+            &recovered
+        ));
+    }
+}

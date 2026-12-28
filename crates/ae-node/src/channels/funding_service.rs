@@ -490,6 +490,41 @@ impl Driver {
             Phase::AwaitingBroadcast | Phase::AwaitingWatch => "half_signed",
         }
     }
+    // These casts reached the common handler after matching confirmations,
+    // snapshots and previously assumed transactions were handled.
+    fn unmatched_watch(
+        phase: Phase,
+        event: watcher::Notification,
+        inbox: &mut Inbox,
+        reports: &mut client::Session,
+    ) -> Result<(), Error> {
+        match phase {
+            Phase::AwaitingLocked => {
+                let _ = reports.log_protocol_error();
+                Err(Error::Opening(ae_channels::opening::Error::Protocol))
+            }
+            // signed/3 postpones until a state change. Use the shared inbox
+            // so commands and peer frames retain their order on handoff.
+            Phase::Signed => inbox
+                .events
+                .postpone(
+                    Self::phase_name(phase),
+                    Input::Event(funding::Event::Chain(event)),
+                )
+                .map_err(|_| Error::Capacity),
+            Phase::Closed => match event {
+                watcher::Notification::MinimumDepth {
+                    channel,
+                    transaction,
+                    tag,
+                } => reports.log_dropped_depth(channel, transaction, tag),
+                watcher::Notification::Unlocked(unlocked) => reports.log_dropped_unlock(&unlocked),
+                _ => return Err(Error::Configuration),
+            }
+            .map_err(|e| Error::Client(Box::new(e))),
+            _ => Err(Error::Configuration),
+        }
+    }
     fn matching_conflict(exchange: &Exchange, error: &codec::Rejected<'_>) -> bool {
         error.error_code == 2.into() && exchange.channel().is_some_and(|id| error.channel_id == id)
     }
@@ -1185,24 +1220,8 @@ impl Driver {
                         .map_err(|e| Error::Client(Box::new(e)))?;
                     funding.depth_state.take_assumed(transaction);
                 }
-                Input::Event(funding::Event::Chain(watcher::Notification::MinimumDepth {
-                    channel,
-                    transaction,
-                    tag,
-                })) if phase == Phase::Closed => {
-                    self.reports
-                        .log_dropped_depth(channel, transaction, tag)
-                        .map_err(|e| Error::Client(Box::new(e)))?;
-                }
-                Input::Event(funding::Event::Chain(watcher::Notification::Unlocked(unlocked)))
-                    if phase == Phase::Closed =>
-                {
-                    self.reports
-                        .log_dropped_unlock(&unlocked)
-                        .map_err(|e| Error::Client(Box::new(e)))?;
-                }
-                Input::Event(funding::Event::Chain(_)) => {
-                    return Err(Error::UnexpectedChainChange);
+                Input::Event(funding::Event::Chain(event)) => {
+                    Self::unmatched_watch(phase, event, &mut self.inbox, &mut self.reports)?;
                 }
                 Input::Peer(frame) | Input::Event(funding::Event::Peer(frame)) => {
                     let message = frame.message().map_err(Error::Codec)?;

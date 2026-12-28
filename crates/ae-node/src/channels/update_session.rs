@@ -173,6 +173,18 @@ pub struct Session {
     peer_disconnected: bool,
     inband: Option<history::Inband>,
 }
+
+// A restored state may itself carry the half-signed proposal. Clearing the
+// current operation alone would expose it again on a responder reconnect.
+fn stable_ledger(mut state: Arc<State>) -> Result<Arc<State>, Error> {
+    if state.latest_half_signed().is_ok() {
+        Arc::make_mut(&mut state)
+            .fallback_to_stable()
+            .map_err(|_| Error::Phase)?;
+    }
+    Ok(state)
+}
+
 impl Established {
     pub fn updates(self, parent: &runtime::Handle, config: Config) -> Result<Session, Error> {
         Self::updates_retained(&mut Some(self), parent, config)
@@ -363,8 +375,10 @@ impl Session {
         result
     }
     pub(super) fn disconnected_recovery(&mut self) -> Result<(), Error> {
-        self.lifecycle = chain::Lifecycle::Open;
+        let fallback = stable_ledger(self.state())?;
         self.discard_pending()?;
+        self.established.channel.replace_ledger(fallback);
+        self.lifecycle = chain::Lifecycle::Open;
         self.established.channel.prepare_reestablish()
     }
     pub(super) fn discard_pending(&mut self) -> Result<(), Error> {
@@ -1342,15 +1356,8 @@ impl Session {
                 return Err(Error::Binding);
             }
         } else {
-            let mut fallback = self.state();
+            let fallback = stable_ledger(self.state())?;
             let round = fallback.latest_signed().map_err(|_| Error::Phase)?.0;
-            // Native recovery clears the half-signed field even when it came
-            // from the imported base ledger rather than this pending round.
-            if fallback.latest_half_signed().is_ok() {
-                Arc::make_mut(&mut fallback)
-                    .fallback_to_stable()
-                    .map_err(|_| Error::Phase)?;
-            }
             let closing = (self.mutual.as_ref().is_some_and(|p| p.active)
                 || self.solo.as_ref().is_some_and(|p| p.active))
             .then_some(false);
