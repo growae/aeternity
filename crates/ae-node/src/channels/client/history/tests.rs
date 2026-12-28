@@ -1016,3 +1016,74 @@ fn outgoing_inband_admission_at_history_capacity_is_transactional() {
 fn outgoing_inband_before_channel_assignment_at_history_capacity_is_transactional() {
     check_outgoing_history(None);
 }
+
+fn check_local_rejection(
+    tag: &'static str,
+    event: Event,
+    prepare: impl Fn(&Session) -> Result<Prepared, Error>,
+) {
+    let (mut reports, _receiver) = Session::new(Policy::default(), None).unwrap();
+    // Model the remaining space after the signed response is recorded.
+    // The bare rejection atom is always charged 256 bytes.
+    for room in [256, 255, 0] {
+        reports.log = Window::new(4).unwrap();
+        for (i, bytes) in [(0, 4096), (1, BYTES - 4096 - room)] {
+            reports.log.add(Logged {
+                entry: Entry {
+                    operation: "evt".into(),
+                    tag: "close".into(),
+                    timestamp: (1, 0, i),
+                    value: Arc::new(HistoryValue::Event(Event::CloseAtom(format!("old-{i}")))),
+                },
+                bytes,
+            });
+        }
+        let prior = reports.log.clone();
+        // If recovery cannot be staged, the owner discards the candidate.
+        drop(prepare(&reports).unwrap());
+        assert!(reports.log.iter().eq(prior.iter()));
+        let logged = prepare(&reports).unwrap();
+        reports.commit_history(logged);
+        let mut saved = reports.log.iter();
+        let row = saved.next().unwrap();
+        assert_eq!(row.bytes, 256);
+        assert_eq!(
+            (row.entry.operation.as_str(), row.entry.tag.as_str()),
+            ("rcv", tag)
+        );
+        assert_eq!(
+            row.entry.value.as_ref(),
+            &HistoryValue::Event(event.clone())
+        );
+        assert!(saved.eq(prior.iter().take(1 + usize::from(room == 256))));
+        assert!(reports.log.iter().map(|e| e.bytes).sum::<usize>() <= BYTES);
+    }
+}
+
+#[test]
+fn rejected_adjustments_can_start_recovery_at_history_capacity() {
+    use ae_channels::adjustment::Kind;
+    for (kind, tag) in [
+        (Kind::Deposit, "deposit_error"),
+        (Kind::Withdraw, "withdraw_error"),
+    ] {
+        check_local_rejection(tag, Event::AdjustmentRejected(kind), |s| {
+            s.prepare_adjustment_rejection(kind)
+        });
+    }
+}
+
+#[test]
+fn rejected_mutual_and_solo_submissions_can_start_recovery_at_history_capacity() {
+    for tag in [
+        "shutdown_error",
+        "close_solo_error",
+        "snapshot_error",
+        "force_progress_error",
+        "error",
+    ] {
+        check_local_rejection(tag, Event::PoolRejected(tag), |s| {
+            s.prepare_pool_rejection(tag)
+        });
+    }
+}

@@ -377,13 +377,16 @@ impl Session {
             256,
         )
     }
+    // A rejected submission must reach fallback and conflict delivery
+    // even at the history cap. Stage evictions with the local error atom
+    // until the owner has successfully staged recovery.
     pub(in crate::channels) fn prepare_pool_rejection(
         &self,
         tag: &'static str,
     ) -> Result<Prepared, Error> {
         // A local pool rejection is a bare atom. A peer rejection with
         // the same tag carries a channel, round and error code instead.
-        self.prepare_history(
+        self.prepare_reserved_entry(
             "rcv",
             tag,
             HistoryValue::Event(Event::PoolRejected(tag)),
@@ -398,7 +401,7 @@ impl Session {
             ae_channels::adjustment::Kind::Deposit => "deposit_error",
             ae_channels::adjustment::Kind::Withdraw => "withdraw_error",
         };
-        self.prepare_history(
+        self.prepare_reserved_entry(
             "rcv",
             tag,
             HistoryValue::Event(Event::AdjustmentRejected(kind)),
