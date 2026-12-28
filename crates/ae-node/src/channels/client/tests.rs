@@ -434,6 +434,16 @@ async fn report_delivery_bounds_cancellation_and_disconnected_history() {
     );
 }
 
+fn full_history(reports: &mut Session) {
+    reports.change_log_keep(64).unwrap();
+    reports.log_close_error(&"x".repeat(MESSAGE - 256)).unwrap();
+    let row = reports.log.iter().next().unwrap().clone();
+    for _ in 1..BYTES / MESSAGE {
+        reports.log.add(row.clone());
+    }
+    assert_eq!(reports.log.iter().map(|r| r.bytes).sum::<usize>(), BYTES);
+}
+
 mod recovered_update {
     use super::*;
     use crate::channels::supervision::tests::{Node, deadline};
@@ -483,16 +493,6 @@ mod recovered_update {
             )
             .await
             .unwrap()
-    }
-
-    fn full_history(reports: &mut Session) {
-        reports.change_log_keep(64).unwrap();
-        reports.log_close_error(&"x".repeat(MESSAGE - 256)).unwrap();
-        let row = reports.log.iter().next().unwrap().clone();
-        for _ in 1..BYTES / MESSAGE {
-            reports.log.add(row.clone());
-        }
-        assert_eq!(reports.log.iter().map(|r| r.bytes).sum::<usize>(), BYTES);
     }
 
     #[tokio::test]
@@ -655,5 +655,136 @@ mod recovered_update {
         assert!(rx.0.try_recv().is_err());
         drop(owner);
         node.stop().await;
+    }
+}
+
+mod transient {
+    use super::*;
+
+    fn filled() -> (Session, Receiver) {
+        let (mut session, receiver) = Session::new(Policy::default(), None).unwrap();
+        session.set_channel([42; 32]).unwrap();
+        full_history(&mut session);
+        (session, receiver)
+    }
+
+    #[tokio::test]
+    async fn funding_peer_loss_obeys_flags_and_connectivity_with_full_history() {
+        for connected in [true, false] {
+            for enabled in [true, false] {
+                let (mut session, mut receiver) = filled();
+                let before = session.log.clone();
+                if !connected {
+                    session.disconnect();
+                }
+                session.policy.flags.set("info", enabled).unwrap();
+                let notice = Payload::Info("peer_disconnected".into());
+                let sent = session
+                    .transient_report("info", notice.clone(), deadline())
+                    .await
+                    .unwrap();
+                assert_eq!(sent, enabled && connected);
+                if sent {
+                    let entry = receiver.recv(deadline()).await.unwrap();
+                    assert_eq!(entry.message.channel, Some([42; 32]));
+                    assert_eq!(entry.message.tag, "info");
+                    assert_eq!(entry.message.info, notice);
+                }
+                assert!(receiver.0.try_recv().is_err());
+                assert!(before.iter().eq(session.log.iter()));
+                assert_eq!(session.bytes.available_permits(), BYTES);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn force_disputes_do_not_need_a_history_slot_or_evict_older_reports() {
+        let (mut session, mut receiver) = filled();
+        let before = session.log.clone();
+        let native: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../ae-channels/tests/fixtures/erlang_channel_chain_events.json"
+        ))
+        .unwrap();
+        let mut seen = [false; 2];
+        for row in native["force"].as_array().unwrap() {
+            for message in row["result"]["messages"].as_array().unwrap() {
+                let info = &message["report"]["info"];
+                let Some(name) = info["info"].as_str() else {
+                    continue;
+                };
+                let index = match name {
+                    "can_snapshot" => 0,
+                    "can_slash" => 1,
+                    _ => continue,
+                };
+                if seen[index] {
+                    continue;
+                }
+                let signed = SignedTransaction::<Transaction>::decode(
+                    &hex::decode(info["tx"].as_str().unwrap()).unwrap(),
+                )
+                .unwrap();
+                let payload = onchain_payload(&signed, name).unwrap();
+                assert!(
+                    session
+                        .transient_report("on_chain_tx", payload.clone(), deadline())
+                        .await
+                        .unwrap()
+                );
+                let report = receiver.recv(deadline()).await.unwrap();
+                assert_eq!(report.message.tag, "on_chain_tx");
+                assert_eq!(report.message.info, payload);
+                assert!(before.iter().eq(session.log.iter()));
+                seen[index] = true;
+            }
+        }
+        assert_eq!(seen, [true, true]);
+        assert!(receiver.0.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn timeout_then_retry_still_enforces_mailbox_and_message_limits() {
+        let (mut session, mut receiver) = filled();
+        let before = session.log.clone();
+        let notice = Payload::Info("peer_disconnected".into());
+        let credits = session
+            .bytes
+            .clone()
+            .acquire_many_owned(BYTES as u32)
+            .await
+            .unwrap();
+        let short = Instant::now() + Duration::from_millis(20);
+        let blocked = session
+            .transient_report("info", notice.clone(), short)
+            .await;
+        assert!(matches!(blocked, Err(Error::Timeout)), "{blocked:?}");
+        assert!(before.iter().eq(session.log.iter()));
+        assert!(receiver.0.try_recv().is_err());
+        drop(credits);
+        assert!(matches!(
+            session
+                .report("info", notice.clone(), None, deadline())
+                .await,
+            Err(Error::Capacity)
+        ));
+        assert!(matches!(
+            session
+                .transient_report("info", Payload::Info("x".repeat(MESSAGE)), deadline())
+                .await,
+            Err(Error::Capacity)
+        ));
+        assert!(
+            session
+                .transient_report("info", notice.clone(), deadline())
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            receiver.recv(deadline()).await.unwrap().message.info,
+            notice
+        );
+        assert!(receiver.0.try_recv().is_err());
+        assert!(before.iter().eq(session.log.iter()));
+        assert_eq!(session.bytes.available_permits(), BYTES);
     }
 }

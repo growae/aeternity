@@ -227,6 +227,11 @@ struct Signing {
     envelope: Arc<Report<Payload>>,
     dispatched: bool,
 }
+enum ReportHistory {
+    Ordinary,
+    Transition,
+    Transient,
+}
 pub struct Session {
     pub(super) registration: Option<super::registry::Registration>,
     policy: Policy,
@@ -269,12 +274,11 @@ impl Session {
         info: Payload,
         deadline: Instant,
     ) -> Result<bool, Error> {
-        // The native force-progress dispute path sends a report but discards
-        // the returned data record, including that report's history entry.
-        let old = self.log.clone();
-        let result = self.report(tag, info, None, deadline).await;
-        self.log = old;
-        result
+        // Funding fallback can throw after the send. Force-progress disputes
+        // and recovery also discard the returned FSM data. None of these
+        // reports needs space in the retained diagnostic window.
+        self.report_inner(tag, info, None, deadline, ReportHistory::Transient)
+            .await
     }
     pub(super) fn monitor(&self) -> Monitor {
         Monitor(self.sender.clone())
@@ -463,7 +467,8 @@ impl Session {
         notice: Option<String>,
         deadline: Instant,
     ) -> Result<bool, Error> {
-        self.report_inner(tag, info, notice, deadline, false).await
+        self.report_inner(tag, info, notice, deadline, ReportHistory::Ordinary)
+            .await
     }
     // A client notification that must complete a state transition can
     // displace older diagnostics. Keep ordinary report admission unchanged.
@@ -473,7 +478,8 @@ impl Session {
         info: Payload,
         deadline: Instant,
     ) -> Result<bool, Error> {
-        self.report_inner(tag, info, None, deadline, true).await
+        self.report_inner(tag, info, None, deadline, ReportHistory::Transition)
+            .await
     }
     pub(in crate::channels) async fn report_transition_with_notice(
         &mut self,
@@ -482,7 +488,8 @@ impl Session {
         notice: Option<String>,
         deadline: Instant,
     ) -> Result<bool, Error> {
-        self.report_inner(tag, info, notice, deadline, true).await
+        self.report_inner(tag, info, notice, deadline, ReportHistory::Transition)
+            .await
     }
     async fn report_inner(
         &mut self,
@@ -490,7 +497,7 @@ impl Session {
         info: Payload,
         notice: Option<String>,
         deadline: Instant,
-        transition: bool,
+        history: ReportHistory,
     ) -> Result<bool, Error> {
         self.check_owner()?;
         let maximum = if matches!(info, Payload::Log(_)) {
@@ -527,34 +534,41 @@ impl Session {
             return Err(Error::Capacity);
         }
         let report = Arc::new(report);
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let logged = Logged {
-            entry: Entry {
-                operation: "rpt".into(),
-                tag: tag.into(),
-                timestamp: (
-                    now.as_secs() / 1_000_000,
-                    (now.as_secs() % 1_000_000) as u32,
-                    now.subsec_micros(),
-                ),
-                value: Arc::new(HistoryValue::Report(report.clone())),
-            },
-            bytes: weight,
+        let next = if matches!(history, ReportHistory::Transient) {
+            None
+        } else {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default();
+            let logged = Logged {
+                entry: Entry {
+                    operation: "rpt".into(),
+                    tag: tag.into(),
+                    timestamp: (
+                        now.as_secs() / 1_000_000,
+                        (now.as_secs() % 1_000_000) as u32,
+                        now.subsec_micros(),
+                    ),
+                    value: Arc::new(HistoryValue::Report(report.clone())),
+                },
+                bytes: weight,
+            };
+            // Prepare history before any delivery. A failed reservation leaves both
+            // history and pending FSM stages unchanged, so a retry cannot duplicate.
+            let mut next = self.log.clone();
+            next.add_new(logged);
+            // A valid in-band cast is already recorded before the common FSM
+            // callback delivers its notice. Retain it and the report together
+            // even if the receive entry used the remaining history bytes.
+            if matches!(history, ReportHistory::Transition)
+                || (tag == "message" && matches!(info, Payload::Message { .. }))
+            {
+                Self::reserve_space_in(&mut next, 0)?;
+            } else if next.iter().map(|e| e.bytes).sum::<usize>() > BYTES {
+                return Err(Error::Capacity);
+            }
+            Some(next)
         };
-        // Prepare history before any delivery. A failed reservation leaves both
-        // history and pending FSM stages unchanged, so a retry cannot duplicate.
-        let mut next = self.log.clone();
-        next.add_new(logged);
-        // A valid in-band cast is already recorded before the common FSM
-        // callback delivers its notice. Retain it and the report together
-        // even if the receive entry used the remaining history bytes.
-        if transition || (tag == "message" && matches!(info, Payload::Message { .. })) {
-            Self::reserve_space_in(&mut next, 0)?;
-        } else if next.iter().map(|e| e.bytes).sum::<usize>() > BYTES {
-            return Err(Error::Capacity);
-        }
         let mut sent = false;
         if prepared.send {
             let bytes = timeout_at(
@@ -578,7 +592,9 @@ impl Session {
                 sent = true;
             }
         }
-        self.log = next;
+        if let Some(next) = next {
+            self.log = next;
+        }
         Ok(sent)
     }
     pub async fn up(
