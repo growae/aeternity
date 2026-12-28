@@ -329,6 +329,26 @@ async fn original_post_wire_cases_match_request_parsing_and_validation_order() {
 }
 
 #[test]
+fn cowboy_name_paths_require_percent_encoding_without_restricting_query_text() {
+    for name in ["bücher.chain", "[alice].chain", "{name}.chain"] {
+        assert!(path_segments(&format!("/v3/names/{name}")).is_none());
+    }
+    for (name, expected) in [
+        ("b%C3%BCcher.chain", "bücher.chain"),
+        ("%5Balice%5d.chain", "[alice].chain"),
+        ("%7Bname%7D.chain", "{name}.chain"),
+        ("a+b.chain", "a+b.chain"),
+    ] {
+        let parts = path_segments(&format!("/v2/auctions/{name}")).unwrap();
+        assert_eq!(parts[2], expected.as_bytes());
+    }
+    assert_eq!(
+        query_value("label[]=bücher+chain", b"label[]").unwrap(),
+        Some(Some("bücher chain".as_bytes().to_vec()))
+    );
+}
+
+#[test]
 fn original_cowboy_paths_preserve_segment_boundaries_dots_and_error_bodies() {
     let corpus: serde_json::Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/erlang_http_paths.json"

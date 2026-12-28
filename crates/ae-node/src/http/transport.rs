@@ -246,7 +246,7 @@ pub(super) fn path_segments(path: &str) -> Option<Vec<Vec<u8>>> {
     }
     Some(parts)
 }
-fn decode_bytes(value: &str, plus: bool) -> Option<Vec<u8>> {
+fn decode_bytes(value: &str, query: bool) -> Option<Vec<u8>> {
     let mut decoded = Vec::with_capacity(value.len());
     let mut bytes = value.bytes();
     while let Some(byte) = bytes.next() {
@@ -256,8 +256,14 @@ fn decode_bytes(value: &str, plus: bool) -> Option<Vec<u8>> {
                 let low = char::from(bytes.next()?).to_digit(16)?;
                 decoded.push((high * 16 + low) as u8);
             }
-            b'+' if plus => decoded.push(b' '),
-            b => decoded.push(b),
+            b'+' if query => decoded.push(b' '),
+            // cow_uri:urldecode only accepts literal path characters from
+            // RFC 3986 pchar. Escapes above can carry arbitrary bytes, and
+            // cow_qs handles the query separately.
+            b if query || b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&b) => {
+                decoded.push(b)
+            }
+            _ => return None,
         }
     }
     Some(decoded)
