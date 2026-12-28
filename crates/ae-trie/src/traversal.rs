@@ -317,8 +317,9 @@ pub fn transaction_root<'a>(
     // aec_txs_trees uses minimal unsigned big-endian keys. Numeric order
     // stops being lexicographic at 256 (01 00), a descendant of 1 (01).
     entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    let mut store = MemoryStore::default();
-    build_sorted(&entries, &mut store)
+    // Parents consume the completed child references directly. No node
+    // will be looked up again while computing this commitment.
+    build_sorted(&entries, |_, _| Ok(()))
 }
 
 impl<S: NodeWriter> Trie<S> {
@@ -339,7 +340,7 @@ impl<S: NodeWriter> Trie<S> {
         {
             return Err(Error::InvalidNode);
         }
-        let root = build_sorted(entries, &mut store)?;
+        let root = build_sorted(entries, |hash, bytes| store.put_node(hash, bytes))?;
         Ok(Self::from_root_lazy(Some(root), store))
     }
 }
@@ -347,9 +348,9 @@ impl<S: NodeWriter> Trie<S> {
 // The first and last sorted keys determine each shared prefix. State keys
 // can nest far more deeply than transaction indices. Keep the unfinished
 // path on a work stack instead of recursing for each nibble.
-fn build_sorted<S: NodeWriter, B: AsRef<[u8]>>(
+fn build_sorted<B: AsRef<[u8]>>(
     entries: &[(Nibbles, B)],
-    store: &mut S,
+    mut emit: impl FnMut(Hash256, Vec<u8>) -> Result<(), Error>,
 ) -> Result<Hash256, Error> {
     enum Step<'a, B> {
         Visit(&'a [(Nibbles, B)], usize),
@@ -364,7 +365,8 @@ fn build_sorted<S: NodeWriter, B: AsRef<[u8]>>(
                 let (key, value) = &rows[0];
                 let path = &key.as_slice()[depth..];
                 if rows.len() == 1 {
-                    ready.push(leaf(path, Value::Bytes(value.as_ref().to_vec()), store)?);
+                    let bytes = path_bytes(path, true, Rlp::Bytes(value.as_ref()));
+                    ready.push(Reference::encoded(bytes, &mut emit)?);
                     continue;
                 }
                 let last = &rows[rows.len() - 1].0.as_slice()[depth..];
@@ -390,23 +392,28 @@ fn build_sorted<S: NodeWriter, B: AsRef<[u8]>>(
                 steps.insert(at, Step::Branch(slots, value));
             }
             Step::Extend(path) => {
-                let child = ready.pop().ok_or(Error::InvalidNode)?;
-                ready.push(extension(path, child, store)?);
+                // An extension always points to a hash, even for short children.
+                let child = ready
+                    .pop()
+                    .ok_or(Error::InvalidNode)?
+                    .into_hash(&mut emit)?;
+                let bytes = path_bytes(path, false, Rlp::Bytes(child.as_ref()));
+                ready.push(Reference::encoded(bytes, &mut emit)?);
             }
             Step::Branch(mut slots, value) => {
-                let mut children = Box::new(std::array::from_fn(|_| Reference::Empty));
+                let mut children = std::array::from_fn(|_| Reference::Empty);
                 while slots != 0 {
                     let slot = slots.trailing_zeros() as usize;
                     slots &= slots - 1;
                     children[slot] = ready.pop().ok_or(Error::InvalidNode)?;
                 }
-                let value = Value::Bytes(value.to_vec());
-                ready.push(store_node(Node::Branch { children, value }, store)?);
+                let bytes = branch_bytes(&children, Rlp::Bytes(value));
+                ready.push(Reference::encoded(bytes, &mut emit)?);
             }
         }
     }
     debug_assert_eq!(ready.len(), 1);
-    force_hash(ready.pop().ok_or(Error::InvalidNode)?, store)
+    ready.pop().ok_or(Error::InvalidNode)?.into_hash(&mut emit)
 }
 
 #[cfg(test)]
@@ -445,6 +452,44 @@ mod tests {
             tree.get(&deep.last().unwrap().0).unwrap(),
             Some(Value::Bytes(vec![1]))
         );
+    }
+    #[test]
+    fn sorted_build_emits_short_extension_children_and_propagates_write_failures() {
+        // Tiny leaves form an inline branch, but its parent extension must
+        // persist it by hash. The final root is also always hashed.
+        let entries = [
+            (Nibbles::from_bytes(&[0x10]), [1]),
+            (Nibbles::from_bytes(&[0x11]), [2]),
+        ];
+        let mut writes = Vec::new();
+        let root = build_sorted(&entries, |hash, bytes| {
+            assert_eq!(blake2b_256(&bytes), hash);
+            writes.push((hash, bytes));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(writes.len(), 2);
+        assert!(writes[0].1.len() < 32);
+        assert_eq!(writes[1].0, root);
+        let bulk = Trie::from_sorted_bytes(MemoryStore::default(), &entries).unwrap();
+        assert_eq!(bulk.root_hash(), Some(root));
+        for (hash, raw) in &writes {
+            assert_eq!(bulk.store().nodes().get(hash), Some(raw));
+        }
+        for cut in 0..writes.len() {
+            let mut count = 0;
+            let err = build_sorted(&entries, |hash, bytes| {
+                assert_eq!((hash, bytes), writes[count]);
+                count += 1;
+                if count == cut + 1 {
+                    Err(Error::ResourceLimit)
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(err, Err(Error::ResourceLimit));
+            assert_eq!(count, cut + 1);
+        }
     }
     #[test]
     fn sorted_import_rejects_empty_or_repeated_keys_and_nonascending_rows() {

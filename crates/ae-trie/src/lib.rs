@@ -182,9 +182,13 @@ enum Node {
 }
 
 pub fn compact_path(path: &Nibbles, leaf: bool) -> Vec<u8> {
-    let odd = path.0.len() % 2 == 1;
-    let mut out = vec![(u8::from(leaf) * 2 + u8::from(odd)) << 4 | if odd { path.0[0] } else { 0 }];
-    for pair in path.0[usize::from(odd)..].chunks_exact(2) {
+    pack_path(path.as_slice(), leaf)
+}
+fn pack_path(path: &[u8], leaf: bool) -> Vec<u8> {
+    let odd = path.len() % 2 == 1;
+    let mut out = Vec::with_capacity(1 + path.len() / 2);
+    out.push((u8::from(leaf) * 2 + u8::from(odd)) << 4 | if odd { path[0] } else { 0 });
+    for pair in path[usize::from(odd)..].chunks_exact(2) {
         out.push((pair[0] << 4) | pair[1]);
     }
     out
@@ -195,7 +199,7 @@ pub fn decode_compact_path(bytes: &[u8]) -> Result<(Nibbles, bool), Error> {
     if flag > 3 || (flag % 2 == 0 && first & 15 != 0) {
         return Err(Error::InvalidPath);
     }
-    let mut path = Vec::new();
+    let mut path = Vec::with_capacity((bytes.len() - 1) * 2 + usize::from(flag % 2));
     if flag % 2 == 1 {
         path.push(first & 15);
     }
@@ -276,51 +280,67 @@ fn decode_node(raw: &[u8], limits: rlp::DecodeLimits) -> Result<Node, Error> {
     }
 }
 
+fn path_bytes(path: &[u8], leaf: bool, value: Rlp<'_>) -> Vec<u8> {
+    rlp::encode_list(&[Rlp::Bytes(&pack_path(path, leaf)), value])
+}
+fn branch_bytes<'a>(children: &'a [Reference; 16], value: Rlp<'a>) -> Vec<u8> {
+    // Even inline nodes occupy byte strings. Only slot 16 can hold a list.
+    let mut fields = [const { Rlp::Bytes(&[]) }; 17];
+    for (field, child) in fields.iter_mut().zip(children) {
+        *field = Rlp::Bytes(child.as_bytes());
+    }
+    fields[16] = value;
+    rlp::encode_list(&fields)
+}
 fn node_bytes(node: &Node) -> Result<Vec<u8>, Error> {
-    let value = match node {
-        Node::Empty => return Err(Error::InvalidNode),
-        Node::Leaf { path, value } => Value::List(vec![
-            Value::Bytes(compact_path(&Nibbles(path.clone()), true)),
-            value.clone(),
-        ]),
-        Node::Extension { path, child } => Value::List(vec![
-            Value::Bytes(compact_path(&Nibbles(path.clone()), false)),
-            Value::Bytes(child.as_ref().to_vec()),
-        ]),
-        Node::Branch { children, value } => {
-            let mut items: Vec<_> = children
-                .iter()
-                .map(|r| Value::Bytes(r.as_bytes().to_vec()))
-                .collect();
-            items.push(value.clone());
-            Value::List(items)
-        }
-    };
-    Ok(value.encode())
+    match node {
+        Node::Empty => Err(Error::InvalidNode),
+        Node::Leaf { path, value } => Ok(path_bytes(path, true, value.borrowed())),
+        Node::Extension { path, child } => Ok(path_bytes(path, false, Rlp::Bytes(child.as_ref()))),
+        Node::Branch { children, value } => Ok(branch_bytes(children, value.borrowed())),
+    }
 }
 
+// Transaction commitments only need the returned reference. Persistent
+// updates also emit each hashed node to the caller's store.
+impl Reference {
+    fn encoded(
+        bytes: Vec<u8>,
+        emit: &mut impl FnMut(Hash256, Vec<u8>) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
+        if bytes.len() < 32 {
+            return Ok(Self::Inline(bytes));
+        }
+        let hash = blake2b_256(&bytes);
+        emit(hash, bytes)?;
+        Ok(Self::Hash(hash))
+    }
+
+    fn into_hash(
+        self,
+        emit: &mut impl FnMut(Hash256, Vec<u8>) -> Result<(), Error>,
+    ) -> Result<Hash256, Error> {
+        match self {
+            Self::Empty => Err(Error::InvalidReference),
+            Self::Hash(hash) => Ok(hash),
+            Self::Inline(bytes) => {
+                let hash = blake2b_256(&bytes);
+                emit(hash, bytes)?;
+                Ok(hash)
+            }
+        }
+    }
+}
 fn store_node<S: NodeWriter>(node: Node, store: &mut S) -> Result<Reference, Error> {
     if matches!(node, Node::Empty) {
         return Ok(Reference::Empty);
     }
-    let bytes = node_bytes(&node)?;
-    if bytes.len() < 32 {
-        return Ok(Reference::Inline(bytes));
-    }
-    let hash = blake2b_256(&bytes);
-    store.put_node(hash, bytes)?;
-    Ok(Reference::Hash(hash))
+    Reference::encoded(node_bytes(&node)?, &mut |hash, bytes| {
+        store.put_node(hash, bytes)
+    })
 }
 fn force_hash<S: NodeWriter>(reference: Reference, store: &mut S) -> Result<Hash256, Error> {
-    match reference {
-        Reference::Empty => Err(Error::InvalidReference),
-        Reference::Hash(hash) => Ok(hash),
-        Reference::Inline(bytes) => {
-            let hash = blake2b_256(&bytes);
-            store.put_node(hash, bytes)?;
-            Ok(hash)
-        }
-    }
+    reference.into_hash(&mut |hash, bytes| store.put_node(hash, bytes))
 }
 fn resolve_short<S: NodeReader>(reference: Reference, store: &S) -> Result<Reference, Error> {
     if let Reference::Hash(hash) = reference {
