@@ -163,8 +163,10 @@ impl Response {
 }
 pub(super) fn integers_as_strings(value: &mut Value) {
     match value {
-        Value::Number(n) if !n.to_string().contains(['.', 'e', 'E']) => {
-            *value = Value::String(n.to_string())
+        // arbitrary_precision retains decimal text. Inspect it in place so
+        // floats need no allocation and each integer is copied only once.
+        Value::Number(n) if !n.as_str().contains(['.', 'e', 'E']) => {
+            *value = Value::String(n.as_str().to_owned())
         }
         Value::Array(values) => {
             for value in values {

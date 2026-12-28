@@ -100,3 +100,21 @@ fn cors_budget_keeps_the_byte_boundary_and_charges_empty_domain_entries() {
     cors.max_age = num_bigint::BigInt::from(1) << 4097;
     assert!(!cors.valid(), "the existing integer bound is unchanged");
 }
+
+#[test]
+fn integer_strings_keep_full_transaction_amounts_and_leave_exponents_numeric() {
+    let mut body: Value = serde_json::from_str(
+        r#"{"block_height":-1,"tx":{"amount":18446744073709551616000000000000000001},
+            "values":[0,1e12,-2E-7,1.0,"003",null]}"#,
+    )
+    .unwrap();
+    let expected: Value = serde_json::from_str(
+        r#"{"block_height":"-1","tx":{"amount":"18446744073709551616000000000000000001"},
+            "values":["0",1e12,-2E-7,1.0,"003",null]}"#,
+    )
+    .unwrap();
+    integers_as_strings(&mut body);
+    assert_eq!(body, expected);
+    integers_as_strings(&mut body);
+    assert_eq!(body, expected);
+}
