@@ -421,3 +421,89 @@ fn check_lookups(block: J, height: u64, first: usize, previous_bytes: usize) {
         assert_eq!(snapshot(&state), snapshot(&after));
     }
 }
+
+// All three signed calls of a Lima microblock, in order. The opening
+// accounts and map are a projection. The map metadata records 32,768
+// entries and only touched keys are represented. The expected state roots
+// come from running this projection through the original node.
+#[test]
+fn lima_map_write_read_write_is_atomic_at_the_exact_gas_boundary() {
+    let mut row: J = serde_json::from_str(include_str!("../fixtures/lima_map_batch.json")).unwrap();
+    let raw: Vec<_> = row["signed"]
+        .take()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| api::decode_as(ApiType::Transaction, x.as_str().unwrap()).unwrap())
+        .collect();
+    assert_eq!(raw.len(), 3);
+    let mut signed = Vec::new();
+    for index in 0..raw.len() {
+        row["hash"] = row["steps"][index]["hash"].clone();
+        let (next, tx) = decode_block_call(row, 277_072, &raw, index);
+        row = next;
+        signed.push(tx);
+    }
+    let pre = projected_state(
+        &row,
+        &row["call"],
+        &row["caller_before"],
+        row["before_store"].as_array().unwrap(),
+        false,
+    );
+    assert_eq!(pre.roots().hash().0, key(&row["opening_root"]));
+    let limit = 1_810_729;
+    let exact = batch::Options::strict_block(limit.into());
+    let short = batch::Options::strict_block((limit - 1).into());
+    for profile in DATA["profiles"].as_array().unwrap() {
+        with_config(&row, profile, |context, config| {
+            let mut state = pre.clone();
+            let failure = batch::apply(&signed, &mut state, context, &config, &short).unwrap_err();
+            assert_eq!(failure.index, 2);
+            assert!(matches!(failure.failure, batch::Failure::GasLimitExceeded));
+            assert_eq!(snapshot(&state), snapshot(&pre));
+
+            let result = batch::apply(&signed, &mut state, context, &config, &exact).unwrap();
+            assert_eq!(result.remaining_gas, Some(0.into()));
+            assert!(result.rejected.is_empty());
+            assert_eq!(result.accepted.len(), 3);
+            let mut prefix = pre.clone();
+            for (i, (index, receipt)) in result.accepted.iter().enumerate() {
+                let step = &row["steps"][i];
+                assert_eq!(*index, i);
+                assert_eq!(receipt.transaction_hash, Some(signed[i].hash()));
+                assert_eq!(receipt.gas, number(&step["used_gas"]));
+                let call = receipt.call.as_ref().unwrap().serialize().unwrap();
+                assert_eq!(ae_crypto::blake2b_256(&call).0, key(&step["call_digest"]));
+                batch::apply(&signed[i..=i], &mut prefix, context, &config, &exact).unwrap();
+                assert_eq!(prefix.roots().hash().0, key(&step["root"]));
+            }
+            assert_eq!(snapshot(&prefix), snapshot(&state));
+            let events: Vec<_> = result.events.iter().map(historical_event::event).collect();
+            assert_eq!(json!(events), row["events"]);
+
+            // In candidate mode the repeated first nonce must cost no gas,
+            // emit no extra events and leave the two later calls admissible.
+            let mut candidate = pre.clone();
+            let mut options = exact.clone();
+            options.mode = batch::Mode::SkipInvalid;
+            let mut repeated = signed.clone();
+            repeated.insert(0, signed[0].clone());
+            let selected =
+                batch::apply(&repeated, &mut candidate, context, &config, &options).unwrap();
+            let [(1, batch::Rejection::Failure(batch::Failure::Transaction(err)))] =
+                selected.rejected.as_slice()
+            else {
+                panic!()
+            };
+            assert_eq!(
+                transactions::reasons::transaction(err).unwrap().tag,
+                "tx_nonce_already_used_for_account"
+            );
+            assert_eq!(selected.accepted.len(), 3);
+            assert_eq!(selected.remaining_gas, result.remaining_gas);
+            assert_eq!(selected.events, result.events);
+            assert_eq!(snapshot(&candidate), snapshot(&state));
+        });
+    }
+}
