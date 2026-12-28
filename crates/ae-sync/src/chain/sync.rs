@@ -33,6 +33,7 @@ pub use regulator::{Regulator, default_policy as default_regulator_policy};
 mod session;
 mod shared;
 pub mod statistics;
+pub mod validation;
 mod wire;
 pub use agreement::Point;
 pub use service::Service;
@@ -326,6 +327,7 @@ pub struct Status {
     pub counts: Counts,
     pub last: Option<Completion>,
     pub last_error: Option<Error>,
+    pub last_validation_failure: Option<Arc<validation::Failure>>,
     pub blocks: blocks::Status,
     pub lifecycle: lifecycle::Status,
     pub statistics: statistics::Status,
@@ -591,6 +593,7 @@ fn create_inner<O: MapOrder + Send + Sync + 'static>(
         counts: Counts::default(),
         last: None,
         last_error: None,
+        last_validation_failure: None,
         blocks: Default::default(),
         lifecycle: Default::default(),
         statistics: Default::default(),

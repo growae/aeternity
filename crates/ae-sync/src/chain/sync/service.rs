@@ -281,6 +281,10 @@ impl<O: MapOrder + Send + Sync + 'static> Service<O> {
             Ok(_) => self.current.counts.finished = self.current.counts.finished.saturating_add(1),
             Err(e) => {
                 self.current.counts.failed = self.current.counts.failed.saturating_add(1);
+                if let Some(rejection) = validation::Failure::capture(self.current.counts.failed, e)
+                {
+                    self.current.last_validation_failure = Some(Arc::new(rejection));
+                }
                 self.current.last_error = Some(e.clone());
             }
         }

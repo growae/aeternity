@@ -41,6 +41,7 @@ impl Sampler {
             &status.counts,
             status.lifecycle.selected,
             status.last_error.as_ref(),
+            status.last_validation_failure.as_deref(),
         ) {
             // A filtered, full or closed sink must never change retry or admission.
             let _ = log.record(Sink::Sync, Level::Warning, &message);
@@ -53,10 +54,12 @@ impl Sampler {
         counts: &sync::Counts,
         selected: Option<sync::Point>,
         last: Option<&sync::Error>,
+        validation: Option<&sync::validation::Failure>,
     ) -> Option<String> {
         let (failed, refused) = (counts.failed, counts.refused);
         let sample = (generation, failed, refused);
-        if self.seen.replace(sample) == Some(sample) || (failed == 0 && refused == 0) {
+        let previous = self.seen.replace(sample);
+        if previous == Some(sample) || (failed == 0 && refused == 0) {
             return None;
         }
         let cause = match last? {
@@ -87,52 +90,39 @@ impl Sampler {
         };
         let height =
             selected.map_or_else(|| "unknown".to_owned(), |point| point.height.to_string());
-        Some(format!(
+        let mut message = format!(
             "Sync failure sample generation={generation} selected_height={height} failed={failed} refused={refused} last_error={cause}"
-        ))
+        );
+        // A validation failure can be followed by busy, stale or timeout
+        // completions within one sample. Report it once, in its own generation.
+        let since = match previous {
+            Some((epoch, count, _)) if epoch == generation => count,
+            _ => 0,
+        };
+        if let Some(failure) = validation
+            && since < failure.number
+            && failure.number < failed
+        {
+            let accepted = failure
+                .accepted_prefix
+                .map_or_else(|| "unknown".into(), |n| n.to_string());
+            message.push_str(&format!(
+                " earlier_failure={} earlier_error=import.{} accepted_prefix={accepted}",
+                failure.number, failure.cause
+            ));
+        }
+        Some(message)
     }
 }
 
 // Never format an error via Debug or Display here. Payloads can include
 // complete protocol objects, remote messages, hashes and local backend text.
 fn import_cause(error: &chain::Error) -> String {
+    if let Some(cause) = sync::validation::cause(error) {
+        return cause;
+    }
     use chain::Error::*;
     match error {
-        Validation {
-            operational,
-            reason,
-        } => {
-            return format!(
-                "validation.{} operational={operational}",
-                validation_kind(reason)
-            );
-        }
-        FateResourceLimit { height, transaction_index, report } => {
-            use ae_vm_fate::machine::resources::Phase;
-            let phase = match report.checkpoint.phase {
-                Phase::Setup => "setup",
-                Phase::Environment => "environment",
-                Phase::Session => "session",
-                Phase::Cursor => "cursor",
-                Phase::Accumulator(_) => "accumulator",
-                Phase::MemoryKey(_) => "memory_key",
-                Phase::MemoryValue(_) => "memory_value",
-                Phase::Operand(_) => "operand",
-                Phase::Instruction => "instruction",
-                Phase::HostStore => "host_store",
-                Phase::Finalize => "finalize",
-                Phase::AdvanceLimit => "advance_limit",
-            };
-            let charged = match report.charged_before_checkpoint {
-                Some((nodes, bytes)) => format!("charged_nodes_before={nodes} charged_bytes_before={bytes}"),
-                None => "charged_nodes_before=unknown charged_bytes_before=unknown".into(),
-            };
-            let remaining = report.checkpoint.allowance;
-            return format!(
-                "validation.micro_transactions operational=true cause=fate_resource_limit failed_height={height} transaction_index={transaction_index} phase={phase} advances={} maximum_advances={} {charged} remaining_nodes_before={} remaining_bytes_before={}",
-                report.attempted_advances, report.maximum_advances, remaining.nodes, remaining.bytes
-            );
-        }
         Timeout => "timeout",
         Stale => "stale",
         Busy => "busy",
@@ -161,27 +151,6 @@ fn import_cause(error: &chain::Error) -> String {
     .to_owned()
 }
 
-// The importer retains a string for validation failures. Only return
-// predefined labels for known outer variants, never any part of that string.
-fn validation_kind(reason: &str) -> &'static str {
-    for (prefix, label) in [
-        ("Micro(StateHash ", "micro_state_hash"),
-        ("Micro(Transactions(", "micro_transactions"),
-        ("Micro(Admission(", "micro_admission"),
-        ("Micro(Header(", "micro_header"),
-        ("Micro(", "micro_validation"),
-        ("Key(StateHash ", "key_state_hash"),
-        ("Key(Rewards(", "key_rewards"),
-        ("Key(Migration(", "key_migration"),
-        ("Key(", "key_validation"),
-    ] {
-        if reason.starts_with(prefix) {
-            return label;
-        }
-    }
-    "other"
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,14 +164,69 @@ mod tests {
         assert!(sample.due(t + Duration::from_secs(30)));
         let e = sync::Error::Timeout;
         let mut counts = sync::Counts::default();
-        assert!(sample.message(7, &counts, None, Some(&e)).is_none());
+        assert!(sample.message(7, &counts, None, Some(&e), None).is_none());
         counts.failed = 1;
-        assert!(sample.message(7, &counts, None, Some(&e)).is_some());
-        assert!(sample.message(7, &counts, None, Some(&e)).is_none());
+        assert!(sample.message(7, &counts, None, Some(&e), None).is_some());
+        assert!(sample.message(7, &counts, None, Some(&e), None).is_none());
         counts.refused = 2;
-        assert!(sample.message(7, &counts, None, Some(&e)).is_some());
-        assert!(sample.message(8, &counts, None, Some(&e)).is_some());
-        assert!(sample.message(8, &counts, None, None).is_none());
+        assert!(sample.message(7, &counts, None, Some(&e), None).is_some());
+        assert!(sample.message(8, &counts, None, Some(&e), None).is_some());
+        assert!(sample.message(8, &counts, None, None, None).is_none());
+    }
+
+    #[test]
+    fn later_peer_failures_do_not_hide_or_replay_an_import_rejection() {
+        let error = sync::Error::Import(chain::Failure {
+            error: chain::Error::Validation {
+                operational: true,
+                reason: "Micro(Transactions(private details)".into(),
+            },
+            progress: Some(chain::Report { accepted: vec![] }),
+        });
+        let capture = sync::validation::Failure::capture(4, &error).unwrap();
+        let mut sampler = Sampler::default();
+        let mut counts = sync::Counts {
+            failed: 5,
+            ..Default::default()
+        };
+        let busy = sync::Error::Busy;
+        let sample = sampler
+            .message(3, &counts, None, Some(&busy), Some(&capture))
+            .unwrap();
+        assert_eq!(
+            sample,
+            "Sync failure sample generation=3 selected_height=unknown failed=5 refused=0 last_error=busy earlier_failure=4 earlier_error=import.validation.micro_transactions operational=true accepted_prefix=0"
+        );
+        assert!(
+            sampler
+                .message(3, &counts, None, Some(&busy), Some(&capture))
+                .is_none()
+        );
+        counts.refused = 1;
+        let refused = sampler
+            .message(3, &counts, None, Some(&busy), Some(&capture))
+            .unwrap();
+        assert!(!refused.contains("earlier_"));
+        counts.failed += 1;
+        assert!(
+            !sampler
+                .message(3, &counts, None, Some(&busy), Some(&capture))
+                .unwrap()
+                .contains("earlier_")
+        );
+        assert!(
+            sampler
+                .message(4, &counts, None, Some(&busy), Some(&capture))
+                .unwrap()
+                .contains("earlier_failure=4")
+        );
+        let direct = sync::validation::Failure::capture(7, &error).unwrap();
+        counts.failed = 7;
+        let line = sampler
+            .message(4, &counts, None, Some(&error), Some(&direct))
+            .unwrap();
+        assert_eq!(line.matches("validation.micro_transactions").count(), 1);
+        assert!(!line.contains("earlier_"));
     }
 
     #[test]
@@ -232,6 +256,7 @@ mod tests {
                 &counts,
                 Some(sync::Point { height: 123, hash }),
                 Some(&failure),
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -280,6 +305,21 @@ mod tests {
                 failed: 1,
                 ..Default::default()
             };
+            let saved = sync::validation::Failure::capture(1, &failure).unwrap();
+            let later = sync::Counts {
+                failed: 2,
+                ..Default::default()
+            };
+            let masked = Sampler::default()
+                .message(1, &later, None, Some(&sync::Error::Timeout), Some(&saved))
+                .unwrap();
+            assert!(masked.contains("last_error=timeout earlier_failure=1 earlier_error=import.validation.micro_transactions"));
+            assert!(
+                masked.contains(
+                    "failed_height=123 transaction_index=0 phase=memory_value advances=27"
+                )
+            );
+            assert!(masked.ends_with("accepted_prefix=unknown"));
             let message = Sampler::default()
                 .message(
                     1,
@@ -289,6 +329,7 @@ mod tests {
                         hash: Hash256([7; 32]),
                     }),
                     Some(&failure),
+                    None,
                 )
                 .unwrap();
             assert_eq!(
@@ -333,7 +374,9 @@ mod tests {
             ),
         ] {
             let failure = sync::Error::Import(chain::Failure { progress, error });
-            let message = sample.message(1, &counts, None, Some(&failure)).unwrap();
+            let message = sample
+                .message(1, &counts, None, Some(&failure), None)
+                .unwrap();
             assert_eq!(
                 message,
                 format!(
