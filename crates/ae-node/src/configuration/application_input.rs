@@ -16,6 +16,8 @@ mod parse;
 mod term;
 pub use term::Term;
 
+pub(crate) const MAX_CONFIG_FILES: usize = files::MAX_FILES;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     Io(std::io::ErrorKind),

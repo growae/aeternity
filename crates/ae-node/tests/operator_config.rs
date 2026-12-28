@@ -532,3 +532,146 @@ fn config_search_uses_expanded_setup_home_and_direct_vm_defaults() {
     run(br#"[{aecore,[{config,"$HOME/aeternity.json"}]}]."#, true);
     run(b"[].", true);
 }
+
+#[test]
+fn grouped_vm_config_files_merge_in_order_before_application_arguments() {
+    let lab = Lab::new();
+    for (file, path) in [
+        ("base.config", "bad.json"),
+        ("site overrides.config", "good.json"),
+        ("last.config", "missing.json"),
+    ] {
+        fs::write(
+            lab.0.join(file),
+            format!(r#"[{{aecore,[{{config,"{path}"}}]}}]."#),
+        )
+        .unwrap();
+    }
+    fs::write(lab.0.join("good.json"), "{}").unwrap();
+    fs::write(lab.0.join("bad.json"), "{broken").unwrap();
+    fs::write(lab.0.join("broken.config"), "broken").unwrap();
+    let check = |options: &[&str], stage: &str| {
+        let mut args = vec!["foreground", "--execution-profile", "absent.json"];
+        args.extend_from_slice(options);
+        let (code, out, err) = call_with(&lab, &args, |_| {});
+        assert_ne!(code, 0);
+        assert!(out.is_empty());
+        let message = String::from_utf8(err).unwrap();
+        assert!(message.contains(stage), "{args:?}: {message}");
+    };
+    let loaded = "execution profile file";
+    check(&["-config", "base", "site overrides.config"], loaded);
+    check(&["-config", "site overrides", "base"], "configuration file");
+    check(
+        &["-config", "base", "site overrides", "-config", "last"],
+        "configuration file",
+    );
+    check(
+        &["-config", "last", "-config", "base", "site overrides"],
+        loaded,
+    );
+    check(
+        &[
+            "-config",
+            "base",
+            "last",
+            "--",
+            "-aecore",
+            "config",
+            r#""good.json""#,
+        ],
+        loaded,
+    );
+    check(
+        &["-config", "base", "last", "--config", "good.json"],
+        loaded,
+    );
+    check(
+        &["-config", "base", "broken", "site overrides"],
+        "operator application input",
+    );
+    check(
+        &["-config", "site overrides", "unavailable"],
+        "operator application input",
+    );
+}
+
+#[test]
+fn vm_config_groups_preserve_runtime_boundaries_and_share_the_file_limit() {
+    use ae_node::application::command::Command as Runtime;
+    use std::ffi::OsString;
+    let parse = |args: &[&str]| Runtime::parse(args.iter().map(OsString::from));
+    let mut args = vec![
+        "--execution-profile",
+        "profile.json",
+        "-config",
+        "base",
+        "site",
+        "--",
+        "--",
+        "-config",
+        "local",
+        "--config",
+        "--",
+        "--control-socket",
+        "control",
+    ];
+    let check = |command: Runtime| {
+        let runtime = match command {
+            Runtime::Run(runtime) => runtime,
+            Runtime::Daemon(daemon) => daemon.runtime,
+            #[cfg(unix)]
+            Runtime::Supervise(supervisor) => supervisor.runtime,
+            _ => panic!(),
+        };
+        assert_eq!(
+            runtime.application_configs,
+            ["base", "site", "local"].map(PathBuf::from)
+        );
+        assert_eq!(runtime.config, Some("--".into()));
+        assert_eq!(runtime.control_socket, Some("control".into()));
+    };
+    check(parse(&args).unwrap());
+    #[cfg(unix)]
+    {
+        args.insert(0, "supervise");
+        check(parse(&args).unwrap());
+        args.remove(0);
+    }
+    args.splice(0..0, ["daemon", "--daemon-log", "log"]);
+    check(parse(&args).unwrap());
+
+    let mut bounded = vec![
+        "--execution-profile",
+        "profile.json",
+        "-config",
+        "base",
+        "-config",
+    ];
+    assert!(parse(&bounded).is_err());
+    bounded.extend(["site"; 63]);
+    assert!(parse(&bounded).is_ok());
+    bounded.push("excess");
+    assert!(parse(&bounded).is_err());
+    assert!(
+        parse(&[
+            "--execution-profile",
+            "profile.json",
+            "-config",
+            "--config",
+            "file"
+        ])
+        .is_err()
+    );
+    assert!(
+        parse(&[
+            "--execution-profile",
+            "profile.json",
+            "-config",
+            "a",
+            "",
+            "b"
+        ])
+        .is_err()
+    );
+}
