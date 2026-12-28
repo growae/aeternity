@@ -109,3 +109,72 @@ async fn invalid_inputs_and_expired_admission_do_not_enter_mailbox() {
     assert!(commands.try_recv().is_err());
     assert_eq!(handle.bytes.available_permits(), BYTES);
 }
+
+#[tokio::test]
+async fn peer_loss_records_a_single_notice_before_responder_recovery() {
+    use ae_channels::{client::Policy, lifecycle::disconnected};
+    for info in [true, false] {
+        for connected in [true, false] {
+            let mut policy = Policy::default();
+            policy.flags.set("info", info).unwrap();
+            let (mut reports, mut receiver) = client::Session::new(policy, None).unwrap();
+            reports.set_channel([9; 32]).unwrap();
+            if !connected {
+                reports.observe_client_down(true);
+            }
+            let action = disconnected(false, Role::Responder, true, true);
+            assert!(
+                prepare_peer_down(&mut reports, action, deadline())
+                    .await
+                    .unwrap()
+            );
+            // At the boundary where transport preparation can fail the
+            // report must already be committed, even without a client.
+            let history = reports.history(10, None, None);
+            assert_eq!(
+                history.len(),
+                1 + usize::from(info) + usize::from(!connected)
+            );
+            assert_eq!(
+                history[usize::from(info)].entry.value.as_ref(),
+                &client::HistoryValue::Event(client::Event::PeerDisconnected)
+            );
+            if info {
+                let report = history[0].entry.value.as_report().unwrap();
+                assert_eq!(report.channel, Some([9; 32]));
+                assert_eq!(
+                    report.info,
+                    client::Payload::Info("peer_disconnected".into())
+                );
+                if connected {
+                    assert_eq!(&receiver.recv(deadline()).await.unwrap().message, report);
+                }
+            }
+            drop(reports);
+            assert!(matches!(
+                receiver.recv(deadline()).await,
+                Err(client::Error::Closed)
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn peer_loss_during_closing_or_terminal_shutdown_does_not_reaccept() {
+    use ae_channels::lifecycle::disconnected;
+    for closing in [true, false] {
+        let (mut reports, mut receiver) = client::Session::new(Default::default(), None).unwrap();
+        let action = disconnected(closing, Role::Initiator, false, true);
+        let result = prepare_peer_down(&mut reports, action, deadline()).await;
+        if closing {
+            assert!(matches!(result, Ok(false)));
+        } else {
+            assert!(matches!(result, Err(Error::PeerClosed)));
+        }
+        drop(reports);
+        assert!(matches!(
+            receiver.recv(deadline()).await,
+            Err(client::Error::Closed)
+        ));
+    }
+}

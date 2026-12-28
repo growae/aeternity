@@ -768,6 +768,33 @@ struct Driver {
     clock: timers::Clock,
     rejection: Option<Rejected>,
 }
+// aesc_fsm reports peer loss before clearing the pending operation and
+// attempting a new accept. Only a retained responder needs that attempt.
+async fn prepare_peer_down(
+    reports: &mut client::Session,
+    action: ae_channels::lifecycle::Disconnect,
+    deadline: Instant,
+) -> Result<bool, Error> {
+    use ae_channels::lifecycle::Disconnect;
+    reports.observe_peer_down(action);
+    match action {
+        Disconnect::Keep => Ok(false),
+        Disconnect::Stop => Err(Error::PeerClosed),
+        Disconnect::Reestablish => {
+            reports
+                .report(
+                    "info",
+                    client::Payload::Info("peer_disconnected".into()),
+                    None,
+                    deadline,
+                )
+                .await
+                .map_err(|e| Error::Round(Box::new(round::Error::Client(Box::new(e)))))?;
+            Ok(true)
+        }
+    }
+}
+
 impl Driver {
     fn deadline(&self) -> Instant {
         Instant::now() + self.config.operation_timeout
@@ -1164,14 +1191,11 @@ impl Driver {
                             // closing owner keeps the same state.
                             self.clock.on_event();
                             let action = self.session.peer_disconnected(self.keep_running);
-                            self.session.reports().observe_peer_down(action);
-                            if action == ae_channels::lifecycle::Disconnect::Keep { continue; }
-                            if action == ae_channels::lifecycle::Disconnect::Reestablish {
+                            let deadline = self.deadline();
+                            if prepare_peer_down(self.session.reports(), action, deadline).await? {
                                 self.session.disconnected_recovery().map_err(|e|Error::Round(Box::new(e)))?;
-                                self.report("info",client::Payload::Info("peer_disconnected".into())).await?;
-                                continue;
                             }
-                            return Err(Error::PeerClosed);
+                            continue;
                         },
                         Err(error)=>return Ok(Exit::Handoff(Reason::Operational{error,event:None})),
                     },
