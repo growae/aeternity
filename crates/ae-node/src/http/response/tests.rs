@@ -8,6 +8,22 @@ pub(crate) fn corpus() -> Value {
 }
 
 #[test]
+fn json_preserves_jsx_line_separators_in_oracle_text() {
+    let text = json!({"query_format":"ask\u{2028}price\u{2029}€\\u2028"});
+    let reply = Response::json(200, text.clone());
+    assert_eq!(
+        reply.body,
+        r#"{"query_format":"ask\u2028price\u2029€\\u2028"}"#.as_bytes()
+    );
+    assert_eq!(serde_json::from_slice::<Value>(&reply.body).unwrap(), text);
+    let control = json!(["text", "普通の文字", 7, "\\u2029"]);
+    assert_eq!(
+        Response::json(200, control.clone()).body,
+        serde_json::to_vec(&control).unwrap()
+    );
+}
+
+#[test]
 fn original_cors_and_height_headers_match_preflight_and_normal_requests() {
     let corpus = corpus();
     let rows = corpus["cors"].as_array().unwrap();

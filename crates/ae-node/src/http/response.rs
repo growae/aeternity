@@ -102,7 +102,18 @@ impl Response {
         }
     }
     pub fn json(status: u16, body: Value) -> Self {
-        Self::raw_json(status, serde_json::to_vec(&body).expect("JSON value"))
+        let mut encoded = serde_json::to_string(&body).expect("JSON value");
+        // JSX escapes Unicode line and paragraph separators even in UTF-8
+        // text. Keep the response on one line for clients that split records
+        // at those characters. Literal backslash escapes are already quoted.
+        if !encoded.is_ascii() {
+            for (separator, escape) in [('\u{2028}', r"\u2028"), ('\u{2029}', r"\u2029")] {
+                if encoded.contains(separator) {
+                    encoded = encoded.replace(separator, escape);
+                }
+            }
+        }
+        Self::raw_json(status, encoded.into_bytes())
     }
     pub fn raw_json(status: u16, body: Vec<u8>) -> Self {
         Self {
