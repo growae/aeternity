@@ -21,6 +21,7 @@ use tokio::{
 const MAILBOX: usize = 32;
 const BYTES: usize = 16 << 20;
 const MESSAGE: usize = 1 << 20;
+const LOG_HEADER: usize = 64;
 mod reattach;
 pub use reattach::{Attachment, ClientId, Reattachment};
 mod termination;
@@ -126,7 +127,7 @@ impl Payload {
             Self::Died(reason) => reason.bytes(),
             Self::Log(entries) => entries
                 .iter()
-                .fold(64usize, |n, e| n.saturating_add(e.bytes)),
+                .fold(LOG_HEADER, |n, e| n.saturating_add(e.bytes)),
             Self::FsmUp(_) => 32,
             Self::Signed(raw) => raw.len(),
             Self::Message { from, to, info } => from.len() + to.len() + info.len(),
@@ -231,6 +232,7 @@ enum ReportHistory {
     Ordinary,
     Transition,
     Transient,
+    TerminalLog,
 }
 pub struct Session {
     pub(super) registration: Option<super::registry::Registration>,
@@ -508,9 +510,28 @@ impl Session {
         if deadline <= Instant::now() {
             return Err(Error::Timeout);
         }
+        let payload_bytes = if matches!(history, ReportHistory::TerminalLog) {
+            // terminate consumes this session. Its final debug report takes
+            // ownership of the bounded window, so only the envelope is new
+            // mailbox storage. Ordinary reports still pay for every row.
+            let Payload::Log(entries) = &info else {
+                return Err(Error::Binding);
+            };
+            if !self.log.is_empty()
+                || entries
+                    .iter()
+                    .try_fold(BYTES, |left, row| left.checked_sub(row.bytes))
+                    .is_none()
+            {
+                return Err(Error::Capacity);
+            }
+            LOG_HEADER
+        } else {
+            info.bytes()
+        };
         if tag.len() > 64
             || notice.as_ref().is_some_and(|s| s.len() > 1024)
-            || info.bytes() > maximum
+            || payload_bytes > maximum
         {
             return Err(Error::Capacity);
         }
@@ -526,15 +547,16 @@ impl Session {
         let Some(report) = prepared.report else {
             return Ok(false);
         };
-        let weight = report.info.bytes()
-            + report.tag.len()
-            + report.notice.as_ref().map_or(0, String::len)
-            + 256;
+        let weight =
+            payload_bytes + report.tag.len() + report.notice.as_ref().map_or(0, String::len) + 256;
         if weight > maximum {
             return Err(Error::Capacity);
         }
         let report = Arc::new(report);
-        let next = if matches!(history, ReportHistory::Transient) {
+        let next = if matches!(
+            history,
+            ReportHistory::Transient | ReportHistory::TerminalLog
+        ) {
             None
         } else {
             let now = SystemTime::now()

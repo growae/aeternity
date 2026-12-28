@@ -72,21 +72,24 @@ impl Session {
         // fenced its cache, but final reports do not read or mutate chain/cache
         // state. The enclosing lifecycle retains transport/cache until return.
         self.observer = None;
-        let log = self.policy.flags.enabled("debug").then(|| {
-            // Native terminate snapshots Data.log, not the Data1 produced by
-            // reporting died. Retain the exact newest-first window, including
-            // the two-list window's entries beyond its nominal keep count.
-            Arc::<[Logged]>::from(self.log.iter().cloned().collect::<Vec<_>>())
-        });
-        self.report("info", Payload::Died(reason), None, deadline)
+        // Native terminate sends died before the debug snapshot, which
+        // contains the original Data.log. Neither report survives in an FSM.
+        self.transient_report("info", Payload::Died(reason), deadline)
             .await?;
-        if let Some(log) = log {
-            // Native discards Data2 after the debug report. No later caller can
-            // query this consumed Session; release its old history references
-            // before reserving the final, separately bounded snapshot report.
-            self.log = Window::new(0)?;
-            self.report("debug", Payload::Log(log), None, deadline)
-                .await?;
+        if self.policy.flags.enabled("debug") && self.connected() {
+            // Move both generations newest-first into the last message.
+            let mut entries = Vec::with_capacity(self.log.len());
+            while let Some(entry) = self.log.pop() {
+                entries.push(entry);
+            }
+            self.report_inner(
+                "debug",
+                Payload::Log(entries.into()),
+                None,
+                deadline,
+                ReportHistory::TerminalLog,
+            )
+            .await?;
         }
         Ok(())
     }

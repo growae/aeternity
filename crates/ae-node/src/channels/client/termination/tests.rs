@@ -224,3 +224,123 @@ async fn terminal_log_retains_large_bounded_history_without_ordinary_message_lim
     assert_eq!(entries.len(), 3);
     assert!(report.message.info.bytes() > MESSAGE);
 }
+
+mod full_window {
+    use super::*;
+
+    // Populate both lists with ordinary client reports, retaining the exact
+    // byte limit without having to allocate a different large payload per row.
+    async fn filled() -> (Session, Receiver) {
+        let (mut session, receiver) = Session::new(
+            Policy {
+                log_keep: 9,
+                ..Policy::default()
+            },
+            None,
+        )
+        .unwrap();
+        session.set_channel([42; 32]).unwrap();
+        session.disconnect();
+        let data = Payload::Signed(vec![1; MESSAGE - 256 - "update".len() - 2].into());
+        for i in 0..BYTES / MESSAGE {
+            assert!(
+                !session
+                    .report("update", data.clone(), Some(format!("{i:02}")), deadline())
+                    .await
+                    .unwrap()
+            );
+        }
+        assert_eq!(
+            session.log.iter().map(|entry| entry.bytes).sum::<usize>(),
+            BYTES
+        );
+        session.connected = true;
+        (session, receiver)
+    }
+
+    #[tokio::test]
+    async fn funding_exception_delivers_disconnect_then_died_with_full_history() {
+        let (mut session, mut receiver) = filled().await;
+        let reason = ExitReason::Exception("function_clause".into());
+        let notice = Payload::Info("peer_disconnected".into());
+        session
+            .transient_report("info", notice.clone(), deadline())
+            .await
+            .unwrap();
+        session.terminate(reason.clone(), deadline()).await.unwrap();
+        assert_eq!(
+            receiver.recv(deadline()).await.unwrap().message.info,
+            notice
+        );
+        assert_eq!(
+            receiver.recv(deadline()).await.unwrap().message.info,
+            Payload::Died(reason)
+        );
+        assert!(matches!(
+            receiver.recv(deadline()).await,
+            Err(Error::Closed)
+        ));
+    }
+
+    #[tokio::test]
+    async fn debug_transfers_the_entire_pre_exit_window_once() {
+        for info in [false, true] {
+            let (mut session, mut receiver) = filled().await;
+            session.policy.flags.set("info", info).unwrap();
+            session.policy.flags.set("debug", true).unwrap();
+            let credits = session.bytes.clone();
+            let history: Arc<[Logged]> = session.log.iter().cloned().collect();
+            // An ordinary report still cannot send a full window on top of
+            // the current one. Only termination transfers the existing rows.
+            assert!(matches!(
+                session
+                    .report("debug", Payload::Log(history.clone()), None, deadline())
+                    .await,
+                Err(Error::Capacity)
+            ));
+            let reason = ExitReason::Error("chain_id_mismatch".into());
+            session.terminate(reason.clone(), deadline()).await.unwrap();
+            if info {
+                assert_eq!(
+                    receiver.recv(deadline()).await.unwrap().message.info,
+                    Payload::Died(reason)
+                );
+            }
+            let item = receiver.recv(deadline()).await.unwrap();
+            assert_eq!(item.message.tag, "debug");
+            assert_eq!(item.message.channel, Some([42; 32]));
+            assert_eq!(item.message.info, Payload::Log(history));
+            assert!(credits.available_permits() < BYTES);
+            drop(item);
+            assert_eq!(credits.available_permits(), BYTES);
+            assert!(matches!(
+                receiver.recv(deadline()).await,
+                Err(Error::Closed)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn debug_transfer_still_waits_for_mailbox_credits() {
+        let (mut session, mut receiver) = filled().await;
+        session.policy.flags.set("info", false).unwrap();
+        session.policy.flags.set("debug", true).unwrap();
+        let credits = session.bytes.clone();
+        let held = credits
+            .clone()
+            .acquire_many_owned(BYTES as u32)
+            .await
+            .unwrap();
+        let stop = Instant::now() + Duration::from_millis(20);
+        let result = session
+            .terminate(ExitReason::Atom("normal".into()), stop)
+            .await;
+        assert!(matches!(result, Err(Error::Timeout)), "{result:?}");
+        assert!(matches!(
+            receiver.recv(deadline()).await,
+            Err(Error::Closed)
+        ));
+        drop(held);
+        assert_eq!(credits.available_permits(), BYTES);
+    }
+}
