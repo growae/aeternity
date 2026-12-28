@@ -7,6 +7,8 @@ mod aevm;
 mod canonical;
 #[path = "checkpoints/disputes.rs"]
 mod disputes;
+#[path = "checkpoints/fate_queries.rs"]
+mod fate_queries;
 #[path = "checkpoints/names.rs"]
 mod names;
 #[path = "checkpoints/oracles.rs"]

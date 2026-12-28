@@ -44,7 +44,7 @@ fn remember_queries(state: &Trees, height: &Unsigned, step: &J, pending: &mut Pe
 
 // An unavailable oracle trie must stop candidate selection as well as strict
 // block replay. In the extension block a valid spend comes before the error.
-fn missing_oracle_nodes(
+pub(super) fn missing_oracle_nodes(
     state: &Trees,
     signed: &[SignedTransaction<Transaction>],
     index: usize,

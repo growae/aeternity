@@ -42,6 +42,20 @@ fn check_missing(
 }
 
 pub(super) fn replay(case: &J, check_subject: fn(&Trees, &J, &J)) -> Kind {
+    replay_checked(case, check_subject, |_, _, _, _, _| {})
+}
+
+pub(super) fn replay_checked(
+    case: &J,
+    check_subject: fn(&Trees, &J, &J),
+    inspect: impl FnOnce(
+        &Trees,
+        &Context,
+        &transactions::Config<'_>,
+        &[SignedTransaction<Transaction>],
+        &J,
+    ),
+) -> Kind {
     let step = &case["step"];
     let mut row = case["context"].clone();
     let decode = |v: &J| Header::decode(&bytes(v), HeaderMode::ProofOfWork).unwrap();
@@ -93,6 +107,7 @@ pub(super) fn replay(case: &J, check_subject: fn(&Trees, &J, &J)) -> Kind {
     check_subject(&state, step, &step["before"]);
     with_config(&row, &DATA["profiles"][0], |ctx, cfg| {
         check_missing(&state, &signed, index, ctx, &cfg);
+        inspect(&state, ctx, &cfg, &signed, step);
         execute_step(&mut state, ctx, &cfg, &signed, step, fees, roots);
     });
     let (committed, names, oracles) = roots(&state);
