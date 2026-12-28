@@ -371,6 +371,33 @@ fn maintenance_open_preserves_structural_validation_and_refuses_invalid_metadata
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn disk_owners_are_exclusive_across_directory_aliases() {
+    let directory = Temp::new();
+    let real = directory.0.join("data");
+    let link = directory.0.join("alias");
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let physical = real.join("chain");
+    let alternate = link.join("chain");
+    let id = crate::tests::identity();
+    let db = Database::open(&alternate, id.clone()).unwrap();
+    db.commit(crate::tests::plan(&db)).unwrap();
+    let baseline = all(&db);
+    assert!(Database::open(&physical, id.clone()).is_err());
+    assert!(Maintenance::open(&physical, id.clone(), Default::default()).is_err());
+    assert_eq!(all(&db), baseline);
+    drop(db);
+
+    let maintenance = Maintenance::open(&physical, id.clone(), Default::default()).unwrap();
+    assert!(Database::open(&alternate, id.clone()).is_err());
+    assert!(Maintenance::open(&alternate, id.clone(), Default::default()).is_err());
+    drop(maintenance);
+    let reopened = Database::open(&alternate, id).unwrap();
+    assert_eq!(all(&reopened), baseline);
+}
+
 #[test]
 fn maintenance_requires_existing_initialized_matching_exclusive_storage() {
     let absent = Temp::new();

@@ -348,6 +348,22 @@ impl Database {
             o.set_max_open_files(64);
             o.set_env(&Env::mem_env().map_err(backend)?);
         }
+        // On POSIX, RocksDB tracks locks held by this process by filename.
+        // Resolve all disk opens to the same directory spelling, including
+        // imports through a symlink and repairs through its physical path.
+        // Maintenance must never create a missing database.
+        #[cfg(unix)]
+        let directory = path
+            .map(|path| {
+                if !maintenance {
+                    std::fs::create_dir_all(path)?;
+                }
+                path.canonicalize()
+            })
+            .transpose()
+            .map_err(|error| Error::Backend(error.to_string()))?;
+        #[cfg(unix)]
+        let path = directory.as_deref();
         // rocksdb 0.24 calls std::fs::create_dir_all even with a memory Env.
         // Use the already-existing filesystem root as the virtual DB name,
         // never the user's database directory. All DB files and locks live
