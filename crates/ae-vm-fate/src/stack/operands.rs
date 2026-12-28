@@ -4,8 +4,44 @@ use std::{collections::VecDeque, sync::Arc};
 
 // An instruction and its rollback snapshot have independent stack positions.
 // Keep deep values shared until an operand actually becomes the accumulator.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Operands(VecDeque<Arc<CachedValue>>);
+#[derive(Default, Clone, PartialEq, Eq)]
+pub struct Operands(VecDeque<Arc<CachedValue>>, Option<Arc<CachedValue>>);
+
+impl std::fmt::Debug for Operands {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Operands").field(&self.0).finish()
+    }
+}
+
+// Only the opaque signed continuation can hold a list here, across an
+// instruction that pushes a local HD without consuming the old top.
+impl super::Accumulator {
+    pub(crate) fn share_list_top(&mut self) {
+        debug_assert!(self.rest.1.is_none() && matches!(self.top, Value::List(_)));
+        let list = std::mem::replace(&mut self.top, Value::Void);
+        self.rest.1 = Some(Arc::new(CachedValue::new(list)));
+    }
+
+    pub(crate) fn shared_top(&self) -> Option<&CachedValue> {
+        self.rest.1.as_deref()
+    }
+
+    pub(crate) fn restore_top(&mut self) {
+        if let Some(cell) = self.rest.1.take() {
+            debug_assert_eq!(self.top, Value::Void);
+            self.top = cell.extract();
+        }
+    }
+
+    pub(super) fn push_previous(&mut self, previous: Value) {
+        if let Some(cell) = self.rest.1.take() {
+            debug_assert_eq!(previous, Value::Void);
+            self.rest.0.push_front(cell);
+        } else if previous != Value::Void || !self.rest.is_empty() {
+            self.rest.push_front(previous);
+        }
+    }
+}
 
 impl Operands {
     pub fn len(&self) -> usize {
@@ -76,6 +112,7 @@ impl FromIterator<Value> for Operands {
                 .map(CachedValue::new)
                 .map(Arc::new)
                 .collect(),
+            None,
         )
     }
 }
@@ -88,6 +125,89 @@ impl<const N: usize> From<[Value; N]> for Operands {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_list_push_preserves_entry_limits_previous_operands_and_failed_gas() {
+        use crate::{
+            gas::Meter,
+            machine::resources::{Allowance, Checkpoint, Phase},
+            stack::Accumulator,
+        };
+        let list = Value::List(vec![
+            Value::Tuple(vec![
+                Value::String(vec![7; 65]),
+                Value::Void
+            ]);
+            4
+        ]);
+        for rest in [
+            Operands::default(),
+            Operands::from([Value::Void, Value::Boolean(true)]),
+        ] {
+            let original = Accumulator {
+                top: list.clone(),
+                rest,
+            };
+            let mut entry = original.clone();
+            entry.share_list_top();
+            assert_eq!(format!("{entry:?}"), format!("{original:?}"));
+            let cell = entry.shared_top().unwrap();
+            for (max_depth, max_nodes, max_bytes) in [
+                (2, 13, 260),
+                (1, 13, 260),
+                (2, 12, 260),
+                (2, 13, 259),
+                (0, 0, 0),
+            ] {
+                let limits = Limits {
+                    max_depth,
+                    max_nodes,
+                    max_bytes,
+                };
+                let mut plain = Checkpoint::new([0; 32], limits);
+                let mut shared = plain;
+                let phase = Phase::Accumulator(0);
+                assert_eq!(
+                    shared.cached(phase, cell, limits).map(Allowance::from),
+                    plain
+                        .value(phase, &original.top, limits)
+                        .map(Allowance::from)
+                );
+                assert_eq!(shared, plain);
+            }
+            for max_nodes in 0..=4 {
+                for gas in [0, 20] {
+                    let meter = Meter {
+                        gas: gas.into(),
+                        created_cells: 0.into(),
+                        protocol: 4,
+                        metering_floor: None,
+                    };
+                    let mut m = meter.clone();
+                    let mut n = meter;
+                    let mut plain = original.clone();
+                    let mut shared = entry.clone();
+                    let limits = Limits {
+                        max_nodes,
+                        ..Limits::default()
+                    };
+                    let head = Value::String(vec![5; 64]);
+                    assert_eq!(
+                        shared.push(head.clone(), &mut m, limits),
+                        plain.push(head, &mut n, limits)
+                    );
+                    if shared.shared_top().is_none() {
+                        assert!(std::ptr::eq(cell.get(), &shared.rest[0]));
+                    }
+                    shared.restore_top();
+                    assert_eq!(plain, shared);
+                    assert_eq!(m, n);
+                }
+            }
+            entry.restore_top();
+            assert_eq!(original, entry);
+        }
+    }
 
     #[test]
     fn saved_values_survive_pop_drop_and_mutation_in_another_snapshot() {

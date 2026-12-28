@@ -359,9 +359,11 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
         eval: impl FnOnce(&mut Step<'_, '_, S, O, H>) -> Result<C, Fault<S::Error>>,
     ) -> ActionResult<S, H, C> {
         use resources::Phase;
-        let mut remaining = checkpoint
-            .value(Phase::Accumulator(0), &state.accumulator.top, limits)
-            .map_err(Error::Data)?;
+        let mut remaining = match state.accumulator.shared_top() {
+            Some(cell) => checkpoint.cached(Phase::Accumulator(0), cell, limits),
+            None => checkpoint.value(Phase::Accumulator(0), &state.accumulator.top, limits),
+        }
+        .map_err(Error::Data)?;
         for (index, cell) in state.accumulator.rest.cells().enumerate() {
             remaining = checkpoint
                 .cached(Phase::Accumulator(index + 1), cell, remaining)
@@ -396,7 +398,13 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
             .stores
             .vm_scope(state.meter.protocol, self.context.current_contract)
             .map_err(|_| Error::ProtocolMismatch)?;
+        // Protected unwinding runs a separate action on the entry snapshot.
+        // It must see the complete stack even when HD failed before its push.
+        if operands.is_empty() {
+            step.state.accumulator.restore_top();
+        }
         let result = eval(&mut step);
+        step.state.accumulator.restore_top();
         let outcome = match result {
             Ok(control) => Ok(Outcome::Continue {
                 state: step.state,

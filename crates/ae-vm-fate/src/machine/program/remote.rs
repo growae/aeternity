@@ -189,7 +189,7 @@ pub struct State<S, H> {
 }
 
 // Opaque continuation used by the signed runner. The complete instruction-entry
-// state remains available across a missing-store request; only local frames share.
+// state remains available across a missing-store request.
 #[derive(Debug)]
 pub struct OwnedState<S, H> {
     state: State<S, H>,
@@ -210,6 +210,7 @@ impl<S, H> OwnedState<S, H> {
     // frame is moved; any retained immutable owner requires a checked deep copy.
     pub fn into_state(mut self, mut limits: Limits) -> Result<(State<S, H>, Limits), DataError> {
         self.state.program.cursor.frames = self.frames.into_frames(&mut limits)?;
+        self.state.program.machine.accumulator.restore_top();
         Ok((self.state, limits))
     }
     pub fn host(&self) -> &H {
@@ -272,10 +273,30 @@ impl<S, H> FramedOutcome<S, H, frames::SharedFrames> {
             frames,
         } = self;
         if let Outcome::Continue {
-            state,
+            mut state,
             remaining_limits,
         } = outcome
         {
+            // Across a local HD-to-stack the previous top becomes the next
+            // immutable stack cell. Move a flat list there on success instead
+            // of deep-copying it in the rollback snapshot.
+            let cursor = &state.program.cursor;
+            let acc = &mut state.program.machine.accumulator;
+            if matches!(&acc.top, Value::List(vs) if !vs.is_empty())
+                && !cursor.suspended
+                && !cursor.returned
+                && cursor.debug.is_none()
+                && let Some(loaded) = state
+                    .session
+                    .code_cache
+                    .get(&state.session.current_contract)
+                && let Some(ins) =
+                    block(&loaded.code, cursor).and_then(|b| b.get(cursor.instruction))
+                && ins.opcode == Opcode::Hd
+                && let [Operand::Stack, Operand::Argument(_)] = ins.operands.as_slice()
+            {
+                acc.share_list_top();
+            }
             return Ok(OwnedOutcome::Continue {
                 state: OwnedState { state, frames },
                 remaining_limits,

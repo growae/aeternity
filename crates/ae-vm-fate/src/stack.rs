@@ -10,11 +10,20 @@ use num_traits::ToPrimitive;
 mod operands;
 pub use operands::Operands;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Accumulator {
     pub top: Value,
     // Front is immediately below top, matching the original Erlang list.
     pub rest: Operands,
+}
+impl std::fmt::Debug for Accumulator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let top = self.shared_top().map_or(&self.top, value::CachedValue::get);
+        f.debug_struct("Accumulator")
+            .field("top", top)
+            .field("rest", &self.rest)
+            .finish()
+    }
 }
 impl Default for Accumulator {
     fn default() -> Self {
@@ -76,9 +85,7 @@ impl Accumulator {
             return Err(DataError::ResourceLimit.into());
         }
         let previous = std::mem::replace(&mut self.top, value());
-        if previous != Value::Void || !self.rest.is_empty() {
-            self.rest.push_front(previous);
-        }
+        self.push_previous(previous);
         new_cell(meter)
     }
     pub fn duplicate(
