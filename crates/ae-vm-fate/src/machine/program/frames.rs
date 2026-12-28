@@ -209,11 +209,10 @@ mod tests {
             function: Value::String(vec![0, 0, 0, 1]),
             bindings: Bindings::new(),
             return_block: Value::Integer(1.into()),
-            stack: VecDeque::from([Value::Tuple(vec![
-                Value::Tuple(vec![Value::String(vec![
-                    7;
-                    64
-                ])]);
+            stack: stack::Operands::from([Value::Tuple(vec![
+                Value::Tuple(vec![Value::String(
+                    vec![7; 64]
+                )]);
                 8
             ])]),
             memory: Default::default(),

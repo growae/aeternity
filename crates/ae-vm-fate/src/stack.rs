@@ -7,19 +7,20 @@ use crate::{
 };
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
-use std::collections::VecDeque;
+mod operands;
+pub use operands::Operands;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Accumulator {
     pub top: Value,
     // Front is immediately below top, matching the original Erlang list.
-    pub rest: VecDeque<Value>,
+    pub rest: Operands,
 }
 impl Default for Accumulator {
     fn default() -> Self {
         Self {
             top: Value::Void,
-            rest: VecDeque::new(),
+            rest: Operands::default(),
         }
     }
 }
@@ -97,8 +98,7 @@ impl Accumulator {
         let previous = std::mem::replace(&mut self.top, selected);
         // get_n returns the complete original [top | rest]; dup then prefixes
         // top again. Preserve both copies despite charging just one new cell.
-        self.rest.push_front(previous.clone());
-        self.rest.push_front(previous);
+        self.rest.push_twice(previous);
         new_cell(meter)
     }
     pub fn pop_n(
@@ -121,12 +121,7 @@ impl Accumulator {
         if n == 0 {
             return;
         }
-        self.top = if n <= self.rest.len() {
-            self.rest.drain(..n).next_back().unwrap()
-        } else {
-            self.rest.clear();
-            Value::Void
-        };
+        self.top = self.rest.take_nth(n).unwrap_or(Value::Void);
         meter.created_cells -= BigInt::from(n);
     }
 }

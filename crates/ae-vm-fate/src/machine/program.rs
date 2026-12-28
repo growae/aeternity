@@ -7,7 +7,6 @@ use crate::{
     types::{self, Bindings},
 };
 use num_traits::ToPrimitive;
-use std::collections::VecDeque;
 pub mod debug;
 mod frames;
 use frames::{FrameStorage, WorkingCursor};
@@ -18,7 +17,7 @@ pub struct LocalFrame {
     pub function: Value,
     pub bindings: Bindings,
     pub return_block: Value,
-    pub stack: VecDeque<Value>,
+    pub stack: stack::Operands,
     pub memory: Memory,
     pub call_value: BigInt,
 }
@@ -135,7 +134,7 @@ impl Frame {
                 limits = value::check_limits(&f.return_block, limits)?;
                 limits = bindings_budget(&f.bindings, limits)?;
                 limits = integer_budget(&f.call_value, limits)?;
-                for v in &f.stack {
+                for v in f.stack.iter() {
                     limits = value::check_limits(v, limits)?;
                 }
                 limits = memory_budget(&f.memory, limits)?;

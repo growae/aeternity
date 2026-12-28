@@ -150,7 +150,7 @@ impl RemoteFrame {
         limits = value::check_limits(&self.local.return_block, limits)?;
         limits = bindings_budget(&self.local.bindings, limits)?;
         limits = integer_budget(&self.local.call_value, limits)?;
-        for v in &self.local.stack {
+        for v in self.local.stack.iter() {
             limits = value::check_limits(v, limits)?;
         }
         memory_budget(&self.local.memory, limits)
