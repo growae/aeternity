@@ -319,3 +319,131 @@ fn native_result_types_reasons_event_order_and_callback_serialization() {
         assert_eq!(without, json!({"results":expected["results"]}));
     }
 }
+
+#[test]
+fn dry_run_rejected_name_claim_keeps_adjacent_spends_and_native_reason() {
+    use ae_tx::{CanonicalTransaction, NameOperation, NameTransaction, TransactionLeaf};
+    use ae_types::AccountPublicKey;
+    let row = FIXTURE["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["input"]["protocol"] == 4 && row["input"]["name"] == "spend_success")
+        .unwrap();
+    let mut owner = [0; 32];
+    owner[31] = 1;
+    let claim = |name: &str| {
+        let mut tx = NameTransaction::new(
+            AccountPublicKey(owner),
+            NameOperation::Claim {
+                name: name.as_bytes().to_vec(),
+                salt: 5.into(),
+                name_fee: Some(10_000_000_000_000u64.into()),
+            },
+        )
+        .unwrap();
+        tx.set_nonce(9.into());
+        tx.set_fee(100_000_000_000_000u64.into());
+        Transaction::new(TransactionLeaf::Name(tx))
+    };
+    let spends = row["input"]["body"]["txs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            ae_codec::api::decode_as(
+                ae_codec::api::ApiType::Transaction,
+                item["tx"].as_str().unwrap(),
+            )
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let middle = claim("book☃.chain").encode();
+    let txs = [&spends[0], &middle, &spends[1]];
+    let mut source = Backend::new(row);
+    let roots = source.trees.roots();
+    let request = super::Request {
+        top: hash(&row["seed"]["hash"]),
+        accounts: vec![],
+        inputs: txs
+            .iter()
+            .map(|tx| core::prepare::Input::transaction(Transaction::decode(tx).unwrap()))
+            .collect(),
+        tx_events: true,
+        profile: Profile::Public,
+    };
+    let captured = configured(&FIXTURE["profile"], |base| {
+        execution::execute(
+            request,
+            |h| source.view(h),
+            base,
+            &Default::default(),
+            Default::default(),
+            Default::default(),
+        )
+    })
+    .unwrap();
+    let render = |input: &[u8], limits| {
+        response::body_with_transactions(
+            &captured.output,
+            Profile::Public,
+            true,
+            None,
+            limits,
+            |i| {
+                assert_eq!(i, 1);
+                Some(input)
+            },
+        )
+    };
+    let result = render(&middle, Default::default()).unwrap();
+    let expected = "Internal error:\n  {bad_label,{context,\"Codepoint 9731 not allowed ('DISALLOWED') at posion 4 in [98,111,111,107,9731]\"}}\n";
+    assert_eq!(
+        result,
+        json!({
+            "results": [
+                {"type":"spend","result":"ok"},
+                {"type":"name_claim","result":"error","reason":expected},
+                {"type":"spend","result":"ok"}
+            ],
+            "tx_events": []
+        })
+    );
+    for other in [
+        &spends[0],
+        &claim("alice.chain").encode(),
+        &claim("-alice.chain").encode(),
+    ] {
+        assert!(matches!(
+            render(other, Default::default()),
+            Err(response::Error::NativeShape)
+        ));
+    }
+    let mut limits = response::Limits::default();
+    limits.diagnostic.max_nodes = 1;
+    assert!(matches!(
+        render(&middle, limits),
+        Err(response::Error::Capacity)
+    ));
+    let mut limits = response::Limits::default();
+    limits.diagnostic.max_bytes = middle.len();
+    assert!(matches!(
+        render(&middle, limits),
+        Err(response::Error::Capacity)
+    ));
+    assert_eq!(captured.view.trees.roots(), roots);
+}
+
+#[test]
+fn dry_run_name_codepoint_error_preserves_unicode_scalar() {
+    let error =
+        ae_execution::names::Failure::Encoding(ae_codec::idna::Error::InvalidCodepoint(129401));
+    let failure: transactions::batch::Failure =
+        transactions::batch::Failure::Transaction(Box::new(transactions::Error::Primitive(
+            ae_execution::Error::Naming(error),
+        )));
+    assert_eq!(
+        response::reason(&failure, Default::default()).unwrap(),
+        "Internal error:\n  {invalid_codepoint,129401}\n"
+    );
+}

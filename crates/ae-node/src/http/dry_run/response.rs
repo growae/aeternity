@@ -212,9 +212,56 @@ fn channel_exception<A, C>(
     Ok(Some(Term::Tuple(vec![atom("error"), reason])))
 }
 
+fn diagnostic_error(error: ae_vm_fate::Error) -> Error {
+    match error {
+        ae_vm_fate::Error::ResourceLimit => Error::Capacity,
+        e => Error::Diagnostic(e),
+    }
+}
+
+// Execution retains the failure category, but bad_label includes the original
+// label in its diagnostic. Recover it only for that rejected claim.
+fn label_error(
+    expected: &ae_codec::idna::Error,
+    input: &[u8],
+    limits: &mut ae_vm_fate::Limits,
+) -> Result<ae_codec::idna::DetailedError, Error> {
+    if input.len() > limits.max_bytes {
+        return Err(Error::Capacity);
+    }
+    use ae_tx::{CanonicalTransaction, NameOperation, NameTransaction};
+    let tx = NameTransaction::decode(input).map_err(|_| Error::NativeShape)?;
+    let NameOperation::Claim { name, .. } = tx.operation() else {
+        return Err(Error::NativeShape);
+    };
+    // Account for a second normalization pass before expanding any label.
+    limits.max_nodes = limits
+        .max_nodes
+        .checked_sub(name.len())
+        .ok_or(Error::Capacity)?;
+    limits.max_bytes = limits
+        .max_bytes
+        .checked_sub(input.len())
+        .and_then(|n| n.checked_sub(name.len().checked_mul(name.len())?))
+        .ok_or(Error::Capacity)?;
+    let detail = ae_codec::idna::to_ascii_detailed(name)
+        .err()
+        .filter(|detail| detail.category() == *expected)
+        .ok_or(Error::NativeShape)?;
+    Ok(detail)
+}
+
 pub fn reason<A, C>(
     failure: &batch::Failure<A, C>,
     limits: ae_vm_fate::Limits,
+) -> Result<String, Error> {
+    reason_with_input(failure, limits, || None)
+}
+
+fn reason_with_input<'a, A, C>(
+    failure: &batch::Failure<A, C>,
+    mut limits: ae_vm_fate::Limits,
+    input: impl FnOnce() -> Option<&'a [u8]>,
 ) -> Result<String, Error> {
     let term = if failure.is_native() {
         contract_exception(failure, limits)?
@@ -225,6 +272,23 @@ pub fn reason<A, C>(
         match failure {
             batch::Failure::GasLimitExceeded => Term::Atom(Cow::Borrowed("gas_limit_exceeded")),
             batch::Failure::Transaction(error) => match error.as_ref() {
+                transactions::Error::Primitive(ae_execution::Error::Naming(
+                    ae_execution::names::Failure::Encoding(
+                        error @ (ae_codec::idna::Error::InvalidCodepoint(_)
+                        | ae_codec::idna::Error::BadLabel(_)),
+                    ),
+                )) => {
+                    let detail = if matches!(error, ae_codec::idna::Error::BadLabel(_)) {
+                        label_error(error, input().ok_or(Error::NativeShape)?, &mut limits)?
+                    } else {
+                        error.clone().into()
+                    };
+                    let (term, remaining) = diagnostic::idna_error(&detail, limits)
+                        .map_err(diagnostic_error)?
+                        .ok_or(Error::NativeShape)?;
+                    limits = remaining;
+                    term
+                }
                 transactions::Error::NotAllowedToPayFor(kind) => Term::Tuple(vec![
                     Term::Atom(Cow::Borrowed("not_allowed_to_pay_for")),
                     Term::Atom(Cow::Owned(native_kind(*kind)?)),
@@ -305,6 +369,17 @@ pub fn body<A, C>(
     floor: Option<&Unsigned>,
     limits: Limits,
 ) -> Result<Value, Error> {
+    body_with_transactions(output, profile, events, floor, limits, |_| None)
+}
+
+pub(crate) fn body_with_transactions<'a, A, C>(
+    output: &dry_run::Output<A, C>,
+    profile: Profile,
+    events: bool,
+    floor: Option<&Unsigned>,
+    limits: Limits,
+    transaction: impl Fn(usize) -> Option<&'a [u8]>,
+) -> Result<Value, Error> {
     if output.results.len() > limits.results || output.events.len() > limits.events {
         return Err(Error::Capacity);
     }
@@ -323,7 +398,7 @@ pub fn body<A, C>(
             .ok_or(Error::Capacity)?,
     )?;
     let mut results = Vec::with_capacity(output.results.len());
-    for item in &output.results {
+    for (index, item) in output.results.iter().enumerate() {
         let mut value = json!({"type":kind(item.transaction_type)?});
         match &item.result {
             Ok(result) => {
@@ -343,7 +418,13 @@ pub fn body<A, C>(
             }
             Err(failure) => {
                 value["result"] = json!("error");
-                value["reason"] = json!(reason(failure, limits.diagnostic)?);
+                value["reason"] = json!(reason_with_input(failure, limits.diagnostic, || {
+                    if item.transaction_type == TransactionKind::NameClaim {
+                        transaction(index)
+                    } else {
+                        None
+                    }
+                })?);
             }
         }
         budget.value(&value, 0)?;

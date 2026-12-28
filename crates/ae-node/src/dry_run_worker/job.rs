@@ -514,12 +514,16 @@ pub(super) fn execute<R: std::io::Read, W: std::io::Write>(
         if job.pool_check {
             return crate::http::dry_run::response::pool_check(&output).map(|body| (body, None));
         }
-        crate::http::dry_run::response::body(
+        crate::http::dry_run::response::body_with_transactions(
             &output,
             profile,
             job.options.tx_events,
             floor,
             job.rendering,
+            |index| match job.inputs.get(index)? {
+                Input::Transaction(bytes) => Some(bytes.as_slice()),
+                Input::Call(_) => None,
+            },
         )
         .map(|body| (body, None))
     };
