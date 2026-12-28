@@ -447,3 +447,105 @@ fn dry_run_name_codepoint_error_preserves_unicode_scalar() {
         "Internal error:\n  {invalid_codepoint,129401}\n"
     );
 }
+
+#[test]
+fn dry_run_pending_sponsored_claim_keeps_native_reason() {
+    use ae_codec::api::{self, ApiType};
+    use ae_tx::{CanonicalTransaction, SignedTransaction};
+
+    // Signed PayingFor(NameClaim("book☃.chain")) from the native dry-run
+    // fixture. A hash lookup retains the payer as the result type.
+    let signed = concat!(
+        "F901070B01F842B8407204F06842002F9D1AEDF6339EA5BFD3340C5B2C355C8D7CA52132E3C44AA3",
+        "1AF22DBD1104797ECAD0DC879DC9ECCAE3BB207664B1AA96B2A736274757952A01B8BFF8BD5201A1",
+        "010E86054A5A51925977857C43E97306DDA55DE662FE926C3E1B82D55D30F3C97D01865AF3107A40",
+        "00B88FF88D0B01F842B840849F1405CB37949269C066D7FAFC14979032211FD62628710D3B5ABB26",
+        "B6642D18E587E581BA126F0DECEB8804638B067DABF6AD4FA2450D98E4BCA42BE13A08B845F84320",
+        "02A101C561FA9F643FE5C60113CCE9DB282FDE2B9E5CA5FC6B6FC0D1679BB339C9F72F018D626F6F",
+        "6BE298832E636861696E058609184E72A000865AF3107A400000",
+    );
+    let pending = SignedTransaction::<Transaction>::decode(&hex::decode(signed).unwrap()).unwrap();
+    let hash = pending.hash().0;
+    let tx = pending.transaction();
+    let mut row = FIXTURE["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["input"]["protocol"] == 5 && row["input"]["name"] == "spend_success")
+        .unwrap()
+        .clone();
+    row["seed"]["pool"] = json!([{"hash":hex::encode(hash),"signed":signed}]);
+    let mut body = row["input"]["body"].clone();
+    body["txs"]
+        .as_array_mut()
+        .unwrap()
+        .insert(1, json!({"tx_hash":api::encode(ApiType::TxHash,&hash)}));
+    let keys = [tx.view().origin().unwrap(), tx.leaf().origin().unwrap()];
+    body["accounts"] = json!(keys.map(|key| {
+        json!({"pub_key":api::encode(ApiType::AccountPubkey,&key.0),"amount":1_000_000_000_000_000u64})
+    }));
+    let mut source = Backend::new(&row);
+    let roots = source.trees.roots();
+    let profile = &FIXTURE["profile"];
+    let config = Config {
+        profile: Profile::Public,
+        gas_limit: &6_000_000.into(),
+        existing_keys: &["txs", "top", "accounts", "tx_events"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        order: &otp_order::profile(profile),
+        state: Default::default(),
+        limits: Default::default(),
+    };
+    let request = super::prepare(&body, &mut source, &config).unwrap();
+    let core::prepare::Input::Transaction(middle) = &request.inputs[1] else {
+        panic!("expected a pending transaction")
+    };
+    let wire = middle.encode();
+    assert_eq!(wire, tx.encode());
+    let captured = configured(profile, |base| {
+        execution::execute(
+            request,
+            |h| source.view(h),
+            base,
+            &Default::default(),
+            Default::default(),
+            Default::default(),
+        )
+    })
+    .unwrap();
+    let render = |input: &[u8], limits| {
+        response::body_with_transactions(
+            &captured.output,
+            Profile::Public,
+            true,
+            None,
+            limits,
+            |index| {
+                assert_eq!(index, 1);
+                Some(input)
+            },
+        )
+    };
+    let expected = "Internal error:\n  {bad_label,{context,\"Codepoint 9731 not allowed ('DISALLOWED') at posion 4 in [98,111,111,107,9731]\"}}\n";
+    assert_eq!(
+        render(&wire, Default::default()).unwrap(),
+        json!({"results":[
+            {"type":"spend","result":"ok"},
+            {"type":"paying_for_tx","result":"error","reason":expected},
+            {"type":"spend","result":"ok"}
+        ],"tx_events":[]})
+    );
+    assert!(matches!(
+        render(&tx.leaf().encode(), Default::default()),
+        Err(response::Error::NativeShape)
+    ));
+    let mut limits = response::Limits::default();
+    limits.diagnostic.max_bytes = 2 * wire.len();
+    assert!(matches!(
+        render(&wire, limits),
+        Err(response::Error::Capacity)
+    ));
+    assert_eq!(captured.view.trees.roots(), roots);
+}

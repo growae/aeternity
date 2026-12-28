@@ -223,14 +223,39 @@ fn diagnostic_error(error: ae_vm_fate::Error) -> Error {
 // label in its diagnostic. Recover it only for that rejected claim.
 fn label_error(
     expected: &ae_codec::idna::Error,
-    input: &[u8],
+    (kind, input): (TransactionKind, &[u8]),
     limits: &mut ae_vm_fate::Limits,
 ) -> Result<ae_codec::idna::DetailedError, Error> {
-    if input.len() > limits.max_bytes {
-        return Err(Error::Capacity);
+    use ae_tx::{NameOperation, TransactionLimits};
+    // A pending tx_hash may resolve to a PayingFor transaction even though
+    // inline dry runs reject it. Charge the wrapper, signed inner and claim
+    // before decoding. Only a direct payer propagates this leaf error.
+    let passes = match kind {
+        TransactionKind::NameClaim => 1,
+        TransactionKind::PayingFor => 3,
+        _ => return Err(Error::NativeShape),
+    };
+    let work = input.len().checked_mul(passes).ok_or(Error::Capacity)?;
+    limits.max_bytes = limits.max_bytes.checked_sub(work).ok_or(Error::Capacity)?;
+    let mut decode = TransactionLimits {
+        max_layers: 1,
+        ..Default::default()
+    };
+    decode.rlp.max_items = decode.rlp.max_items.min(limits.max_nodes);
+    decode.rlp.max_depth = decode.rlp.max_depth.min(limits.max_depth);
+    let tx = Transaction::decode_with_limits(input, decode).map_err(|err| {
+        if err.is_operational() {
+            Error::Capacity
+        } else {
+            Error::NativeShape
+        }
+    })?;
+    if tx.view().kind() != kind {
+        return Err(Error::NativeShape);
     }
-    use ae_tx::{CanonicalTransaction, NameOperation, NameTransaction};
-    let tx = NameTransaction::decode(input).map_err(|_| Error::NativeShape)?;
+    let TransactionLeaf::Name(tx) = tx.leaf() else {
+        return Err(Error::NativeShape);
+    };
     let NameOperation::Claim { name, .. } = tx.operation() else {
         return Err(Error::NativeShape);
     };
@@ -241,8 +266,7 @@ fn label_error(
         .ok_or(Error::Capacity)?;
     limits.max_bytes = limits
         .max_bytes
-        .checked_sub(input.len())
-        .and_then(|n| n.checked_sub(name.len().checked_mul(name.len())?))
+        .checked_sub(name.len().checked_mul(name.len()).ok_or(Error::Capacity)?)
         .ok_or(Error::Capacity)?;
     let detail = ae_codec::idna::to_ascii_detailed(name)
         .err()
@@ -261,7 +285,7 @@ pub fn reason<A, C>(
 fn reason_with_input<'a, A, C>(
     failure: &batch::Failure<A, C>,
     mut limits: ae_vm_fate::Limits,
-    input: impl FnOnce() -> Option<&'a [u8]>,
+    input: impl FnOnce() -> Option<(TransactionKind, &'a [u8])>,
 ) -> Result<String, Error> {
     let term = if failure.is_native() {
         contract_exception(failure, limits)?
@@ -419,11 +443,7 @@ pub(crate) fn body_with_transactions<'a, A, C>(
             Err(failure) => {
                 value["result"] = json!("error");
                 value["reason"] = json!(reason_with_input(failure, limits.diagnostic, || {
-                    if item.transaction_type == TransactionKind::NameClaim {
-                        transaction(index)
-                    } else {
-                        None
-                    }
+                    Some((item.transaction_type, transaction(index)?))
                 })?);
             }
         }
