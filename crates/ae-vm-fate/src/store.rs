@@ -3,7 +3,7 @@
 use crate::{Budget, Error, Limits, encoding, value::Value};
 use num_bigint::{BigInt, Sign};
 use num_traits::Zero;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 pub mod plan;
 pub mod read;
@@ -92,7 +92,9 @@ pub enum RegisterRead {
 pub struct Entry<S> {
     store: S,
     dirty: bool,
-    terms: BTreeMap<BigInt, (Value, bool)>,
+    // Each instruction keeps a rollback snapshot. Share the decoded terms
+    // until a register is loaded or written, including dirty map caches.
+    terms: Arc<BTreeMap<BigInt, (Value, bool)>>,
 }
 impl<S> Entry<S> {
     pub fn backend(&self) -> &S {
@@ -162,7 +164,7 @@ impl<S: write::SubtreeBackend> Stores<S> {
         let mut entries: Vec<_> = self.contracts.into_iter().map(Some).collect();
         let mut stores = Vec::new();
         for i in indices {
-            let (key, mut entry) = entries[i].take().unwrap();
+            let (key, entry) = entries[i].take().unwrap();
             if !entry.dirty {
                 continue;
             }
@@ -190,7 +192,7 @@ impl<S: write::SubtreeBackend> Stores<S> {
             let planned = plan::plan(
                 self.version,
                 metadata,
-                std::mem::take(&mut entry.terms),
+                Arc::unwrap_or_clone(entry.terms),
                 &entry.store,
                 gas,
                 order,
@@ -268,7 +270,7 @@ impl<S: Backend> Stores<S> {
             Entry {
                 store,
                 dirty: false,
-                terms: BTreeMap::new(),
+                terms: Arc::default(),
             },
         );
     }
@@ -292,7 +294,21 @@ impl<S: Backend> Stores<S> {
             .get_mut(key)
             .ok_or(StoreError::MissingContract)?;
         // The original write helper does not apply the read position guard.
-        entry.terms.insert(position, (value, true));
+        // MAP_UPDATE typically replaces the same register on every iteration.
+        // A shared snapshot needs the old value, but this write only needs the
+        // other positions. Avoid cloning the whole map just to discard it.
+        if let Some(terms) = Arc::get_mut(&mut entry.terms) {
+            terms.insert(position, (value, true));
+        } else {
+            let mut terms: BTreeMap<_, _> = entry
+                .terms
+                .iter()
+                .filter(|(key, _)| **key != position)
+                .map(|(key, term)| (key.clone(), term.clone()))
+                .collect();
+            terms.insert(position, (value, true));
+            entry.terms = Arc::new(terms);
+        }
         entry.dirty = true;
         Ok(())
     }
@@ -517,7 +533,7 @@ fn find_term<S: Backend>(
     }
     let gas = charge_read(version, gas, bytes.len())?;
     let value = encoding::decode(&bytes, limits)?;
-    entry.terms.insert(position.clone(), (value.clone(), false));
+    Arc::make_mut(&mut entry.terms).insert(position.clone(), (value.clone(), false));
     if version != Version::Lima {
         entry.store = store;
     }
@@ -551,4 +567,89 @@ fn map_metadata<S: Backend>(
         return Err(StoreError::InvalidMetadata);
     }
     Ok(fields.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone)]
+    struct Register(Vec<u8>);
+
+    impl Backend for Register {
+        type Error = ();
+
+        fn get(&self, key: &[u8]) -> Result<Vec<u8>, ()> {
+            assert_eq!(key, [0, 1]);
+            Ok(self.0.clone())
+        }
+
+        fn get_cached(&mut self, key: &[u8]) -> Result<Vec<u8>, ()> {
+            self.get(key)
+        }
+
+        fn put(&mut self, _: Vec<u8>, _: Vec<u8>) {
+            panic!("register reads and VM-local writes must leave the backend untouched")
+        }
+    }
+
+    #[test]
+    fn dirty_map_terms_are_shared_until_write_and_isolated_across_snapshots() {
+        let key = [4; 32];
+        let mut snapshot = Stores::new(Version::Lima);
+        snapshot.put_contract(key, Register(Vec::new()));
+        let map = Value::StoreMap {
+            id: 7.into(),
+            cache: [(Value::Integer(9.into()), Value::String(vec![3; 256]))].into(),
+        };
+        snapshot.put_value(&key, 1.into(), map.clone()).unwrap();
+        snapshot
+            .put_value(&key, 2.into(), Value::Boolean(true))
+            .unwrap();
+        let mut work = snapshot.clone();
+        let original = snapshot.entry(&key).unwrap().terms();
+        let read = work.find_value(&key, &1.into(), Gas::Unmetered, Limits::default());
+        assert_eq!(read, Ok(RegisterRead::Cached(map.clone())));
+        assert!(std::ptr::eq(original, work.entry(&key).unwrap().terms()));
+        work.put_value(&key, 1.into(), Value::Boolean(false))
+            .unwrap();
+        let updated = work.entry(&key).unwrap().terms();
+        assert_eq!(original[&1.into()], (map, true));
+        assert_eq!(updated[&1.into()], (Value::Boolean(false), true));
+        assert_eq!(updated[&2.into()], original[&2.into()]);
+    }
+
+    #[test]
+    fn staged_read_detaches_only_on_success_and_preserves_clean_terms() {
+        let key = [5; 32];
+        let value = Value::String(vec![2; 30]);
+        let limits = Limits::default();
+        let bytes = encoding::encode(&value, limits).unwrap();
+        let mut snapshot = Stores::new(Version::Ceres);
+        snapshot.put_contract(key, Register(bytes.clone()));
+        let mut work = snapshot.clone();
+        let original = snapshot.entry(&key).unwrap().terms();
+        let load = |work: &mut Stores<Register>, gas: u32| {
+            work.load_register(&key, &1.into(), Gas::Metered(gas.into()), limits)
+        };
+        assert_eq!(load(&mut work, 1999), Err(StoreError::OutOfGas));
+        assert!(std::ptr::eq(original, work.entry(&key).unwrap().terms()));
+        assert_eq!(
+            load(&mut work, 2000),
+            Ok(RegisterRead::Loaded {
+                value: value.clone(),
+                bytes: bytes.len(),
+                gas: Gas::Metered(0.into()),
+            })
+        );
+        assert!(!work.entry(&key).unwrap().dirty());
+        assert!(original.is_empty());
+        let loaded = work.clone();
+        work.put_value(&key, 2.into(), Value::Boolean(false))
+            .unwrap();
+        assert!(work.entry(&key).unwrap().dirty());
+        assert_eq!(work.entry(&key).unwrap().terms()[&1.into()], (value, false));
+        assert!(!loaded.entry(&key).unwrap().dirty());
+        assert_eq!(loaded.entry(&key).unwrap().terms().len(), 1);
+    }
 }
