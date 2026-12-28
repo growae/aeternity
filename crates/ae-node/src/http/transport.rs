@@ -1457,22 +1457,20 @@ async fn dry_run(
         _ = input.monitor(stream, config.header_bytes) => Err(Response::empty(400)),
     }
 }
-async fn write(
-    stream: &mut Socket,
-    mut response: Response,
-    close: bool,
-    http11: bool,
-) -> std::io::Result<()> {
-    let phrase = match response.status {
+// cow_http:response/3 uses the same HTTP/1.1 status line for both request versions.
+fn status_line(status: u16) -> String {
+    let phrase = match status {
         200 => "OK",
         304 => "Not Modified",
-        412 => "Precondition Failed",
         400 => "Bad Request",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         406 => "Not Acceptable",
         408 => "Request Timeout",
-        413 => "Payload Too Large",
+        410 => "Gone",
+        412 => "Precondition Failed",
+        413 => "Request Entity Too Large",
         414 => "Request-URI Too Long",
         415 => "Unsupported Media Type",
         417 => "Expectation Failed",
@@ -1482,6 +1480,15 @@ async fn write(
         503 => "Service Unavailable",
         _ => "Error",
     };
+    format!("HTTP/1.1 {status} {phrase}\r\n")
+}
+
+async fn write(
+    stream: &mut Socket,
+    mut response: Response,
+    close: bool,
+    http11: bool,
+) -> std::io::Result<()> {
     if close {
         response.headers.insert("connection".into(), "close".into());
     } else if !http11 {
@@ -1498,7 +1505,7 @@ async fn write(
             .headers
             .insert("content-length".into(), response.body.len().to_string());
     }
-    let mut header = format!("HTTP/1.1 {} {phrase}\r\n", response.status);
+    let mut header = status_line(response.status);
     for (name, value) in response.headers {
         header.push_str(&format!("{name}: {value}\r\n"));
     }

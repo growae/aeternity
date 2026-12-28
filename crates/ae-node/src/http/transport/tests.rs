@@ -3,6 +3,18 @@ use ae_types::Hash256;
 mod supply;
 
 #[test]
+fn native_status_lines_cover_pruned_state_and_request_errors() {
+    // The account, transaction-info and token-supply APIs use 410 for
+    // historical state that has been garbage-collected.
+    assert_eq!(status_line(410), "HTTP/1.1 410 Gone\r\n");
+    assert_eq!(status_line(403), "HTTP/1.1 403 Forbidden\r\n");
+    assert_eq!(
+        status_line(413),
+        "HTTP/1.1 413 Request Entity Too Large\r\n"
+    );
+}
+
+#[test]
 fn key_block_submission_uses_internal_chain_post_without_debug_or_query_parsing() {
     for version in ["v2", "v3"] {
         for tag in ["internal", "chain", "debug", "external"] {
