@@ -432,3 +432,85 @@ fn selected_snapshot_is_stable_and_missing_pow_index_differs_from_hyperchain_gap
         );
     }
 }
+
+#[test]
+fn adjacent_accounts_reuse_missing_contract_and_oracle_prefixes_with_bounded_reads() {
+    use ae_trie::{Nibbles, Trie, Value as Leaf};
+    let mut db = Memory::default();
+    let mut accounts = Accounts::default();
+    for i in 1..=256u16 {
+        let mut id = [0x12; 32];
+        id[30..].copy_from_slice(&i.to_be_bytes());
+        accounts
+            .enter(&Account::new(AccountPublicKey(id), 3.into()))
+            .unwrap();
+    }
+    // No account owns these keys. Membership checks must leave their
+    // payloads alone even though they are not decodable state objects.
+    let sparse = |prefix| {
+        let mut trie = Trie::default();
+        trie.put(&Nibbles::from_bytes(&[prefix; 32]), Leaf::Bytes(vec![7]))
+            .unwrap();
+        trie
+    };
+    let contracts = sparse(0xd1);
+    let oracles = sparse(0xe2);
+    let store = |db: &mut Memory, trie: &Trie| {
+        for (hash, value) in trie.store().nodes() {
+            db.put(repo::key(repo::NODES, hash.0), value.clone());
+        }
+    };
+    for tree in [accounts.tree(), &contracts, &oracles] {
+        store(&mut db, tree);
+    }
+    let roots = Roots {
+        state: StateRoots {
+            accounts: accounts.root_hash(),
+            contracts: contracts.root_hash(),
+            oracles: oracles.root_hash(),
+            ..Default::default()
+        },
+        names: None,
+        oracles: None,
+    };
+    let mut top = Hash256::ZERO;
+    for i in 1..=3u64 {
+        top = key(&mut db, &roots, 20_694 + i, top, i.into());
+    }
+    let config = identity(&mut db, Some(top), ConsensusType::Pow);
+    let view = View::load_with_config(db.clone(), config).unwrap();
+    let query = |limits| at_height(&view, 20_697, &rules(&base(20_697)), limits, || Ok(()));
+    db.trace.borrow_mut().clear();
+    let mut limits = Limits {
+        reward_headers: 3,
+        ..Default::default()
+    };
+    let result = query(limits).unwrap();
+    assert_eq!(result.state.accounts, 768.into());
+    // 454, 454 and 453 AE plus the three closing fees.
+    assert_eq!(
+        result.pending_rewards,
+        Unsigned::from_decimal("1361000000000000000006").unwrap()
+    );
+    let trace = db.trace.borrow();
+    for key in [
+        repo::key(repo::BLOCKS, top.0),
+        repo::key(repo::RECORDS, top.0),
+        repo::key(repo::NODES, contracts.root_hash().unwrap().0),
+        repo::key(repo::NODES, oracles.root_hash().unwrap().0),
+    ] {
+        assert_eq!(trace.iter().filter(|x| **x == key).count(), 1);
+    }
+    limits.reads.reads = trace.len();
+    drop(trace);
+    assert_eq!(query(limits).unwrap(), result);
+    assert_eq!(
+        query(Limits {
+            reward_headers: 2,
+            ..limits
+        }),
+        Err(Error::ResourceLimit)
+    );
+    limits.reads.reads -= 1;
+    assert_eq!(query(limits), Err(Error::ResourceLimit));
+}

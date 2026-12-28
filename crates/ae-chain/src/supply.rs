@@ -208,33 +208,41 @@ pub fn at_height<S: Read>(
             // Delay is validated above, so this equivalent expression avoids
             // overflow even at u64::MAX while retaining the inclusive window.
             let stop = height.saturating_sub(rules.reward_delay - 1).max(1);
-            let mut next = hash;
-            let mut previous_height = None;
+            // Reuse the already checked header and fees for the selected
+            // key. It still counts against the inclusive reward window.
             let mut remaining = limits.reward_headers;
-            loop {
+            let mut charge = || -> Result<(), Error> {
                 tick()?;
                 remaining = remaining.checked_sub(1).ok_or(Error::ResourceLimit)?;
-                let Header::Key(header) = view.require_header(next)? else {
-                    return Err(repo::Error::Corrupt("token supply reward header").into());
-                };
-                if previous_height.is_some_and(|h| header.common.height >= h) {
-                    return Err(repo::Error::Corrupt("token supply reward ancestry").into());
-                }
-                let fees = record(&view, next, limits)?
-                    .ok_or(repo::Error::Missing(next))?
-                    .fees;
+                Ok(())
+            };
+            charge()?;
+            let mut current = header;
+            let mut fees = state_record.fees;
+            loop {
                 bounded(&fees, limits)?;
+                let at = current.common().height;
                 let coinbase = match &rules.fixed_coinbase {
                     Some(value) => value.clone(),
-                    None => coinbase::mining_reward(&header.common.height.into()),
+                    None => coinbase::mining_reward(&at.into()),
                 };
                 pending_rewards = pending_rewards.add(&fees).add(&coinbase);
                 bounded(&pending_rewards, limits)?;
-                if header.common.height <= stop {
+                if at <= stop {
                     break;
                 }
-                previous_height = Some(header.common.height);
-                next = Hash256(header.common.previous_key_hash);
+                charge()?;
+                let next = Hash256(current.common().previous_key_hash);
+                current = view.require_header(next)?;
+                if !matches!(current, Header::Key(_)) {
+                    return Err(repo::Error::Corrupt("token supply reward header").into());
+                }
+                if current.common().height >= at {
+                    return Err(repo::Error::Corrupt("token supply reward ancestry").into());
+                }
+                fees = record(&view, next, limits)?
+                    .ok_or(repo::Error::Missing(next))?
+                    .fees;
             }
         }
         let mut total = pending_rewards.clone();
