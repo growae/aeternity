@@ -625,9 +625,9 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
         }
     }
     fn write(&mut self, to: &Operand, value: Value) -> Result<(), Fault<S::Error>> {
-        self.check(&value)?;
         match to {
             Operand::Stack => {
+                self.check(&value)?;
                 let result =
                     self.state
                         .accumulator
@@ -635,8 +635,12 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                 self.native_meter()?;
                 result.map_err(Self::stack_fault)
             }
-            Operand::Immediate(_) => Err(Fault::Exception(Exception::Native("function_clause"))),
+            Operand::Immediate(_) => {
+                self.check(&value)?;
+                Err(Fault::Exception(Exception::Native("function_clause")))
+            }
             Operand::Variable(Value::Integer(n)) if n.sign() == Sign::Minus => {
+                self.check(&value)?;
                 self.ensure_store()?;
                 self.state
                     .stores
@@ -644,12 +648,18 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                     .map_err(|e| self.store_fault(e))
             }
             Operand::Argument(v) | Operand::Variable(v) => {
+                // Retain the cost of the write for subsequent instruction-entry
+                // checks on this immutable register.
+                let cell = value::CachedValue::new(value);
+                self.remaining = cell
+                    .check(self.remaining)
+                    .map_err(|_| DataError::ResourceLimit)?;
                 let register = if matches!(to, Operand::Argument(_)) {
                     Register::Argument(v.clone())
                 } else {
                     Register::Variable(v.clone())
                 };
-                self.state.memory.insert(register, value);
+                self.state.memory.insert_cell(register, cell);
                 Ok(())
             }
         }

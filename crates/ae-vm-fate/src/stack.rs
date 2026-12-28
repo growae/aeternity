@@ -53,10 +53,30 @@ impl Accumulator {
     }
     pub fn push(&mut self, value: Value, meter: &mut Meter, limits: Limits) -> Result<(), Error> {
         let remaining = value::check_limits(&value, limits)?;
+        self.push_checked(|| value, meter, remaining)
+    }
+    pub(crate) fn push_list(
+        &mut self,
+        cell: &value::CachedValue,
+        meter: &mut Meter,
+        limits: Limits,
+    ) -> Result<(), Error> {
+        let remaining = cell.check(limits).map_err(|_| DataError::ResourceLimit)?;
+        // Copy only the visible suffix. Going through get() would also retain
+        // a materialized list in a sliced register.
+        let list = || Value::List(cell.list().expect("list operand").to_vec());
+        self.push_checked(list, meter, remaining)
+    }
+    fn push_checked(
+        &mut self,
+        value: impl FnOnce() -> Value,
+        meter: &mut Meter,
+        remaining: Limits,
+    ) -> Result<(), Error> {
         if self.rest.len() >= remaining.max_nodes {
             return Err(DataError::ResourceLimit.into());
         }
-        let previous = std::mem::replace(&mut self.top, value);
+        let previous = std::mem::replace(&mut self.top, value());
         if previous != Value::Void || !self.rest.is_empty() {
             self.rest.push_front(previous);
         }

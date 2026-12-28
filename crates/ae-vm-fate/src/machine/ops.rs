@@ -59,8 +59,25 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
         match op {
             Nop => {}
             Push => {
-                let v = self.read(&a[0])?;
-                self.write(&Operand::Stack, v)?;
+                if let Some((_, cell)) = self.state.memory.list_operand(&a[0]) {
+                    // Keep both the operand read and destination write charges.
+                    // The stack independently checks that the push fits.
+                    for _ in 0..2 {
+                        self.remaining = cell
+                            .check(self.remaining)
+                            .map_err(|_| DataError::ResourceLimit)?;
+                    }
+                    let result = self.state.accumulator.push_list(
+                        &cell,
+                        &mut self.state.meter,
+                        self.remaining,
+                    );
+                    self.native_meter()?;
+                    result.map_err(Self::stack_fault)?;
+                } else {
+                    let v = self.read(&a[0])?;
+                    self.write(&Operand::Stack, v)?;
+                }
             }
             Pop => {
                 let v = self.read(&Operand::Stack)?;

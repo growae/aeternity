@@ -1428,6 +1428,125 @@ fn native_overflow_bits_term_preserves_helper_acceptance_and_rejection() {
 }
 
 #[test]
+fn list_push_preserves_all_three_checks_across_sliced_registers_and_gas_abort() {
+    let mut ctx = context(&FIXTURE["cases"][0]);
+    ctx.vm_version = VmVersion::One;
+    let executor = Executor {
+        context: &ctx,
+        order: &otp_order::profile(&FIXTURE["profile"]),
+        overrides: &Overrides::default(),
+        contracts: &BTreeMap::new(),
+    };
+    let index = Value::Integer(1.into());
+    let item = Value::Tuple(vec![Value::String(b"abc".to_vec()), index.clone()]);
+    let visible = Value::List(vec![item.clone(); 4]);
+    for (key, operand) in [
+        (
+            Register::Argument(index.clone()),
+            Operand::Argument(index.clone()),
+        ),
+        (
+            Register::Variable(index.clone()),
+            Operand::Variable(index.clone()),
+        ),
+    ] {
+        let mut original = State::<Backend> {
+            accumulator: Accumulator {
+                top: Value::Boolean(false),
+                rest: [Value::Void].into(),
+            },
+            meter: Meter {
+                protocol: 4,
+                gas: 1000.into(),
+                created_cells: 0.into(),
+                metering_floor: None,
+            },
+            stores: Stores::new(Version::Lima),
+            memory: Default::default(),
+        };
+        original
+            .memory
+            .insert(key.clone(), Value::List(vec![item.clone(); 5]));
+        let tail = Instruction {
+            opcode: Opcode::Tl,
+            operands: vec![operand.clone(), operand.clone()],
+        };
+        let Outcome::Continue {
+            state: mut input, ..
+        } = executor.step(&original, &tail, Limits::default()).unwrap()
+        else {
+            panic!()
+        };
+        let push = Instruction {
+            opcode: Opcode::Push,
+            operands: vec![operand.clone()],
+        };
+        // Preflight takes 17 nodes and 18 bytes. Two charges of 13 nodes and
+        // 16 bytes cover the register read and write. Push checks another
+        // copy and room for two stack slots without debiting the allowance.
+        let run = |state: &State<Backend>, max_nodes, max_bytes| {
+            executor.step(
+                state,
+                &push,
+                Limits {
+                    max_depth: 2,
+                    max_nodes,
+                    max_bytes,
+                },
+            )
+        };
+        for (n, b) in [
+            (29, 66),
+            (42, 66),
+            (55, 66),
+            (57, 66),
+            (58, 33),
+            (58, 49),
+            (58, 65),
+        ] {
+            assert!(matches!(
+                run(&input, n, b),
+                Err(Error::Data(ae_vm_fate::Error::ResourceLimit))
+            ));
+        }
+        for gas in [11, 10] {
+            input.meter.gas = gas.into();
+            let (state, limits) = match run(&input, 58, 66).unwrap() {
+                Outcome::Continue {
+                    state,
+                    remaining_limits,
+                    ..
+                } if gas == 11 => (state, remaining_limits),
+                Outcome::Abort {
+                    state,
+                    reason: Reason::OutOfGas,
+                    remaining_limits,
+                } if gas == 10 => (state, remaining_limits),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!((limits.max_nodes, limits.max_bytes), (15, 16));
+            assert_eq!(state.accumulator.top, visible);
+            assert_eq!(
+                state.accumulator.rest,
+                [Value::Boolean(false), Value::Void].into()
+            );
+            assert_eq!(state.meter.created_cells, 1.into());
+            assert_eq!(
+                state.meter.gas,
+                if gas == 10 {
+                    ctx.reserved_gas.clone()
+                } else {
+                    0.into()
+                }
+            );
+            assert_eq!(state.memory.get(&key), Some(&visible));
+            assert_eq!(input.accumulator, original.accumulator);
+            assert_eq!(input.meter.created_cells, 0.into());
+        }
+    }
+}
+
+#[test]
 fn unary_list_register_reads_charge_the_entire_source_before_aliasing_the_write() {
     let mut ctx = context(&FIXTURE["cases"][0]);
     ctx.vm_version = VmVersion::One;

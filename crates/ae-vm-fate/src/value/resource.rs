@@ -385,6 +385,18 @@ mod tests {
                 };
                 assert!(Arc::ptr_eq(source, &original));
                 assert!(full.get().is_none());
+                let mut stack = crate::stack::Accumulator::default();
+                let mut meter = crate::gas::Meter {
+                    gas: 1.into(),
+                    created_cells: 0.into(),
+                    protocol: 4,
+                    metering_floor: None,
+                };
+                stack
+                    .push_list(&cursor, &mut meter, Limits::default())
+                    .unwrap();
+                assert_eq!(stack.top, expected);
+                assert!(full.get().is_none());
             } else {
                 assert_eq!(Arc::strong_count(&original), 1);
             }
