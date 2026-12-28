@@ -547,7 +547,10 @@ impl Session {
         // history and pending FSM stages unchanged, so a retry cannot duplicate.
         let mut next = self.log.clone();
         next.add_new(logged);
-        if transition {
+        // A valid in-band cast is already recorded before the common FSM
+        // callback delivers its notice. Retain it and the report together
+        // even if the receive entry used the remaining history bytes.
+        if transition || (tag == "message" && matches!(info, Payload::Message { .. })) {
             Self::reserve_space_in(&mut next, 0)?;
         } else if next.iter().map(|e| e.bytes).sum::<usize>() > BYTES {
             return Err(Error::Capacity);

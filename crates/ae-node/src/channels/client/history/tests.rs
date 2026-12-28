@@ -751,3 +751,192 @@ fn discarded_peer_errors_at_history_capacity_keep_the_newest_diagnostics_without
     ));
     assert!(session.log.iter().eq(full.iter()));
 }
+
+enum InbandRoom {
+    Full,
+    Short,
+    Blocked,
+    Exact,
+    PeerOnly,
+}
+
+async fn check_inband_window(notice: ae_channels::inband::Notice, enabled: bool, room: InbandRoom) {
+    use ae_channels::inband::Notice;
+    let mut policy = Policy {
+        log_keep: 64,
+        ..Default::default()
+    };
+    policy.flags.set("message", enabled).unwrap();
+    let (mut reports, mut receiver) = Session::new(policy, None).unwrap();
+    let channel = [3; 32];
+    reports.set_channel(channel).unwrap();
+    let from = if notice == Notice::Forwarded {
+        [4; 32]
+    } else {
+        [1; 32]
+    };
+    let to = if notice == Notice::PleaseForward {
+        [4; 32]
+    } else {
+        [2; 32]
+    };
+    let info = b"delivery";
+    let message = codec::Message::Inband {
+        channel_id: &channel,
+        from: &from,
+        to: &to,
+        info,
+    };
+    let payload = Payload::Message {
+        from: Arc::from(from),
+        to: Arc::from(to),
+        info: Arc::from(info.as_slice()),
+    };
+    let peer = PeerMessage::new(&message).unwrap().logical.retained_bytes();
+    let report = 256 + "message".len() + payload.bytes() + notice.name().len();
+    let blocked = matches!(room, InbandRoom::Blocked);
+    let room = match room {
+        InbandRoom::Full => 0,
+        InbandRoom::Short | InbandRoom::Blocked => peer + report - 1,
+        InbandRoom::Exact => peer + report,
+        InbandRoom::PeerOnly => peer,
+    };
+    // Share an actual history entry for the older retained events. The
+    // count window is well below capacity.
+    reports.log_close_error(&"x".repeat(MESSAGE - 256)).unwrap();
+    let row = reports.log.iter().next().unwrap().clone();
+    for _ in 1..BYTES / MESSAGE - 1 {
+        reports.log.add(row.clone());
+    }
+    reports
+        .log_close_error(&"y".repeat(MESSAGE - 256 - room))
+        .unwrap();
+    let before = reports.log.iter().count();
+    assert_eq!(
+        reports.log.iter().map(|r| r.bytes).sum::<usize>(),
+        BYTES - room
+    );
+    let incoming = ae_channels::inband::incoming(
+        true, &channel, &channel, &[2; 32], &[1; 32], &from, &to, true,
+    )
+    .unwrap();
+    assert_eq!(incoming, notice);
+    let prepared = reports.prepare_peer(Direction::Received, &message).unwrap();
+    assert_eq!(reports.log.iter().count(), before);
+    reports.commit_history(prepared);
+    if blocked {
+        // History would need to evict an entry for the report. A delivery
+        // timeout must keep the accepted peer entry and the old diagnostics.
+        let received = reports.log.clone();
+        for slots in [true, false] {
+            let held = if slots {
+                (0..MAILBOX)
+                    .map(|_| reports.sender.clone().try_reserve_owned().unwrap())
+                    .collect::<Vec<_>>()
+            } else {
+                vec![]
+            };
+            let credit = (!slots).then(|| {
+                reports
+                    .bytes
+                    .clone()
+                    .try_acquire_many_owned(BYTES as u32)
+                    .unwrap()
+            });
+            let result = reports
+                .report(
+                    "message",
+                    payload.clone(),
+                    Some(notice.name().into()),
+                    Instant::now() + std::time::Duration::from_secs(1),
+                )
+                .await;
+            assert!(matches!(result, Err(Error::Timeout)));
+            assert!(reports.log.iter().eq(received.iter()));
+            assert!(receiver.0.try_recv().is_err());
+            drop((held, credit));
+            assert_eq!(reports.bytes.available_permits(), BYTES);
+            assert_eq!(reports.sender.capacity(), MAILBOX);
+        }
+    }
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    let sent = reports
+        .report(
+            "message",
+            payload.clone(),
+            Some(notice.name().into()),
+            deadline,
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent, enabled);
+    let saved: Vec<_> = reports.log.iter().collect();
+    let evicted = usize::from(room < peer + if enabled { report } else { 0 });
+    assert_eq!(saved.len(), before + 1 + usize::from(enabled) - evicted);
+    assert!(saved.iter().map(|r| r.bytes).sum::<usize>() <= BYTES);
+    let received = &saved[usize::from(enabled)].entry;
+    assert_eq!(received.operation, "rcv");
+    assert_eq!(received.tag, "inband_msg");
+    let HistoryValue::Peer(record) = received.value.as_ref() else {
+        panic!("expected received message")
+    };
+    assert_eq!(record.message().unwrap(), message);
+    if enabled {
+        let delivered = receiver.recv(deadline).await.unwrap().message;
+        assert_eq!(delivered.tag, "message");
+        assert_eq!(delivered.info, payload);
+        assert_eq!(delivered.notice.as_deref(), Some(notice.name()));
+        assert_eq!(saved[0].entry.operation, "rpt");
+        assert!(Arc::ptr_eq(
+            saved[0].entry.value.as_report().unwrap(),
+            &delivered
+        ));
+    }
+    assert!(receiver.0.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn received_inband_message_and_notice_survive_full_history() {
+    check_inband_window(ae_channels::inband::Notice::Direct, true, InbandRoom::Full).await;
+}
+
+#[tokio::test]
+async fn received_inband_report_survives_one_byte_shortfall() {
+    check_inband_window(
+        ae_channels::inband::Notice::Forwarded,
+        true,
+        InbandRoom::Short,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn received_inband_notice_fits_without_evicting_older_history() {
+    check_inband_window(
+        ae_channels::inband::Notice::PleaseForward,
+        true,
+        InbandRoom::Exact,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn received_inband_muted_message_keeps_only_the_peer_record() {
+    check_inband_window(
+        ae_channels::inband::Notice::Direct,
+        false,
+        InbandRoom::PeerOnly,
+    )
+    .await;
+    check_inband_window(ae_channels::inband::Notice::Direct, false, InbandRoom::Full).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn received_inband_retry_displaces_history_only_after_delivery() {
+    check_inband_window(
+        ae_channels::inband::Notice::Direct,
+        true,
+        InbandRoom::Blocked,
+    )
+    .await;
+}

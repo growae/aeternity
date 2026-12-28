@@ -237,10 +237,15 @@ impl Session {
         // candidate window. Publish neither if posting the update fails.
         // A received shutdown_error can precede or follow its conflict
         // notice. Reserve its own row at the point the callback records it.
+        // Accepted in-band messages also retain their receive entry even
+        // when message reports are disabled.
         let previous = if matches!(message, codec::Message::Update(_))
             || matches!(
                 (direction, message),
-                (Direction::Received, codec::Message::ShutdownError(_))
+                (
+                    Direction::Received,
+                    codec::Message::ShutdownError(_) | codec::Message::Inband { .. }
+                )
             ) {
             let mut next = previous.unwrap_or_else(|| self.history_checkpoint());
             Self::reserve_space_in(&mut next.0, peer.logical.retained_bytes())?;
