@@ -52,7 +52,7 @@ fn expected_roots(row: &Rlp<'_>) -> Roots {
     }
 }
 
-fn ancestors(rows: &Rlp<'_>) -> (Vec<KeyHeader>, rewards::History) {
+fn ancestors(rows: &Rlp<'_>, start: u64) -> (Vec<KeyHeader>, rewards::History) {
     let mut history = rewards::History::new();
     let mut keys = Vec::new();
     let mut prior = None;
@@ -65,7 +65,7 @@ fn ancestors(rows: &Rlp<'_>) -> (Vec<KeyHeader>, rewards::History) {
         let Header::Key(k) = header else {
             panic!("expected key block")
         };
-        assert_eq!(k.common.height, 178_256 + keys.len() as u64);
+        assert_eq!(k.common.height, start - 180 + keys.len() as u64);
         if let Some(previous) = prior {
             assert_eq!(Hash256(k.common.previous_key_hash), previous);
         }
@@ -84,15 +84,26 @@ fn ancestors(rows: &Rlp<'_>) -> (Vec<KeyHeader>, rewards::History) {
     (keys, history)
 }
 
-// The first 180 payouts use captured records. Subsequent payouts must consume
-// fees computed inside this run, including gas from calls pruned at the key.
-#[test]
-fn lima_contract_fees_survive_pruning_and_settle_after_180_generations() {
-    let data = rlp::decode(include_bytes!("../fixtures/lima_178436.rlp")).unwrap();
+struct FeeProbe {
+    source: u64,
+    original: u64,
+    replacement: u64,
+}
+
+// Replay from one authenticated state. Only the first 180 payouts can use
+// fees supplied with the opening headers.
+fn replay(
+    encoded: &[u8],
+    start: u64,
+    stop: u64,
+    probe: FeeProbe,
+    mut inspect: impl FnMut(u64, &rewards::Award, &rewards::History),
+) -> (usize, usize, usize) {
+    let data = rlp::decode(encoded).unwrap();
     let [base, opening, preimages, steps] = items(&data) else {
         panic!("incomplete witness")
     };
-    let (mut keys, mut history) = ancestors(base);
+    let (mut keys, mut history) = ancestors(base, start);
     let mut previous = Header::Key(keys.last().unwrap().clone());
     let mut nodes = MemoryStore::default();
     for entry in items(preimages) {
@@ -142,7 +153,8 @@ fn lima_contract_fees_survive_pruning_and_settle_after_180_generations() {
     config.fate = Some(&fate);
 
     let mut fees = num_bigint::BigInt::ZERO;
-    let (mut micros, mut txs, mut events, mut payouts) = (0, 0, 0, 0);
+    let (mut micros, mut txs, mut events, mut payouts) = (0, 0, 0, 0u64);
+    let mut rejected = false;
     for entry in items(steps) {
         let [image, roots, expected_fees, event_hash] = items(entry) else {
             panic!("invalid step")
@@ -184,21 +196,26 @@ fn lima_contract_fees_survive_pruning_and_settle_after_180_generations() {
                 txs += m.transactions.len();
             }
             Block::Key(k) => {
-                // Dropping only the gas from the first call generation must
-                // fail at settlement and leave every tree ready for retry.
-                if k.common.height == 178_797 {
-                    let source = Header::Key(keys[keys.len() - 180].clone()).hash().unwrap();
+                // An incorrect fee record must fail only when it becomes
+                // payable, without changing any tree before the retry.
+                if k.common.height == probe.source + rules.reward_delay {
+                    assert!(!rejected && probe.source > start);
+                    let source =
+                        Header::Key(keys[keys.len() - rules.reward_delay as usize].clone())
+                            .hash()
+                            .unwrap();
                     let mut incomplete = history.clone();
                     let record = incomplete.get_mut(&source).unwrap();
-                    assert_eq!(record.header.common.height, 178_617);
-                    assert_eq!(record.fees, Some(911_045_000_000_000u64.into()));
-                    record.fees = Some(904_060_000_000_000u64.into());
+                    assert_eq!(record.header.common.height, probe.source);
+                    assert_eq!(record.fees, Some(probe.original.into()));
+                    record.fees = Some(probe.replacement.into());
                     let before = Roots::of(&state);
                     let err =
                         transition::pow_key(k, &mut state, &parent, &incomplete, &config, &rules)
                             .unwrap_err();
                     assert!(matches!(err, transition::Error::StateHash { .. }));
                     assert_eq!(Roots::of(&state), before);
+                    rejected = true;
                 }
                 let result =
                     transition::pow_key(k, &mut state, &parent, &history, &config, &rules).unwrap();
@@ -209,7 +226,8 @@ fn lima_contract_fees_survive_pruning_and_settle_after_180_generations() {
                     history[&payout.second].header.common.height + rules.reward_delay,
                     k.common.height
                 );
-                if history[&payout.second].header.common.height > 178_436 {
+                inspect(k.common.height, payout, &history);
+                if history[&payout.second].header.common.height > start {
                     payouts += 1;
                 }
                 history.insert(
@@ -229,6 +247,71 @@ fn lima_contract_fees_survive_pruning_and_settle_after_180_generations() {
         assert_eq!(Roots::of(&state), expected_roots(roots));
         assert_eq!(state.roots().hash().0, previous.common().state_hash);
     }
-    assert_eq!(previous.common().height, 178_800);
-    assert_eq!((micros, txs, events, payouts), (678, 1301, 2597, 184));
+    assert_eq!(previous.common().height, stop);
+    assert_eq!(payouts, stop - start - rules.reward_delay);
+    assert!(rejected);
+    (micros, txs, events)
+}
+
+#[test]
+fn lima_contract_fees_survive_pruning_and_settle_after_180_generations() {
+    // Drop only the gas from the first generation containing calls.
+    let counts = replay(
+        include_bytes!("../fixtures/lima_178436.rlp"),
+        178_436,
+        178_800,
+        FeeProbe {
+            source: 178_617,
+            original: 911_045_000_000_000,
+            replacement: 904_060_000_000_000,
+        },
+        |_, _, _| {},
+    );
+    assert_eq!(counts, (678, 1301, 2597));
+}
+
+#[test]
+fn fortuna_migration_and_first_developer_payment_use_the_same_chain() {
+    let mut payments = Vec::new();
+    let counts = replay(
+        include_bytes!("../fixtures/fortuna_90798.rlp"),
+        90_798,
+        90_982,
+        FeeProbe {
+            source: 90_801,
+            original: 100_900_000_005_280,
+            replacement: 0,
+        },
+        |height, award, history| {
+            let first = &history[&award.first].header;
+            let second = &history[&award.second].header;
+            assert_eq!(first.common.height + 181, height);
+            // The opening key selects the split. The closing key supplies
+            // fees and subsidy, even when it activated a new protocol.
+            let eligible = height >= 90_981;
+            assert_eq!(first.common.version, if eligible { 3 } else { 2 });
+            assert_eq!(award.beneficiaries.len(), if eligible { 3 } else { 2 });
+            if (90_980..=90_981).contains(&height) {
+                assert_eq!(second.common.version, 3);
+                assert_eq!(first.beneficiary, second.beneficiary);
+                payments.push(award.beneficiaries.clone());
+            }
+        },
+    );
+    assert_eq!(counts, (91, 298, 596));
+    let key = |hex: &str| AccountPublicKey(hex::decode(hex).unwrap().try_into().unwrap());
+    let miner = key("684175ae31fb1dca45ae93383c96bcf7955596945866bad057654e6fbd059065");
+    let developer = key("acf180557468778fc56904c0e0cfc88ae6546f265921ef15c9b7b9d1133c6d88");
+    let value = |s| Unsigned::from_decimal(s).unwrap();
+    assert_eq!(
+        payments,
+        [
+            vec![(miner, 0.into()), (miner, value("344000000000000000000"))],
+            vec![
+                (miner, value("35960760001882")),
+                (miner, value("306504053941140002823")),
+                (developer, value("37496010998100000575")),
+            ],
+        ]
+    );
 }
