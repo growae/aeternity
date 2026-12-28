@@ -336,6 +336,36 @@ struct State<'a> {
     work: value::Work,
     atoms: BTreeSet<&'a str>,
 }
+
+// aeu_env stores the user map in aeutils. Its strings use setup's ordinary
+// private_env(aeutils), including declarations from the operator snapshot.
+// Keep one native scope and work budget for the entire JSON traversal.
+pub(super) struct UserExpansion<'a> {
+    state: State<'a>,
+    scope: Scope<'a>,
+}
+impl<'a> UserExpansion<'a> {
+    pub(super) fn capture(context: &'a Context) -> Result<Option<Self>, Error> {
+        let Some(env) = context.operator_environment() else {
+            return Ok(None);
+        };
+        let globals = !context.global_explicit && env.get("setup", "vars").is_some();
+        let local = env.applications().get("aeutils").is_some_and(|values| {
+            values
+                .keys()
+                .any(|name| name != "$setup_vars" || !context.private.contains_key("aeutils"))
+        });
+        if !globals && !local {
+            return Ok(None);
+        }
+        let mut state = State::new(context)?;
+        let scope = state.scope("aeutils")?;
+        Ok(Some(Self { state, scope }))
+    }
+    pub(super) fn string(&mut self, text: &[u8], depth: usize) -> Result<Vec<u8>, Error> {
+        self.state.string("aeutils", text, &self.scope, &[], depth)
+    }
+}
 impl<'a> State<'a> {
     fn new(context: &'a Context) -> Result<Self, Error> {
         let mut work = value::Work::default();

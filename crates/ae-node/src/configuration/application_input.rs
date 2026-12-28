@@ -321,7 +321,8 @@ impl Snapshot {
                             | "dry_run"
                             | "cache"
                             | "$setup_vars"
-                    ) | ("setup", "vars" | "home" | "data_dir" | "log_dir")
+                    ) | ("aeutils", "$setup_vars")
+                        | ("setup", "vars" | "home" | "data_dir" | "log_dir")
                 )
             })
             .collect()

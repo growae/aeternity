@@ -32,6 +32,7 @@ pub(super) struct State<'a> {
     context: &'a Context,
     nodes: usize,
     bytes: usize,
+    user: Option<typed::UserExpansion<'a>>,
     home_directory: Option<String>,
     data_directory: Option<String>,
     log_directory: Option<String>,
@@ -42,6 +43,7 @@ impl<'a> State<'a> {
             context,
             nodes: 0,
             bytes: 0,
+            user: None,
             home_directory: None,
             data_directory: None,
             log_directory: None,
@@ -109,7 +111,14 @@ impl<'a> State<'a> {
         visited: &[Visit],
         depth: usize,
     ) -> Result<Value, Error> {
-        let scope = self.scope(app)?;
+        if depth == 0 && app == "aeutils" && expandable(value) {
+            self.user = typed::UserExpansion::capture(self.context)?;
+        }
+        let scope = if self.user.is_some() {
+            None
+        } else {
+            self.scope(app)?
+        };
         self.walk(app, value, &scope, visited, depth)
     }
     fn walk(
@@ -203,6 +212,11 @@ impl<'a> State<'a> {
             return Err(Error::Limit);
         }
         self.charge(1, text.len())?;
+        if let Some(user) = &mut self.user {
+            let result = user.string(text, depth)?;
+            self.charge(0, result.len())?;
+            return Ok(result);
+        }
         let mut out = Vec::new();
         let mut rest = text;
         while let Some(pos) = rest.iter().position(|b| *b == b'$') {

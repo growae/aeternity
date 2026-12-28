@@ -766,3 +766,130 @@ fn log_root_transition_preserves_earlier_reads_and_the_embedding_context() {
     assert_eq!(config.get(&path).unwrap(), "$LOG_DIR/blocks.json");
     assert!(!expected.exists());
 }
+
+#[test]
+fn user_setup_variables_select_packaged_paths_across_reload_and_restart() {
+    let lab = persistence_lab();
+    let release = lab.0.join("release");
+    std::fs::create_dir(&release).unwrap();
+    let sys = release.join("sys.config");
+    let input = r#"[{setup,[{log_dir,"trace"},
+                         {vars,[{"SITE",{value,"global"}},{"BASE",{expand,"$LOG_DIR/instances"}}]}]},
+                     {aeutils,[{'$setup_vars',[{"SITE",{value,<<"one">>}},
+                                             {"ROOT",{expand,"$BASE/$SITE"}}]},
+                               {folder,"$ROOT/db"}]}]."#;
+    std::fs::write(&sys, input).unwrap();
+    let mut config = lab.config();
+    config["chain"]["db_path"] = json!("$env(folder)");
+    config["sync"]["whitelist_file"] = json!("$ROOT/first.json");
+    config["system"]["plugin_path"] = json!("$ROOT/plugins");
+    lab.write("release/node.json", &config);
+    let env = BTreeMap::from([(OsString::from("HOME"), lab.0.as_os_str().into())]);
+    let executable = Path::new(env!("CARGO_BIN_EXE_ae-node"));
+    let mut args = arguments(&lab);
+    args.application_configs.clear();
+    args.release_home = Some("release".into());
+    args.database = None;
+    let operator = args.capture_operator(&lab.0, &env, executable).unwrap();
+    let stage = || {
+        args.clone()
+            .stage_with_operator(&lab.0, &env, executable, &operator)
+            .unwrap()
+    };
+    let check = |plan: &ae_node::application::Plan, site: &str, file: &str| {
+        let root = release.join("trace/instances").join(site);
+        assert_eq!(plan.database(), root.join("db"));
+        let resolved = plan.configuration().resolved();
+        for (path, suffix) in [
+            (["chain", "db_path"], "db"),
+            (["system", "plugin_path"], "plugins"),
+            (["sync", "whitelist_file"], file),
+        ] {
+            assert_eq!(
+                resolved.get(&path).unwrap().unwrap(),
+                &json!(root.join(suffix))
+            );
+        }
+    };
+    let first = stage();
+    check(&first, "one", "first.json");
+    std::fs::write(sys, input.replace("one", "two")).unwrap();
+    config["sync"]["whitelist_file"] = json!("$ROOT/reloaded.json");
+    lab.write("release/node.json", &config);
+    check(&stage(), "one", "reloaded.json");
+    check(
+        &args.stage(&lab.0, &env, executable).unwrap(),
+        "two",
+        "reloaded.json",
+    );
+    check(&first, "one", "first.json");
+    assert!(
+        !operator
+            .retained_only()
+            .contains(&("aeutils", "$setup_vars"))
+    );
+    assert!(!release.join("trace").exists());
+}
+
+#[test]
+fn user_setup_variables_preserve_order_literals_and_embedding_precedence() {
+    use ae_node::configuration::{
+        Configuration,
+        resolution::{Context, Definition, Directories, Variable},
+    };
+    let lab = persistence_lab();
+    std::fs::write(
+        lab.0.join("first.config"),
+        r#"[{setup,[{vars,[{"ROOT",{value,"/original"}},
+                           {"EARLY",{expand,"$ROOT/sub"}},
+                           {"ROOT",{value,"/current"}}]}]},
+             {aeutils,[{'$setup_vars',[{"ROOT",{expand,"$ROOT/$APP"}},
+                                      {"LITERAL",{value,<<"$HOME">>}}]},
+                       {alias,"$LITERAL"}]}]."#,
+    )
+    .unwrap();
+    let env = BTreeMap::from([(OsString::from("HOME"), lab.0.as_os_str().into())]);
+    let mut ctx = Context::new(Directories {
+        home: "/home".into(),
+        data: "/data".into(),
+        log: "/log".into(),
+    })
+    .unwrap();
+    arguments(&lab)
+        .capture_operator(&lab.0, &env, Path::new(env!("CARGO_BIN_EXE_ae-node")))
+        .unwrap()
+        .apply(&mut ctx)
+        .unwrap();
+    let config = Configuration::from_value(json!({
+        "chain":{"db_path":"$ROOT/db"},
+        "system":{"plugin_path":"$EARLY/plugins"},
+        "sync":{"whitelist_file":"$LITERAL/$env(alias)/blocks"}
+    }))
+    .unwrap();
+    let resolved = config.resolve(&ctx).unwrap();
+    assert_eq!(
+        resolved.user_map(),
+        &json!({
+            "chain":{"db_path":"/current/aeutils/db"},
+            "system":{"plugin_path":"/original/sub/plugins"},
+            "sync":{"whitelist_file":"$HOME//home/blocks"}
+        })
+    );
+    let root = |path| Definition::new("ROOT".into(), Variable::Literal(json!(path))).unwrap();
+    let db = |ctx: &Context| {
+        ctx.expand("aeutils", config.get(&["chain", "db_path"]).unwrap())
+            .unwrap()
+    };
+    ctx.set_global_variables(vec![root("/embedded")]).unwrap();
+    assert_eq!(db(&ctx), "/embedded/aeutils/db");
+    ctx.set_private_variables("aeutils".into(), vec![root("/private")])
+        .unwrap();
+    assert_eq!(db(&ctx), "/private/db");
+    ctx.set("aeutils".into(), "alias".into(), json!("manual"))
+        .unwrap();
+    assert_eq!(
+        ctx.expand("aeutils", &json!("$env(alias)")).unwrap(),
+        "manual"
+    );
+    assert_eq!(config.get(&["chain", "db_path"]).unwrap(), "$ROOT/db");
+}
