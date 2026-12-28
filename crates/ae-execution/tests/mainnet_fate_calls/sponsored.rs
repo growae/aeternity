@@ -99,6 +99,43 @@ fn ceres_named_calls_follow_pointer_updates_inside_sponsored_ga_batches() {
     check_history(&fixture, None);
 }
 
+// Reuse the five Ceres groups, varying the sponsored rewrite's signed gas
+// limit. Ceres commits at both limits. With Arcus and Salus the 4,602 call
+// fails and the final named read returns the old values. One more gas
+// commits the replacement. Both later schedules share the same results.
+#[test]
+fn named_ga_rewrite_crosses_the_later_store_cost_boundary() {
+    let fixture: J =
+        serde_json::from_str(include_str!("../fixtures/ceres_named_ga_map.json")).unwrap();
+    let cases: J =
+        serde_json::from_str(include_str!("../fixtures/named_ga_store_cost.json")).unwrap();
+    for limit in ["4602", "4603"] {
+        let case = &cases[limit];
+        for (variant, protocol) in [
+            ("ceres", None),
+            ("later", Some(Protocol::Arcus)),
+            ("later", Some(Protocol::Salus)),
+        ] {
+            let mut input = fixture.clone();
+            let history = input["history"].as_array_mut().unwrap();
+            history[3]["signed"][2] = case["rewrite"].clone();
+            let overrides = case[variant].as_array().unwrap();
+            assert_eq!(overrides.len(), 2);
+            for (row, expected) in history[3..].iter_mut().zip(overrides) {
+                assert_eq!(row["height"], 941_701);
+                for (field, value) in expected.as_object().unwrap() {
+                    assert!(matches!(
+                        field.as_str(),
+                        "before" | "gas" | "events" | "prefix" | "changes"
+                    ));
+                    row[field] = value.clone();
+                }
+            }
+            check_history(&input, protocol.map(|p| (941_701, p)));
+        }
+    }
+}
+
 // Ceres with nested authorizations. The GA persists both AUTH_TX values,
 // including each unresolved spend recipient. The payer becomes the name
 // owner and hands it back before revocation. Failed leaves still leave the
