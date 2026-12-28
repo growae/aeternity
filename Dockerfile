@@ -30,7 +30,7 @@ ENV HOME=/home/aeternity \
     PATH=/home/aeternity/node/bin:$PATH
 WORKDIR /home/aeternity/node
 COPY --from=builder /out/ bin/
-COPY LICENSE* licenses/
+COPY THIRD_PARTY_NOTICES ./
 COPY container/ resources/
 COPY crates/ae-node/src/configuration/schema.json data/aeternity_config_schema.json
 COPY crates/ae-state/data/mainnet_accounts.json resources/aecore/.genesis/accounts.json
