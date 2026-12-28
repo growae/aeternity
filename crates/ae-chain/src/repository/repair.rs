@@ -278,7 +278,12 @@ fn finish<S: Read>(
         return Err(Failure::StateHash { actual, expected });
     }
     let mut writes = Writes::new();
-    let bytes = ledger::staged_nodes(&mut writes, &state, Overlay::pending, limits.commit_bytes)?;
+    let bytes = ledger::staged_nodes(
+        &mut writes,
+        &state,
+        Overlay::pending_node,
+        limits.commit_bytes,
+    )?;
     // Matching the six-root header is insufficient: an unchanged subtree or
     // an expiry-cache descendant may still be absent from the backing store.
     let staged = Staged {

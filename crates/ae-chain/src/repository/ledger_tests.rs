@@ -198,17 +198,17 @@ fn staged_nodes_include_six_state_roots_and_both_expiry_caches_once() {
     };
     let mut writes = Writes::new();
     let trees = Trees::from_roots_lazy(&state, roots[6], roots[7], trie.into_store());
-    let bytes = staged_nodes(&mut writes, &trees, MemoryStore::nodes, usize::MAX).unwrap();
+    let bytes = staged_nodes(&mut writes, &trees, memory_node, usize::MAX).unwrap();
     assert_eq!(writes.len(), 8);
     for hash in roots.into_iter().flatten() {
         assert!(writes.contains_key(&key(NODES, hash.0)));
     }
     assert_eq!(
-        staged_nodes(&mut writes, &trees, MemoryStore::nodes, 0).unwrap(),
+        staged_nodes(&mut writes, &trees, memory_node, 0).unwrap(),
         0
     );
     assert_eq!(
-        staged_nodes(&mut Writes::new(), &trees, MemoryStore::nodes, bytes - 1),
+        staged_nodes(&mut Writes::new(), &trees, memory_node, bytes - 1),
         Err(Error::ResourceLimit)
     );
 }
@@ -249,7 +249,7 @@ fn staged_overlay_follows_cached_children_and_stops_before_backing_reads() {
     let expected = [root, branch, leaves[0]];
     let bytes = expected.iter().map(|h| 33 + raw[h].len()).sum::<usize>();
     assert_eq!(
-        staged_nodes(&mut writes, &trees, Overlay::pending, bytes).unwrap(),
+        staged_nodes(&mut writes, &trees, Overlay::pending_node, bytes).unwrap(),
         bytes
     );
     assert_eq!(writes.len(), 3);
@@ -258,10 +258,64 @@ fn staged_overlay_follows_cached_children_and_stops_before_backing_reads() {
     }
     let empty = Trees::from_roots_lazy(&StateRoots::default(), None, None, cache);
     assert_eq!(
-        staged_nodes(&mut Writes::new(), &empty, Overlay::pending, 0).unwrap(),
+        staged_nodes(&mut Writes::new(), &empty, Overlay::pending_node, 0).unwrap(),
         0
     );
 }
+
+#[test]
+fn staged_nodes_follow_divergent_snapshots_without_publishing_stale_nodes() {
+    use ae_trie::{Nibbles, Trie};
+    let mut flat = Trie::default();
+    let mut staged = Trie::new(Overlay::new(MemoryStore::default(), Default::default()));
+    for i in 0..256u16 {
+        let path = Nibbles::from_bytes(&i.to_be_bytes());
+        let value = Value::Bytes(vec![i as u8; 64]);
+        flat.put(&path, value.clone()).unwrap();
+        staged.put(&path, value).unwrap();
+    }
+    let parent = staged.root_hash().unwrap();
+    assert_eq!(flat.root_hash(), Some(parent));
+    for branch in [42u16, 171] {
+        let mut sibling = staged.clone();
+        let mut reference = flat.clone();
+        let path = Nibbles::from_bytes(&branch.to_be_bytes());
+        let value = Value::Bytes(vec![branch as u8; 80]);
+        reference.put(&path, value.clone()).unwrap();
+        sibling.put(&path, value).unwrap();
+        assert_eq!(sibling.root_hash(), reference.root_hash());
+        let root = sibling.root_hash().unwrap();
+        assert_ne!(parent, root);
+        assert!(staged.store().pending_node(&root).is_none());
+        let state = StateRoots {
+            accounts: Some(root),
+            ..Default::default()
+        };
+        let expected = Trees::from_roots_lazy(&state, None, None, reference.into_store());
+        let actual = Trees::from_roots_lazy(&state, None, None, sibling.into_store());
+        let mut all = Writes::new();
+        let limit = staged_nodes(&mut all, &expected, memory_node, usize::MAX).unwrap();
+        assert!(all.len() > 256);
+        assert!(!all.contains_key(&key(NODES, parent.0)));
+        assert!(matches!(
+            staged_nodes(
+                &mut Writes::new(),
+                &actual,
+                Overlay::pending_node,
+                limit - 1
+            ),
+            Err(Error::ResourceLimit)
+        ));
+        let mut writes = Writes::new();
+        assert_eq!(
+            staged_nodes(&mut writes, &actual, Overlay::pending_node, limit).unwrap(),
+            limit
+        );
+        assert_eq!(writes, all);
+    }
+    assert_eq!(staged.root_hash(), Some(parent));
+}
+
 fn seal_view(block: &Block, record: Vec<u8>) -> View<Memory> {
     let hash = block.hash().unwrap();
     let mut db = Memory::default();

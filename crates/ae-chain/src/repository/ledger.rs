@@ -349,12 +349,16 @@ fn state_trees<S: NodeReader>(t: &Trees<S, S>) -> [&ae_trie::Trie<S>; 8] {
         t.oracles.cache(),
     ]
 }
+fn memory_node<'a>(store: &'a MemoryStore, hash: &Hash256) -> Option<&'a [u8]> {
+    store.nodes().get(hash).map(Vec::as_slice)
+}
+
 // aeu_mp_trees:commit_reachable_to_db/1 walks only cached paths below
 // the final roots. A cache miss stops at the existing database subtree.
 pub(super) fn staged_nodes<S: NodeReader>(
     writes: &mut Writes,
     trees: &Trees<S, S>,
-    cached: fn(&S) -> &BTreeMap<Hash256, Vec<u8>>,
+    cached: for<'a> fn(&'a S, &Hash256) -> Option<&'a [u8]>,
     limit: usize,
 ) -> Result<usize, Error> {
     let mut bytes = 0usize;
@@ -362,12 +366,11 @@ pub(super) fn staged_nodes<S: NodeReader>(
         let Some(root) = tree.root_hash() else {
             continue;
         };
-        let cache = cached(tree.store());
         // Each tree has its own cache. Only the physical writes are shared.
         let mut seen = std::collections::BTreeSet::new();
         let mut pending = vec![root];
         while let Some(hash) = pending.pop() {
-            let Some(raw) = cache.get(&hash) else {
+            let Some(raw) = cached(tree.store(), &hash) else {
                 continue;
             };
             if !seen.insert(hash) {
@@ -386,7 +389,7 @@ pub(super) fn staged_nodes<S: NodeReader>(
                     .and_then(|n| n.checked_add(raw.len()))
                     .filter(|n| *n <= limit)
                     .ok_or(Error::ResourceLimit)?;
-                entry.insert(Some(raw.clone()));
+                entry.insert(Some(raw.to_vec()));
             }
         }
     }
@@ -479,7 +482,7 @@ pub fn bootstrap<S: Read>(
         fork: hash,
     };
     let mut writes = Writes::new();
-    staged_nodes(&mut writes, trees, MemoryStore::nodes, limits.commit_bytes)?;
+    staged_nodes(&mut writes, trees, memory_node, limits.commit_bytes)?;
     store_block(&mut writes, &block, &record, &view.config)?;
     put(&mut writes, key(CANONICAL, hash.0), vec![]);
     put(&mut writes, key(KEYS, 0u64.to_be_bytes()), hash.0.to_vec());
@@ -1195,7 +1198,12 @@ fn finish<S: Read>(
     let current = block.hash().map_err(|_| InsertError::Encoding)?;
     let header = block.header();
     let mut change = selection(view, block, &record, limits.ancestry)?;
-    staged_nodes(&mut writes, &state, Overlay::pending, limits.commit_bytes)?;
+    staged_nodes(
+        &mut writes,
+        &state,
+        Overlay::pending_node,
+        limits.commit_bytes,
+    )?;
     store_block(&mut writes, block, &record, &view.config)?;
     if matches!(block, Block::Micro(_)) {
         put(
