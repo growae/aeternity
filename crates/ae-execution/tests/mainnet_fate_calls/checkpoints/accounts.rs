@@ -1,4 +1,6 @@
 use super::*;
+#[path = "accounts/continuity.rs"]
+mod continuity;
 use ae_types::Signature;
 use batch::{Failure, Options, Rejection};
 
@@ -68,6 +70,17 @@ fn body(case: &J) -> Vec<SignedTransaction<Transaction>> {
     signed
 }
 
+fn empty() -> Trees {
+    Trees {
+        accounts: Default::default(),
+        calls: Default::default(),
+        channels: Default::default(),
+        contracts: Default::default(),
+        oracles: Default::default(),
+        names: Default::default(),
+    }
+}
+
 fn run_step(state: &mut Trees, case: &J, profile: &J) {
     let step = &case["step"];
     let signed = body(case);
@@ -85,7 +98,25 @@ fn run_step(state: &mut Trees, case: &J, profile: &J) {
     writes["calls"] = json!([{"key":call[0],"value":call[1]}]);
     writes["state_root"] = step["state"].clone();
     let expected = sponsored::apply_changes(&snapshot(state), &writes);
-    with_config(&case["context"], profile, |ctx, cfg| {
+    check_batch(
+        state,
+        &case["context"],
+        profile,
+        &signed,
+        &rendered,
+        expected,
+    );
+}
+
+fn check_batch(
+    state: &mut Trees,
+    context: &J,
+    profile: &J,
+    signed: &[SignedTransaction<Transaction>],
+    step: &J,
+    expected: J,
+) {
+    with_config(context, profile, |ctx, cfg| {
         let limit = step["gas"]
             .as_array()
             .unwrap()
@@ -98,7 +129,7 @@ fn run_step(state: &mut Trees, case: &J, profile: &J) {
             tx_events: true,
             ..Default::default()
         };
-        let result = batch::apply(&signed, &mut candidate, ctx, &cfg, &opts).unwrap();
+        let result = batch::apply(signed, &mut candidate, ctx, &cfg, &opts).unwrap();
         let last = signed.len() - 1;
         assert!(
             matches!(result.rejected.as_slice(),[(index,Rejection::Failure(Failure::GasLimitExceeded))] if *index==last)
@@ -116,8 +147,8 @@ fn run_step(state: &mut Trees, case: &J, profile: &J) {
             state,
             ctx,
             &cfg,
-            &signed,
-            &rendered,
+            signed,
+            step,
             0,
             crate::historical_state::roots,
         );
@@ -135,14 +166,7 @@ fn mainnet_iris_and_ceres_attachments_proposals_and_authorized_spends() {
         serde_json::from_str(include_str!("../../fixtures/mainnet_fate_accounts.json")).unwrap();
     assert_eq!(cases.len(), 49);
     for profile in DATA["profiles"].as_array().unwrap() {
-        let mut state = Trees {
-            accounts: Default::default(),
-            calls: Default::default(),
-            channels: Default::default(),
-            contracts: Default::default(),
-            oracles: Default::default(),
-            names: Default::default(),
-        };
+        let mut state = empty();
         let mut height = 0;
         let mut counts = [0; 4];
         for case in &cases {
