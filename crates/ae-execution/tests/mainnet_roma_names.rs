@@ -12,6 +12,8 @@ use serde_json::Value;
 mod deadlines;
 #[path = "mainnet_roma_names/batch.rs"]
 mod preclaims;
+#[path = "mainnet_roma_names/updates.rs"]
+mod updates;
 
 fn bytes(value: &Value) -> Vec<u8> {
     hex::decode(value.as_str().unwrap()).unwrap()
