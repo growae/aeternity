@@ -373,6 +373,40 @@ fn maintenance_open_preserves_structural_validation_and_refuses_invalid_metadata
 
 #[cfg(unix)]
 #[test]
+fn disk_owners_never_open_a_lossy_directory_name() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let directory = Temp::new();
+    let raw = directory.0.join(std::ffi::OsStr::from_bytes(b"data-\xff"));
+    let other = directory.0.join("data-\u{fffd}");
+    let id = crate::tests::identity();
+    let db = Database::open(&other, id.clone()).unwrap();
+    db.commit(crate::tests::plan(&db)).unwrap();
+    let baseline = all(&db);
+    drop(db);
+
+    // Some filesystems reject the byte sequence at directory creation.
+    if std::fs::create_dir(&raw).is_ok() {
+        let alias = directory.0.join("alias");
+        std::os::unix::fs::symlink(&raw, &alias).unwrap();
+        for path in [&raw, &alias] {
+            assert!(matches!(
+                Database::open(path, id.clone()),
+                Err(Error::Backend(reason)) if reason.contains("UTF-8")
+            ));
+            assert!(matches!(
+                Maintenance::open(path, id.clone(), Default::default()),
+                Err(Error::Backend(reason)) if reason.contains("UTF-8")
+            ));
+        }
+    } else {
+        assert!(Database::open(&raw, id.clone()).is_err());
+    }
+    assert_eq!(all(&Database::open(&other, id).unwrap()), baseline);
+}
+
+#[cfg(unix)]
+#[test]
 fn disk_owners_are_exclusive_across_directory_aliases() {
     let directory = Temp::new();
     let real = directory.0.join("data");

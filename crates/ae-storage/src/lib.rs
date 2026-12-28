@@ -364,6 +364,11 @@ impl Database {
             .map_err(|error| Error::Backend(error.to_string()))?;
         #[cfg(unix)]
         let path = directory.as_deref();
+        // rocksdb 0.24 uses to_string_lossy for its C path. A UTF-8 alias
+        // can resolve to a non-UTF-8 target and select a different database.
+        if path.is_some_and(|path| path.to_str().is_none()) {
+            return Err(Error::Backend("database path is not valid UTF-8".into()));
+        }
         // rocksdb 0.24 calls std::fs::create_dir_all even with a memory Env.
         // Use the already-existing filesystem root as the virtual DB name,
         // never the user's database directory. All DB files and locks live
