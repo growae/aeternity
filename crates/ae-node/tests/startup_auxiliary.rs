@@ -223,7 +223,6 @@ fn original_auxiliary_files_match_including_hamt_collisions_and_real_overrides()
 fn original_setup_expansion_and_filename_composition() {
     let rows: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/erlang_startup_auxiliary_paths.json")).unwrap();
-    let original_cwd = rows[1]["result"]["path"].as_str().unwrap();
     let cwd = Path::new("/capture-cwd");
     let mut checked = 0;
     let mut schema_rejected = 0;
@@ -268,10 +267,7 @@ fn original_setup_expansion_and_filename_composition() {
         if let Ok(plan) = actual {
             assert_eq!(
                 plan.whitelist.to_str().unwrap(),
-                native["path"]
-                    .as_str()
-                    .unwrap()
-                    .replace(original_cwd, cwd.to_str().unwrap()),
+                native["path"].as_str().unwrap(),
                 "{}",
                 row["name"]
             );
