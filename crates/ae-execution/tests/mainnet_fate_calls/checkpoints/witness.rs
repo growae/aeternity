@@ -21,7 +21,9 @@ fn check_missing(
         ae_trie::MemoryStore::default(),
     );
     match signed[index].transaction().view().kind() {
-        Kind::GaMeta | Kind::GaAttach => incomplete.contracts = empty.contracts,
+        Kind::ContractCall | Kind::GaMeta | Kind::GaAttach => {
+            incomplete.contracts = empty.contracts
+        }
         Kind::NamePreclaim | Kind::NameClaim | Kind::NameTransfer | Kind::NameRevoke => {
             incomplete.names = empty.names
         }
@@ -96,6 +98,9 @@ pub(super) fn replay(case: &J, check_subject: fn(&Trees, &J, &J)) -> Kind {
     let (committed, names, oracles) = roots(&state);
     assert_eq!(committed.hash().0, m.common.state_hash);
     let cache = |v: &J| (!v.is_null()).then(|| Hash256(key(v)));
+    if let Some(contracts) = step.get("contracts") {
+        assert_eq!(committed.contracts, cache(contracts));
+    }
     assert_eq!(names, cache(&step["expiry"][0]));
     assert_eq!(oracles, cache(&step["expiry"][1]));
     check_subject(&state, step, &step["after"]);

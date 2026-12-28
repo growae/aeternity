@@ -1,6 +1,8 @@
 use super::*;
 use ae_execution::transactions::batch;
 
+#[path = "checkpoints/aevm.rs"]
+mod aevm;
 #[path = "checkpoints/canonical.rs"]
 mod canonical;
 #[path = "checkpoints/disputes.rs"]
@@ -110,14 +112,21 @@ fn execute_step<S: std::fmt::Debug + PartialEq>(
     assert_eq!(txs.remaining_gas, Some(0.into()));
     assert!(txs.rejected.is_empty());
     assert_eq!(txs.accepted.len(), signed.len());
+    let mut calls = step
+        .get("calls")
+        .map(|v| v.as_array().unwrap().iter().peekable());
     for (j, (index, receipt)) in txs.accepted.iter().enumerate() {
         assert_eq!(*index, j);
         assert_eq!(receipt.gas, number(&gas[j]));
         assert_eq!(receipt.transaction_hash, Some(signed[j].hash()));
-        let expected_call = step.get("call").filter(|_| {
-            step.get("index")
-                .is_none_or(|i| i.as_u64() == Some(j as u64))
-        });
+        let expected_call = if let Some(calls) = calls.as_mut() {
+            calls.next_if(|call| call["index"].as_u64() == Some(j as u64))
+        } else {
+            step.get("call").filter(|_| {
+                step.get("index")
+                    .is_none_or(|i| i.as_u64() == Some(j as u64))
+            })
+        };
         assert_eq!(receipt.call.is_some(), expected_call.is_some());
         if let Some(call) = &receipt.call {
             let expected = expected_call.unwrap();
@@ -142,6 +151,7 @@ fn execute_step<S: std::fmt::Debug + PartialEq>(
             assert_eq!(call.serialize().unwrap(), bytes(&expected["serialized"]));
         }
     }
+    assert!(calls.is_none_or(|mut rest| rest.next().is_none()));
     let events = txs
         .events
         .iter()
