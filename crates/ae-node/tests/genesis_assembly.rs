@@ -650,6 +650,20 @@ fn configured_hyperchain_genesis_matches_original_contract_roots_and_reopens() {
         // genesis contract IDs and validator registrations.
         let mut user = cfg.user_map().clone();
         user["chain"]["consensus"]["0"]["config"]["child_block_time"] = json!(3000);
+        // The same selected plugin must leave the user reward callbacks
+        // intact, including their defaults and values above u64::MAX.
+        let config = &mut user["chain"]["consensus"]["0"]["config"];
+        let mut subsidy = 0.into();
+        let mut shares = [0.into(), 100.into(), 0.into()];
+        if protocol == 7 {
+            config["fixed_coinbase"] = json!(421);
+            config["fee_distribution"] = json!([30, 50, 20]);
+            subsidy = 421.into();
+            shares = [30.into(), 50.into(), 20.into()];
+        } else if protocol == 8 {
+            config["fixed_coinbase"] = serde_json::from_str("18446744073709551616").unwrap();
+            subsidy = ae_types::Unsigned::from_field_bytes(&[1, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        }
         let user = Configuration::from_value(user).unwrap();
         let mut override_ctx = tmp.context();
         override_ctx
@@ -659,12 +673,25 @@ fn configured_hyperchain_genesis_matches_original_contract_roots_and_reopens() {
                 json!({"0":{
                     "type":"hyperchain","config":{
                         "parent_chain":{"parent_epoch_length":37},
+                        "fixed_coinbase":900, "fee_distribution":[10, 70, 20],
                         "election_contract":api::encode(ApiType::ContractPubkey,&[55;32]),
                         "initial_validators":[{}]
                     }
                 }}),
             )
             .unwrap();
+        let bound = settings(&user, &override_ctx, b"ae_hc_reference");
+        for (name, value) in [
+            ("fixed_coinbase", json!(999)),
+            ("fee_distribution", json!([5, 80, 15])),
+        ] {
+            let mut changed = user.user_map().clone();
+            changed["chain"]["consensus"]["0"]["config"][name] = value;
+            let changed = Configuration::from_value(changed).unwrap();
+            let other = settings(&changed, &override_ctx, b"ae_hc_reference");
+            assert_eq!(bound.consensus(), other.consensus());
+            assert_ne!(bound, other);
+        }
         let resolved = user.resolve(&override_ctx).unwrap();
         let ids = presets::hyperchain::Settings::resolve(&resolved, Default::default())
             .unwrap()
@@ -687,6 +714,8 @@ fn configured_hyperchain_genesis_matches_original_contract_roots_and_reopens() {
         );
         let execution = mixed.hyperchain_config(Default::default()).unwrap();
         assert_eq!(execution.profile.contracts, ids);
+        assert_eq!(execution.rules.fixed_coinbase, subsidy);
+        assert_eq!(execution.rules.fee_distribution, shares);
         assert_eq!(execution.rules.consensus.parent_epoch_length, 37u64.into());
         let open = mixed
             .open(tmp.0.join("configured-db"), Default::default())
@@ -694,6 +723,8 @@ fn configured_hyperchain_genesis_matches_original_contract_roots_and_reopens() {
         let prepared =
             bootstrap::configured::hyperchain::Prepared::new(open, Default::default()).unwrap();
         assert_eq!(prepared.execution().profile.contracts, ids);
+        assert_eq!(prepared.execution().rules.fixed_coinbase, subsidy);
+        assert_eq!(prepared.execution().rules.fee_distribution, shares);
         assert_eq!(
             prepared.runtime().eoe.eoe.host.election_contract,
             ids.election

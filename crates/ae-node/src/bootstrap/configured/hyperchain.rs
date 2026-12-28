@@ -103,18 +103,16 @@ fn build(
     if rules.reward_delay < ae_protocol::coinbase::FRAUD_REPORT_DELAY {
         return Err(Error::Field("beneficiary_reward_delay"));
     }
-    if let Some(value) = specification.config().get("fixed_coinbase") {
-        rules.fixed_coinbase = presets::balance(value).map_err(Error::Presets)?;
-    }
-    if let Some(value) = specification.config().get("fee_distribution") {
-        let values = value.as_array().ok_or(Error::Field("fee_distribution"))?;
-        if values.len() != 3 {
-            return Err(Error::Field("fee_distribution"));
-        }
-        for (out, value) in rules.fee_distribution.iter_mut().zip(values) {
-            *out = presets::balance(value).map_err(Error::Presets)?;
-        }
-    }
+    let rewards = recipe
+        .settings
+        .hyperchain_rewards()
+        .map_err(|error| match error {
+            presets::Error::Configuration("fee_distribution") => Error::Field("fee_distribution"),
+            other => Error::Presets(other),
+        })?
+        .ok_or(Error::Binding)?;
+    rules.fixed_coinbase = rewards.fixed_coinbase;
+    rules.fee_distribution = rewards.fee_distribution;
     let owned = Arc::new(recipe.execution.execution().clone());
     let (profile, aevm) = owned.with_config(|base| {
         let fate = base.fate.expect("configured execution retains FATE");

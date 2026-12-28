@@ -13,6 +13,7 @@ use std::{fmt, sync::Arc};
 
 mod beneficiaries;
 mod child_timing;
+mod hyperchain_rewards;
 pub mod mine_rate;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +41,7 @@ pub struct Settings {
     consensus: Checked,
     genesis_time: u64,
     child_timing: child_timing::Input,
+    hyperchain_rewards: Option<Arc<Result<hyperchain_rewards::Rewards, presets::Error>>>,
     hyperchain_contracts: Option<Arc<Result<Contracts, presets::Error>>>,
     expected_mine_rate: mine_rate::Input,
     retarget_rate: ae_consensus::target::MineRate,
@@ -56,6 +58,7 @@ impl PartialEq for Settings {
             && self.consensus == other.consensus
             && self.genesis_time == other.genesis_time
             && self.child_timing == other.child_timing
+            && self.hyperchain_rewards == other.hyperchain_rewards
             && self.hyperchain_contracts == other.hyperchain_contracts
             && self.expected_mine_rate == other.expected_mine_rate
             && self.micro_cycle_ms == other.micro_cycle_ms
@@ -119,6 +122,8 @@ impl Settings {
         // Defer errors to the contract consumer so preset error ordering stays intact.
         let hyperchain_contracts = (consensus.genesis().kind() == Kind::Hyperchain)
             .then(|| Arc::new(presets::hyperchain::configured_contracts(resolved)));
+        let hyperchain_rewards = (consensus.genesis().kind() == Kind::Hyperchain)
+            .then(|| Arc::new(hyperchain_rewards::Rewards::resolve(resolved)));
         let expected_mine_rate = mine_rate::Input::select(resolved);
         let retarget_rate = expected_mine_rate.retarget();
         Ok(Self {
@@ -128,6 +133,7 @@ impl Settings {
             consensus,
             genesis_time,
             child_timing,
+            hyperchain_rewards,
             hyperchain_contracts,
             reward_delay: beneficiary_reward_delay(resolved)?,
             micro_cycle_ms: micro_block_cycle(resolved)
@@ -149,6 +155,11 @@ impl Settings {
     }
     pub(crate) fn hyperchain_contracts(&self) -> Result<Option<Contracts>, presets::Error> {
         self.hyperchain_contracts.as_deref().cloned().transpose()
+    }
+    pub(crate) fn hyperchain_rewards(
+        &self,
+    ) -> Result<Option<hyperchain_rewards::Rewards>, presets::Error> {
+        self.hyperchain_rewards.as_deref().cloned().transpose()
     }
     pub fn expected_mine_rate(&self) -> Result<mine_rate::Value, super::resolution::Error> {
         self.expected_mine_rate.read()
