@@ -1,7 +1,7 @@
 // aesc_fsm retained responder attach and reestablish callbacks, fa2a6d7.
 // Copyright (c) Aeternity developers. ISC notice: repository LICENSE.
 use super::*;
-use crate::channels::reestablish;
+use crate::channels::{reconnect::Connecting, reestablish};
 use ae_channels::opening::reconnect::{Binding, Transport};
 use std::{future::Future, pin::Pin};
 
@@ -28,6 +28,30 @@ pub(super) struct Pending {
     base: Arc<State>,
     state: Arc<State>,
 }
+
+// A routed request already consumed its listener. A ready transfer can win
+// timeout_at even when the operation deadline has passed. Keep that outcome
+// for the next turn instead of losing both the transport and its first frame.
+async fn receive_attachment(
+    slot: &mut Option<Connecting>,
+    deadline: Instant,
+) -> Result<Option<(Transport, session::Received)>, Error> {
+    let Some(attaching) = slot else {
+        return Ok(None);
+    };
+    let result = tokio::time::timeout_at(deadline, attaching)
+        .await
+        .map_err(|_| Error::Timeout)?;
+    if deadline <= Instant::now() {
+        *slot = Some(Box::pin(std::future::ready(result)));
+        return Err(Error::Timeout);
+    }
+    *slot = None;
+    let (peer, first) =
+        result.map_err(|e| Error::Funding(Box::new(funding::Error::Opening(Box::new(e)))))?;
+    Ok(Some((peer, first.ok_or(Error::Binding)?)))
+}
+
 impl Session {
     pub(in crate::channels) fn failed_reconnect_reason(&self) -> Option<&'static str> {
         let pending = self.reconnect.as_ref()?;
@@ -75,6 +99,14 @@ impl Session {
         deadline: Instant,
     ) -> Result<(), Error> {
         self.check(deadline)?;
+        self.bind_responder(transport, first)
+    }
+
+    fn bind_responder(
+        &mut self,
+        transport: Transport,
+        first: session::Received,
+    ) -> Result<(), Error> {
         if self.role() != Role::Responder
             || !matches!(self.phase(), Phase::Open | Phase::Closing)
             || (self.phase() == Phase::Open && !self.peer_disconnected)
@@ -140,16 +172,14 @@ impl Session {
         &mut self,
         deadline: Instant,
     ) -> Result<(), Error> {
-        if let Some(pending) = &mut self.established.channel.pending
-            && let Some(attaching) = &mut pending.attaching
-        {
-            let result = tokio::time::timeout_at(deadline, attaching)
-                .await
-                .map_err(|_| Error::Timeout)?;
-            pending.attaching = None;
-            let (peer, first) = result
-                .map_err(|e| Error::Funding(Box::new(funding::Error::Opening(Box::new(e)))))?;
-            self.attach_responder(peer, first.ok_or(Error::Binding)?, deadline)?;
+        if self.reconnect.is_none() {
+            self.check(deadline)?;
+            if let Some(pending) = &mut self.established.channel.pending
+                && let Some((peer, first)) =
+                    receive_attachment(&mut pending.attaching, deadline).await?
+            {
+                self.bind_responder(peer, first)?;
+            }
         }
         loop {
             self.check(deadline)?;
@@ -359,5 +389,95 @@ impl Session {
                 Stage::Failed => return Err(Error::ReestablishChannel),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ae_channels::{
+        admission::Admission,
+        listener::{Intake, manager::Manager},
+        opening::reconnect::{self, Listener},
+        routing::Router,
+    };
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn ready_attachment_keeps_the_peer_and_first_frame_across_expiry() {
+        let binding = Binding {
+            chain: [7; 32],
+            channel: [9; 32],
+        };
+        let admission = Admission::new(0, 2);
+        let budget = session::Budget::new(8 << 20, 8 << 20).unwrap();
+        let router = Router::new(Default::default()).unwrap();
+        let manager = Manager::new(
+            router.clone(),
+            budget.clone(),
+            Intake::new(2).unwrap(),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+        let listener = Listener::listen(
+            "127.0.0.1:0".parse().unwrap(),
+            binding,
+            &admission,
+            &manager.handle(),
+            &router,
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let client = reconnect::connect(
+            listener.local_addr(),
+            binding,
+            &admission,
+            budget,
+            Default::default(),
+            deadline,
+        )
+        .await
+        .unwrap();
+        let message = codec::Message::ChannelReestablish(codec::Reestablish {
+            chain_hash: &binding.chain,
+            channel_id: &binding.channel,
+            tx: &[21, 22],
+        });
+        client
+            .sender()
+            .try_send(&message, deadline)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let (server, first) = listener.wait(deadline).await.unwrap();
+        let generation = first.generation().clone();
+        let mut slot: Option<Connecting> =
+            Some(Box::pin(std::future::ready(Ok((server, Some(first))))));
+        for _ in 0..2 {
+            assert!(matches!(
+                receive_attachment(&mut slot, Instant::now()).await,
+                Err(Error::Timeout)
+            ));
+            assert_eq!(admission.admitted().unwrap(), 2);
+        }
+        let (peer, first) = receive_attachment(&mut slot, deadline)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.message().unwrap(), message);
+        assert_eq!(first.generation(), &generation);
+        assert_eq!(peer.sender().generation(), &generation);
+        assert!(
+            receive_attachment(&mut slot, deadline)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        drop(first);
+        tokio::join!(client.shutdown(), peer.shutdown());
+        manager.shutdown().await;
+        assert_eq!(admission.admitted().unwrap(), 0);
     }
 }
