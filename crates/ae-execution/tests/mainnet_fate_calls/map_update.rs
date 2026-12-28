@@ -308,3 +308,84 @@ fn lima_map_lookup_retries_with_the_same_state_and_matches_the_original_call() {
     assert_eq!(call.serialize().unwrap(), bytes(&row["call"]["encoded"]));
     assert_eq!(snapshot(&state), snapshot(&expected));
 }
+
+// Both get_map calls in microblock 18 of mainnet generation 262,290.
+// Each independent OTP projection uses the original caller nonce, a
+// 100 AE balance and only the nonempty map rows observed by that call.
+#[test]
+fn lima_map_lookups_with_values_match_both_projected_receipts() {
+    let block: J = serde_json::from_str(include_str!("../fixtures/lima_map_values.json")).unwrap();
+    let transactions: Vec<_> = block["signed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| api::decode_as(ApiType::Transaction, v.as_str().unwrap()).unwrap())
+        .collect();
+    assert_eq!(transactions.len(), 5);
+    let cases = block["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 2);
+    for (i, case) in cases.iter().enumerate() {
+        let mut row = case.clone();
+        for field in [
+            "header",
+            "block_hash",
+            "beneficiary",
+            "difficulty",
+            "contract",
+            "contract_account",
+        ] {
+            row[field] = block[field].clone();
+        }
+        let (row, signed) = decode_block_call(row, 262_290, &transactions, i + 1);
+        let call = &row["call"];
+        let store: Vec<_> = case["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                let index = item[1].as_u64().unwrap() as usize;
+                json!([item[0], block["values"][index]])
+            })
+            .collect();
+        let mut state = projected_state(&row, call, &row["caller_before"], &store, false);
+        if i == 0 {
+            check_limit(
+                &row,
+                &signed,
+                &mut state,
+                ae_vm_fate::Limits {
+                    max_nodes: 256_000_000,
+                    max_bytes: 1536 * 1024 * 1024,
+                    ..Default::default()
+                },
+            );
+        }
+        let result = with_config(&row, &DATA["profiles"][0], |context, config| {
+            batch::apply(
+                std::slice::from_ref(&signed),
+                &mut state,
+                context,
+                &config,
+                &batch::Options::strict_block(6_000_000.into()),
+            )
+            .unwrap()
+        });
+        assert!(result.rejected.is_empty());
+        let [(0, receipt)] = result.accepted.as_slice() else {
+            panic!()
+        };
+        assert_eq!(receipt.transaction_hash, Some(signed.hash()));
+        assert_eq!(receipt.gas, number(&row["used_gas"]));
+        let actual = receipt.call.as_ref().unwrap();
+        assert_eq!(actual.gas_used, number(&call["public"]["gas_used"]));
+        assert_eq!(json!(actual.return_value.len()), call["output_bytes"]);
+        // The digest binds the entire original serialized receipt, including
+        // the order and bytes of every returned key and value.
+        let raw = actual.serialize().unwrap();
+        assert_eq!(ae_crypto::blake2b_256(&raw).0, key(&call["digest"]));
+        let mut expected = call.clone();
+        expected["encoded"] = json!(hex::encode(raw));
+        let after = projected_state(&row, &expected, &row["caller_after"], &store, true);
+        assert_eq!(snapshot(&state), snapshot(&after));
+    }
+}
