@@ -7,7 +7,7 @@ use ae_tx::{
 };
 use ae_types::{AccountPublicKey, Id, IdTag, Unsigned};
 use num_bigint::BigUint;
-use num_traits::{FromPrimitive, ToPrimitive};
+use num_traits::FromPrimitive;
 
 pub use unilateral::{Options, Prepared, RawOptions, RawTtl, Ttl};
 
@@ -44,10 +44,7 @@ pub fn split_fee(
         limits.check(n)?;
     }
     let fee = BigUint::from_bytes_be(fee.as_bytes());
-    let floating = fee
-        .to_f64()
-        .filter(|n| n.is_finite())
-        .ok_or(Error::Arithmetic)?;
+    let floating = funding::otp_float(&fee).ok_or(Error::Arithmetic)?;
     let half = floating / 2.0;
     let ceil = BigUint::from_f64(half.ceil()).ok_or(Error::Arithmetic)?;
     let floor = BigUint::from_f64(half.floor()).ok_or(Error::Arithmetic)?;

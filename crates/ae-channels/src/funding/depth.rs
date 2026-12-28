@@ -3,7 +3,7 @@
 use crate::opening::{Depth, Strategy};
 use ae_types::Unsigned;
 use num_bigint::BigUint;
-use num_traits::{FromPrimitive, ToPrimitive};
+use num_traits::FromPrimitive;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -12,10 +12,7 @@ pub enum Error {
 }
 
 fn float(n: &Unsigned) -> Result<f64, Error> {
-    BigUint::from_bytes_be(n.as_bytes())
-        .to_f64()
-        .filter(|n| n.is_finite())
-        .ok_or(Error::Arithmetic)
+    super::otp_float(&BigUint::from_bytes_be(n.as_bytes())).ok_or(Error::Arithmetic)
 }
 
 // These are native floating-point operations, not an integer nth-root policy.
@@ -78,6 +75,26 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn fee_depth_uses_native_word_rounding_for_fee_and_price() {
+        // aesc_fsm:min_depth/3 on OTP 26, including a square root
+        // that crosses an integer boundary at a gas price of 1e9.
+        let base = (1_u128 << 64) + (1_u128 << 53);
+        for (factor, fee, price, blocks) in [
+            (1, base + 2049, base, 1),
+            (1, base + 6143, base + 2049, 2),
+            (2, 18_455_765_904_000_006_143, 1_000_000_000, 135_853),
+        ] {
+            let depth = Depth {
+                strategy: Strategy::TxFee,
+                value: factor.into(),
+            };
+            let fee = Unsigned::from_decimal(&fee.to_string()).unwrap();
+            let price = Unsigned::from_decimal(&price.to_string()).unwrap();
+            assert_eq!(minimum(&depth, &fee, &price), Ok(blocks.into()));
+        }
+    }
+
     #[test]
     fn operational_limit_does_not_change_plain_strategy_inputs() {
         let huge = Unsigned::from_field_bytes(&vec![1; 4097]).unwrap();

@@ -62,6 +62,27 @@ fn native_mutual_fee_splits_preserve_float_rounding_overflow_and_error_order() {
 }
 
 #[test]
+fn mutual_close_fee_rounds_each_word_before_testing_the_balances() {
+    // aesc_fsm:pay_close_mutual_fee/3, OTP 26. The initiator holds
+    // floor(Fee / 2) in integer units. The responder holds the full fee.
+    let amount = |n: u128| Unsigned::from_decimal(&n.to_string()).unwrap();
+    let base = (1_u128 << 64) + (1_u128 << 53);
+    for (fee, initiator, responder) in [
+        (base + 2049, 1024, 9_227_875_636_482_148_353),
+        (base + 6143, 0, 9_227_875_636_482_149_375),
+    ] {
+        let balances = split_fee(
+            &amount(fee),
+            &amount(fee / 2),
+            &amount(fee),
+            Default::default(),
+        )
+        .unwrap();
+        assert_eq!(balances, [amount(initiator), amount(responder)]);
+    }
+}
+
+#[test]
 fn native_mutual_builders_match_all_protocols_balances_fees_nonces_and_ttls() {
     let data = fixture();
     let rows = data["cases"].as_array().unwrap();

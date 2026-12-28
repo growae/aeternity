@@ -7,7 +7,7 @@ use ae_tx::{
     channels::{CreateDelegates, Operation},
 };
 use ae_types::{AccountPublicKey, Unsigned};
-use num_bigint::{BigInt, Sign};
+use num_bigint::{BigInt, BigUint, Sign};
 
 pub mod depth;
 pub mod exchange;
@@ -103,6 +103,20 @@ impl CreateRequest {
     pub fn block_hash(&self) -> &[u8; 32] {
         &self.block_hash
     }
+}
+
+// OTP 26 on a 64-bit runtime rounds each word as it builds the float.
+// Rounding the whole integer only once can change the confirmation
+// depth or which participant can cover half the mutual close fee.
+pub(crate) fn otp_float(value: &BigUint) -> Option<f64> {
+    let mut result = 0.0_f64;
+    for word in value.iter_u64_digits().rev() {
+        result = result * (1_u128 << 64) as f64 + word as f64;
+        if !result.is_finite() {
+            return None;
+        }
+    }
+    Some(result)
 }
 
 pub(crate) fn number(n: &Unsigned) -> BigInt {
