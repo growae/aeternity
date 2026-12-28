@@ -1,4 +1,5 @@
 use super::*;
+use ae_protocol::Protocol;
 use historical_event::event;
 use transactions::batch::{self, Failure, Options, Rejection};
 
@@ -67,7 +68,7 @@ fn sponsored_map_writes_and_reads_preserve_ga_state_across_iris_and_ceres() {
             .collect::<Vec<_>>(),
         [441_443, 441_444, 441_445, 941_699, 941_700, 941_701]
     );
-    check_history(&fixture);
+    check_history(&fixture, None);
 }
 
 // Five transaction groups over two key heights. The same name successively
@@ -85,10 +86,48 @@ fn ceres_named_calls_follow_pointer_updates_inside_sponsored_ga_batches() {
             .collect::<Vec<_>>(),
         [941_700, 941_700, 941_700, 941_701, 941_701]
     );
-    check_history(&fixture);
+    check_history(&fixture, None);
 }
 
-fn check_history(fixture: &J) {
+// Ceres with nested authorizations. The GA persists both AUTH_TX values,
+// including each unresolved spend recipient. The payer becomes the name
+// owner and hands it back before revocation. Failed leaves still leave the
+// successful authorizations and their gas charges in the state.
+#[test]
+fn ceres_nested_ga_spends_follow_name_ownership_and_revocation() {
+    let mut fixture: J =
+        serde_json::from_str(include_str!("../fixtures/ceres_nested_ga_name.json")).unwrap();
+    let history = fixture["history"].as_array().unwrap();
+    assert_eq!(
+        history
+            .iter()
+            .map(|r| r["height"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [941_700, 941_700, 941_700, 941_701, 941_701, 941_701]
+    );
+    check_history(&fixture, None);
+
+    // Keep the signed transactions and their Ceres key inputs constant.
+    // Only the protocol in the second transaction context changes. The
+    // original Arcus and Salus runs agree with each other. In both cases
+    // authorization gas, refunds and successful wrapper size gas differ
+    // from Ceres, but the same name, expiry and contract writes survive.
+    for row in &mut fixture["history"].as_array_mut().unwrap()[3..] {
+        let later = row["later"].take();
+        assert_ne!(row["gas"], later["gas"]);
+        for key in ["gas", "before", "prefix", "events"] {
+            row[key] = later[key].clone();
+        }
+        for key in ["accounts", "calls", "state_root"] {
+            row["changes"][key] = later[key].clone();
+        }
+    }
+    for protocol in [Protocol::Arcus, Protocol::Salus] {
+        check_history(&fixture, Some((941_701, protocol)));
+    }
+}
+
+fn check_history(fixture: &J, activation: Option<(u64, Protocol)>) {
     let history = fixture["history"].as_array().unwrap();
     for profile in DATA["profiles"].as_array().unwrap() {
         let mut state = trees(&fixture["initial"]);
@@ -120,6 +159,10 @@ fn check_history(fixture: &J) {
                 .sum();
             let last = body.len() - 1;
             with_config(row, profile, |context, config| {
+                let activated = activation
+                    .filter(|(at, _)| height >= *at)
+                    .map(|(_, protocol)| Context::transaction(height, protocol));
+                let context = activated.as_ref().unwrap_or(context);
                 // A block gas failure must undo even the earlier accepted
                 // authorizations. Candidate selection keeps that prefix.
                 let err = batch::apply_micro(
