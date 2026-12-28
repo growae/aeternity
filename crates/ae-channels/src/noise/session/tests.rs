@@ -270,27 +270,45 @@ async fn command_count_byte_capacity_and_prewrite_cancellation_do_not_consume_no
 
 #[tokio::test]
 async fn cancelling_an_active_write_closes_the_session_and_releases_its_queue() {
-    let (a, b) = pair(true).await;
+    let (mut a, b) = pair(true).await;
+    // Loopback may accept an entire record before the peer reads its prefix.
+    // Let the driver admit a bounded batch even when its first write stalls.
+    a.set_watermarks(crate::noise::watermarks::Watermarks {
+        high: 2 * 1024 * 1024,
+        low: 1024 * 1024,
+    });
     let budget = Budget::new(MEMORY, MEMORY).unwrap();
     let mut a = Session::spawn(a, budget.clone(), Config::default()).unwrap();
     let (mut socket, _crypto, _) = b.into_parts().unwrap();
+    let sender = a.sender();
     let id = [6; 32];
     let payload = vec![3; MAX_PLAINTEXT - 35];
-    let mut ticket = a
-        .sender()
-        .try_send(&message(&id, &payload), deadline())
-        .unwrap();
+    let tickets: Vec<_> = (0..16)
+        .map(|_| {
+            sender
+                .try_send(&message(&id, &payload), deadline())
+                .unwrap()
+        })
+        .collect();
     let mut prefix = [0; 2];
     timeout(Duration::from_secs(5), socket.read_exact(&mut prefix))
         .await
         .unwrap()
         .unwrap();
     assert_eq!(u16::from_be_bytes(prefix), u16::MAX);
-    assert!(matches!(
-        ticket.0.try_recv(),
-        Err(oneshot::error::TryRecvError::Empty)
-    ));
-    drop(ticket);
+    until(|| sender.queue.capacity() == Config::default().queued_messages).await;
+    // The mailbox is empty. Skip completed writes and cancel the front of
+    // the driver's output queue without yielding or reading any more bytes.
+    let mut tickets = tickets.into_iter();
+    let active = tickets
+        .find_map(|mut ticket| match ticket.0.try_recv() {
+            Ok(Ok(())) => None,
+            Err(oneshot::error::TryRecvError::Empty) => Some(ticket),
+            other => panic!("unexpected write receipt: {other:?}"),
+        })
+        .expect("a pending write");
+    assert!(tickets.len() > 0);
+    drop(active);
     assert!(
         timeout(Duration::from_secs(5), a.receive())
             .await
@@ -299,6 +317,9 @@ async fn cancelling_an_active_write_closes_the_session_and_releases_its_queue() 
     );
     assert_eq!(a.status(), Some(Error::Cancelled));
     assert_eq!(a.shutdown().await, Error::Cancelled);
+    for ticket in tickets {
+        assert_eq!(ticket.wait().await, Err(Error::Closed));
+    }
     assert_eq!(budget.available(), (MEMORY, MEMORY));
 }
 
