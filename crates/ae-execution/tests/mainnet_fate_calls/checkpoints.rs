@@ -1,12 +1,19 @@
 use super::*;
 use ae_execution::transactions::batch;
 
+#[path = "checkpoints/canonical.rs"]
+mod canonical;
+
 fn check_accounts(state: &Trees, expected: &J) {
     let rows = expected.as_array().unwrap();
     assert_eq!(
         entries(state.accounts.tree()).as_array().unwrap().len(),
         rows.len()
     );
+    check_values(state, rows);
+}
+
+fn check_values(state: &Trees, rows: &[J]) {
     for row in rows {
         let account = state
             .accounts
@@ -53,10 +60,27 @@ fn apply_step(
     fees: u64,
     projected_root: &J,
 ) -> u64 {
+    let after = execute_step(state, context, config, signed, step, fees, snapshot);
+    assert_eq!(state.roots().hash().0, key(projected_root));
+    if let Some(accounts) = step.get("accounts") {
+        check_accounts(state, accounts);
+    }
+    after
+}
+
+fn execute_step<S: std::fmt::Debug + PartialEq>(
+    state: &mut Trees,
+    context: &Context,
+    config: &transactions::Config<'_>,
+    signed: &[SignedTransaction<Transaction>],
+    step: &J,
+    fees: u64,
+    capture: impl Fn(&Trees) -> S,
+) -> u64 {
     let gas = step["gas"].as_array().unwrap();
     assert_eq!(gas.len(), signed.len());
     let total = gas.iter().map(|v| v.as_u64().unwrap()).sum::<u64>();
-    let before = snapshot(state);
+    let before = capture(state);
     let err = batch::apply_micro(
         signed,
         state,
@@ -68,7 +92,7 @@ fn apply_step(
     .unwrap_err();
     assert_eq!(err.index, signed.len() - 1);
     assert!(matches!(err.failure, batch::Failure::GasLimitExceeded));
-    assert_eq!(snapshot(state), before);
+    assert_eq!(capture(state), before);
 
     let result =
         batch::apply_micro(signed, state, context, config, total.into(), fees.into()).unwrap();
@@ -103,10 +127,6 @@ fn apply_step(
         .map(historical_event::event)
         .collect::<Vec<_>>();
     assert_eq!(json!(events), step["events"]);
-    assert_eq!(state.roots().hash().0, key(projected_root));
-    if let Some(accounts) = step.get("accounts") {
-        check_accounts(state, accounts);
-    }
     after
 }
 
