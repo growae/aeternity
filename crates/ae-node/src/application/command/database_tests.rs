@@ -19,7 +19,7 @@ fn configured_database_path_uses_the_aeutils_snapshot_after_environment_override
     }))
     .unwrap();
     assert_eq!(
-        database_path(cwd, None, &config, &context).unwrap(),
+        database_path(cwd, cwd, None, &config, &context).unwrap(),
         Path::new("/resources/custom")
     );
     let overridden = config
@@ -31,7 +31,7 @@ fn configured_database_path_uses_the_aeutils_snapshot_after_environment_override
     context
         .set("setup".into(), "data_dir".into(), json!("$HOME/alternate"))
         .unwrap();
-    let path = database_path(cwd, None, &overridden, &context).unwrap();
+    let path = database_path(cwd, cwd, None, &overridden, &context).unwrap();
     assert_eq!(path, Path::new("/release/alternate/aeutils/chain"));
     let resolved = overridden.resolve(&context).unwrap();
     assert_eq!(
@@ -64,7 +64,7 @@ fn explicit_database_path_stays_literal_and_precedes_configured_expansion() {
         .unwrap();
     let config = Configuration::from_value(json!({"chain":{"db_path":"$DATA_DIR/chain"}})).unwrap();
     assert_eq!(
-        database_path(cwd, None, &config, &context)
+        database_path(cwd, cwd, None, &config, &context)
             .unwrap_err()
             .phase,
         "database path"
@@ -77,7 +77,7 @@ fn explicit_database_path_stays_literal_and_precedes_configured_expansion() {
             panic!()
         };
         assert_eq!(
-            database_path(cwd, args.database.as_deref(), &config, &context).unwrap(),
+            database_path(cwd, cwd, args.database.as_deref(), &config, &context).unwrap(),
             cwd.join(raw)
         );
     }
@@ -88,13 +88,13 @@ fn database_path_preserves_rust_default_and_configured_path_layout() {
     let context = context();
     let cwd = Path::new("/work");
     assert_eq!(
-        database_path(cwd, None, &Configuration::empty(), &context).unwrap(),
+        database_path(cwd, cwd, None, &Configuration::empty(), &context).unwrap(),
         cwd.join("data/chain")
     );
     for path in ["data", "custom/chain", "/absolute/chain"] {
         let config = Configuration::from_value(json!({"chain":{"db_path":path}})).unwrap();
         assert_eq!(
-            database_path(cwd, None, &config, &context).unwrap(),
+            database_path(cwd, cwd, None, &config, &context).unwrap(),
             cwd.join(path)
         );
     }

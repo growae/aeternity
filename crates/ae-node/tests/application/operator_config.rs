@@ -1104,3 +1104,102 @@ fn operator_block_gas_limit_rejects_public_overrides_before_loading_presets() {
     }
     assert!(!lab.0.join("chain").exists());
 }
+
+#[test]
+fn packaged_database_paths_keep_explicit_and_direct_vm_paths_caller_relative() {
+    let lab = persistence_lab();
+    let release = lab.0.join("package");
+    std::fs::create_dir(&release).unwrap();
+    std::fs::write(lab.0.join("first.config"), "[].").unwrap();
+    let mut args = arguments(&lab);
+    args.database = None;
+    args.release_home = Some("package".into());
+    let executable = Path::new(env!("CARGO_BIN_EXE_ae-node"));
+    let mut env = BTreeMap::from([(OsString::from("HOME"), lab.0.as_os_str().into())]);
+    let path = |args: &Arguments, env: &BTreeMap<OsString, OsString>| {
+        args.clone()
+            .stage(&lab.0, env, executable)
+            .unwrap()
+            .database()
+            .to_owned()
+    };
+    let mut config = lab.config();
+    config["chain"]["db_path"] = json!("history/$APP");
+    lab.write("node.json", &config);
+    lab.write("package/node.json", &config);
+    assert_eq!(path(&args, &env), lab.0.join("history/aeutils"));
+    args.application_configs.clear();
+    assert_eq!(path(&args, &env), release.join("history/aeutils"));
+    args.database = Some("$APP/explicit".into());
+    assert_eq!(path(&args, &env), lab.0.join("$APP/explicit"));
+    args.database = None;
+    env.insert("AE__CHAIN__DB_PATH".into(), "alternate/db".into());
+    assert_eq!(path(&args, &env), release.join("alternate/db"));
+    env.remove(&OsString::from("AE__CHAIN__DB_PATH"));
+    config["chain"]["db_path"] = json!(lab.0.join("external"));
+    lab.write("package/node.json", &config);
+    assert_eq!(path(&args, &env), lab.0.join("external"));
+    config["chain"].as_object_mut().unwrap().remove("db_path");
+    lab.write("package/node.json", &config);
+    assert_eq!(path(&args, &env), lab.0.join("data/chain"));
+    assert!(!release.join("history").exists());
+}
+
+#[test]
+fn packaged_database_recapture_keeps_the_selected_chain_through_reload_and_restart() {
+    let lab = persistence_lab();
+    let release = lab.0.join("package");
+    std::fs::create_dir(&release).unwrap();
+    let sys = release.join("sys.config");
+    let write = |folder: &str| {
+        std::fs::write(&sys, format!("[{{aeutils,[{{folder,\"{folder}\"}}]}}].")).unwrap();
+    };
+    write("one");
+    let mut config = lab.config();
+    config["chain"]["db_path"] = json!("$env(folder)/db");
+    lab.write("package/node.json", &config);
+    let mut args = arguments(&lab);
+    args.application_configs.clear();
+    args.release_home = Some(release.clone());
+    args.database = None;
+    let executable = Path::new(env!("CARGO_BIN_EXE_ae-node"));
+    let env = BTreeMap::from([(OsString::from("HOME"), lab.0.as_os_str().into())]);
+    let captured = args.capture_operator(&lab.0, &env, executable).unwrap();
+    let stage = || {
+        args.clone()
+            .stage_with_operator(&lab.0, &env, executable, &captured)
+            .unwrap()
+    };
+    assert_eq!(stage().database(), release.join("one/db"));
+    write("two");
+    assert_eq!(stage().database(), release.join("one/db"));
+    let restarted = args.clone().stage(&lab.0, &env, executable).unwrap();
+    assert_eq!(restarted.database(), release.join("two/db"));
+    let old = lab.0.join("two/db");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("CURRENT"), b"MANIFEST-000001\n").unwrap();
+    let error = args
+        .clone()
+        .stage(&lab.0, &env, executable)
+        .err()
+        .expect("previous chain");
+    assert_eq!(error.phase, "database path");
+    assert!(error.to_string().contains("--database"));
+    assert!(!release.join("two").exists());
+    let mut explicit = args.clone();
+    explicit.database = Some("two/db".into());
+    assert_eq!(
+        explicit.stage(&lab.0, &env, executable).unwrap().database(),
+        old
+    );
+    config["chain"]["persist"] = json!(false);
+    lab.write("package/node.json", &config);
+    assert_eq!(
+        args.stage(&lab.0, &env, executable).unwrap().database(),
+        release.join("two/db")
+    );
+    assert_eq!(
+        std::fs::read(old.join("CURRENT")).unwrap(),
+        b"MANIFEST-000001\n"
+    );
+}

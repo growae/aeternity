@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, ffi::OsString, path::Path};
 
 pub mod rollback;
 
-pub const USAGE: &str = "Usage: ae-node --execution-profile PROFILE.json [--config FILE] [-config APPLICATION.config ...] [-aecore KEY VALUE ...] [-aeutils KEY VALUE ...] [-aehttp KEY VALUE ...] [-jobs KEY VALUE ...] [-setup KEY VALUE ...] [-aemon KEY VALUE ...] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--dry-run-worker FILE] [--stratum-contract ADDRESS] [--admin-socket PATH] [--control-socket PATH]\n       ae-node import --archive DIR --execution-profile PROFILE.json [--config FILE] [-config APPLICATION.config ...] [-aecore KEY VALUE ...] [-aeutils KEY VALUE ...] [-aehttp KEY VALUE ...] [-jobs KEY VALUE ...] [-setup KEY VALUE ...] [-aemon KEY VALUE ...] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID]\n       ae-node repair-state --block-hash kh_HASH|mh_HASH --execution-profile PROFILE.json [--database DIR] [--config FILE] [-config APPLICATION.config ...] [-aecore KEY VALUE ...] [-aeutils KEY VALUE ...] [-aehttp KEY VALUE ...] [-jobs KEY VALUE ...] [-setup KEY VALUE ...] [-aemon KEY VALUE ...] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--parent-facts FILE]\n       ae-node foreground <runtime options above>\n       ae-node check_config FILE.json|FILE.yaml [SCHEMA.json]\n       ae-node version\n       ae-node messages_hash [ignored arguments]\n       ae-node keys_gen PASSWORD\nRun the Rust node in the foreground, or replay a verified archive into a separate persistent database without starting network services. Repeating import resumes durable progress. SIGINT or SIGTERM requests joined shutdown or interrupts import between committed blocks.\nrepair-state requires an exclusively available persistent database after joined node shutdown. It executes the stored canonical non-genesis block, verifies all eight tree roots, and never starts services, retries a commit, or restarts the node. HC requires bounded local parent facts: JSON array [1,child_identity_hex,typed_block_hash,[chain,network_hex,start,epoch_length,finality,cache_size,retry_ms],entropy_rows,pin_rows]. Integers are canonical decimal strings; binary fields are hex. Entropy rows are [height,null|[hash,height,previous_hash_or_null,time]]; pin rows are [transaction_hash,null|[epoch,child_height,child_hash,parent_height]]. Missing rows are errors; null is an explicitly supplied negative lookup, not an unavailable source. Inputs are operator-supplied historical facts, not independently verified parent history. Failures identify preflight, uncertain commit, or post-commit verification; never automatically retry an uncertain outcome.\n--stratum-contract selects an already-deployed ABI-1 payout contract when Stratum is enabled; reward and confirmation delays remain 180 key blocks. Otherwise the network's default payout contract is used.\nForeground startup also accepts -network_id ID. Like OTP, only a single group with exactly one word overrides configuration. Each character must fit in a byte. Do not combine this flag with --network-id.\nEach -config accepts one or more Erlang application files. Groups can repeat. Files load in command-line order, up to 64 in total, with later settings overriding earlier ones. The -aecore, -aeutils, -aehttp, -jobs, -setup and -aemon options accept repeated groups of Erlang keys and values. Each application applies its groups after file merging. A dash-prefixed argument starts the next option. Empty groups and unmatched trailing words are ignored. --config remains JSON/YAML and takes precedence for explicit user values. Without -config, selection uses RELX_CONFIG_PATH, then release-home/sys.config, then release-home/releases/VERSION/sys.config when that directory is installed. VERSION is the output of ae-node version. Unix .src/.orig preprocessing uses the release root for ROOTDIR, aeternity for REL_NAME and RELEASE_NAME, and VERSION for RELEASE_VSN. It supports bounded substitutions, dotted defaults and output-directory/multinode names. As in the Unix launcher, a dot in a default can match another character in a later placeholder for the same variable on that line. Relative RELX_CONFIG_PATH and RELX_OUT_FILE_PATH are processed in the caller directory. The VM reads a relative result from release-home and looks for sys.config includes beside the selected file, then in release-home. Use absolute paths to share the same location across both steps. With --release-home and no -config, relative JSON/YAML names (including --config and AETERNITY_CONFIG) start in release-home. Direct -config invocations use the caller directory. The execution profile and resource arguments always use the caller directory. General awk templates are unsupported. Jobs sampler selection/timing, aecore.config and aehttp listener settings are applied from the typed startup snapshot. Listener settings preserve typed setup expansion and JSON/embedding precedence; dynamic Erlang setup callbacks and large non-binary map ordering require an explicit runtime extension. Other application settings remain available in the snapshot.\nThe execution profile and release resources are explicit inputs; mainnet compatibility validation remains incomplete.";
+pub const USAGE: &str = "Usage: ae-node --execution-profile PROFILE.json [--config FILE] [-config APPLICATION.config ...] [-aecore KEY VALUE ...] [-aeutils KEY VALUE ...] [-aehttp KEY VALUE ...] [-jobs KEY VALUE ...] [-setup KEY VALUE ...] [-aemon KEY VALUE ...] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--dry-run-worker FILE] [--stratum-contract ADDRESS] [--admin-socket PATH] [--control-socket PATH]\n       ae-node import --archive DIR --execution-profile PROFILE.json [--config FILE] [-config APPLICATION.config ...] [-aecore KEY VALUE ...] [-aeutils KEY VALUE ...] [-aehttp KEY VALUE ...] [-jobs KEY VALUE ...] [-setup KEY VALUE ...] [-aemon KEY VALUE ...] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID]\n       ae-node repair-state --block-hash kh_HASH|mh_HASH --execution-profile PROFILE.json [--database DIR] [--config FILE] [-config APPLICATION.config ...] [-aecore KEY VALUE ...] [-aeutils KEY VALUE ...] [-aehttp KEY VALUE ...] [-jobs KEY VALUE ...] [-setup KEY VALUE ...] [-aemon KEY VALUE ...] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--parent-facts FILE]\n       ae-node foreground <runtime options above>\n       ae-node check_config FILE.json|FILE.yaml [SCHEMA.json]\n       ae-node version\n       ae-node messages_hash [ignored arguments]\n       ae-node keys_gen PASSWORD\nRun the Rust node in the foreground, or replay a verified archive into a separate persistent database without starting network services. Repeating import resumes durable progress. SIGINT or SIGTERM requests joined shutdown or interrupts import between committed blocks.\nrepair-state requires an exclusively available persistent database after joined node shutdown. It executes the stored canonical non-genesis block, verifies all eight tree roots, and never starts services, retries a commit, or restarts the node. HC requires bounded local parent facts: JSON array [1,child_identity_hex,typed_block_hash,[chain,network_hex,start,epoch_length,finality,cache_size,retry_ms],entropy_rows,pin_rows]. Integers are canonical decimal strings; binary fields are hex. Entropy rows are [height,null|[hash,height,previous_hash_or_null,time]]; pin rows are [transaction_hash,null|[epoch,child_height,child_hash,parent_height]]. Missing rows are errors; null is an explicitly supplied negative lookup, not an unavailable source. Inputs are operator-supplied historical facts, not independently verified parent history. Failures identify preflight, uncertain commit, or post-commit verification; never automatically retry an uncertain outcome.\n--stratum-contract selects an already-deployed ABI-1 payout contract when Stratum is enabled; reward and confirmation delays remain 180 key blocks. Otherwise the network's default payout contract is used.\nForeground startup also accepts -network_id ID. Like OTP, only a single group with exactly one word overrides configuration. Each character must fit in a byte. Do not combine this flag with --network-id.\nEach -config accepts one or more Erlang application files. Groups can repeat. Files load in command-line order, up to 64 in total, with later settings overriding earlier ones. The -aecore, -aeutils, -aehttp, -jobs, -setup and -aemon options accept repeated groups of Erlang keys and values. Each application applies its groups after file merging. A dash-prefixed argument starts the next option. Empty groups and unmatched trailing words are ignored. --config remains JSON/YAML and takes precedence for explicit user values. Without -config, selection uses RELX_CONFIG_PATH, then release-home/sys.config, then release-home/releases/VERSION/sys.config when that directory is installed. VERSION is the output of ae-node version. Unix .src/.orig preprocessing uses the release root for ROOTDIR, aeternity for REL_NAME and RELEASE_NAME, and VERSION for RELEASE_VSN. It supports bounded substitutions, dotted defaults and output-directory/multinode names. As in the Unix launcher, a dot in a default can match another character in a later placeholder for the same variable on that line. Relative RELX_CONFIG_PATH and RELX_OUT_FILE_PATH are processed in the caller directory. The VM reads a relative result from release-home and looks for sys.config includes beside the selected file, then in release-home. Use absolute paths to share the same location across both steps. With --release-home and no -config, relative JSON/YAML names (including --config and AETERNITY_CONFIG) start in release-home. Direct -config invocations use the caller directory. The execution profile, resource arguments, --database and the default database path use the caller directory. Relative chain.db_path follows the same directory rule as --config. General awk templates are unsupported. Jobs sampler selection/timing, aecore.config and aehttp listener settings are applied from the typed startup snapshot. Listener settings preserve typed setup expansion and JSON/embedding precedence; dynamic Erlang setup callbacks and large non-binary map ordering require an explicit runtime extension. Other application settings remain available in the snapshot.\nThe execution profile and release resources are explicit inputs; mainnet compatibility validation remains incomplete.";
 
 // Parsing is pure; --help and invalid arguments cannot open a database.
 #[derive(Debug)]
@@ -382,6 +382,7 @@ impl Command {
 // the selected field here. The Rust command-line path is always literal.
 fn database_path(
     cwd: &Path,
+    vm_cwd: &Path,
     explicit: Option<&Path>,
     configuration: &Configuration,
     context: &Context,
@@ -398,7 +399,34 @@ fn database_path(
     let path = expanded
         .as_str()
         .ok_or_else(|| Error::at("database path", "expected string"))?;
-    Ok(cwd.join(path))
+    // The launcher enters the release directory before aecore_env applies
+    // chain.db_path. Explicit --database and our default stay caller-relative.
+    let root = vm_cwd.join(path);
+    if cwd != vm_cwd && Path::new(path).is_relative() {
+        // Older Rust releases used the caller's directory for relative user
+        // paths. Avoid silently creating an empty chain on the first restart.
+        let initialized = |dir: &Path| {
+            dir.join("CURRENT")
+                .try_exists()
+                .map_err(|e| Error::at("database path", e))
+        };
+        if !initialized(&root)? && initialized(&cwd.join(path))? {
+            let resolved = configuration
+                .resolve(context)
+                .map_err(|e| Error::at("configuration capture", e))?;
+            if bootstrap::configured::persistence(&resolved)
+                .map_err(|e| Error::at("storage configuration", e))?
+                == bootstrap::Persistence::Disk
+            {
+                let mut error = Error::at("database path", "previous caller-relative database");
+                error.hint = Some(
+                    "Relative chain.db_path now starts in --release-home. A database exists relative to the caller. Use --database with an explicit path to select the intended database.",
+                );
+                return Err(error);
+            }
+        }
+    }
+    Ok(root)
 }
 
 #[cfg(test)]
@@ -543,7 +571,13 @@ impl Arguments {
         // hook fixes the root before plugins and aecore read the user map.
         let context = configuration::logging::after_setup(Arc::new(context), vm_cwd)
             .map_err(|e| Error::at("logging configuration", e))?;
-        let database = database_path(cwd, self.database.as_deref(), &configuration, &context)?;
+        let database = database_path(
+            cwd,
+            vm_cwd,
+            self.database.as_deref(),
+            &configuration,
+            &context,
+        )?;
         let worker = self.worker.map_or_else(
             || {
                 executable.with_file_name(if cfg!(windows) {
