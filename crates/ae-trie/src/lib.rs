@@ -574,17 +574,47 @@ impl<S: NodeReader> Trie<S> {
         self.root.map_or(Reference::Empty, Reference::Hash)
     }
     pub fn get(&self, key: &Nibbles) -> Result<Option<Value>, Error> {
-        self.walk(key, None)
+        self.walk(key, None, |_, _| {})
+    }
+
+    // Reuse a proven empty prefix across nearby point lookups in one
+    // immutable snapshot. Keep no payloads and never walk unrelated branches.
+    pub fn lookup_cursor(&self) -> impl FnMut(&Nibbles) -> Result<Option<Value>, Error> + '_ {
+        let mut absent = None::<Vec<u8>>;
+        move |key| {
+            if absent
+                .as_ref()
+                .is_some_and(|prefix| key.as_slice().starts_with(prefix))
+            {
+                return Ok(None);
+            }
+            self.walk(key, None, |remaining, path| {
+                // Empty children exclude the whole subtree. For a compressed
+                // path, include the differing nibble. A key that ends within
+                // the path cannot exclude any of its descendants.
+                let extra = path.map_or(0, |path| common(remaining, path) + 1);
+                if extra > remaining.len() {
+                    return;
+                }
+                let end = key.as_slice().len() - remaining.len() + extra;
+                if end <= 128 && self.store.verify_node_hashes() {
+                    let saved = absent.get_or_insert_with(Vec::new);
+                    saved.clear();
+                    saved.extend_from_slice(&key.as_slice()[..end]);
+                }
+            })
+        }
     }
     pub fn lookup_with_proof(&self, key: &Nibbles) -> Result<(Option<Value>, MemoryStore), Error> {
         let mut proof = MemoryStore::default();
-        let value = self.walk(key, Some(&mut proof))?;
+        let value = self.walk(key, Some(&mut proof), |_, _| {})?;
         Ok((value, proof))
     }
     fn walk(
         &self,
         key: &Nibbles,
         mut proof: Option<&mut MemoryStore>,
+        miss: impl FnOnce(&[u8], Option<&[u8]>),
     ) -> Result<Option<Value>, Error> {
         let mut reference = self.root_reference();
         let mut remaining = key.as_slice();
@@ -600,16 +630,18 @@ impl<S: NodeReader> Trie<S> {
                 _ => read_node(&reference, &self.store)?,
             };
             match node {
-                Node::Empty => return Ok(None),
-                Node::Leaf { path, value } => {
-                    return Ok((path == remaining).then_some(value));
+                Node::Empty => {
+                    miss(remaining, None);
+                    return Ok(None);
                 }
-                Node::Extension { path, child } => {
-                    if !remaining.starts_with(&path) {
-                        return Ok(None);
-                    }
+                Node::Leaf { path, value } if path == remaining => return Ok(Some(value)),
+                Node::Extension { path, child } if remaining.starts_with(&path) => {
                     remaining = &remaining[path.len()..];
                     reference = Reference::Hash(child);
+                }
+                Node::Leaf { path, .. } | Node::Extension { path, .. } => {
+                    miss(remaining, Some(&path));
+                    return Ok(None);
                 }
                 Node::Branch { children, value } => {
                     if let Some((first, rest)) = remaining.split_first() {
