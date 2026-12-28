@@ -259,6 +259,7 @@ impl Snapshot {
                         "config"
                             | "$setup_vars"
                             | "network_id"
+                            | "block_gas_limit"
                             | "keys_dir"
                             | "persist"
                             | "sync_port"

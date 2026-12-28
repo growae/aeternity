@@ -1003,3 +1003,98 @@ fn fixture_context(lab: &Lab) -> ae_node::configuration::resolution::Context {
     })
     .unwrap()
 }
+
+#[test]
+fn operator_block_gas_limit_is_bound_to_both_vms_and_captured_per_generation() {
+    let lab = persistence_lab();
+    let file = lab.0.join("first.config");
+    let args = arguments(&lab);
+    let executable = Path::new(env!("CARGO_BIN_EXE_ae-node"));
+    let env = BTreeMap::from([(OsString::from("HOME"), lab.0.as_os_str().into())]);
+    let write = |term: &str| {
+        std::fs::write(&file, format!("[{{aecore,[{{block_gas_limit,{term}}}]}}].")).unwrap();
+    };
+    let stage = || args.clone().stage(&lab.0, &env, executable).unwrap();
+    std::fs::write(&file, "[].").unwrap();
+    let default = stage().execution().fingerprint();
+    write("6000000");
+    assert_eq!(stage().execution().fingerprint(), default);
+    write("7654321");
+    let captured = args.capture_operator(&lab.0, &env, executable).unwrap();
+    assert!(
+        !captured
+            .retained_only()
+            .contains(&("aecore", "block_gas_limit"))
+    );
+    write("0");
+    let plan = args
+        .clone()
+        .stage_with_operator(&lab.0, &env, executable, &captured)
+        .unwrap();
+    let bound = plan.execution();
+    assert_ne!(bound.fingerprint(), default);
+    assert_eq!(bound.effective_gas_limit(), &7_654_321.into());
+    bound.execution().with_config(|vm| {
+        assert_eq!(
+            vm.fate.unwrap().environment.block_gas_limit,
+            7_654_321.into()
+        );
+        assert_eq!(
+            vm.aevm.unwrap().environment.block_gas_limit,
+            7_654_321.into()
+        );
+    });
+    let fresh = stage();
+    assert_eq!(fresh.execution().effective_gas_limit(), &0.into());
+    assert_ne!(fresh.execution().fingerprint(), bound.fingerprint());
+    let mut flagged = args.clone();
+    flagged
+        .aecore_arguments
+        .push(&["block_gas_limit".into(), "18446744073709551617".into()])
+        .unwrap();
+    let flag = flagged.stage(&lab.0, &env, executable).unwrap();
+    assert_eq!(
+        flag.execution().effective_gas_limit().as_bytes(),
+        &[1, 0, 0, 0, 0, 0, 0, 0, 1]
+    );
+    assert!(!lab.0.join("chain").exists());
+}
+
+#[test]
+fn operator_block_gas_limit_rejects_public_overrides_before_loading_presets() {
+    let lab = persistence_lab();
+    let file = lab.0.join("first.config");
+    let executable = Path::new(env!("CARGO_BIN_EXE_ae-node"));
+    for network in [b"ae_mainnet".as_slice(), b"ae_uat"] {
+        let mut args = arguments(&lab);
+        args.network = Some(network.to_vec());
+        for term in [
+            "6000001",
+            "0",
+            "6000000.0",
+            "\"6000000\"",
+            "{'$value',\"$env(number)\"}",
+        ] {
+            std::fs::write(
+                &file,
+                format!("[{{aecore,[{{number,6000000}},{{block_gas_limit,{term}}}]}}]."),
+            )
+            .unwrap();
+            let error = args
+                .clone()
+                .stage(
+                    &lab.0,
+                    &BTreeMap::from([(OsString::from("HOME"), lab.0.as_os_str().into())]),
+                    executable,
+                )
+                .err()
+                .expect("fixed network setting must match the exact integer");
+            assert_eq!(error.phase, "genesis and execution");
+            assert!(
+                error.detail().contains("aecore.block_gas_limit"),
+                "{error:?}"
+            );
+        }
+    }
+    assert!(!lab.0.join("chain").exists());
+}

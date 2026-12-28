@@ -131,6 +131,8 @@ impl Prepared {
         auxiliary_limits: auxiliary::Limits,
     ) -> Result<Self, Error> {
         let settings = Settings::resolve(resolved, network).map_err(Error::Chain)?;
+        let gas_limit =
+            block_gas_limit(resolved, &settings, gas_limit).map_err(Error::Execution)?;
         // Metadata resolution failures belong to the request boundary. They
         // must not prevent a chain from opening or change its durable identity.
         let currency = currency::Plan::resolve(resolved, settings.profile().network_id(), cwd)
@@ -153,7 +155,7 @@ impl Prepared {
             &auxiliary,
             settings.profile(),
             consensus,
-            gas_limit,
+            &gas_limit,
             resources,
             execution::name_claim_bid_timeout(resolved).map_err(Error::Execution)?,
         )
@@ -166,7 +168,7 @@ impl Prepared {
             initial,
             execution.execution(),
             execution.fingerprint(),
-            gas_limit,
+            execution.effective_gas_limit(),
             preset_limits,
         )
         .map_err(Error::Genesis)?;
@@ -277,6 +279,42 @@ pub(crate) fn persistence(
     resolved: &Resolved<'_>,
 ) -> Result<Persistence, crate::configuration::resolution::Error> {
     logical_backend(resolved).map(LogicalBackend::persistence)
+}
+
+// aec_governance:ensure_env/0 checks the raw application value before startup.
+// The caller's fallback is an embedding default, not an operator override.
+fn block_gas_limit(
+    resolved: &Resolved<'_>,
+    settings: &Settings,
+    fallback: &Unsigned,
+) -> Result<Unsigned, execution::Error> {
+    use crate::configuration::application_input::Term;
+
+    let invalid = execution::Error::Field("aecore.block_gas_limit");
+    let configured = if let Some(value) = resolved.raw_application("aecore", "block_gas_limit") {
+        value
+            .as_number()
+            .and_then(|n| n.as_str().parse::<num_bigint::BigUint>().ok())
+    } else if let Some(term) = resolved
+        .operator_environment()
+        .and_then(|env| env.get("aecore", "block_gas_limit"))
+    {
+        match term {
+            Term::Integer(value) => value.to_biguint(),
+            _ => None,
+        }
+    } else {
+        return Ok(fallback.clone());
+    };
+    let value = configured.ok_or_else(|| invalid.clone())?;
+    if let Some(fixed) = settings.profile().fixed_block_gas_limit()
+        && value != fixed.into()
+    {
+        return Err(execution::Error::Field(
+            "aecore.block_gas_limit is fixed on this network",
+        ));
+    }
+    Unsigned::from_field_bytes(&value.to_bytes_be()).map_err(|_| invalid)
 }
 
 fn logical_backend(
