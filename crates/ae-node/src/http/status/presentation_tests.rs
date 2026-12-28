@@ -2,7 +2,7 @@ use super::present;
 use serde_json::{Value, json};
 
 #[test]
-fn status_build_labels_follow_original_jsx_in_both_positions() {
+fn status_network_and_build_labels_follow_original_jsx() {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/erlang_http_binary_text.json"
     ))
@@ -15,16 +15,22 @@ fn status_build_labels_follow_original_jsx_in_both_positions() {
         let expected: String = serde_json::from_slice(&encoded).unwrap();
 
         let mut status = json!({"listening":true});
-        present(&mut status, &input, b"revision", 60_001);
+        present(&mut status, &input, b"version", b"revision", 60_001);
         assert_eq!(
             status,
-            json!({"listening":true,"node_version":expected,"node_revision":"revision","uptime":"1m:0s.1"}),
+            json!({"listening":true,"network_id":expected,"node_version":"version","node_revision":"revision","uptime":"1m:0s.1"}),
             "{row}"
         );
-        present(&mut status, b"version", &input, 60_001);
+        present(&mut status, b"ae_mainnet", &input, b"revision", 60_001);
         assert_eq!(
             status,
-            json!({"listening":true,"node_version":"version","node_revision":expected,"uptime":"1m:0s.1"}),
+            json!({"listening":true,"network_id":"ae_mainnet","node_version":expected,"node_revision":"revision","uptime":"1m:0s.1"}),
+            "{row}"
+        );
+        present(&mut status, b"ae_uat", b"version", &input, 60_001);
+        assert_eq!(
+            status,
+            json!({"listening":true,"network_id":"ae_uat","node_version":"version","node_revision":expected,"uptime":"1m:0s.1"}),
             "{row}"
         );
     }
@@ -43,12 +49,37 @@ fn status_uses_elapsed_time_and_preserves_empty_and_unicode_labels() {
         (31_536_000_999, "365d:0h:0m:0s"),
     ] {
         let mut status = json!({});
-        present(&mut status, b"", "édition-β".as_bytes(), elapsed);
+        present(
+            &mut status,
+            "ae_réseau".as_bytes(),
+            b"",
+            "édition-β".as_bytes(),
+            elapsed,
+        );
         assert_eq!(
             status,
             json!({
-                "node_version": "", "node_revision": "édition-β", "uptime": expected
+                "network_id": "ae_réseau", "node_version": "", "node_revision": "édition-β", "uptime": expected
             })
         );
     }
+}
+
+#[test]
+fn status_keeps_custom_network_bytes_unchanged() {
+    use ae_protocol::{Activation, NetworkProfile, Protocol};
+    let id = b"ae_test_\xed\xa0A\xff";
+    let profile = NetworkProfile::custom(
+        id.to_vec(),
+        vec![Activation {
+            height: 0,
+            protocol: Protocol::Roma,
+        }],
+    )
+    .unwrap();
+    let mut status = json!({});
+    present(&mut status, profile.network_id(), b"v", b"rev", 0);
+    // JSX consumes all three bytes of a surrogate-shaped sequence.
+    assert_eq!(status["network_id"], "ae_test_\u{fffd}\u{fffd}");
+    assert_eq!(profile.network_id(), id);
 }

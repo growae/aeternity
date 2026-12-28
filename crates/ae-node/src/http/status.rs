@@ -33,9 +33,16 @@ fn key_failure(error: keys::Error) -> Response {
 fn pool_failure(error: pool::Error) -> Response {
     failure(error == pool::Error::Saturated)
 }
-// GetStatus emits build files as Erlang binaries through JSX. Keep its
-// replacement rules for legacy labels, including grouped non-UTF-8 bytes.
-fn present(status: &mut Value, version: &[u8], revision: &[u8], elapsed_ms: u128) {
+// GetStatus emits the network ID and build labels as binaries through JSX.
+// Apply its text conversion only to the response, preserving the profile bytes.
+fn present(
+    status: &mut Value,
+    network_id: &[u8],
+    version: &[u8],
+    revision: &[u8],
+    elapsed_ms: u128,
+) {
+    status["network_id"] = super::text::binary(network_id).into();
     status["node_version"] = super::text::binary(version).into();
     status["node_revision"] = super::text::binary(revision).into();
     status["uptime"] = model::uptime(elapsed_ms).into();
@@ -165,20 +172,20 @@ async fn body(parent: &runtime::Handle, config: &Config) -> Result<Value, Respon
     {
         return Err(Response::internal());
     }
-    let text = |b: &[u8]| String::from_utf8(b.to_vec()).map_err(|_| Response::internal());
     let mut status = json!({
         "genesis_key_block_hash":api::encode(ApiType::KeyBlockHash, key.genesis.as_ref()),
         "solutions":0, "difficulty":difficulty, "hashrate":hashrate,
         "syncing":progress.syncing, "sync_progress":progress.percent,
         "listening":true, "protocols":protocols,
         "peer_count":peers, "peer_connections":{"inbound":inbound,"outbound":outbound},
-        "pending_transactions_count":pending, "network_id":text(key.network.network_id())?,
+        "pending_transactions_count":pending,
         "peer_pubkey":api::encode(ApiType::PeerPubkey, peer_key.as_ref()),
         "top_key_block_hash":api::encode(ApiType::KeyBlockHash, selected.key.as_ref()),
         "top_block_height":selected.height,
     });
     present(
         &mut status,
+        key.network.network_id(),
         &information.build.version,
         &information.build.revision,
         elapsed_ms,
