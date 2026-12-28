@@ -3,6 +3,8 @@ use ae_execution::transactions::batch;
 
 #[path = "checkpoints/canonical.rs"]
 mod canonical;
+#[path = "checkpoints/disputes.rs"]
+mod disputes;
 #[path = "checkpoints/oracles.rs"]
 mod oracles;
 
@@ -108,9 +110,22 @@ fn execute_step<S: std::fmt::Debug + PartialEq>(
         assert_eq!(*index, j);
         assert_eq!(receipt.gas, number(&gas[j]));
         assert_eq!(receipt.transaction_hash, Some(signed[j].hash()));
-        assert_eq!(receipt.call.is_some(), step.get("call").is_some());
+        let expected_call = step.get("call").filter(|_| {
+            step.get("index")
+                .is_none_or(|i| i.as_u64() == Some(j as u64))
+        });
+        assert_eq!(receipt.call.is_some(), expected_call.is_some());
         if let Some(call) = &receipt.call {
-            let expected = &step["call"];
+            let expected = expected_call.unwrap();
+            if let Some(status) = expected.get("return_type") {
+                use ae_state::calls::ReturnType;
+                let actual = match call.return_type {
+                    ReturnType::Ok => "ok",
+                    ReturnType::Error => "error",
+                    ReturnType::Revert => "revert",
+                };
+                assert_eq!(actual, status.as_str().unwrap());
+            }
             assert_eq!(call.gas_used, number(&expected["gas_used"]));
             assert_eq!(
                 call.return_value,

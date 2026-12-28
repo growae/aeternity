@@ -59,6 +59,15 @@ pub(super) fn event(e: &transactions::batch::Event) -> J {
             debit,
             info,
         }) => (*account, amount, *debit, *info),
+        E::Channel {
+            channel,
+            transaction_hash,
+            transaction_type,
+        } => {
+            assert_eq!(transaction_hash, &e.transaction_hash);
+            assert_eq!(transaction_type, &e.transaction_type);
+            return json!([tx, ty, "channel", hex::encode(channel)]);
+        }
         other => panic!("unexpected body event {other:?}"),
     };
     let n = BigInt::from_bytes_be(
