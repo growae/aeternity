@@ -26,8 +26,7 @@ enum Stage {
     Locked,
     PeerReport,
     Apply,
-    Cache,
-    Open,
+    Publish,
     Fail,
 }
 type ErrorSend =
@@ -99,7 +98,7 @@ impl Pending {
     pub fn accepted_work(&self) -> bool {
         self.push.is_some()
             || (self.watch.is_some() && self.watched.is_none())
-            || matches!(self.stage, Stage::Apply | Stage::Cache | Stage::Open)
+            || matches!(self.stage, Stage::Apply | Stage::Publish)
     }
     pub fn phase(&self) -> Phase {
         match self.stage {
@@ -758,42 +757,25 @@ impl Session {
                     let updates::Outcome::Applied(next) = applied.outcome else {
                         return Err(Error::Phase);
                     };
+                    let next = Arc::from(next);
+                    self.established.channel.replace_ledger(Arc::clone(&next));
                     let p = self.adjustment.as_mut().unwrap();
-                    p.next = Some(Arc::from(next));
-                    p.stage = Stage::Cache;
+                    p.next = Some(next);
+                    p.stage = Stage::Publish;
                 }
-                Stage::Cache => {
-                    let next = self
-                        .adjustment
-                        .as_ref()
-                        .unwrap()
-                        .next
-                        .as_ref()
-                        .unwrap()
-                        .clone();
-                    self.cache()
-                        .replace_state_if_current(
-                            self.established
-                                .channel
-                                .cached_base
-                                .clone()
-                                .ok_or(Error::Binding)?,
-                            next.clone(),
-                            cache::Options::new(),
-                            deadline,
-                        )
-                        .await
-                        .map_err(Error::Cache)?;
-                    self.established.channel.cached_base = Some(next.clone());
-                    self.established.channel.replace_ledger(next);
-                    self.adjustment.as_mut().unwrap().stage = Stage::Open;
-                }
-                Stage::Open => {
-                    self.established
+                Stage::Publish => {
+                    let next = p.next.as_ref().unwrap().clone();
+                    let channel = &mut self.established.channel;
+                    let previous = channel.cached_base.clone().ok_or(Error::Binding)?;
+                    if self
+                        .established
                         .reports
-                        .open(self.established.channel.cache(), deadline)
+                        .publish_live_update(channel.cache(), previous, next.clone(), deadline)
                         .await
-                        .map_err(|e| Error::Client(Box::new(e)))?;
+                        .map_err(|e| Error::Client(Box::new(e)))?
+                    {
+                        channel.cached_base = Some(next);
+                    }
                     self.rejected_transfer = false;
                     self.adjustment = None;
                     return Ok(());

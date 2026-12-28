@@ -241,3 +241,17 @@ fn routed_attachment_follows_unhandled_call_policy_during_updates() {
         );
     }
 }
+
+#[test]
+fn client_cache_timeout_resumes_but_ownership_conflicts_stop() {
+    use crate::channels::cache;
+    let publication = |error| round::Error::Client(Box::new(client::Error::Cache(error)));
+    assert!(retryable(&publication(cache::Error::Timeout)));
+    for error in [
+        cache::Error::StateChanged,
+        cache::Error::Closed,
+        cache::Error::Capacity,
+    ] {
+        assert!(!retryable(&publication(error)));
+    }
+}

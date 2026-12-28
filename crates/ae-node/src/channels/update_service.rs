@@ -2077,7 +2077,12 @@ fn retryable(error: &round::Error) -> bool {
             super::mutual::Error::Timeout
                 | super::mutual::Error::Inputs(super::inputs::Error::Timeout)
         ),
-        round::Error::Client(e) => matches!(e.as_ref(), client::Error::Timeout),
+        // Client update delivery can time out after the mailbox accepted
+        // the report. The retained publication retries only the cache write.
+        round::Error::Client(e) => matches!(
+            e.as_ref(),
+            client::Error::Timeout | client::Error::Cache(super::cache::Error::Timeout)
+        ),
         round::Error::Cache(super::cache::Error::Timeout) => true,
         round::Error::Funding(e) => matches!(
             e.as_ref(),

@@ -758,9 +758,6 @@ impl Session {
         }
         self.publish_update(owner, deadline).await
     }
-    // Recovery can advance the live ledger while leaving the saved cache at
-    // its original state. Native report_update sends the live signed state
-    // before cache_state publishes it. Keep that exact pair across retries.
     pub async fn report_live_update(
         &mut self,
         owner: &cache::Lease,
@@ -768,6 +765,20 @@ impl Session {
         state: Arc<State>,
         deadline: Instant,
     ) -> Result<(), Error> {
+        self.publish_live_update(owner, previous, state, deadline)
+            .await
+            .map(|_| ())
+    }
+    // Entering open reports the live signed state before caching it. Keep
+    // that exact pair across retries. A round already reported by the FSM
+    // skips both effects, so callers must retain the previous cache base.
+    pub(in crate::channels) async fn publish_live_update(
+        &mut self,
+        owner: &cache::Lease,
+        previous: Arc<State>,
+        state: Arc<State>,
+        deadline: Instant,
+    ) -> Result<bool, Error> {
         if self.up.is_some() {
             return Err(Error::Pending);
         }
@@ -802,7 +813,7 @@ impl Session {
                 }
             }
             if self.last_round.as_ref() == Some(&round) {
-                return Ok(());
+                return Ok(false);
             }
             let payload = signed_payload(signed)?;
             self.update = Some(Update {
@@ -813,7 +824,8 @@ impl Session {
                 attempted: false,
             });
         }
-        self.publish_update(owner, deadline).await
+        self.publish_update(owner, deadline).await?;
+        Ok(true)
     }
     async fn publish_update(
         &mut self,

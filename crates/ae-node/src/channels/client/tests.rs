@@ -543,6 +543,47 @@ mod recovered_update {
     }
 
     #[tokio::test]
+    async fn reported_round_preserves_the_previous_cache_base() {
+        let node = Node::start().await;
+        let (saved, live, id) = states();
+        let owner = cache_state(&node, id, saved.clone()).await;
+        let (mut reports, mut rx) =
+            Session::restored(&owner, Policy::default(), &cache::Options::new()).unwrap();
+        reports
+            .force_progress_reported(live.latest_signed().unwrap().0)
+            .unwrap();
+        assert!(
+            !reports
+                .publish_live_update(&owner, saved.clone(), live.clone(), deadline())
+                .await
+                .unwrap()
+        );
+        assert!(rx.0.try_recv().is_err());
+        assert!(Arc::ptr_eq(
+            &owner.fetch(deadline()).await.unwrap().state,
+            &saved
+        ));
+        reports.force_update_report();
+        assert!(
+            reports
+                .publish_live_update(&owner, saved, live.clone(), deadline())
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            rx.recv(deadline()).await.unwrap().message.info,
+            signed_payload(live.latest_signed().unwrap().1).unwrap()
+        );
+        assert!(Arc::ptr_eq(
+            &owner.fetch(deadline()).await.unwrap().state,
+            &live
+        ));
+        assert!(rx.0.try_recv().is_err());
+        drop(owner);
+        node.stop().await;
+    }
+
+    #[tokio::test]
     async fn blocked_live_delivery_preserves_full_history_and_cache_until_retry() {
         let node = Node::start().await;
         let (saved, live, id) = states();
