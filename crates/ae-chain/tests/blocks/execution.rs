@@ -687,6 +687,9 @@ mod storage;
 #[path = "key.rs"]
 mod key;
 
+#[path = "lima.rs"]
+mod lima;
+
 #[path = "pow_candidates.rs"]
 mod pow_candidates;
 
