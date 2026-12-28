@@ -2,7 +2,7 @@ use super::*;
 use ae_state::{
     StateRoots, Trees,
     names::{Commitment, Name},
-    transport::{Config, Limits},
+    transport::{Config, ExpiryKeys, Limits},
 };
 use ae_trie::MemoryStore;
 
@@ -64,6 +64,34 @@ fn roma_20265_binary_round_trip_omits_prior_commitment_deadlines() {
     assert_eq!(bare.serialize_to_binary(Limits::default()).unwrap(), wire);
     assert_eq!(live.roots(), bare.roots());
     assert_ne!(live.names.cache_root_hash(), bare.names.cache_root_hash());
+    // Save the actual expiry keys, including the 26 deleted preclaims.
+    let keys: Vec<Vec<u8>> = live
+        .names
+        .cache()
+        .iter()
+        .map(|entry| {
+            let (key, marker) = entry.unwrap();
+            assert_eq!(marker, ae_trie::Value::Bytes(vec![0]));
+            let (pairs, tail) = key.as_slice().as_chunks::<2>();
+            assert!(tail.is_empty());
+            pairs.iter().map(|[hi, lo]| (hi << 4) | lo).collect()
+        })
+        .collect();
+    assert_eq!(keys.len(), 3 * records.len());
+    let mut restored = Trees::deserialize_with_expiry_indexes(
+        &wire,
+        &live.roots(),
+        ExpiryKeys {
+            root: live.names.cache_root_hash(),
+            keys: &keys,
+        },
+        ExpiryKeys {
+            root: None,
+            keys: &[],
+        },
+        Limits::default(),
+    )
+    .unwrap();
     let rebuilt = bare.names.cache_root_hash();
     let checks = case["checkpoints"].as_array().unwrap();
     assert_eq!(
@@ -81,6 +109,7 @@ fn roma_20265_binary_round_trip_omits_prior_commitment_deadlines() {
         if height > 20_184 {
             prune(&mut live, height);
             prune(&mut bare, height);
+            prune(&mut restored, height);
         }
         if next.peek().is_some_and(|row| row["height"] == height) {
             current = next.next().unwrap();
@@ -110,18 +139,26 @@ fn roma_20265_binary_round_trip_omits_prior_commitment_deadlines() {
                 live.names.cache_root_hash()
             }
         );
+        assert_eq!(restored.roots(), live.roots(), "restored at {height}");
+        assert_eq!(
+            restored.names.cache_root_hash(),
+            live.names.cache_root_hash(),
+            "restored cache at {height}"
+        );
         if current["height"] != height {
             continue;
         }
         for (name, replacement) in &records {
-            for state in [&live, &bare] {
+            for state in [&live, &restored, &bare] {
                 assert_eq!(state.names.name(name.hash).unwrap().as_ref(), Some(name));
             }
             let id = replacement.hash;
-            assert_eq!(
-                live.names.commitment(id).unwrap().as_ref(),
-                (height < 20_265).then_some(replacement)
-            );
+            for state in [&live, &restored] {
+                assert_eq!(
+                    state.names.commitment(id).unwrap().as_ref(),
+                    (height < 20_265).then_some(replacement)
+                );
+            }
             assert_eq!(
                 bare.names.commitment(id).unwrap().as_ref(),
                 (height <= replacement.expires_by.to_u64().unwrap()).then_some(replacement)

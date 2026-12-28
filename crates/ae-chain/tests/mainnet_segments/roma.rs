@@ -429,7 +429,7 @@ fn roma_first_454_ae_payouts_match_the_mainnet_beneficiary_balance() {
 #[test]
 fn roma_key_20109_requires_the_historical_oracle_expiry_index() {
     use super::reuse::{prestate, root};
-    use ae_state::transport::Limits;
+    use ae_state::transport::{ExpiryKeys, Limits};
 
     let net = NetworkProfile::mainnet();
     let config = transactions::Config::primitives(&net);
@@ -503,9 +503,49 @@ fn roma_key_20109_requires_the_historical_oracle_expiry_index() {
         state.names.cache_root_hash()
     );
 
+    // Repeat with the same six-tree bytes and the original oracle deadlines.
+    let keys: Vec<Vec<u8>> = isolated
+        .oracles
+        .cache()
+        .iter()
+        .map(|entry| {
+            let (key, marker) = entry.unwrap();
+            assert_eq!(marker, ae_trie::Value::Bytes(vec![0]));
+            let (pairs, tail) = key.as_slice().as_chunks::<2>();
+            assert!(tail.is_empty());
+            pairs.iter().map(|[hi, lo]| (hi << 4) | lo).collect()
+        })
+        .collect();
+    let restored = Trees::deserialize_with_expiry_indexes(
+        &encoded,
+        &isolated.roots(),
+        ExpiryKeys {
+            root: None,
+            keys: &[],
+        },
+        ExpiryKeys {
+            root: root(&proof["roots"][7]),
+            keys: &keys,
+        },
+        Limits::default(),
+    )
+    .unwrap();
+    attempt.oracles = restored.oracles;
+    let replay =
+        transition::pow_key(key, &mut attempt, &parent, &history, &config, &rules).unwrap();
     let applied = transition::pow_key(key, &mut state, &parent, &history, &config, &rules).unwrap();
     assert_eq!(applied.hash(), hash(key));
     assert_eq!(applied.closed_generation_fees(), &3_040_000u64.into());
+    assert_eq!(replay.hash(), applied.hash());
+    assert_eq!(attempt.roots(), state.roots());
+    assert_eq!(
+        attempt.oracles.cache_root_hash(),
+        state.oracles.cache_root_hash()
+    );
+    assert_eq!(
+        attempt.names.cache_root_hash(),
+        state.names.cache_root_hash()
+    );
     assert_eq!(state.roots().hash(), expected);
     assert_eq!(state.oracles.root_hash(), None);
     assert_eq!(state.oracles.cache_root_hash(), None);

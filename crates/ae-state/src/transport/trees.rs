@@ -80,7 +80,79 @@ impl<A: NodeReader, S: NodeReader> Trees<A, S> {
         Ok(out)
     }
 }
+// StateTrees v0 omits both expiry tries. A deadline can outlive the
+// corresponding object, so the current objects cannot recover these indexes.
+#[derive(Debug, Clone, Copy)]
+pub struct ExpiryKeys<'a> {
+    pub root: Option<ae_types::Hash256>,
+    // Raw encoded keys in strictly increasing order. Every value is <<0>>.
+    pub keys: &'a [Vec<u8>],
+}
+
+impl ExpiryKeys<'_> {
+    fn restore<S: NodeWriter>(self, store: S, b: &Budget) -> Result<Trie<S>, Error> {
+        let mut index = ExpiryIndex::default();
+        let mut previous: &[u8] = &[];
+        for key in self.keys {
+            if key.as_slice() <= previous {
+                return Err(Error::InvalidValue);
+            }
+            index.add(key, b)?;
+            previous = key;
+        }
+        let tree = index.finish(store, b)?;
+        if tree.root_hash() != self.root {
+            return Err(Error::WrongRootHash);
+        }
+        Ok(tree)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Indexes<'a> {
+    Rebuild(Config<'a>),
+    Exact {
+        names: ExpiryKeys<'a>,
+        oracles: ExpiryKeys<'a>,
+    },
+}
+
 impl Trees {
+    // Restore an in-memory snapshot using independently trusted roots for
+    // all eight tries. The block commitment covers only the six main roots.
+    // Keep object bytes opaque, including auctions and stale deadlines.
+    pub fn deserialize_with_expiry_indexes(
+        bytes: &[u8],
+        expected: &crate::StateRoots,
+        names: ExpiryKeys<'_>,
+        oracles: ExpiryKeys<'_>,
+        limits: Limits,
+    ) -> Result<Self, Error> {
+        if names.keys.len().saturating_add(oracles.keys.len()) > limits.max_entries {
+            return Err(Error::ResourceLimit);
+        }
+        let mut remaining = limits
+            .max_input_bytes
+            .checked_sub(bytes.len())
+            .ok_or(Error::ResourceLimit)?;
+        for key in names.keys.iter().chain(oracles.keys) {
+            remaining = remaining
+                .checked_sub(key.len())
+                .ok_or(Error::ResourceLimit)?;
+        }
+        let trees = Self::deserialize_with_budget(
+            bytes,
+            Default::default(),
+            Default::default(),
+            Indexes::Exact { names, oracles },
+            Budget::new(limits),
+        )?;
+        if trees.roots() != *expected {
+            return Err(Error::WrongRootHash);
+        }
+        Ok(trees)
+    }
+
     // Native force-progress errors print the in-memory node maps, including
     // superseded roots. Restrict that extra work to diagnostic reconstruction.
     pub fn deserialize_for_diagnostics(bytes: &[u8], config: Config<'_>) -> Result<Self, Error> {
@@ -92,7 +164,7 @@ impl Trees {
             bytes,
             Default::default(),
             Default::default(),
-            config,
+            Indexes::Rebuild(config),
             budget,
         )
     }
@@ -109,7 +181,7 @@ impl<A: NodeWriter, S: NodeWriter + Clone> Trees<A, S> {
             bytes,
             accounts_store,
             state_store,
-            config,
+            Indexes::Rebuild(config),
             Budget::new(config.limits),
         )
     }
@@ -118,7 +190,7 @@ impl<A: NodeWriter, S: NodeWriter + Clone> Trees<A, S> {
         bytes: &[u8],
         accounts_store: A,
         state_store: S,
-        config: Config<'_>,
+        indexes: Indexes<'_>,
         b: Budget,
     ) -> Result<Self, Error> {
         let fields = b.decode(
@@ -152,9 +224,31 @@ impl<A: NodeWriter, S: NodeWriter + Clone> Trees<A, S> {
             state_store.clone(),
             &b,
         )?;
-        let names = Names::from_transport(n, state_store.clone(), config, &b)?;
+        let names = match indexes {
+            Indexes::Rebuild(config) => Names::from_transport(n, state_store.clone(), config, &b)?,
+            Indexes::Exact { names, .. } => {
+                let cache = names.restore(state_store.clone(), &b)?;
+                Names::from_roots(
+                    n.root_hash(),
+                    cache.root_hash(),
+                    n.into_store(),
+                    cache.into_store(),
+                )?
+            }
+        };
         let o = mtree::deserialize(&next()?, ObjectTag::OraclesMtree, state_store.clone(), &b)?;
-        let oracles = Oracles::from_transport(o, state_store, &b)?;
+        let oracles = match indexes {
+            Indexes::Rebuild(_) => Oracles::from_transport(o, state_store, &b)?,
+            Indexes::Exact { oracles, .. } => {
+                let cache = oracles.restore(state_store, &b)?;
+                Oracles::from_roots(
+                    o.root_hash(),
+                    cache.root_hash(),
+                    o.into_store(),
+                    cache.into_store(),
+                )?
+            }
+        };
         let a = mtree::deserialize(&next()?, ObjectTag::AccountsMtree, accounts_store, &b)?;
         Ok(Self {
             accounts: Accounts::from_root(a.root_hash(), a.into_store()).map_err(Error::from)?,

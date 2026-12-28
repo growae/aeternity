@@ -1,11 +1,11 @@
 use ae_state::{
-    Trees,
+    StateRoots, Trees,
     accounts::Accounts,
     calls::Calls,
     contracts::Contracts,
     names::Names,
     oracles::Oracles,
-    transport::{Config, Error, Limits, Proofs},
+    transport::{Config, Error, ExpiryKeys, Limits, Proofs},
 };
 use ae_trie::{MemoryStore, Nibbles, NodeReader, Trie, Value};
 use ae_types::{AccountPublicKey, Hash256};
@@ -110,6 +110,150 @@ fn full_state_transport_preserves_bytes_roots_and_original_expiry_cache_rebuilds
         }
     }
 }
+
+fn expiry_keys(cache: &J) -> Vec<Vec<u8>> {
+    rows(cache)
+        .iter()
+        .map(|row| {
+            assert_eq!(bytes(&row[1]), [0]);
+            bytes(&row[0])
+        })
+        .collect()
+}
+
+#[test]
+fn exact_expiry_indexes_restore_native_deadlines_and_auctions_with_shared_limits() {
+    // Row 5 retains superseded deadlines. Row 6 also has an auction,
+    // which the ordinary six-tree importer cannot use to infer a deadline.
+    for i in [5, 6] {
+        let row = &DATA["states"][i];
+        let raw = &row["initial"];
+        let original = initial(raw);
+        let encoded = bytes(&row["encoded"]);
+        let names = expiry_keys(&raw["name_cache"]);
+        let oracles = expiry_keys(&raw["oracle_cache"]);
+        let restore = |limits| {
+            Trees::deserialize_with_expiry_indexes(
+                &encoded,
+                &original.roots(),
+                ExpiryKeys {
+                    root: original.names.cache_root_hash(),
+                    keys: &names,
+                },
+                ExpiryKeys {
+                    root: original.oracles.cache_root_hash(),
+                    keys: &oracles,
+                },
+                limits,
+            )
+        };
+        let entries: usize = [
+            "accounts",
+            "calls",
+            "channels",
+            "contracts",
+            "names",
+            "oracles",
+        ]
+        .iter()
+        .map(|key| rows(&raw[*key]).len())
+        .sum();
+        let keys = names.iter().chain(&oracles);
+        let exact = Limits {
+            max_entries: entries + names.len() + oracles.len(),
+            max_input_bytes: encoded.len() + keys.clone().map(Vec::len).sum::<usize>(),
+            max_key_bytes: keys.map(Vec::len).max().unwrap(),
+            ..Limits::default()
+        };
+        for short in [
+            Limits {
+                max_entries: exact.max_entries - 1,
+                ..exact
+            },
+            Limits {
+                max_input_bytes: exact.max_input_bytes - 1,
+                ..exact
+            },
+            Limits {
+                max_key_bytes: exact.max_key_bytes - 1,
+                ..exact
+            },
+        ] {
+            assert_eq!(restore(short).unwrap_err(), Error::ResourceLimit);
+        }
+        let restored = restore(exact).unwrap();
+        assert_eq!(restored.roots(), original.roots());
+        assert_eq!(&snapshot(&restored), raw);
+    }
+}
+
+#[test]
+fn exact_expiry_indexes_require_ordered_unique_keys_and_all_eight_roots() {
+    let row = &DATA["states"][5];
+    let original = initial(&row["initial"]);
+    let encoded = bytes(&row["encoded"]);
+    let names = expiry_keys(&row["initial"]["name_cache"]);
+    let oracles = expiry_keys(&row["initial"]["oracle_cache"]);
+    let roots = original.roots();
+    let rejected = |expected: &StateRoots, n: &[Vec<u8>], o: &[Vec<u8>]| {
+        Trees::deserialize_with_expiry_indexes(
+            &encoded,
+            expected,
+            ExpiryKeys {
+                root: original.names.cache_root_hash(),
+                keys: n,
+            },
+            ExpiryKeys {
+                root: original.oracles.cache_root_hash(),
+                keys: o,
+            },
+            Limits::default(),
+        )
+        .unwrap_err()
+    };
+    // Sorting or deduplicating the supplied keys would recover the expected
+    // root, so these inputs must fail independently of the root comparison.
+    for duplicate in [false, true] {
+        let malformed = |keys: &[Vec<u8>]| {
+            let mut bad = keys.to_vec();
+            if duplicate {
+                bad.insert(1, bad[0].clone());
+            } else {
+                bad.swap(0, 1);
+            }
+            bad
+        };
+        assert_eq!(
+            rejected(&roots, &malformed(&names), &oracles),
+            Error::InvalidValue
+        );
+        assert_eq!(
+            rejected(&roots, &names, &malformed(&oracles)),
+            Error::InvalidValue
+        );
+    }
+    for missing in [&names[1..], &[]] {
+        assert_eq!(rejected(&roots, missing, &oracles), Error::WrongRootHash);
+    }
+    for missing in [&oracles[1..], &[]] {
+        assert_eq!(rejected(&roots, &names, missing), Error::WrongRootHash);
+    }
+    for i in 0..6 {
+        let mut wrong = roots.clone();
+        let field = [
+            &mut wrong.accounts,
+            &mut wrong.calls,
+            &mut wrong.channels,
+            &mut wrong.contracts,
+            &mut wrong.names,
+            &mut wrong.oracles,
+        ][i]
+            .take();
+        assert!(field.is_some());
+        assert_eq!(rejected(&wrong, &names, &oracles), Error::WrongRootHash);
+    }
+}
+
 #[test]
 fn aggregate_proof_roots_accumulation_and_deferred_lookup_match_original() {
     for (r, state) in rows(&DATA["proofs"]).iter().zip(rows(&DATA["states"])) {

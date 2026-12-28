@@ -14,6 +14,7 @@ mod mtree;
 pub mod proof;
 mod trees;
 pub use proof::{Proof, Proofs};
+pub use trees::ExpiryKeys;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
