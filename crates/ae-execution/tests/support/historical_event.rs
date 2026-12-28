@@ -44,6 +44,7 @@ pub(super) fn event(e: &transactions::batch::Event) -> J {
             debit,
         })) => (*account, amount, *debit, *info),
         E::Primitive(P::NameDebit { account, amount }) => (*account, amount, true, "Name.lock"),
+        E::Primitive(P::NameRefund { account, amount }) => (*account, amount, false, "Name.refund"),
         E::Primitive(P::NameFeeLocked { amount }) => {
             (AccountPublicKey::ZERO, amount, false, "Chain.lock")
         }

@@ -5,8 +5,12 @@ use ae_execution::transactions::batch;
 mod canonical;
 #[path = "checkpoints/disputes.rs"]
 mod disputes;
+#[path = "checkpoints/names.rs"]
+mod names;
 #[path = "checkpoints/oracles.rs"]
 mod oracles;
+#[path = "checkpoints/witness.rs"]
+mod witness;
 
 fn check_accounts(state: &Trees, expected: &J) {
     let rows = expected.as_array().unwrap();
