@@ -237,6 +237,140 @@ fn lima_fate_receipts_preserve_log_topics_in_each_transaction_info_mode() {
 }
 
 #[test]
+fn iris_and_ceres_account_receipts_preserve_transaction_info() {
+    use ae_codec::api;
+    use ae_state::calls::{Calls, ga_call_id};
+
+    struct Receipts {
+        block: Hash256,
+        contract: [u8; 32],
+        tree: Calls,
+    }
+    impl Lookup for Receipts {
+        fn contract(
+            &mut self,
+            key: [u8; 32],
+            id: Hash256,
+            block: Hash256,
+        ) -> Result<Call, info::Error> {
+            assert_eq!((block, key), (self.block, self.contract));
+            self.tree
+                .lookup(&key, id.0)
+                .unwrap()
+                .ok_or(info::Error::CallNotFound)
+        }
+        fn ga(
+            &mut self,
+            owner: AccountPublicKey,
+            auth: Hash256,
+            block: Hash256,
+        ) -> Result<Ga, info::Error> {
+            assert_eq!(block, self.block);
+            let id = ga_call_id(auth.0, self.contract);
+            let call = self
+                .tree
+                .lookup(&owner.0, id.0)
+                .unwrap()
+                .ok_or(info::Error::CallNotFound)?;
+            Ga::from_call(call)
+        }
+    }
+
+    let cases: Value = serde_json::from_str(include_str!(
+        "../../../../ae-execution/tests/fixtures/mainnet_fate_accounts.json"
+    ))
+    .unwrap();
+    let mut counts = [0; 5];
+    for case in cases.as_array().unwrap() {
+        let step = &case["step"];
+        let kind = step["kind"].as_str().unwrap();
+        let height = case["context"]["height"].as_u64().unwrap();
+        let group = match (height, kind) {
+            (613646..=614451, "GAAttachTx") => 0,
+            (614417..=614577, "GAMetaTx") => 1,
+            (716366..=719157, "PayingForTx") => 2,
+            (942613..=951270, "PayingForTx") => 3,
+            (942739..=951273, "GAMetaTx") => 4,
+            _ => continue,
+        };
+        counts[group] += 1;
+        let index = step["index"].as_u64().unwrap() as usize;
+        let wire = api::decode_as(
+            ApiType::Transaction,
+            step["signed"][index].as_str().unwrap(),
+        )
+        .unwrap();
+        let tx = SignedTransaction::<Transaction>::decode(&wire).unwrap();
+        assert_eq!(tx.encode(), wire);
+        let op = Operation::Info(step["hashes"][index].as_str().unwrap().as_bytes().to_vec());
+        let Request::Info(hash) = op.request().unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(tx.hash(), hash);
+        let block = crate::http::blocks::hash(
+            step["hash"].as_str().unwrap().as_bytes(),
+            ApiType::MicroBlockHash,
+            true,
+        )
+        .unwrap();
+        let contract: [u8; 32] =
+            api::decode_as(ApiType::ContractPubkey, step["contract"].as_str().unwrap())
+                .unwrap()
+                .try_into()
+                .unwrap();
+
+        let [entry] = step["calls"].as_array().unwrap().as_slice() else {
+            panic!("expected a single receipt")
+        };
+        let key = hex::decode(entry[0].as_str().unwrap()).unwrap();
+        let raw = hex::decode(entry[1].as_str().unwrap()).unwrap();
+        let call = Call::deserialize(key[32..].try_into().unwrap(), &raw).unwrap();
+        assert_eq!(call.serialize().unwrap(), raw);
+        assert_eq!(call.contract, contract);
+        let mut source = Receipts {
+            block,
+            contract,
+            tree: Calls::default(),
+        };
+        let field = if kind == "GAMetaTx" {
+            assert_eq!(key[..32], call.caller.value);
+            // A Ceres receipt includes an event that the public GA projection omits.
+            if case["context"]["protocol"] == 6 {
+                assert_eq!(call.log.len(), 1);
+            }
+            source.tree.enter_auth(&call).unwrap();
+            "ga_info"
+        } else {
+            assert_eq!(key[..32], contract);
+            source.tree.insert(&call).unwrap();
+            "call_info"
+        };
+        let mut expected = step["info"].clone();
+        assert_eq!(expected[field]["height"], height);
+        for (v3, strings) in [(false, false), (true, false), (true, true)] {
+            if strings {
+                for value in expected[field].as_object_mut().unwrap().values_mut() {
+                    if value.is_number() {
+                        *value = Value::String(value.to_string());
+                    }
+                }
+            }
+            let reply = Reply::Info {
+                kind: tx.transaction().view().kind(),
+                info: info::select(&tx, block, &mut source, Default::default()),
+            };
+            let response = render(&op, reply, v3, strings);
+            assert_eq!(response.status, 200);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response.body).unwrap(),
+                expected
+            );
+        }
+    }
+    assert_eq!(counts, [10, 16, 7, 3, 3]);
+}
+
+#[test]
 fn all_native_transaction_info_http_schemas_match_exact_integer_and_gc_behavior() {
     let fixture: Value = crate::http::json_fixture("erlang_transaction_info_schemas.json");
     let rows = fixture["rows"].as_array().unwrap();
