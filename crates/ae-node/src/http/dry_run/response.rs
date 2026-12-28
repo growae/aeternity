@@ -219,9 +219,9 @@ fn diagnostic_error(error: ae_vm_fate::Error) -> Error {
     }
 }
 
-// Execution retains the failure category, but bad_label includes the original
-// label in its diagnostic. Recover it only for that rejected claim.
-fn label_error(
+// Execution retains only the failure category. Verify the original claim
+// before recovering either a bad label or the empty name_parts list.
+fn name_encoding_error(
     expected: &ae_codec::idna::Error,
     (kind, input): (TransactionKind, &[u8]),
     limits: &mut ae_vm_fate::Limits,
@@ -275,6 +275,47 @@ fn label_error(
     Ok(detail)
 }
 
+// Strict aec_trees execution returns {Class, Reason}. The pool's fallback
+// atom 'crash' would discard the cause of an individual dry-run failure.
+fn primitive_exception<'a, A, C>(
+    failure: &batch::Failure<A, C>,
+    limits: &mut ae_vm_fate::Limits,
+    input: impl FnOnce() -> Option<(TransactionKind, &'a [u8])>,
+) -> Result<Option<Term<'static>>, Error> {
+    let batch::Failure::Transaction(error) = failure else {
+        return Ok(None);
+    };
+    let transactions::Error::Primitive(ae_execution::Error::ReferenceException {
+        class: "error",
+        reason,
+    }) = error.as_ref()
+    else {
+        return Ok(None);
+    };
+    let atom = |s| Term::Atom(Cow::Borrowed(s));
+    let why = match *reason {
+        "function_clause" => atom("function_clause"),
+        "case_clause" => {
+            // Only an empty list from aens_utils:name_parts/1 identifies
+            // this case value. Other case_clause failures lack that detail.
+            let Some(claim) = input() else {
+                return Ok(None);
+            };
+            let expected = ae_codec::idna::Error::ReferenceException {
+                class: "error",
+                reason: "case_clause",
+            };
+            match name_encoding_error(&expected, claim, limits) {
+                Ok(_) => Term::Tuple(vec![atom("case_clause"), Term::List(vec![])]),
+                Err(Error::NativeShape) => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(Term::Tuple(vec![atom("error"), why])))
+}
+
 pub fn reason<A, C>(
     failure: &batch::Failure<A, C>,
     limits: ae_vm_fate::Limits,
@@ -291,6 +332,7 @@ fn reason_with_input<'a, A, C>(
         contract_exception(failure, limits)?
             .or(aevm::exception(failure, limits)?)
             .or(channel_exception(failure, limits)?)
+            .or(primitive_exception(failure, &mut limits, input)?)
             .unwrap_or(Term::Atom(Cow::Borrowed("crash")))
     } else {
         match failure {
@@ -303,7 +345,7 @@ fn reason_with_input<'a, A, C>(
                     ),
                 )) => {
                     let detail = if matches!(error, ae_codec::idna::Error::BadLabel(_)) {
-                        label_error(error, input().ok_or(Error::NativeShape)?, &mut limits)?
+                        name_encoding_error(error, input().ok_or(Error::NativeShape)?, &mut limits)?
                     } else {
                         error.clone().into()
                     };

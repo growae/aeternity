@@ -549,3 +549,136 @@ fn dry_run_pending_sponsored_claim_keeps_native_reason() {
     ));
     assert_eq!(captured.view.trees.roots(), roots);
 }
+
+#[test]
+fn dry_run_name_data_pointer_matches_strict_oracle_error() {
+    use ae_codec::api::{self, ApiType};
+    use ae_state::names::{Name, hashing::name_hash};
+    use ae_tx::CanonicalTransaction;
+    use ae_types::AccountPublicKey;
+
+    let row = FIXTURE["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["input"]["protocol"] == 6 && row["input"]["name"] == "spend_success")
+        .unwrap();
+    let mut source = Backend::new(row);
+    let mut owner = [0u8; 32];
+    owner[31] = 1;
+    source
+        .trees
+        .names
+        .enter_name(&Name::new(
+            name_hash(b"demo.chain").0,
+            AccountPublicKey(owner),
+            1000.into(),
+        ))
+        .unwrap();
+    let roots = source.trees.roots();
+
+    // Update the oracle_pubkey pointer on demo.chain to a data value,
+    // query by name, then reuse the rejected query's nonce for a spend.
+    let wires = [
+        "tx_+G8iAqEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEIoQIiB6x+Zbi2uLUaW+0ZtMXL0MEhJeYr1V77s9a/KVGCVIIDttvajW9yYWNsZV9wdWJrZXmLAnByaWNlIGZlZWQUhlrzEHpAAACvOV6V",
+        "tx_+FwXAaEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEJoQIiB6x+Zbi2uLUaW+0ZtMXL0MEhJeYr1V77s9a/KVGCVIVwcmljZYIB9AAUAAqGWvMQekAAABIDGWM=",
+        row["input"]["body"]["txs"][1]["tx"].as_str().unwrap(),
+    ];
+    let inputs = wires
+        .into_iter()
+        .map(|wire| {
+            let bytes = api::decode_as(ApiType::Transaction, wire).unwrap();
+            core::prepare::Input::transaction(Transaction::decode(&bytes).unwrap())
+        })
+        .collect();
+    let request = super::Request {
+        top: hash(&row["seed"]["hash"]),
+        accounts: vec![],
+        inputs,
+        tx_events: true,
+        profile: Profile::Public,
+    };
+    let captured = configured(&FIXTURE["profile"], |base| {
+        execution::execute(
+            request,
+            |h| source.view(h),
+            base,
+            &Default::default(),
+            Default::default(),
+            Default::default(),
+        )
+    })
+    .unwrap();
+    let body = response::body(
+        &captured.output,
+        Profile::Public,
+        true,
+        None,
+        Default::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "results":[
+                {"type":"name_update","result":"ok"},
+                {"type":"oracle_query","result":"error","reason":"Internal error:\n  {error,function_clause}\n"},
+                {"type":"spend","result":"ok"}
+            ],
+            "tx_events":[]
+        })
+    );
+    assert_eq!(captured.view.trees.roots(), roots);
+}
+
+#[test]
+fn dry_run_empty_name_case_clause_requires_matching_claim() {
+    use ae_codec::api::{self, ApiType};
+    use ae_tx::TransactionKind;
+    let failure = transactions::batch::Failure::Transaction(Box::new(
+        transactions::Error::Primitive(ae_execution::Error::ReferenceException {
+            class: "error",
+            reason: "case_clause",
+        }),
+    ));
+    let output = core::Output {
+        trees: Backend::new(&FIXTURE["rows"][0]).trees,
+        context: Context::transaction(50, Protocol::Ceres),
+        results: vec![core::ResultItem {
+            transaction_type: TransactionKind::NameClaim,
+            result: Err(failure),
+        }],
+        events: vec![],
+    };
+    let wire = api::decode_as(
+        ApiType::Transaction,
+        "tx_9iACoQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQmABYYJGE5yoACGWvMQekAAAP1aEfQ=",
+    )
+    .unwrap();
+    let render = |input: Option<&[u8]>, limits| {
+        response::body_with_transactions(&output, Profile::Public, false, None, limits, |_| input)
+    };
+    let body = render(Some(&wire), Default::default()).unwrap();
+    assert_eq!(
+        body["results"][0]["reason"],
+        "Internal error:\n  {error,{case_clause,[]}}\n"
+    );
+    assert_eq!(
+        render(None, Default::default()).unwrap()["results"][0]["reason"],
+        "Internal error:\n  crash\n"
+    );
+    let different = api::decode_as(
+        ApiType::Transaction,
+        "tx_+EEgAqEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEJi2FsaWNlLmNoYWluBYYJGE5yoACGWvMQekAAAJp2XqU=",
+    ).unwrap();
+    assert_eq!(
+        render(Some(&different), Default::default()).unwrap()["results"][0]["reason"],
+        "Internal error:\n  crash\n"
+    );
+    let mut limits = response::Limits::default();
+    limits.diagnostic.max_bytes = wire.len() - 1;
+    assert!(matches!(
+        render(Some(&wire), limits),
+        Err(response::Error::Capacity)
+    ));
+}
