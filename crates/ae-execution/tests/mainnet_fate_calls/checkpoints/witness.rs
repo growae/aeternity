@@ -27,6 +27,9 @@ fn check_missing(
         Kind::NamePreclaim | Kind::NameClaim | Kind::NameTransfer | Kind::NameRevoke => {
             incomplete.names = empty.names
         }
+        // The first channel opens against an empty tree. In that case
+        // it is the funding account read that can be unavailable.
+        Kind::ChannelCreate if before.0.channels.is_none() => incomplete.accounts = empty.accounts,
         _ => incomplete.channels = empty.channels,
     }
     for mode in [batch::Mode::Strict, batch::Mode::SkipInvalid] {
