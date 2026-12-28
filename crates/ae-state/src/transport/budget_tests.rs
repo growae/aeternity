@@ -294,3 +294,67 @@ fn staging_charges_capacity_before_growing_the_buffer() {
         rows.push((Nibbles::from_bytes(&[n as u8]), vec![0]));
     }
 }
+
+#[test]
+fn diagnostic_import_retains_wire_and_expiry_insertion_history_only_when_requested() {
+    use crate::{Trees, names::Commitment};
+    let build = |order: &[u8]| {
+        let mut trees =
+            Trees::from_roots_lazy(&Default::default(), None, None, MemoryStore::default());
+        for &key in order {
+            // Deadline order differs from both wire and object order.
+            let ttl = u64::from(20 + (key % 7));
+            let commitment =
+                Commitment::new([key; 32], AccountPublicKey([1; 32]), ttl.into(), 1.into());
+            trees.names.insert_commitment(&commitment).unwrap();
+        }
+        trees
+    };
+    let mut order: Vec<u8> = (1..=16).collect();
+    let objects = build(&order);
+    order.reverse();
+    let wire = build(&order);
+    let bytes = wire.serialize_to_binary(Limits::default()).unwrap();
+    let diagnostics = Trees::deserialize_for_diagnostics(&bytes, Config::default()).unwrap();
+    let compact = Trees::deserialize_from_binary(
+        &bytes,
+        MemoryStore::default(),
+        MemoryStore::default(),
+        Config::default(),
+    )
+    .unwrap();
+    for state in [&diagnostics, &compact] {
+        assert_eq!(state.roots(), wire.roots());
+        assert_eq!(state.names.cache_root_hash(), wire.names.cache_root_hash());
+        assert_eq!(state.serialize_to_binary(Limits::default()).unwrap(), bytes);
+    }
+    for (actual, expected, reachable) in [
+        (
+            diagnostics.names.tree(),
+            wire.names.tree(),
+            compact.names.tree(),
+        ),
+        (
+            diagnostics.names.cache(),
+            objects.names.cache(),
+            compact.names.cache(),
+        ),
+    ] {
+        assert_eq!(actual.store().nodes(), expected.store().nodes());
+        assert!(reachable.store().nodes().len() < actual.store().nodes().len());
+        assert_eq!(
+            reachable.store().nodes(),
+            actual.reachable_nodes().unwrap().nodes()
+        );
+    }
+    let mut limited = Config::default();
+    // Each name incurs a wire entry, an object visit and an expiry entry.
+    let entries = 3 * order.len();
+    limited.limits.max_entries = entries - 1;
+    assert!(matches!(
+        Trees::deserialize_for_diagnostics(&bytes, limited),
+        Err(Error::ResourceLimit)
+    ));
+    limited.limits.max_entries = entries;
+    Trees::deserialize_for_diagnostics(&bytes, limited).unwrap();
+}

@@ -74,7 +74,8 @@ pub(super) fn deserialize<S: NodeWriter>(
         };
         b.entry(&key)?;
         let key = Nibbles::from_bytes(&key);
-        if !value.is_empty()
+        if !b.preserve_cache_history
+            && !value.is_empty()
             && !key.as_slice().is_empty()
             && tree.root_hash().is_none()
             && pending.last().is_none_or(|(prev, _)| *prev > key)

@@ -80,6 +80,24 @@ impl<A: NodeReader, S: NodeReader> Trees<A, S> {
         Ok(out)
     }
 }
+impl Trees {
+    // Native force-progress errors print the in-memory node maps, including
+    // superseded roots. Restrict that extra work to diagnostic reconstruction.
+    pub fn deserialize_for_diagnostics(bytes: &[u8], config: Config<'_>) -> Result<Self, Error> {
+        let budget = Budget {
+            preserve_cache_history: true,
+            ..Budget::new(config.limits)
+        };
+        Self::deserialize_with_budget(
+            bytes,
+            Default::default(),
+            Default::default(),
+            config,
+            budget,
+        )
+    }
+}
+
 impl<A: NodeWriter, S: NodeWriter + Clone> Trees<A, S> {
     pub fn deserialize_from_binary(
         bytes: &[u8],
@@ -87,7 +105,22 @@ impl<A: NodeWriter, S: NodeWriter + Clone> Trees<A, S> {
         state_store: S,
         config: Config<'_>,
     ) -> Result<Self, Error> {
-        let b = Budget::new(config.limits);
+        Self::deserialize_with_budget(
+            bytes,
+            accounts_store,
+            state_store,
+            config,
+            Budget::new(config.limits),
+        )
+    }
+
+    fn deserialize_with_budget(
+        bytes: &[u8],
+        accounts_store: A,
+        state_store: S,
+        config: Config<'_>,
+        b: Budget,
+    ) -> Result<Self, Error> {
         let fields = b.decode(
             bytes,
             ObjectTag::StateTrees,

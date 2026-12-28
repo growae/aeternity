@@ -90,6 +90,7 @@ pub(crate) struct Budget {
     pub(crate) limits: Limits,
     bytes: Cell<usize>,
     entries: Cell<usize>,
+    preserve_cache_history: bool,
 }
 impl Budget {
     pub(crate) fn envelope<'a>(&self, bytes: &'a [u8]) -> Result<object::Envelope<'a>, Error> {
@@ -111,6 +112,7 @@ impl Budget {
             limits,
             bytes: Cell::new(limits.max_work_bytes),
             entries: Cell::new(limits.max_entries),
+            preserve_cache_history: false,
         }
     }
     pub(crate) fn charge(&self, bytes: usize) -> Result<(), Error> {
@@ -291,6 +293,15 @@ impl ExpiryIndex {
         store: S,
         budget: &Budget,
     ) -> Result<Trie<S>, Error> {
+        if budget.preserve_cache_history {
+            // Erlang reconstructs expiry caches in object traversal order.
+            // Sorting by deadline would change the intermediate nodes.
+            let mut tree = Trie::new(WriteBudget { store, budget });
+            for (key, marker) in self.0 {
+                tree.put(&key, ae_trie::Value::Bytes(marker.to_vec()))?;
+            }
+            return finish_import(tree);
+        }
         self.0.sort_unstable();
         self.0.dedup();
         let tree = Trie::from_sorted_bytes(WriteBudget { store, budget }, &self.0)?;

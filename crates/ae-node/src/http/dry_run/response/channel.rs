@@ -93,10 +93,8 @@ pub(super) fn trees(bytes: &[u8], limits: ae_vm_fate::Limits) -> Result<Term<'st
     if bytes.len() > limits.max_bytes {
         return Err(Error::Capacity);
     }
-    let state = ae_state::Trees::deserialize_from_binary(
+    let state = ae_state::Trees::deserialize_for_diagnostics(
         bytes,
-        MemoryStore::default(),
-        MemoryStore::default(),
         ae_state::transport::Config {
             limits: ae_state::transport::Limits {
                 max_input_bytes: limits.max_bytes,
