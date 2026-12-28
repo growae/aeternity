@@ -389,6 +389,67 @@ struct Driver {
 
     clock: timers::Clock,
 }
+
+// Only the publication is retryable. The watcher and peer inputs have
+// already been consumed, and the enclosing driver still owns cancellation.
+enum FundingReport<'a> {
+    Watched(&'a Signed, &'static str),
+    Locked(client::Direction),
+    Open {
+        funding: &'a mut funding::Funding,
+        temporary: &'a [u8],
+        channel: &'a [u8],
+        limits: execution::Limits,
+    },
+}
+
+impl FundingReport<'_> {
+    async fn deliver(
+        mut self,
+        reports: &mut client::Session,
+        timeout: Duration,
+    ) -> Result<(), Error> {
+        loop {
+            let deadline = Instant::now() + timeout;
+            let result = match &mut self {
+                Self::Watched(signed, info) => {
+                    reports
+                        .report_funding_transaction(signed, info, deadline)
+                        .await
+                }
+                Self::Locked(direction) => reports.report_funding_lock(*direction, deadline).await,
+                Self::Open {
+                    funding,
+                    temporary,
+                    channel,
+                    limits,
+                } => {
+                    // After initialization complete_funding resumes the open
+                    // and update reports. Creation failures are wrapped in
+                    // Funding and never retried as cache publication errors.
+                    reports
+                        .complete_funding(
+                            funding,
+                            temporary,
+                            channel,
+                            cache::Options::new(),
+                            *limits,
+                            deadline,
+                        )
+                        .await
+                }
+            };
+            match result {
+                Ok(()) => return Ok(()),
+                Err(client::Error::Timeout | client::Error::Cache(cache::Error::Timeout)) => {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                Err(error) => return Err(Error::Client(Box::new(error))),
+            }
+        }
+    }
+}
+
 impl Driver {
     fn local_account(&self, negotiation: &ae_channels::opening::Negotiation) -> [u8; 32] {
         let parameters = negotiation.parameters();
@@ -895,18 +956,14 @@ impl Driver {
         } else {
             "funding_created"
         };
-        self.reports
-            .report_funding_transaction(
-                funding
-                    .exchange()
-                    .pending()
-                    .ok_or(Error::Configuration)?
-                    .signed(),
-                report,
-                self.deadline(),
-            )
-            .await
-            .map_err(|e| Error::Client(Box::new(e)))?;
+        let signed = funding
+            .exchange()
+            .pending()
+            .ok_or(Error::Configuration)?
+            .signed();
+        FundingReport::Watched(signed, report)
+            .deliver(&mut self.reports, self.config.operation_timeout)
+            .await?;
         let exchange = funding.exchange();
         self.register_identity(
             exchange.channel().ok_or(Error::Configuration)?,
@@ -1010,10 +1067,9 @@ impl Driver {
                         .map_err(|e| Error::Funding(Box::new(e)))?;
                 }
                 Input::Event(funding::Event::OwnLocked { channel, .. }) => {
-                    self.reports
-                        .report_funding_lock(client::Direction::Sent, self.deadline())
-                        .await
-                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    FundingReport::Locked(client::Direction::Sent)
+                        .deliver(&mut self.reports, self.config.operation_timeout)
+                        .await?;
                     let temporary = funding
                         .exchange()
                         .opening()
@@ -1275,21 +1331,17 @@ impl Driver {
                             )
                             .map_err(|e| Error::Client(Box::new(e)))?;
                         self.reports.commit_history(logged);
-                        self.reports
-                            .report_funding_lock(client::Direction::Received, self.deadline())
-                            .await
-                            .map_err(|e| Error::Client(Box::new(e)))?;
-                        self.reports
-                            .complete_funding(
-                                funding,
-                                temporary_channel_id,
-                                channel_id,
-                                cache::Options::new(),
-                                self.config.execution,
-                                self.deadline(),
-                            )
-                            .await
-                            .map_err(|e| Error::Client(Box::new(e)))?;
+                        FundingReport::Locked(client::Direction::Received)
+                            .deliver(&mut self.reports, self.config.operation_timeout)
+                            .await?;
+                        FundingReport::Open {
+                            funding,
+                            temporary: temporary_channel_id,
+                            channel: channel_id,
+                            limits: self.config.execution,
+                        }
+                        .deliver(&mut self.reports, self.config.operation_timeout)
+                        .await?;
                         return Ok(());
                     }
                     match &message {

@@ -169,3 +169,92 @@ fn unmatched_depth_before_our_lock_closes_but_a_closed_watch_discards_it() {
         }
     }
 }
+
+#[tokio::test]
+async fn accepted_funding_locks_survive_a_full_report_queue_in_order() {
+    use client::{Direction, Payload};
+
+    let (mut reports, mut receiver) = client::Session::new(Default::default(), None).unwrap();
+    reports.set_channel([9; 32]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    for n in 0..32 {
+        assert!(
+            reports
+                .transient_report("info", Payload::Info(n.to_string()), deadline)
+                .await
+                .unwrap()
+        );
+    }
+    for (index, direction) in [Direction::Sent, Direction::Received]
+        .into_iter()
+        .enumerate()
+    {
+        let pending =
+            FundingReport::Locked(direction).deliver(&mut reports, Duration::from_millis(5));
+        tokio::pin!(pending);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), &mut pending)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            receiver.recv(deadline).await.unwrap().message.info,
+            Payload::Info(index.to_string())
+        );
+        timeout_at(deadline, pending).await.unwrap().unwrap();
+    }
+    for n in 2..32 {
+        assert_eq!(
+            receiver.recv(deadline).await.unwrap().message.info,
+            Payload::Info(n.to_string())
+        );
+    }
+    let history = reports.history(10, None, None);
+    assert_eq!(history.len(), 2);
+    for (row, event) in history
+        .iter()
+        .rev()
+        .zip(["own_funding_locked", "funding_locked"])
+    {
+        let sent = receiver.recv(deadline).await.unwrap();
+        assert_eq!(sent.message.info, Payload::Info(event.into()));
+        assert_eq!(&sent.message, row.entry.value.as_report().unwrap());
+    }
+    drop(reports);
+    assert!(matches!(
+        receiver.recv(deadline).await,
+        Err(client::Error::Closed)
+    ));
+}
+
+#[tokio::test]
+async fn cancelling_a_blocked_funding_delivery_leaves_no_partial_report() {
+    let (mut reports, mut receiver) = client::Session::new(Default::default(), None).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    for n in 0..32 {
+        reports
+            .transient_report("info", client::Payload::Info(n.to_string()), deadline)
+            .await
+            .unwrap();
+    }
+    let tx = signed();
+    let pending = FundingReport::Watched(&tx, "funding_signed")
+        .deliver(&mut reports, Duration::from_millis(5));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(40), pending)
+            .await
+            .is_err()
+    );
+    assert!(reports.history(10, None, None).is_empty());
+    for n in 0..32 {
+        assert_eq!(
+            receiver.recv(deadline).await.unwrap().message.info,
+            client::Payload::Info(n.to_string())
+        );
+    }
+    drop(reports);
+    assert!(matches!(
+        receiver.recv(deadline).await,
+        Err(client::Error::Closed)
+    ));
+}
