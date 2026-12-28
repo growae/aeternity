@@ -206,4 +206,83 @@ mod tests {
             assert_eq!(result.is_ok(), !row["peer"].as_array().unwrap().is_empty());
         }
     }
+
+    #[test]
+    fn inband_notices_and_receipts_follow_both_channel_roles() {
+        use crate::{client, codec};
+        // Native inband_msg callbacks receive messages before deciding
+        // whether to notify the client. Forwarding only needs one known end.
+        for (me, peer) in [(key(1), key(2)), (key(2), key(1))] {
+            let channel = key(9);
+            for (from, to, routed, plain) in [
+                (peer, me, Ok(Notice::Direct), Ok(Notice::Direct)),
+                (key(3), me, Ok(Notice::Forwarded), Err(Error::Sender)),
+                (
+                    peer,
+                    key(3),
+                    Ok(Notice::PleaseForward),
+                    Err(Error::Recipient),
+                ),
+                (key(3), key(4), Err(Error::Addresses), Err(Error::Addresses)),
+            ] {
+                // aesc_codec encodes three 32-byte fields followed by
+                // a two-byte length and the original binary payload.
+                let mut frame = vec![96];
+                frame.extend(channel);
+                frame.extend(from);
+                frame.extend(to);
+                frame.extend([0, 3, 7, 0, 255]);
+                let expected_message = codec::Message::Inband {
+                    channel_id: &channel,
+                    from: &from,
+                    to: &to,
+                    info: &[7, 0, 255],
+                };
+                assert_eq!(expected_message.encode(Default::default()).unwrap(), frame);
+                let codec::Message::Inband {
+                    channel_id,
+                    from,
+                    to,
+                    info,
+                } = codec::decode(&frame, Default::default()).unwrap()
+                else {
+                    unreachable!()
+                };
+                assert_eq!(info, &[7, 0, 255]);
+                for (forwarding, expected) in [(true, routed), (false, plain)] {
+                    let receive = |connected, id: &[u8; 32]| {
+                        incoming(connected, id, channel_id, &me, &peer, from, to, forwarding)
+                    };
+                    assert_eq!(receive(false, &key(8)), Err(Error::Disconnected));
+                    assert_eq!(receive(true, &key(8)), Err(Error::Channel));
+                    let result = receive(true, &channel);
+                    assert_eq!(result, expected);
+                    if let Ok(notice) = result {
+                        let message = client::Report::decorate(
+                            "message".into(),
+                            info,
+                            Some(notice.name().into()),
+                            Some(channel),
+                            false,
+                            None,
+                        );
+                        let disabled = client::prepare(false, true, message.clone());
+                        assert!(!disabled.send && disabled.report.is_none());
+                        let enabled = client::prepare(true, true, message);
+                        assert!(enabled.send);
+                        let report = enabled.report.unwrap();
+                        let expected_notice = match (from == peer, to == me) {
+                            (true, true) => "direct",
+                            (true, false) => "please_forward",
+                            (false, true) => "forwarded",
+                            _ => unreachable!(),
+                        };
+                        assert_eq!(report.notice.as_deref(), Some(expected_notice));
+                        assert_eq!(report.info, info);
+                        assert_eq!(report.channel, Some(channel));
+                    }
+                }
+            }
+        }
+    }
 }
