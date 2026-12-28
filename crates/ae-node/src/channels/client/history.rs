@@ -243,11 +243,15 @@ impl Session {
         // A validated co-signed response precedes pool submission.
         // Reserve its row here and the eventual report only once the
         // pool outcome is known.
-        // In-band traffic can displace older diagnostics in either
-        // direction. A failed outgoing post discards this candidate window.
+        // In-band traffic and adjustment locks can displace older
+        // diagnostics in either direction. A failed outgoing post discards
+        // this candidate window, so retrying cannot evict twice.
         let previous = if matches!(
             message,
-            codec::Message::Update(_) | codec::Message::Inband { .. }
+            codec::Message::Update(_)
+                | codec::Message::Inband { .. }
+                | codec::Message::DepositLocked(_)
+                | codec::Message::WithdrawLocked(_)
         ) || matches!(
             (direction, message),
             (

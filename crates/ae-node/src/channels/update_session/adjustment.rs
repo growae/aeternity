@@ -713,7 +713,7 @@ impl Session {
                     };
                     self.established
                         .reports
-                        .report("info", client::Payload::Info(info.into()), None, deadline)
+                        .report_transition("info", client::Payload::Info(info.into()), deadline)
                         .await
                         .map_err(|e| Error::Client(Box::new(e)))?;
                     self.adjustment.as_mut().unwrap().stage = if stage == Stage::OwnReport {
