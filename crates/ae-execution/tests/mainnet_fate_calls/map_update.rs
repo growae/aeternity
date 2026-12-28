@@ -315,15 +315,32 @@ fn lima_map_lookup_retries_with_the_same_state_and_matches_the_original_call() {
 #[test]
 fn lima_map_lookups_with_values_match_both_projected_receipts() {
     let block: J = serde_json::from_str(include_str!("../fixtures/lima_map_values.json")).unwrap();
+    assert_eq!(block["signed"].as_array().unwrap().len(), 5);
+    assert_eq!(block["cases"].as_array().unwrap().len(), 2);
+    check_lookups(block, 262_290, 1, 1536 * 1024 * 1024);
+}
+
+// Microblock 79 at Lima height 264,364. All 2,000 long keys miss.
+// The returned list still contains each key, paired with an empty string.
+#[test]
+fn lima_long_key_lookups_recover_after_the_two_gib_invocation_limit() {
+    let block: J = serde_json::from_str(include_str!("../fixtures/lima_map_264364.json")).unwrap();
+    assert_eq!(block["signed"].as_array().unwrap().len(), 3);
+    assert_eq!(block["cases"].as_array().unwrap().len(), 1);
+    let call = &block["cases"][0]["call"];
+    assert_eq!(call["output_bytes"], 59_454);
+    assert_eq!(call["public"]["gas_used"], 531_274);
+    check_lookups(block, 264_364, 0, 2 * 1024 * 1024 * 1024);
+}
+
+fn check_lookups(block: J, height: u64, first: usize, previous_bytes: usize) {
     let transactions: Vec<_> = block["signed"]
         .as_array()
         .unwrap()
         .iter()
         .map(|v| api::decode_as(ApiType::Transaction, v.as_str().unwrap()).unwrap())
         .collect();
-    assert_eq!(transactions.len(), 5);
     let cases = block["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 2);
     for (i, case) in cases.iter().enumerate() {
         let mut row = case.clone();
         for field in [
@@ -336,7 +353,7 @@ fn lima_map_lookups_with_values_match_both_projected_receipts() {
         ] {
             row[field] = block[field].clone();
         }
-        let (row, signed) = decode_block_call(row, 262_290, &transactions, i + 1);
+        let (row, signed) = decode_block_call(row, height, &transactions, first + i);
         let call = &row["call"];
         let store: Vec<_> = case["entries"]
             .as_array()
@@ -355,7 +372,7 @@ fn lima_map_lookups_with_values_match_both_projected_receipts() {
                 &mut state,
                 ae_vm_fate::Limits {
                     max_nodes: 256_000_000,
-                    max_bytes: 1536 * 1024 * 1024,
+                    max_bytes: previous_bytes,
                     ..Default::default()
                 },
             );
