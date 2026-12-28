@@ -152,6 +152,7 @@ impl Funding {
         });
         super::live::Channel {
             retiring: None,
+            reaccept: Default::default(),
             parent: self.parent,
             importer: self.importer,
             id: open.channel,

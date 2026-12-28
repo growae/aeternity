@@ -17,6 +17,7 @@ use ae_storage::pool::worker;
 use ae_sync::chain;
 pub use pending::PeerEvent;
 pub(super) use pending::Pending;
+use pending::Reaccept;
 pub(super) use send::Outgoing;
 use std::{
     collections::VecDeque,
@@ -29,6 +30,7 @@ use tokio::time::{Instant, timeout_at};
 pub(super) type Retirement = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub struct Channel {
     pub(super) retiring: Option<Retirement>,
+    pub(super) reaccept: Reaccept,
     pub(super) pending: Option<Pending>,
     pub(super) parent: runtime::Handle,
     pub(super) importer: Weak<chain::Importer>,
@@ -56,6 +58,9 @@ impl Channel {
         self.role
     }
     pub fn sender(&self) -> Option<session::Sender> {
+        if self.reaccept != Reaccept::Idle {
+            return None;
+        }
         self.transport.as_ref().map(Transport::sender)
     }
     pub fn cache(&self) -> &cache::Lease {
@@ -99,6 +104,7 @@ impl Channel {
         {
             return Err(exchange::Failure::ChannelId);
         }
+        self.reaccept = Reaccept::Idle;
         self.frames.clear();
         if let Some(pending) = &mut self.pending {
             // Direct retained-actor attachment can supply an already routed
@@ -118,6 +124,12 @@ impl Channel {
             return Err(funding::Error::Timeout);
         }
         watch::live(&self.parent, &self.importer).map_err(funding::Error::Node)?;
+        if self.reaccept.due(Instant::now()) {
+            self.register_reestablish()?;
+        }
+        // A retry timeout returns to the driver as an ordinary empty poll.
+        // Its native FSM timer, commands and watcher remain independent.
+        let deadline = self.reaccept.deadline(deadline);
         if let Some(retiring) = &mut self.retiring {
             timeout_at(deadline, retiring)
                 .await
@@ -134,6 +146,9 @@ impl Channel {
             return Ok(funding::Event::Peer(frame));
         }
         let incoming = async {
+            if self.reaccept != Reaccept::Idle {
+                return std::future::pending().await;
+            }
             if let Some(pending) = &mut self.pending {
                 pending.receive(&mut self.transport, deadline).await
             } else if peer_open {

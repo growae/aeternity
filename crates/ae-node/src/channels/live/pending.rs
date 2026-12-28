@@ -8,6 +8,55 @@ use ae_channels::{
     routing,
 };
 
+// Listener::from_disconnected reserves the route before moving the
+// disconnected transport's lease and admission. Keep both on this channel
+// through a full registry. No task or additional ownership is required.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::channels) enum Reaccept {
+    #[default]
+    Idle,
+    RetryAt(Instant),
+    Unavailable,
+}
+
+impl Reaccept {
+    pub(super) fn due(self, now: Instant) -> bool {
+        matches!(self, Self::RetryAt(at) if at <= now)
+    }
+    pub(super) fn deadline(self, deadline: Instant) -> Instant {
+        match self {
+            Self::RetryAt(at) => at.min(deadline),
+            _ => deadline,
+        }
+    }
+    fn register<T>(
+        &mut self,
+        now: Instant,
+        attempt: impl FnOnce() -> Result<T, opening::Error>,
+    ) -> Result<Option<T>, funding::Error> {
+        if *self != Self::Idle && !self.due(now) {
+            return Ok(None);
+        }
+        match attempt() {
+            Ok(value) => {
+                *self = Self::Idle;
+                Ok(Some(value))
+            }
+            Err(opening::Error::Routing(routing::Error::Capacity)) => {
+                *self = Self::RetryAt(now + std::time::Duration::from_secs(1));
+                Ok(None)
+            }
+            // A closed router or lease cannot be reopened through its old
+            // handle. Keep watching the chain and allow direct replacement.
+            Err(opening::Error::Routing(routing::Error::Closed) | opening::Error::Closed) => {
+                *self = Self::Unavailable;
+                Ok(None)
+            }
+            Err(error) => Err(opening_error(error)),
+        }
+    }
+}
+
 pub enum PeerEvent {
     NoiseConnected,
     Attach(Box<routing::Request>),
@@ -89,8 +138,16 @@ impl Channel {
         {
             return Err(update_session::Error::Binding);
         }
-        let (listener, old) = Listener::from_disconnected(&mut self.transport)
-            .map_err(|e| update_session::Error::Funding(Box::new(opening_error(e))))?;
+        self.register_reestablish()
+            .map_err(|e| update_session::Error::Funding(Box::new(e)))
+    }
+    pub(super) fn register_reestablish(&mut self) -> Result<(), funding::Error> {
+        let Some((listener, old)) = self.reaccept.register(Instant::now(), || {
+            Listener::from_disconnected(&mut self.transport)
+        })?
+        else {
+            return Ok(());
+        };
         self.retiring = Some(
             self.parent
                 .retire_channel_transport(old.begin_shutdown().into()),
@@ -136,5 +193,103 @@ impl Channel {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn key() -> routing::Key {
+        routing::Key::Reestablish {
+            chain: [1; 32],
+            channel: [2; 32],
+            port: 1234,
+        }
+    }
+
+    #[test]
+    fn full_route_table_delays_reaccept_without_consuming_the_owner() {
+        let router = routing::Router::new(routing::Config {
+            registrations: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        let busy = router.register(key()).unwrap();
+        let now = Instant::now();
+        let mut state = Reaccept::default();
+        let admission = ae_channels::admission::Admission::new(1, 1);
+        let mut owner = Some(admission.admit_returning().unwrap());
+        let mut register = || {
+            let registration = router.register(key()).map_err(opening::Error::Routing)?;
+            Ok((registration, owner.take().unwrap()))
+        };
+        assert!(state.register(now, &mut register).unwrap().is_none());
+        assert_eq!(admission.admitted().unwrap(), 1);
+        let next = state.deadline(now + Duration::from_secs(10));
+        assert!(next > now);
+        let shorter = now + Duration::from_millis(5);
+        assert_eq!(state.deadline(shorter), shorter);
+        assert!(!state.due(shorter));
+        assert!(state.register(shorter, &mut register).unwrap().is_none());
+        assert!(state.due(next));
+        assert!(state.register(next, &mut register).unwrap().is_none());
+        let retry = state.deadline(next + Duration::from_secs(10));
+        assert!(retry > next);
+        drop(busy);
+        assert!(state.register(next, &mut register).unwrap().is_none());
+        let (lease, transferred) = state.register(retry, &mut register).unwrap().unwrap();
+        assert_eq!(admission.admitted().unwrap(), 1);
+        assert!(owner.is_none());
+        assert_eq!(state, Reaccept::Idle);
+        assert!(!state.due(retry + Duration::from_secs(60)));
+        assert!(matches!(
+            router.register(key()),
+            Err(routing::Error::Capacity)
+        ));
+        drop((lease, transferred));
+        assert_eq!(admission.admitted().unwrap(), 0);
+        assert!(router.register(key()).is_ok());
+    }
+
+    #[test]
+    fn closed_registration_parks_without_spinning_and_invalid_ownership_still_fails() {
+        let router = routing::Router::new(routing::Config {
+            registrations: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        let busy = router.register(key()).unwrap();
+        let now = Instant::now();
+        let mut state = Reaccept::default();
+        let register = || router.register(key()).map_err(opening::Error::Routing);
+        assert!(state.register(now, register).unwrap().is_none());
+        router.close();
+        drop(busy);
+        let next = state.deadline(now + Duration::from_secs(10));
+        assert!(state.register(next, register).unwrap().is_none());
+        assert_eq!(state, Reaccept::Unavailable);
+        let later = next + Duration::from_secs(60);
+        assert!(!state.due(later));
+        assert_eq!(state.deadline(later), later);
+        assert!(
+            state
+                .register::<()>(later, || panic!("closed route retried"))
+                .unwrap()
+                .is_none()
+        );
+        let mut fresh = Reaccept::default();
+        assert!(matches!(
+            fresh.register::<()>(now, || Err(opening::Error::Protocol)),
+            Err(funding::Error::Opening(error)) if matches!(*error,opening::Error::Protocol)
+        ));
+        assert!(
+            fresh
+                .register::<()>(now, || Err(opening::Error::Closed))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(fresh, Reaccept::Unavailable);
     }
 }
