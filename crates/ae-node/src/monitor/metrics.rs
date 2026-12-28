@@ -19,29 +19,46 @@ fn name(suffix: &str) -> Name {
         .collect()
 }
 impl Metrics {
-    pub fn install(client: Option<registry::Client>, logging: Option<Handle>) -> Self {
-        let mut out = Self {
+    pub fn attach(client: Option<registry::Client>, logging: Option<Handle>) -> Self {
+        Self {
             client,
             logging,
             errors: 0,
-        };
-        if let Some(c) = out.client.clone() {
-            for (suffix, kind) in [
-                ("forks.micro.count", Kind::Counter),
-                ("chain.top.difficulty", Kind::Gauge),
-                ("publisher.balance", Kind::Gauge),
-                ("publisher.post_tx.success", Kind::Counter),
-                ("publisher.post_tx.max_adjustment", Kind::Counter),
-                ("publisher.post_tx.nonce_too_low", Kind::Counter),
-                ("publisher.post_tx.nonce_too_high", Kind::Counter),
-            ] {
+        }
+    }
+
+    fn ensure_scalars(&mut self, metrics: &[(&str, Kind)]) {
+        if let Some(c) = self.client.clone() {
+            for &(suffix, kind) in metrics {
                 if let Err(error) = c
                     .ensure(&name(suffix), kind, true)
                     .and_then(|t| t.blocking_wait())
                 {
-                    out.failure("create", suffix, error);
+                    self.failure("create", suffix, error);
                 }
             }
+        }
+    }
+
+    // aemon_publisher creates this group on start. Neither a single_tx nor
+    // a timer callback re-creates missing metrics between starts.
+    pub fn start_publisher(&mut self) {
+        self.ensure_scalars(&[
+            ("publisher.balance", Kind::Gauge),
+            ("publisher.post_tx.success", Kind::Counter),
+            ("publisher.post_tx.max_adjustment", Kind::Counter),
+            ("publisher.post_tx.nonce_too_low", Kind::Counter),
+            ("publisher.post_tx.nonce_too_high", Kind::Counter),
+        ]);
+    }
+
+    pub fn install(client: Option<registry::Client>, logging: Option<Handle>) -> Self {
+        let mut out = Self::attach(client, logging);
+        out.ensure_scalars(&[
+            ("forks.micro.count", Kind::Counter),
+            ("chain.top.difficulty", Kind::Gauge),
+        ]);
+        if let Some(c) = out.client.clone() {
             for (suffix, span) in [
                 ("forks.micro.height", 3_600_000),
                 ("confirmation.delay", 0),

@@ -529,6 +529,7 @@ impl Engine {
     fn run(&mut self, receiver: mpsc::Receiver<Command>) {
         use std::collections::VecDeque;
         let mut publishing = self.settings.autostart;
+        let mut publisher_metrics_due = publishing;
         let mut next = Instant::now();
         // Keep both classes live when the periodic deadline remains due (also
         // for interval zero), without accumulating timer work. Initial ties
@@ -555,6 +556,7 @@ impl Engine {
                         }) {
                             Ok(identity) if identity.secret.is_some() => {
                                 publishing = true;
+                                publisher_metrics_due = true;
                                 next = Instant::now();
                             }
                             Ok(_) => self.record(Error::NoSigningKey),
@@ -604,6 +606,12 @@ impl Engine {
                             self.parent.monitoring_log(),
                         );
                         initialized = true;
+                    }
+                    // Finish any earlier publication before processing the
+                    // start's metric creation, as in the serial publisher.
+                    if publisher_metrics_due && !publisher.busy() {
+                        self.metrics.start_publisher();
+                        publisher_metrics_due = false;
                     }
                     #[cfg(feature = "test-support")]
                     self.state.observation.before_observation();

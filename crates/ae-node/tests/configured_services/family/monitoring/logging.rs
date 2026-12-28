@@ -88,8 +88,14 @@ async fn configured_monitor_logs_observer_and_publisher_errors_without_stopping_
         within(registry.ensure(&forks, MetricKind::Gauge, true).unwrap())
             .await
             .unwrap();
-        // The actual publisher child registers metrics before constructing a
-        // real spend. A conflicting counter must be reported without aborting it.
+        // single_tx does not start the publisher. It must neither retry
+        // observer registration on the conflicting gauge nor create its own
+        // counters. A missing success counter cannot undo the accepted spend.
+        let success = name("publisher.post_tx.success");
+        assert!(matches!(
+            registry.metric_info(&success),
+            Err(ae_sync::observe::registry::Error::NotFound)
+        ));
         let transaction = within(monitor.single_transaction()).await.unwrap();
         observed(&monitor, "publisher metric failure retained", |s| {
             s.metric_errors == 2
@@ -116,13 +122,16 @@ async fn configured_monitor_logs_observer_and_publisher_errors_without_stopping_
         };
         assert_eq!(spend.sender(), payer().public_key());
         assert_eq!(spend.nonce(), &1.into());
-        assert_eq!(metric(&h, "publisher.post_tx.success"), 1.into());
+        assert!(matches!(
+            registry.metric_info(&success),
+            Err(ae_sync::observe::registry::Error::NotFound)
+        ));
         within(log.flush()).await.unwrap();
         assert_eq!(
             messages(&log),
             [
                 "Monitoring metric update failed: ae.epoch.aemon.chain.top.difficulty; error = NotFound",
-                "Monitoring metric create failed: ae.epoch.aemon.forks.micro.count; error = TypeMismatch",
+                "Monitoring metric update failed: ae.epoch.aemon.publisher.post_tx.success; error = NotFound",
             ]
         );
         within(registry.delete(&forks).unwrap()).await.unwrap();

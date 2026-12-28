@@ -95,7 +95,9 @@ async fn registry_failures_log_exact_action_and_metric_and_preserve_good_updates
     // Installation waits for actual registry manager receipts on a blocking
     // worker, just as the production monitor and publisher threads do.
     let mut metrics = within(tokio::task::spawn_blocking(move || {
-        Metrics::install(Some(worker_client), Some(worker_log))
+        let mut metrics = Metrics::install(Some(worker_client), Some(worker_log));
+        metrics.start_publisher();
+        metrics
     }))
     .await
     .unwrap();
@@ -188,7 +190,9 @@ async fn missing_publisher_balance_updates_only_an_existing_error_counter() {
     let worker = client.clone();
     let log = logger.handle();
     let mut metrics = within(tokio::task::spawn_blocking(move || {
-        Metrics::install(Some(worker), Some(log))
+        let mut metrics = Metrics::install(Some(worker), Some(log));
+        metrics.start_publisher();
+        metrics
     }))
     .await
     .unwrap();
@@ -237,7 +241,9 @@ async fn publisher_post_failures_update_only_the_native_reason_counter() {
     let client = registry.client();
     let worker_client = client.clone();
     let mut metrics = within(tokio::task::spawn_blocking(move || {
-        Metrics::install(Some(worker_client), None)
+        let mut metrics = Metrics::install(Some(worker_client), None);
+        metrics.start_publisher();
+        metrics
     }))
     .await
     .unwrap();
@@ -287,6 +293,100 @@ async fn publisher_post_failures_update_only_the_native_reason_counter() {
     assert_eq!(integer(&client, generic), 1.into());
     assert_eq!(integer(&client, expired), 1.into());
     assert_eq!(metrics.errors, 2);
+    within(registry.finish()).await;
+    assert!(client.info().joined);
+}
+
+#[tokio::test]
+async fn observer_installs_ttl_and_generation_metrics_before_publisher_start() {
+    let mut registry = registry();
+    let client = registry.client();
+    let worker = client.clone();
+    let mut metrics = within(tokio::task::spawn_blocking(move || {
+        Metrics::install(Some(worker), None)
+    }))
+    .await
+    .unwrap();
+
+    for suffix in [
+        "chain.top.difficulty",
+        "gen_stats.tx.monitoring",
+        "publisher.queue.size",
+        "publisher.queue.ttl_expired",
+    ] {
+        assert!(client.metric_info(&name(suffix)).is_ok(), "{suffix}");
+    }
+    for suffix in [
+        "publisher.balance",
+        "publisher.post_tx.success",
+        "publisher.post_tx.max_adjustment",
+        "publisher.post_tx.nonce_too_low",
+        "publisher.post_tx.nonce_too_high",
+    ] {
+        assert_eq!(
+            client.metric_info(&name(suffix)),
+            Err(registry::Error::NotFound),
+            "{suffix}"
+        );
+    }
+    // single_tx can finish before start. An absent success counter is
+    // reported without creating it or interrupting the queue observations.
+    metrics.value("publisher.post_tx.success", 1);
+    metrics.value("publisher.queue.size", 1);
+    assert_eq!(metrics.errors, 1);
+    assert_eq!(
+        client.metric_info(&name("publisher.post_tx.success")),
+        Err(registry::Error::NotFound)
+    );
+    within(registry.finish()).await;
+    assert!(client.info().joined);
+}
+
+#[tokio::test]
+async fn publisher_start_only_ensures_its_own_metrics_and_jobs_preserve_deletions() {
+    let mut registry = registry();
+    let client = registry.client();
+    let worker = client.clone();
+    let mut metrics = within(tokio::task::spawn_blocking(move || {
+        Metrics::install(Some(worker), None)
+    }))
+    .await
+    .unwrap();
+    let difficulty = name("chain.top.difficulty");
+    within(client.delete(&difficulty).unwrap()).await.unwrap();
+    let success = "publisher.post_tx.success";
+    within(client.ensure(&name(success), Kind::Counter, true).unwrap())
+        .await
+        .unwrap();
+    metrics.value(success, 7);
+    let start = |mut metrics: Metrics| {
+        tokio::task::spawn_blocking(move || {
+            metrics.start_publisher();
+            metrics
+        })
+    };
+    let mut metrics = within(start(metrics)).await.unwrap();
+    assert_eq!(integer(&client, success), 7.into());
+    assert_eq!(
+        integer(&client, "publisher.post_tx.max_adjustment"),
+        0.into()
+    );
+    let balance = name("publisher.balance");
+    assert!(client.metric_info(&balance).is_ok());
+    within(client.delete(&balance).unwrap()).await.unwrap();
+    let mut job = Metrics::attach(Some(client.clone()), None);
+    job.value("publisher.balance", 11);
+    assert_eq!(job.errors, 1);
+    assert_eq!(client.metric_info(&balance), Err(registry::Error::NotFound));
+    metrics.value(success, 1);
+    let metrics = within(start(metrics)).await.unwrap();
+    assert_eq!(metrics.errors, 0);
+    assert_eq!(integer(&client, success), 8.into());
+    assert!(client.metric_info(&balance).is_ok());
+    assert_eq!(
+        client.metric_info(&difficulty),
+        Err(registry::Error::NotFound)
+    );
     within(registry.finish()).await;
     assert!(client.info().joined);
 }

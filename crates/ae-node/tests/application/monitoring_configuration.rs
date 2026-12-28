@@ -152,8 +152,21 @@ async fn effective_mode_selects_the_monitor_without_disabling_metrics() {
         assert_eq!(monitor.is_some(), selected);
         if let Some(monitor) = &monitor {
             until(|| monitor.status().revision.is_some()).await;
+            // A manual single uses the pool without starting the periodic
+            // publisher or installing its counters.
+            assert_eq!(
+                registry.get_value(&posted, &points),
+                Err(registry::Error::NotFound)
+            );
             fields(&publish(&running).await, 20_000, INITIAL_FEE, 10, 1);
             assert_eq!(monitor.status().submitted, 1);
+            assert_eq!(
+                registry.get_value(&posted, &points),
+                Err(registry::Error::NotFound)
+            );
+            monitor.start_publishing().unwrap();
+            until(|| monitor.status().submitted == 2).await;
+            monitor.stop_publishing().unwrap();
             assert_eq!(
                 registry.get_value(&posted, &points),
                 Ok(registry::Reading::Values(vec![(

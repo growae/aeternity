@@ -86,7 +86,7 @@ impl Publisher {
                     let mut context = publish::Context {
                         settings,
                         database,
-                        metrics: metrics::Metrics::install(
+                        metrics: metrics::Metrics::attach(
                             parent.metrics().and_then(|c| c.registry()),
                             parent.monitoring_log(),
                         ),
