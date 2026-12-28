@@ -111,8 +111,8 @@ impl<'a> State<'a> {
         visited: &[Visit],
         depth: usize,
     ) -> Result<Value, Error> {
-        if depth == 0 && app == "aeutils" && expandable(value) {
-            self.user = typed::UserExpansion::capture(self.context)?;
+        if depth == 0 && matches!(app, "aeutils" | "aecore") && expandable(value) {
+            self.user = typed::UserExpansion::capture(self.context, app)?;
         }
         let scope = if self.user.is_some() {
             None

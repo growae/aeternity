@@ -893,3 +893,113 @@ fn user_setup_variables_preserve_order_literals_and_embedding_precedence() {
     );
     assert_eq!(config.get(&["chain", "db_path"]).unwrap(), "$ROOT/db");
 }
+
+#[test]
+fn operator_path_expands_the_user_value_again_for_aecore() {
+    use ae_node::configuration::{Configuration, auxiliary};
+    let lab = persistence_lab();
+    std::fs::write(
+        lab.0.join("first.config"),
+        r#"[{aeutils,[{'$setup_vars',[{"RAW",{value,"$CHECKPOINTS"}}]}]},
+            {aecore,[{'$setup_vars',[{"CHECKPOINTS",{expand,"$env(folder)/$APP"}}]},
+                     {folder,"fixtures"}]}]."#,
+    )
+    .unwrap();
+    let snapshot = arguments(&lab)
+        .capture_operator(
+            &lab.0,
+            &BTreeMap::new(),
+            Path::new(env!("CARGO_BIN_EXE_ae-node")),
+        )
+        .unwrap();
+    let mut ctx = fixture_context(&lab);
+    snapshot.apply(&mut ctx).unwrap();
+    let config =
+        Configuration::from_value(json!({"sync":{"whitelist_file":"$RAW/history.json"}})).unwrap();
+    let resolved = config.resolve(&ctx).unwrap();
+    let path = ["sync", "whitelist_file"];
+    assert_eq!(
+        resolved.get(&path).unwrap().unwrap(),
+        "$CHECKPOINTS/history.json"
+    );
+    let plan = auxiliary::Plan::resolve(&resolved, b"ae_compat", &lab.0).unwrap();
+    let file = lab.0.join("fixtures/aecore/history.json");
+    assert_eq!(plan.whitelist, file);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"{}").unwrap();
+    let loaded = plan.load(Default::default()).unwrap();
+    assert_eq!(loaded.inputs()[0].path, file);
+    assert_eq!(loaded.inputs()[0].bytes, 2);
+    assert!(
+        !snapshot
+            .retained_only()
+            .contains(&("aecore", "$setup_vars"))
+    );
+    assert_eq!(config.get(&path).unwrap(), "$RAW/history.json");
+}
+
+#[test]
+fn operator_path_preserves_known_names_across_apps_and_accepts_aeutils_groups() {
+    use ae_node::configuration::{Configuration, auxiliary};
+    let lab = persistence_lab();
+    std::fs::write(
+        lab.0.join("first.config"),
+        r#"[{aecore,[{fork_dir,"core"}]}]."#,
+    )
+    .unwrap();
+    let config =
+        Configuration::from_value(json!({"sync":{"whitelist_file":"$env(fork_dir)/blocks.json"}}))
+            .unwrap();
+    for (extra, initial, final_dir) in [
+        (&[][..], "$env(fork_dir)/blocks.json", "core"),
+        (
+            &[
+                "-aeutils",
+                "fork_dir",
+                r#""$CHECKPOINTS""#,
+                "port",
+                "52",
+                "trailing",
+                "-aecore",
+                "'$setup_vars'",
+                r#"[{"CHECKPOINTS",{value,"command"}}]"#,
+            ][..],
+            "$CHECKPOINTS/blocks.json",
+            "command",
+        ),
+    ] {
+        let args = ["--execution-profile", "profile.json", "-config", "first"]
+            .into_iter()
+            .chain(extra.iter().copied())
+            .map(OsString::from);
+        let Command::Run(args) = Command::parse(args).unwrap() else {
+            panic!("runtime command expected");
+        };
+        let mut ctx = fixture_context(&lab);
+        args.capture_operator(
+            &lab.0,
+            &BTreeMap::new(),
+            Path::new(env!("CARGO_BIN_EXE_ae-node")),
+        )
+        .unwrap()
+        .apply(&mut ctx)
+        .unwrap();
+        let resolved = config.resolve(&ctx).unwrap();
+        assert_eq!(
+            resolved.get(&["sync", "whitelist_file"]).unwrap().unwrap(),
+            initial
+        );
+        let plan = auxiliary::Plan::resolve(&resolved, b"ae_compat", &lab.0).unwrap();
+        assert_eq!(plan.whitelist, lab.0.join(final_dir).join("blocks.json"));
+    }
+}
+
+fn fixture_context(lab: &Lab) -> ae_node::configuration::resolution::Context {
+    use ae_node::configuration::resolution::{Context, Directories};
+    Context::new(Directories {
+        home: lab.0.to_str().unwrap().into(),
+        data: lab.0.join("data").to_str().unwrap().into(),
+        log: lab.0.join("logs").to_str().unwrap().into(),
+    })
+    .unwrap()
+}

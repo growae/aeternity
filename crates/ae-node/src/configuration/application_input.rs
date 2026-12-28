@@ -257,6 +257,7 @@ impl Snapshot {
                     ) | (
                         "aecore",
                         "config"
+                            | "$setup_vars"
                             | "network_id"
                             | "keys_dir"
                             | "persist"
