@@ -99,9 +99,19 @@ impl Sampler {
             Some((epoch, count, _)) if epoch == generation => count,
             _ => 0,
         };
+        // A routing refusal replaces last_error but increments only refused.
+        // The latest completed failure may still need its first report.
+        let direct = matches!(
+            last,
+            Some(sync::Error::Import(chain::Failure {
+                error: chain::Error::Validation { .. } | chain::Error::FateResourceLimit { .. },
+                ..
+            }))
+        );
         if let Some(failure) = validation
             && since < failure.number
-            && failure.number < failed
+            && failure.number <= failed
+            && (failure.number < failed || !direct)
         {
             let accepted = failure
                 .accepted_prefix
@@ -172,6 +182,35 @@ mod tests {
         assert!(sample.message(7, &counts, None, Some(&e), None).is_some());
         assert!(sample.message(8, &counts, None, Some(&e), None).is_some());
         assert!(sample.message(8, &counts, None, None, None).is_none());
+    }
+
+    #[test]
+    fn admission_can_mask_a_rejection_without_advancing_the_failed_count() {
+        let error = sync::Error::Import(chain::Failure {
+            error: chain::Error::Validation {
+                operational: false,
+                reason: "Key(Rewards(private details)".into(),
+            },
+            progress: None,
+        });
+        let mut sampler = Sampler::default();
+        let mut counts = sync::Counts {
+            failed: 2,
+            refused: 1,
+            ..Default::default()
+        };
+        let saved = sync::validation::Failure::capture(2, &error).unwrap();
+        let sample = sampler
+            .message(1, &counts, None, Some(&sync::Error::Busy), Some(&saved))
+            .unwrap();
+        assert!(sample.ends_with(
+            "last_error=busy earlier_failure=2 earlier_error=import.validation.key_rewards operational=false accepted_prefix=unknown"
+        ));
+        counts.refused += 1;
+        let next = sampler
+            .message(1, &counts, None, Some(&sync::Error::Stale), Some(&saved))
+            .unwrap();
+        assert!(!next.contains("earlier_"));
     }
 
     #[test]
