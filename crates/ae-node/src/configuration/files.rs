@@ -63,7 +63,17 @@ impl Discovery {
         &self,
         env: &BTreeMap<OsString, OsString>,
     ) -> Result<(Configuration, Option<Source>), Error> {
-        let source = self.select(env);
+        self.load_in(env, Path::new(""))
+    }
+    pub(crate) fn load_in(
+        &self,
+        env: &BTreeMap<OsString, OsString>,
+        cwd: &Path,
+    ) -> Result<(Configuration, Option<Source>), Error> {
+        let source = self.select(env).map(|mut source| {
+            source.path = cwd.join(source.path);
+            source
+        });
         let configuration = source
             .as_ref()
             .map_or_else(|| Ok(Configuration::empty()), Source::read)?;

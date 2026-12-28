@@ -115,6 +115,23 @@ impl Context {
     pub fn operator_environment(&self) -> Option<&super::application_input::Environment> {
         self.operator_environment.as_deref()
     }
+    pub(crate) fn operator_path(&self, app: &str, key: &str) -> Result<Option<PathBuf>, Error> {
+        let Some(term) = typed::application_term(self, app, &[key])? else {
+            return Ok(None);
+        };
+        let path = term
+            .text()
+            .or_else(|| {
+                term.binary()
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .map(str::to_owned)
+            })
+            .ok_or(Error::Directory)?;
+        if path.contains('\0') {
+            return Err(Error::Directory);
+        }
+        Ok(Some(path.into()))
+    }
     pub(crate) fn pool_interval_value(&self) -> Result<super::application_input::Term, Error> {
         typed::connection_value(self, "mempool_sync_interval")
     }

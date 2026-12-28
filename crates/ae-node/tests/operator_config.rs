@@ -425,3 +425,110 @@ fn release_template_observes_launcher_exports_before_file_selection() {
         assert_eq!(fs::read(lab.0.join("sys.config.src")).unwrap(), src);
     }
 }
+
+#[test]
+fn packaged_config_uses_the_vm_directory_and_respects_input_priority() {
+    let lab = Lab::new();
+    let release = lab.0.join("node");
+    fs::create_dir(&release).unwrap();
+    let sys = release.join("sys.config");
+    fs::write(&sys, br#"[{aecore,[{config,"user.json"}]}]."#).unwrap();
+    for file in [
+        "user.json",
+        "arg.json",
+        "env.json",
+        "cli.yaml",
+        "legacy.yaml",
+    ] {
+        fs::write(release.join(file), b"{}").unwrap();
+        fs::write(lab.0.join(file), b"{broken").unwrap();
+    }
+    let run = |extra: &[&str], env: &[(&str, &str)], stage: &str| {
+        let mut args = vec![
+            "--release-home",
+            "node",
+            "--execution-profile",
+            "absent.json",
+        ];
+        args.extend_from_slice(extra);
+        let (code, out, err) = call_with(&lab, &args, |cmd| {
+            cmd.envs(env.iter().copied());
+        });
+        assert_ne!(code, 0);
+        assert!(out.is_empty());
+        let error = String::from_utf8(err).unwrap();
+        assert!(
+            error.contains(stage),
+            "{extra:?} {env:?} expected {stage}, got {error}"
+        );
+    };
+    let loaded = "execution profile file";
+    run(&[], &[], loaded);
+    // No retry in the caller directory after a selected file fails.
+    fs::write(release.join("user.json"), b"{broken").unwrap();
+    fs::write(lab.0.join("user.json"), b"{}").unwrap();
+    run(&[], &[], "configuration file");
+    run(&["-aecore", "config", r#""arg.json""#], &[], loaded);
+    fs::write(
+        &sys,
+        br#"[{aecore,[{config,"$env(loop)"},{loop,"$env(loop)"}]}]."#,
+    )
+    .unwrap();
+    run(&[], &[("AETERNITY_CONFIG", "env.json")], loaded);
+    run(
+        &["--config", "cli.yaml"],
+        &[("AETERNITY_CONFIG", "missing.json")],
+        loaded,
+    );
+    fs::write(&sys, b"[].").unwrap();
+    run(&[], &[("EPOCH_CONFIG", "legacy.yaml")], loaded);
+    assert!(!release.join("data").exists());
+}
+
+#[test]
+fn config_search_uses_expanded_setup_home_and_direct_vm_defaults() {
+    let lab = Lab::new();
+    let release = lab.0.join("node");
+    fs::create_dir_all(release.join("custom")).unwrap();
+    fs::create_dir(lab.0.join("custom")).unwrap();
+    let run = |sys: &[u8], direct: bool| {
+        let mut args = vec![
+            "--release-home",
+            "node",
+            "--execution-profile",
+            "absent.json",
+        ];
+        let path = if direct {
+            args.extend(["-config", "direct.config"]);
+            lab.0.join("direct.config")
+        } else {
+            release.join("sys.config")
+        };
+        fs::write(path, sys).unwrap();
+        let (code, out, err) = call_with(&lab, &args, |_| {});
+        assert_ne!(code, 0);
+        assert!(out.is_empty());
+        let error = String::from_utf8(err).unwrap();
+        assert!(
+            error.contains("execution profile file"),
+            "direct={direct}, got {error}"
+        );
+    };
+    fs::write(release.join("custom/user.yaml"), b"{}").unwrap();
+    fs::write(lab.0.join("custom/user.yaml"), b"{broken").unwrap();
+    run(br#"[{aecore,[{config,"$HOME/custom/user.yaml"}]}]."#, false);
+    run(
+        br#"[{aecore,[{config,"$env(root)/user.yaml"},{root,"custom"}]}]."#,
+        false,
+    );
+    fs::write(release.join("aeternity.json"), b"{broken").unwrap();
+    fs::write(release.join("custom/aeternity.yaml"), b"{}").unwrap();
+    let custom = br#"[{setup,[{home,"$env(where)"},{where,"custom"}]}]."#;
+    run(custom, false);
+    fs::write(release.join("custom/aeternity.yaml"), b"{broken").unwrap();
+    fs::write(lab.0.join("custom/epoch.json"), b"{}").unwrap();
+    run(custom, true);
+    fs::write(lab.0.join("aeternity.json"), b"{}").unwrap();
+    run(br#"[{aecore,[{config,"$HOME/aeternity.json"}]}]."#, true);
+    run(b"[].", true);
+}
