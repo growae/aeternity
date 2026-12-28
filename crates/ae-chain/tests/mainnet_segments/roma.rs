@@ -360,3 +360,65 @@ fn roma_first_455_ae_payouts_reproduce_both_mainnet_state_hashes() {
         assert_eq!(state.roots().hash().0, key.common.state_hash);
     }
 }
+
+// Use real key headers and the beneficiary's historical balances. Only the
+// fee, reporting and payment windows are empty. No other account is seeded.
+#[test]
+fn roma_first_454_ae_payouts_match_the_mainnet_beneficiary_balance() {
+    use ae_state::accounts::Account;
+
+    let net = NetworkProfile::mainnet();
+    let (keys, _) = decode_blocks(include_bytes!("../fixtures/mainnet_roma_454.rlp"));
+    assert_eq!(keys.len(), 184);
+    assert_eq!(
+        hex::encode(hash(keys.last().unwrap()).0),
+        "1054bc3967999c9c19e3ed9958c4a04196326046e2010d832254d7b6a6e1185d"
+    );
+    let mut history = key_history(20_001, &keys, &net);
+    // Direct previous-hash links prove that no microblocks contributed fees
+    // or reports in the windows used by these three awards.
+    for i in (0..5).chain(180..183) {
+        validate(&keys[i], &keys[i + 1], &[], &net);
+        if i < 5 {
+            let record = history.get_mut(&hash(&keys[i + 1])).unwrap();
+            record.fees = Some(0u64.into());
+            record.reported_fraud = Some(false);
+        }
+    }
+    let schedule = rewards::Schedule {
+        history: &history,
+        delay: ae_protocol::coinbase::REWARD_DELAY,
+        policy: &rewards::Policy::for_network(&net, None),
+        max_history: 181,
+        genesis_hash: ae_protocol::MAINNET_GENESIS_HASH,
+    };
+
+    let owner = AccountPublicKey(keys[1].beneficiary);
+    let mut account = Account::new(owner, amount("65717293115039489005929"));
+    account.set_nonce(6_819u64.into());
+    let mut state = Trees::from_roots_lazy(&Default::default(), None, None, MemoryStore::default());
+    state.accounts.enter(&account).unwrap();
+    for (i, (subsidy, balance)) in [
+        ("455000000000000000000", "66172293115039489005929"),
+        ("454000000000000000000", "66626293115039489005929"),
+        ("454000000000000000000", "67080293115039489005929"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = &keys[181 + i];
+        assert_eq!(key.common.height, 20_182 + i as u64);
+        let award = rewards::grant(&mut state, key, false, &schedule)
+            .unwrap()
+            .unwrap();
+        assert_eq!(award.first, hash(&keys[i]));
+        assert_eq!(award.second, hash(&keys[i + 1]));
+        assert_eq!(award.distribution.first, 0u64.into());
+        assert_eq!(award.distribution.second, amount(subsidy));
+        assert_eq!(award.distribution.locked, BigInt::ZERO);
+        assert_eq!(AccountPublicKey(keys[i + 1].beneficiary), owner);
+        let paid = state.accounts.lookup(owner).unwrap().unwrap();
+        assert_eq!(paid.balance(), &amount(balance));
+        assert_eq!(paid.nonce(), account.nonce());
+    }
+}

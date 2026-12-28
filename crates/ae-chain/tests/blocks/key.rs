@@ -885,3 +885,5 @@ fn community_fork_resolutions_apply_original_transition_states() {
 
 #[path = "key/repair.rs"]
 mod repair;
+#[path = "key/roma.rs"]
+mod roma;
