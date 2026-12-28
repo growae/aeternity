@@ -156,6 +156,87 @@ fn native_transaction_info_selection_identifiers_and_dispatch_errors_match() {
     assert_eq!(selected, 1310);
 }
 #[test]
+fn lima_fate_receipts_preserve_log_topics_in_each_transaction_info_mode() {
+    use ae_state::calls::Calls;
+
+    struct Receipts(Hash256, Calls);
+    impl Lookup for Receipts {
+        fn contract(
+            &mut self,
+            key: [u8; 32],
+            id: Hash256,
+            block: Hash256,
+        ) -> Result<Call, info::Error> {
+            assert_eq!(block, self.0);
+            self.1
+                .lookup(&key, id.0)
+                .unwrap()
+                .ok_or(info::Error::CallNotFound)
+        }
+        fn ga(&mut self, _: AccountPublicKey, _: Hash256, _: Hash256) -> Result<Ga, info::Error> {
+            unreachable!("Lima contract transactions")
+        }
+    }
+
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../ae-execution/tests/fixtures/mainnet_fate_calls.json"
+    ))
+    .unwrap();
+    let bytes = |v: &Value| hex::decode(v.as_str().unwrap()).unwrap();
+    let mut seen = 0;
+    for row in fixture["rows"].as_array().unwrap() {
+        let block = crate::http::blocks::hash(
+            row["public_header_hash"].as_str().unwrap().as_bytes(),
+            ApiType::MicroBlockHash,
+            true,
+        )
+        .unwrap();
+        for step in row["steps"].as_array().unwrap() {
+            let tx = SignedTransaction::<Transaction>::decode(&bytes(&step["signed"])).unwrap();
+            let op = Operation::Info(step["public_hash"].as_str().unwrap().as_bytes().to_vec());
+            let Request::Info(hash) = op.request().unwrap() else {
+                unreachable!()
+            };
+            assert_eq!(hash, tx.hash());
+            let call = &step["call"];
+            let receipt = Call::deserialize(
+                bytes(&call["id"]).try_into().unwrap(),
+                &bytes(&call["encoded"]),
+            )
+            .unwrap();
+            let mut source = Receipts(block, Calls::default());
+            source.1.insert(&receipt).unwrap();
+            let mut expected = json!({"call_info":call["public"]});
+            for (v3, strings) in [(false, false), (true, false), (true, true)] {
+                if strings {
+                    let info = &mut expected["call_info"];
+                    for key in ["height", "caller_nonce", "gas_price", "gas_used"] {
+                        info[key] = Value::String(info[key].to_string());
+                    }
+                    for entry in info["log"].as_array_mut().unwrap() {
+                        for topic in entry["topics"].as_array_mut().unwrap() {
+                            *topic = Value::String(topic.to_string());
+                        }
+                    }
+                }
+                let reply = Reply::Info {
+                    kind: tx.transaction().view().kind(),
+                    info: info::select(&tx, block, &mut source, Default::default()),
+                };
+                let response = render(&op, reply, v3, strings);
+                assert_eq!(response.status, 200);
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response.body).unwrap(),
+                    expected
+                );
+                seen += 1;
+            }
+        }
+    }
+    assert_eq!(seen, 12);
+}
+
+#[test]
 fn all_native_transaction_info_http_schemas_match_exact_integer_and_gc_behavior() {
     let fixture: Value = crate::http::json_fixture("erlang_transaction_info_schemas.json");
     let rows = fixture["rows"].as_array().unwrap();
