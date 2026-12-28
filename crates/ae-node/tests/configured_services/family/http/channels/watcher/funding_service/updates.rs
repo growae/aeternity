@@ -135,8 +135,10 @@ pub(super) async fn run(
             .is_err()
     );
 
-    // Fill the report mailbox. The ACK and stable cache commit must precede the
-    // update report. A timed-out report is resumed without another peer ACK.
+    // The peer ACK and live ledger advance before the update report. The
+    // cache keeps its last reported round until the client can accept it.
+    let reported = b.cache().fetch(deadline()).await.unwrap().state;
+    assert_eq!(reported.latest_signed().unwrap().0, 1.into());
     for _ in 0..32 {
         b.reports()
             .report("info", Payload::Info("hold".into()), None, deadline())
@@ -155,9 +157,12 @@ pub(super) async fn run(
         "{result:?}"
     );
     assert_eq!(b.phase(), Phase::Committing);
-    let committed = b.cache().fetch(deadline()).await.unwrap().state;
+    let committed = b.state();
     assert_eq!(committed.latest_signed().unwrap().0, 2.into());
-    assert!(Arc::ptr_eq(&b.state(), &committed));
+    assert!(Arc::ptr_eq(
+        &b.cache().fetch(deadline()).await.unwrap().state,
+        &reported
+    ));
     assert!(matches!(
         b.recover(3, true, deadline()).await,
         Err(UpdateError::AlreadyAccepted)
@@ -181,8 +186,13 @@ pub(super) async fn run(
             Payload::Info("hold".into())
         );
     }
+    assert!(Arc::ptr_eq(
+        &b.cache().fetch(deadline()).await.unwrap().state,
+        &reported
+    ));
     b.resume_commit(deadline()).await.unwrap();
     assert_eq!(b.phase(), Phase::Open);
+    assert!(Arc::ptr_eq(&b.state(), &committed));
     assert!(Arc::ptr_eq(
         &b.cache().fetch(deadline()).await.unwrap().state,
         &committed
