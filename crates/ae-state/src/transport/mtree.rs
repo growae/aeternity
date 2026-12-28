@@ -79,9 +79,9 @@ pub(super) fn deserialize<S: NodeWriter>(
             && tree.root_hash().is_none()
             && pending.last().is_none_or(|(prev, _)| *prev > key)
         {
-            b.charge(
-                key.as_slice().len() + value.capacity() + 2 * size_of::<(Nibbles, Vec<u8>)>(),
-            )?;
+            b.charge(key.as_slice().len())?;
+            b.charge(value.capacity())?;
+            reserve_row(&mut pending, b)?;
             pending.push((key, value));
             continue;
         }

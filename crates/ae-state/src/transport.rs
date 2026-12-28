@@ -224,7 +224,13 @@ impl<S: NodeReader> NodeReader for WriteBudget<'_, S> {
         .node(hash)
     }
     fn decode_limits(&self) -> rlp::DecodeLimits {
-        self.budget.decode_limits()
+        let request = self.budget.decode_limits();
+        let backend = self.store.decode_limits();
+        rlp::DecodeLimits {
+            max_input_bytes: request.max_input_bytes.min(backend.max_input_bytes),
+            max_depth: request.max_depth.min(backend.max_depth),
+            max_items: request.max_items.min(backend.max_items),
+        }
     }
     fn verify_node_hashes(&self) -> bool {
         self.store.verify_node_hashes()
@@ -239,17 +245,44 @@ impl<S: NodeWriter> NodeWriter for WriteBudget<'_, S> {
         self.budget
             .charge(charge)
             .map_err(|_| ae_trie::Error::ResourceLimit)?;
+        // A bulk build need not read a child after writing it. Check that
+        // both readers can decode it, even below a short extension root.
+        // Byte-valued trie nodes are flat RLP lists of at most 17 fields.
+        let limits = self.decode_limits();
+        if bytes.len() > limits.max_input_bytes {
+            return Err(ae_trie::Error::ResourceLimit);
+        }
+        if limits.max_items < 18 || limits.max_depth < 1 {
+            rlp::decode_with_limits(&bytes, limits)?;
+        }
         self.store.put_node(hash, bytes)
     }
 }
-// Name and oracle entries are visited in object-key order. Expiry is
-// ordered by TTL. Repeated cache puts of the same marker are idempotent.
+// Charge the backing array before growing it. Buffers owned by
+// individual keys and values are metered separately.
+fn reserve_row<T>(rows: &mut Vec<T>, budget: &Budget) -> Result<(), Error> {
+    if rows.len() == rows.capacity() {
+        let slots = rows.capacity().max(4);
+        budget.charge(
+            slots
+                .checked_mul(size_of::<T>())
+                .ok_or(Error::ResourceLimit)?,
+        )?;
+        rows.try_reserve_exact(slots)
+            .map_err(|_| Error::ResourceLimit)?;
+    }
+    Ok(())
+}
+
+// Sort by the encoded cache key, which can differ from object-key order.
+// Repeated cache puts of the same marker are idempotent.
 #[derive(Default)]
 pub(crate) struct ExpiryIndex(Vec<(Nibbles, [u8; 1])>);
 impl ExpiryIndex {
     pub(crate) fn add(&mut self, index: &[u8], budget: &Budget) -> Result<(), Error> {
         budget.entry(index)?;
-        budget.charge(index.len() + 2 * size_of::<(Nibbles, [u8; 1])>())?;
+        budget.charge(index.len())?;
+        reserve_row(&mut self.0, budget)?;
         self.0.push((Nibbles::from_bytes(index), [0]));
         Ok(())
     }

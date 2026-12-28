@@ -222,3 +222,75 @@ fn transport_preserves_noncanonical_insert_order_and_empty_values() {
         );
     }
 }
+
+impl NodeWriter for Limited {
+    fn put_node(&mut self, h: Hash256, bytes: Vec<u8>) -> Result<(), ae_trie::Error> {
+        self.store.put_node(h, bytes)
+    }
+}
+
+#[test]
+fn import_checks_child_branch_against_both_decode_budgets() {
+    let mut tree = Trie::default();
+    for byte in [0x12, 0x11, 0x10] {
+        tree.put(&Nibbles::from_bytes(&[byte]), TrieValue::Bytes(vec![1]))
+            .unwrap();
+    }
+    let tag = ObjectTag::AccountsMtree;
+    let input = mtree::serialize(&tree, tag, "accounts", &Budget::new(Limits::default())).unwrap();
+    let import = |max_items, items| {
+        mtree::deserialize(
+            &input,
+            tag,
+            Limited {
+                store: MemoryStore::default(),
+                items,
+            },
+            &Budget::new(Limits {
+                max_items,
+                ..Default::default()
+            }),
+        )
+    };
+    // The wire wrappers and extension fit. The hashed branch underneath
+    // needs an item for the list itself and one per field.
+    for (request, backend) in [(9, 9), (9, 18), (18, 9), (17, 18), (18, 17)] {
+        assert!(matches!(
+            import(request, backend),
+            Err(Error::ResourceLimit)
+        ));
+    }
+    let loaded = import(18, 18).unwrap();
+    assert_eq!(loaded.root_hash(), tree.root_hash());
+    assert_eq!(
+        loaded.get(&Nibbles::from_bytes(&[0x10])).unwrap(),
+        Some(TrieValue::Bytes(vec![1]))
+    );
+}
+
+#[test]
+fn staging_charges_capacity_before_growing_the_buffer() {
+    let mut rows = Vec::<(Nibbles, Vec<u8>)>::new();
+    let slot = size_of::<(Nibbles, Vec<u8>)>();
+    for n in 0..10 {
+        if rows.capacity() == rows.len() {
+            let slots = rows.capacity().max(4);
+            let low = Limits {
+                max_work_bytes: slots * slot - 1,
+                ..Default::default()
+            };
+            assert_eq!(
+                reserve_row(&mut rows, &Budget::new(low)),
+                Err(Error::ResourceLimit)
+            );
+            assert_eq!(rows.capacity(), n);
+            let exact = Budget::new(Limits {
+                max_work_bytes: slots * slot,
+                ..low
+            });
+            reserve_row(&mut rows, &exact).unwrap();
+            assert_eq!(exact.bytes.get(), 0);
+        }
+        rows.push((Nibbles::from_bytes(&[n as u8]), vec![0]));
+    }
+}
