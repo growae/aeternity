@@ -370,6 +370,13 @@ impl Router {
 }
 
 impl Registration {
+    pub(crate) fn is_live(&self) -> bool {
+        self.shared
+            .state
+            .lock()
+            .is_ok_and(|state| !state.closed && state.entries.contains_key(&self.id))
+    }
+
     pub async fn receive(&mut self) -> Option<Request> {
         match &mut self.requests {
             Some(rx) => rx.recv().await,

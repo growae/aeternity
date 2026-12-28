@@ -341,7 +341,18 @@ impl Listener {
             request.reject(routing::Rejection::InvalidAttach);
             return Ok(AttachmentOutcome::Rejected(Box::new(self)));
         }
-        let transfer = self.registration.accept(request).map_err(Error::Routing)?;
+        let transfer = match self.registration.accept(request) {
+            Ok(transfer) => transfer,
+            // A postponed request may have expired or belong to a retired
+            // registration. Reject that attempt without losing our live route.
+            // A closed router or a consumed registration is still terminal.
+            Err(routing::Error::WrongOwner | routing::Error::Closed)
+                if self.registration.is_live() && self.lease.is_live() =>
+            {
+                return Ok(AttachmentOutcome::Rejected(Box::new(self)));
+            }
+            Err(error) => return Err(Error::Routing(error)),
+        };
         Ok(AttachmentOutcome::Accepted(Box::new(AcceptedAttachment {
             listener: self,
             transfer,
@@ -349,12 +360,14 @@ impl Listener {
         })))
     }
     pub async fn wait(mut self, deadline: Instant) -> Result<(Transport, Received), Error> {
-        let request = timeout_at(deadline, self.receive_attachment())
-            .await
-            .map_err(|_| Error::Timeout)??;
-        match self.attach_request(request, deadline)? {
-            AttachmentOutcome::Accepted(attachment) => attachment.receive().await,
-            AttachmentOutcome::Rejected(_) => Err(Error::Protocol),
+        loop {
+            let request = timeout_at(deadline, self.receive_attachment())
+                .await
+                .map_err(|_| Error::Timeout)??;
+            match self.attach_request(request, deadline)? {
+                AttachmentOutcome::Accepted(attachment) => return attachment.receive().await,
+                AttachmentOutcome::Rejected(listener) => self = *listener,
+            }
         }
     }
 }

@@ -617,3 +617,173 @@ async fn retained_route_preflight_preserves_transport_on_busy_phase_or_full_regi
     eventually(|| budget.available() == (MEMORY, MEMORY)).await;
     drop(TcpListener::bind(address).await.unwrap());
 }
+
+fn short_route_resources() -> (admission::Admission, routing::Router, Manager, Budget) {
+    let admission = admission::Admission::new(2, 2);
+    let router = routing::Router::new(routing::Config {
+        attach_timeout: Duration::from_millis(100),
+        ..Default::default()
+    })
+    .unwrap();
+    let budget = Budget::new(MEMORY, MEMORY).unwrap();
+    let manager = Manager::new(
+        router.clone(),
+        budget.clone(),
+        Intake::new(8).unwrap(),
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+    (admission, router, manager, budget)
+}
+
+async fn returning_peer(
+    addr: SocketAddr,
+    binding: Binding,
+    raw: &[u8],
+    admission: &admission::Admission,
+    budget: &Budget,
+) -> Transport {
+    let client = reconnect::connect(
+        addr,
+        binding,
+        admission,
+        budget.clone(),
+        Config::default(),
+        deadline(),
+    )
+    .await
+    .unwrap();
+    client
+        .sender()
+        .try_send(&request(&binding, raw), deadline())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    client
+}
+
+#[tokio::test]
+async fn retired_reestablish_owner_retries_the_same_peer_on_the_new_listener() {
+    let (admission, router, manager, budget) = resources();
+    let (binding, _, raw) = restored();
+    let mut old =
+        Listener::listen(address(), binding, &admission, &manager.handle(), &router).unwrap();
+    let addr = old.local_addr();
+    let mut client = returning_peer(addr, binding, &raw, &admission, &budget).await;
+    let stale = timeout_at(deadline(), old.receive_attachment())
+        .await
+        .unwrap()
+        .unwrap();
+    let current = Listener::listen(addr, binding, &admission, &manager.handle(), &router).unwrap();
+    drop(old);
+    // A postponed request belongs to the retired registration even when the
+    // new registration has the same chain, channel and port.
+    let reconnect::AttachmentOutcome::Rejected(current) =
+        current.attach_request(stale, deadline()).unwrap()
+    else {
+        panic!("stale owner transferred the peer")
+    };
+    assert_eq!(manager.snapshot().unwrap().owned_leases, 1);
+    assert_eq!(admission.admitted().unwrap(), 2);
+    let (server, first) = current.wait(deadline()).await.unwrap();
+    assert!(matches!(first.message().unwrap(), Message::ChannelReestablish(m) if m.tx == raw));
+    drop(first);
+    server
+        .sender()
+        .try_send(
+            &Message::ChannelReestablishAck(codec::Reestablish {
+                chain_hash: &binding.chain,
+                channel_id: &binding.channel,
+                tx: &raw,
+            }),
+            deadline(),
+        )
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let ack = client.receive(deadline()).await.unwrap();
+    assert!(matches!(ack.message().unwrap(), Message::ChannelReestablishAck(m) if m.tx == raw));
+    drop(ack);
+    client.shutdown().await;
+    server.shutdown().await;
+    manager.shutdown().await;
+    assert_eq!(admission.admitted().unwrap(), 0);
+    eventually(|| budget.available() == (MEMORY, MEMORY)).await;
+}
+
+#[tokio::test]
+async fn expired_reestablish_request_preserves_retained_responder_for_the_next_peer() {
+    let (admission, router, manager, budget) = short_route_resources();
+    let (binding, _, raw) = restored();
+    let (initiator, mut responder, addr) =
+        fresh_transport_pair(&admission, &router, &manager, &budget, binding).await;
+    initiator.shutdown().await;
+    assert!(matches!(
+        responder.receive(deadline()).await,
+        Err(Error::Closed)
+    ));
+    let (mut listener, old) = Listener::from_disconnected(&mut Some(responder)).unwrap();
+    old.shutdown().await;
+    let mut late = returning_peer(addr, binding, &raw, &admission, &budget).await;
+    let stale = timeout_at(deadline(), listener.receive_attachment())
+        .await
+        .unwrap()
+        .unwrap();
+    // Wait for the route to retire the socket rather than guessing at the timeout.
+    assert!(matches!(late.receive(deadline()).await, Err(Error::Closed)));
+    late.shutdown().await;
+    let reconnect::AttachmentOutcome::Rejected(listener) =
+        listener.attach_request(stale, deadline()).unwrap()
+    else {
+        panic!("expired peer attached")
+    };
+    assert_eq!(listener.local_addr(), addr);
+    assert_eq!(manager.snapshot().unwrap().owned_leases, 1);
+    assert_eq!(admission.admitted().unwrap(), 1);
+    let client = returning_peer(addr, binding, &raw, &admission, &budget).await;
+    let (server, first) = listener.wait(deadline()).await.unwrap();
+    assert!(matches!(first.message().unwrap(), Message::ChannelReestablish(m) if m.tx == raw));
+    drop(first);
+    client.shutdown().await;
+    server.shutdown().await;
+    manager.shutdown().await;
+    assert_eq!(admission.admitted().unwrap(), 0);
+    eventually(|| budget.available() == (MEMORY, MEMORY)).await;
+}
+
+#[tokio::test]
+async fn reestablish_ignores_expired_queue_entry_but_reports_router_shutdown() {
+    let (admission, router, manager, budget) = short_route_resources();
+    let (binding, _, raw) = restored();
+    let listener =
+        Listener::listen(address(), binding, &admission, &manager.handle(), &router).unwrap();
+    let addr = listener.local_addr();
+    let mut late = returning_peer(addr, binding, &raw, &admission, &budget).await;
+    assert!(matches!(late.receive(deadline()).await, Err(Error::Closed)));
+    late.shutdown().await;
+    let client = returning_peer(addr, binding, &raw, &admission, &budget).await;
+    let (server, first) = listener.wait(deadline()).await.unwrap();
+    assert!(matches!(first.message().unwrap(), Message::ChannelReestablish(m) if m.tx == raw));
+    drop(first);
+    client.shutdown().await;
+    server.shutdown().await;
+    let mut listener =
+        Listener::listen(address(), binding, &admission, &manager.handle(), &router).unwrap();
+    let client = returning_peer(listener.local_addr(), binding, &raw, &admission, &budget).await;
+    let pending = timeout_at(deadline(), listener.receive_attachment())
+        .await
+        .unwrap()
+        .unwrap();
+    router.close();
+    assert!(matches!(
+        listener.attach_request(pending, deadline()),
+        Err(Error::Routing(routing::Error::Closed))
+    ));
+    client.shutdown().await;
+    manager.shutdown().await;
+    assert_eq!(admission.admitted().unwrap(), 0);
+    eventually(|| budget.available() == (MEMORY, MEMORY)).await;
+}
