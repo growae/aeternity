@@ -199,3 +199,53 @@ fn mined_list_shares_only_block_metadata_and_preserves_limits() {
         assert_eq!(list(&txs, location, short), Err(Error::ResourceLimit));
     }
 }
+
+#[test]
+fn numeric_fields_keep_unsigned_precision_and_exact_resource_costs() {
+    let mut values = vec![0, 1, u64::MAX];
+    for bytes in 1..8 {
+        let boundary = 1u64 << (8 * bytes);
+        values.extend([boundary - 1, boundary]);
+    }
+    for value in values {
+        let field = Unsigned::from(value);
+        let width = field.as_bytes().len();
+        // Object, one field key ("n"), then the canonical integer width.
+        let json = 64 + (64 + 6) + (64 + 3 * width);
+        let work = width * width;
+        for small in [true, false] {
+            let render = |bytes, units| {
+                let budget = Budget {
+                    json: Cell::new(bytes),
+                    work: Cell::new(units),
+                };
+                let mut object = Object::new(&budget)?;
+                if small {
+                    object.small("n", value)?;
+                } else {
+                    object.number("n", &field)?;
+                }
+                Ok(object.finish())
+            };
+            assert_eq!(
+                render(json, work).unwrap().to_string(),
+                format!(r#"{{"n":{value}}}"#)
+            );
+            assert_eq!(render(json - 1, work), Err(Error::ResourceLimit));
+            assert_eq!(render(json, work - 1), Err(Error::ResourceLimit));
+        }
+    }
+    for decimal in [
+        "18446744073709551616",
+        "340282366920938463463374607431768211456",
+    ] {
+        let field = Unsigned::from_decimal(decimal).unwrap();
+        let width = field.as_bytes().len();
+        let budget = Budget {
+            json: Cell::new(64 + 3 * width),
+            work: Cell::new(width * width),
+        };
+        assert_eq!(budget.number(&field).unwrap().to_string(), decimal);
+        assert_eq!((budget.json.get(), budget.work.get()), (0, 0));
+    }
+}

@@ -89,9 +89,15 @@ impl Budget {
         self.work(raw.len())?;
         Ok(Value::String(super::text::binary(raw)))
     }
+    fn number_cost(&self, width: usize) -> Result<(), Error> {
+        self.charge(width.saturating_mul(3).saturating_add(64))?;
+        self.work(width.saturating_mul(width))
+    }
     fn number(&self, n: &Unsigned) -> Result<Value, Error> {
-        self.charge(n.as_bytes().len().saturating_mul(3).saturating_add(64))?;
-        self.work(n.as_bytes().len().saturating_mul(n.as_bytes().len()))?;
+        self.number_cost(n.as_bytes().len())?;
+        if let Ok(value) = n.to_u64() {
+            return Ok(Value::from(value));
+        }
         let decimal = BigUint::from_bytes_be(n.as_bytes()).to_str_radix(10);
         Ok(serde_json::from_str(&decimal).expect("unsigned integer JSON"))
     }
@@ -156,7 +162,10 @@ impl<'a> Object<'a> {
         self.insert(key, self.budget.number(n)?)
     }
     fn small(&mut self, key: &str, n: u64) -> Result<(), Error> {
-        self.number(key, &n.into())
+        // Unsigned encodes zero with one byte and omits leading zeroes.
+        let width = n.max(1).ilog2() as usize / 8 + 1;
+        self.budget.number_cost(width)?;
+        self.insert(key, Value::from(n))
     }
     fn encoded(&mut self, key: &str, kind: ApiType, bytes: &[u8]) -> Result<(), Error> {
         self.insert(key, self.budget.encoded(kind, bytes)?)
