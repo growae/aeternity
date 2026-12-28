@@ -32,6 +32,49 @@ fn roots(v: &J) -> Roots {
     }
 }
 
+fn historical_keys<'a>(
+    wires: impl Iterator<Item = &'a J>,
+    height: u64,
+    network: &NetworkProfile,
+) -> (
+    rewards::History,
+    Vec<ae_codec::headers::KeyHeader>,
+    Vec<Hash256>,
+) {
+    let mut history = rewards::History::new();
+    let mut recent = Vec::new();
+    let mut ids = Vec::new();
+    for (pos, wire) in wires.enumerate() {
+        let header = key_header(wire);
+        let h = height - 181 + pos as u64;
+        assert_eq!(header.common.height, h);
+        assert_eq!(
+            header.common.version,
+            network.scheduled_protocol_at(h) as u32
+        );
+        if let Some(id) = ids.last() {
+            assert_eq!(Hash256(header.common.previous_key_hash), *id);
+        }
+        let id = Header::Key(header.clone()).hash().unwrap();
+        ids.push(id);
+        recent.push(header.clone());
+        assert!(
+            history
+                .insert(
+                    id,
+                    rewards::Record {
+                        header,
+                        fees: None,
+                        reported_fraud: matches!(pos, 2 | 3).then_some(false),
+                    }
+                )
+                .is_none()
+        );
+    }
+    assert_eq!(recent.len(), 181);
+    (history, recent, ids)
+}
+
 // The historical generation immediately before each activation has no
 // microblocks. The fee record used for the reward is 180 keys older.
 #[test]
@@ -53,43 +96,12 @@ fn fortuna_and_lima_reproduce_mainnet_state_with_pruning_and_delayed_rewards() {
         assert_eq!(row["height"], height);
         let current = key_header(&migration["header"]);
         assert_eq!(current.common.height, height);
-        let mut history = rewards::History::new();
-        let mut recent = Vec::new();
-        let mut ids = Vec::new();
-        for (pos, wire) in row["prior_keys"]
+        let wires = row["prior_keys"]
             .as_array()
             .unwrap()
             .iter()
-            .chain([&migration["previous"]])
-            .enumerate()
-        {
-            let header = key_header(wire);
-            let h = height - 181 + pos as u64;
-            assert_eq!(header.common.height, h);
-            assert_eq!(
-                header.common.version,
-                network.scheduled_protocol_at(h) as u32
-            );
-            if let Some(id) = ids.last() {
-                assert_eq!(Hash256(header.common.previous_key_hash), *id);
-            }
-            let id = Header::Key(header.clone()).hash().unwrap();
-            ids.push(id);
-            recent.push(header.clone());
-            assert!(
-                history
-                    .insert(
-                        id,
-                        rewards::Record {
-                            header,
-                            fees: None,
-                            reported_fraud: matches!(pos, 2 | 3).then_some(false),
-                        }
-                    )
-                    .is_none()
-            );
-        }
-        assert_eq!(recent.len(), 181);
+            .chain([&migration["previous"]]);
+        let (mut history, recent, ids) = historical_keys(wires, height, &network);
         let previous = Header::Key(recent[180].clone());
         assert_eq!(current.common.previous_hash, ids[180].0);
         assert_eq!(current.common.previous_key_hash, ids[180].0);
@@ -151,5 +163,84 @@ fn fortuna_and_lima_reproduce_mainnet_state_with_pruning_and_delayed_rewards() {
             assert_eq!(actual.state.names != opening.state.names, height == 161_150);
             assert_eq!(actual.names != opening.names, height == 161_150);
         });
+    }
+}
+
+// These keys follow real microblocks. The first refunds open queries, the
+// second only expires stale index entries, and the third removes six answers.
+#[test]
+fn lima_oracle_expiry_and_refunds_match_key_states_after_nonempty_generations() {
+    let fixture: J =
+        serde_json::from_str(include_str!("../../fixtures/lima_oracle_keys.json")).unwrap();
+    let headers = fixture["headers"].as_array().unwrap();
+    let cases = fixture["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 3);
+    let network = NetworkProfile::mainnet();
+    let config = transactions::Config::primitives(&network);
+    let mut store = MemoryStore::default();
+    for raw in fixture["nodes"].as_array().unwrap() {
+        let node = bytes(raw);
+        store.put_node(ae_crypto::blake2b_256(&node), node).unwrap();
+    }
+    for (row, height) in cases.iter().zip([283820u64, 283831, 283832]) {
+        assert_eq!(row["height"], height);
+        let index = (height - 283639) as usize;
+        let current = key_header(&headers[index]);
+        assert_eq!(current.common.height, height);
+        let (mut history, recent, ids) =
+            historical_keys(headers[index - 181..index].iter(), height, &network);
+        let previous = Header::decode(&bytes(&row["parent"]), HeaderMode::ProofOfWork).unwrap();
+        assert!(matches!(previous, Header::Micro(_)));
+        assert_eq!(current.common.previous_hash, previous.hash().unwrap().0);
+        assert_eq!(current.common.previous_key_hash, ids[180].0);
+        assert_eq!(previous.common().previous_key_hash, ids[180].0);
+        let fees = row["fees"].as_u64().unwrap();
+        let total = row["total"].as_u64().unwrap();
+        let parent = ex::Parent {
+            headers: ae_consensus::headers::Context {
+                previous: &previous,
+                previous_key: &recent[180],
+                recent_keys: &recent,
+            },
+            previous_generation: ex::PreviousGeneration::Found(&recent[179]),
+            fees: fees.into(),
+            reported_fraud: false,
+        };
+        let opening = roots(&row["opening"]);
+        assert_eq!(opening.state.hash().0, previous.common().state_hash);
+        let mut state = opening
+            .load(Overlay::new(store.clone(), Default::default()))
+            .unwrap();
+        let mut rules = transition::Rules::new(super::super::rules(), MAINNET_GENESIS_HASH);
+        rules.admission.now_ms = current.time;
+        assert_eq!(
+            transition::gas_fees(&state.calls, 10_000).unwrap(),
+            Unsigned::from(total - fees)
+        );
+
+        // The delayed fee belongs to the key 180 generations back. Even
+        // a one-unit discrepancy must roll back pruning and reward credits.
+        let delayed = row["reward_fees"].as_u64().unwrap();
+        history.get_mut(&ids[1]).unwrap().fees = Some((delayed + 1).into());
+        let err = transition::pow_key(&current, &mut state, &parent, &history, &config, &rules)
+            .unwrap_err();
+        assert!(matches!(err, transition::Error::StateHash { .. }));
+        assert_eq!(Roots::of(&state), opening);
+
+        history.get_mut(&ids[1]).unwrap().fees = Some(delayed.into());
+        let result =
+            transition::pow_key(&current, &mut state, &parent, &history, &config, &rules).unwrap();
+        let award = result.reward().unwrap();
+        assert_eq!((award.first, award.second), (ids[0], ids[1]));
+        assert_eq!(result.closed_generation_fees(), &Unsigned::from(total));
+        assert_eq!(result.state_hash().0, current.common.state_hash);
+        let closing = Roots::of(&state);
+        assert_eq!(closing, roots(&row["closing"]));
+        assert!(closing.state.calls.is_none());
+        assert_ne!(opening.oracles, closing.oracles);
+        assert_eq!(
+            opening.state.oracles == closing.state.oracles,
+            height == 283831
+        );
     }
 }
