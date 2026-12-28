@@ -273,6 +273,13 @@ fn selected_micro_body_is_checked_once_per_preparation() {
                 let plan = prepare(&view, candidate, cfg, &rules, Limits::default()).unwrap();
                 assert_eq!(plan.change().new_tip, expected_tip);
                 let reads = trace.lock().unwrap();
+                if matches!(candidate, Block::Micro(_)) {
+                    // The checked tip and its key are still required, but
+                    // no VM can observe earlier generations in an empty child.
+                    for h in &selected[..5] {
+                        assert!(!reads.contains(&key(BLOCKS, h.0)));
+                    }
+                }
                 let parent_record = key(RECORDS, candidate.header().common().previous_hash);
                 assert_eq!(reads.iter().filter(|r| **r == parent_record).count(), 1);
                 for tx in &ids {
@@ -340,4 +347,111 @@ fn selected_micro_body_is_checked_once_per_preparation() {
             ));
         }
     }
+}
+
+#[test]
+fn only_direct_primitive_microblocks_omit_the_vm_window() {
+    use ae_tx::{
+        ContractOperation, ContractTransaction, GaMeta, NameOperation, NameTransaction,
+        OracleOperation, OracleTransaction, SignedTransaction, Spend, Transaction, TransactionLeaf,
+        Wrapper,
+    };
+    use ae_types::{Id, IdTag};
+
+    let network = NetworkProfile::custom(
+        b"ae_micro_history".to_vec(),
+        vec![Activation {
+            height: 0,
+            protocol: Protocol::Roma,
+        }],
+    )
+    .unwrap();
+    let (mut db, _, selected, side) = branches(&network);
+    let reads = ReadTrace::default();
+    db.reads = Some(reads.clone());
+    let view = View::load(db).unwrap();
+    let machine = vm(&network);
+    let mut config = transactions::Config::primitives(&network);
+    config.aevm = Some(&machine);
+
+    let source = View::load(rollback_tests::chain_before_rollback()).unwrap();
+    let Block::Micro(micro) = source.require_block(source.status().tip.unwrap()).unwrap() else {
+        panic!()
+    };
+    let load = |path: &[Hash256], txs: &[Transaction], limit| {
+        let mut body = micro.clone();
+        let parent = *path.last().unwrap();
+        let branch = require_key(&view, parent).unwrap();
+        body.header.common.height = branch.common.height;
+        body.header.common.previous_hash = parent.0;
+        body.header.common.previous_key_hash = parent.0;
+        body.transactions = txs
+            .iter()
+            .cloned()
+            .map(|tx| SignedTransaction::new(tx, vec![]))
+            .collect();
+        reads.lock().unwrap().clear();
+        RewardHistory::for_execution(&view, &Block::Micro(body), &branch, &config, 3, limit)
+            .map(|(window, _)| window)
+    };
+    let owner = AccountPublicKey([9; 32]);
+    let account = Id::new(IdTag::Account, owner.0);
+    let txs = [
+        Transaction::new(TransactionLeaf::Spend(Spend::new(owner, account).unwrap())),
+        Transaction::new(TransactionLeaf::Name(
+            NameTransaction::new(owner, NameOperation::Revoke { name: [11; 32] }).unwrap(),
+        )),
+        Transaction::new(TransactionLeaf::Oracle(
+            OracleTransaction::new(owner, OracleOperation::Extend { delta: 10.into() }).unwrap(),
+        )),
+    ];
+    for n in 0..=txs.len() {
+        let window = load(&selected, &txs[..n], 6).unwrap();
+        assert!(window.headers.is_empty() && window.selected.is_empty());
+        assert!(reads.lock().unwrap().is_empty());
+    }
+
+    assert!(matches!(
+        load(&selected, &txs, 5),
+        Err(Error::ResourceLimit)
+    ));
+
+    let contract = Transaction::new(TransactionLeaf::Contract(
+        ContractTransaction::new(
+            account,
+            ContractOperation::Call {
+                contract: Id::new(IdTag::Contract, [3; 32]),
+                abi_version: 1.into(),
+                call_data: vec![],
+            },
+        )
+        .unwrap(),
+    ));
+    let wrapped = txs[0].clone().wrap(
+        Wrapper::GaMeta(GaMeta {
+            account: owner,
+            auth_data: vec![],
+            abi_version: 1.into(),
+            fee: 1.into(),
+            gas: 10.into(),
+            gas_price: 1.into(),
+            ttl: Some(0.into()),
+        }),
+        vec![],
+    );
+    for extra in [contract, wrapped] {
+        let mut mixed = txs.to_vec();
+        mixed.push(extra);
+        assert!(matches!(
+            load(&selected, &mixed, 5),
+            Err(Error::ResourceLimit)
+        ));
+        let window = load(&selected, &mixed, 6).unwrap();
+        assert_eq!(window.headers.len(), 6);
+        assert_eq!(window.selected[&4], selected[4].0);
+    }
+
+    let fork = load(&side, &txs, 20).unwrap();
+    assert_eq!(fork.selected[&3], selected[3].0);
+    assert_eq!(fork.headers[&side[4].0].previous_key, side[3].0);
 }

@@ -608,7 +608,22 @@ impl<'a, S: Read> RewardHistory<'a, S> {
         let height = branch.common.height;
         let mut next = Hash256(branch.common.previous_key_hash);
         let mut rewards = Self::new(view, next, height, delay, limit);
-        let vm = if config.fate.is_none() && config.aevm.is_none() {
+        // Plain spend, name and oracle primitives cannot inspect BLOCKHASH.
+        // Keep the branch walk on forks and the existing failure order for
+        // tight budgets. A wrapper can run a contract even for a spend.
+        let direct_primitives = || {
+            matches!(block, Block::Micro(m)
+            if view.status().tip == Some(Hash256(m.header.common.previous_hash))
+                && limit > height.min(super::history::VM_KEY_WINDOW) as usize
+                && m.transactions.iter().all(|signed| {
+                    use ae_tx::TransactionLeaf;
+                    let tx = signed.transaction();
+                    tx.layers().is_empty()
+                        && matches!(tx.leaf(), TransactionLeaf::Spend(_)
+                            | TransactionLeaf::Name(_) | TransactionLeaf::Oracle(_))
+                }))
+        };
+        let vm = if (config.fate.is_none() && config.aevm.is_none()) || direct_primitives() {
             Default::default()
         } else if matches!(block, Block::Key(_)) && height > delay {
             // The fork walk can run deeper than the VM window. Bound
