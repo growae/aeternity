@@ -422,3 +422,92 @@ fn roma_first_454_ae_payouts_match_the_mainnet_beneficiary_balance() {
         assert_eq!(paid.nonce(), account.nonce());
     }
 }
+
+// The six consensus roots at the last microblock of 20,108 are identical
+// for a live database and an exported tree. Only the live oracle index
+// schedules the final oracle for removal at the following key.
+#[test]
+fn roma_key_20109_requires_the_historical_oracle_expiry_index() {
+    use super::reuse::{prestate, root};
+    use ae_state::transport::Limits;
+
+    let net = NetworkProfile::mainnet();
+    let config = transactions::Config::primitives(&net);
+    let proof: Value =
+        serde_json::from_slice(include_bytes!("../fixtures/oracle_20109.json")).unwrap();
+    let previous = header(&proof["previous"]);
+    let (mut keys, _) = decode_blocks(include_bytes!("../fixtures/roma_context_19928.rlp"));
+    let (later, _) = decode_blocks(include_bytes!("../fixtures/mainnet_roma_454.rlp"));
+    keys.extend(later.into_iter().take(109));
+    assert_eq!(keys.len(), 182);
+    let mut history = key_history(19_928, &keys, &net);
+    for i in 0..3 {
+        validate(&keys[i], &keys[i + 1], &[], &net);
+        let record = history.get_mut(&hash(&keys[i + 1])).unwrap();
+        record.fees = Some(0u64.into());
+        record.reported_fraud = Some(false);
+    }
+    let key = &keys[181];
+    assert_eq!(
+        hex::encode(hash(key).0),
+        "49a9ce26e29a96b1ee7a24e18b6ff608c3aa31ec8df452bb233b5b8898d3205c"
+    );
+    let parent = Parent {
+        headers: Context {
+            previous: &previous,
+            previous_key: &keys[180],
+            recent_keys: &keys[163..181],
+        },
+        previous_generation: PreviousGeneration::Found(&keys[179]),
+        fees: 3_040_000u64.into(),
+        reported_fraud: false,
+    };
+    let rules = transition::Rules::new(rules(key.time), ae_protocol::MAINNET_GENESIS_HASH);
+    let mut state = prestate(&proof, &previous);
+    let oracle = bytes(&proof["oracle"]).try_into().unwrap();
+    assert_eq!(
+        state.oracles.oracle(oracle).unwrap().unwrap().expires_by,
+        20_108u64.into()
+    );
+
+    // Round-trip only the oracle subtree. All other trees, including the
+    // name expiry index, stay fixed for the failed transition.
+    let mut isolated =
+        Trees::from_roots_lazy(&Default::default(), None, None, MemoryStore::default());
+    isolated.oracles = state.oracles.clone();
+    let encoded = isolated.serialize_to_binary(Limits::default()).unwrap();
+    let imported = Trees::deserialize_from_binary(
+        &encoded,
+        MemoryStore::default(),
+        MemoryStore::default(),
+        Default::default(),
+    )
+    .unwrap();
+    let mut attempt = state.clone();
+    attempt.oracles = imported.oracles;
+    assert_eq!(attempt.roots(), state.roots());
+    let rebuilt = attempt.oracles.cache_root_hash();
+    assert_eq!(rebuilt, root(&proof["imported"]));
+    assert_ne!(rebuilt, state.oracles.cache_root_hash());
+    let error =
+        transition::pow_key(key, &mut attempt, &parent, &history, &config, &rules).unwrap_err();
+    let transition::Error::StateHash { actual, expected } = error else {
+        panic!("expected the original exported-state mismatch");
+    };
+    assert_eq!(Some(actual), root(&proof["mismatch"]));
+    assert_eq!(expected.0, key.common.state_hash);
+    assert_eq!(attempt.roots(), state.roots());
+    assert_eq!(attempt.oracles.cache_root_hash(), rebuilt);
+    assert_eq!(
+        attempt.names.cache_root_hash(),
+        state.names.cache_root_hash()
+    );
+
+    let applied = transition::pow_key(key, &mut state, &parent, &history, &config, &rules).unwrap();
+    assert_eq!(applied.hash(), hash(key));
+    assert_eq!(applied.closed_generation_fees(), &3_040_000u64.into());
+    assert_eq!(state.roots().hash(), expected);
+    assert_eq!(state.oracles.root_hash(), None);
+    assert_eq!(state.oracles.cache_root_hash(), None);
+    assert!(state.oracles.oracle(oracle).unwrap().is_none());
+}
