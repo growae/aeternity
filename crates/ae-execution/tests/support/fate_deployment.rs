@@ -274,6 +274,28 @@ fn deployment_publication_and_cleanup_faults_are_atomic_and_retryable() {
             action(&mut base, row, &row["steps"][1], Limits::default()).unwrap();
             &row["steps"][2]
         };
+        if id == 0 {
+            // This contract is still pending and the refund is zero. Cleanup
+            // must read the accounts but only the cache and events change.
+            let mut s = base.clone();
+            assert!(s.contract_cache.pending.contains_key(&key(&row["key"])));
+            faults.writes_left.set(Some(0));
+            faults.fail_reads.set(true);
+            let before = format!("{s:?}");
+            assert!(matches!(
+                action(&mut s, row, removal, Limits::default()),
+                Err(HostFailure::Backend(_))
+            ));
+            assert_eq!(before, format!("{s:?}"));
+            faults.fail_reads.set(false);
+            action(&mut s, row, removal, Limits::default()).unwrap();
+            assert!(!s.contract_cache.pending.contains_key(&key(&row["key"])));
+            assert_eq!(s.contracts.root_hash(), base.contracts.root_hash());
+            assert_eq!(s.accounts.root_hash(), base.accounts.root_hash());
+            faults.writes_left.set(None);
+            assert_eq!(snapshot(&s), removal["result"]["state"]);
+            continue;
+        }
         let mut succeeded = false;
         let mut failures = 0;
         for n in 0..128 {

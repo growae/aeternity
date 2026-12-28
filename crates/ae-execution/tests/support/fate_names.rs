@@ -391,7 +391,17 @@ fn protected_name_host_faults_escape_contract_catches_and_retry_original_outcome
             .unwrap()[0]
             .opcode;
         let read = matches!(op, Opcode::AensResolve | Opcode::AensLookup);
-        if read {
+        // These transfers keep the current owner. Even a protected revert
+        // can emit a different event sequence without changing trie entries.
+        let unchanged_transfer = matches!(op, Opcode::AensTransfer)
+            && matches!(row["case_id"].as_u64(), Some(365 | 366));
+        if unchanged_transfer {
+            let chain = &terminal(&row)["state"]["chain"];
+            assert_eq!(row["names"], chain["name_objects"]);
+            assert_eq!(row["name_expiry"], chain["name_expiry_entries"]);
+            faults.writes_left.set(Some(0));
+        }
+        if read || unchanged_transfer {
             faults.fail_reads.set(true)
         } else {
             faults.writes_left.set(Some(0))
@@ -407,13 +417,11 @@ fn protected_name_host_faults_escape_contract_catches_and_retry_original_outcome
         );
         assert_eq!(format!("{state:?}"), before);
         faults.fail_reads.set(false);
+        if !unchanged_transfer {
+            faults.writes_left.set(None);
+        }
+        let outcome = ex.run_remote_program(&state, limits, 100).unwrap();
         faults.writes_left.set(None);
-        assert!(
-            remote_tests::check(
-                ex.run_remote_program(&state, limits, 100).unwrap(),
-                terminal(&row)
-            )
-            .is_none()
-        );
+        assert!(remote_tests::check(outcome, terminal(&row)).is_none());
     }
 }
