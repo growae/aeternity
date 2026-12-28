@@ -98,6 +98,10 @@ impl<A: NodeReader, S: NodeReader> Trees<A, S> {
                 sum.auctions = sum.auctions.add(&auction.bid);
             }
         }
+        // Account keys arrive in trie order. Adjacent keys often share
+        // long empty ranges in the smaller contract and oracle tries.
+        let mut contract_at = self.contracts.tree().lookup_cursor();
+        let mut oracle_at = self.oracles.tree().lookup_cursor();
         for row in self.accounts.tree().iter().with_key_limit(128) {
             check()?;
             let (k, v) = row.map_err(Error::Tree)?;
@@ -112,10 +116,7 @@ impl<A: NodeReader, S: NodeReader> Trees<A, S> {
                 continue;
             }
             check()?;
-            let contract = self
-                .contracts
-                .tree()
-                .get(&k)
+            let contract = contract_at(&k)
                 .map_err(Error::Tree)?
                 .map(|value| {
                     contracts::Contract::deserialize(public_key, &bytes(value, limits)?)
@@ -124,7 +125,7 @@ impl<A: NodeReader, S: NodeReader> Trees<A, S> {
                 .transpose()?;
             check()?;
             // Native is_oracle checks membership without deserializing it.
-            let oracle = self.oracles.tree().get(&k).map_err(Error::Tree)?.is_some();
+            let oracle = oracle_at(&k).map_err(Error::Tree)?.is_some();
             let category = match (contract.is_some(), oracle) {
                 (true, true) => &mut sum.contract_oracles,
                 (true, false) => &mut sum.contracts,
