@@ -141,3 +141,61 @@ fn transaction_client_limits_reject_without_changing_canonical_data() {
     let encoded = serde_json::to_vec(&output).unwrap();
     assert_eq!(serde_json::from_slice::<Value>(&encoded).unwrap(), output);
 }
+
+#[test]
+fn mined_list_shares_only_block_metadata_and_preserves_limits() {
+    let make = |sender| {
+        let mut spend = Spend::new(
+            AccountPublicKey([sender; 32]),
+            Id::new(IdTag::Account, [9; 32]),
+        )
+        .unwrap();
+        spend.set_amount(u64::from(sender).into());
+        SignedTransaction::new(Transaction::new(TransactionLeaf::Spend(spend)), vec![])
+    };
+    let txs = [make(1), make(2), make(1)];
+    let location = Location::Mined {
+        height: u64::MAX,
+        block: Hash256([7; 32]),
+    };
+    let limits = Limits::default();
+    let expected: Vec<_> = txs
+        .iter()
+        .map(|tx| signed(tx, location, limits).unwrap())
+        .collect();
+    assert_eq!(
+        list(&txs, location, limits).unwrap(),
+        json!({"transactions": expected}),
+    );
+    // Compare the cumulative credits to rendering each item independently.
+    let budget = Budget {
+        json: Cell::new(limits.json_bytes),
+        work: Cell::new(limits.work_bytes),
+    };
+    let mut object = Object::new(&budget).unwrap();
+    let items = budget
+        .array(&txs, |tx| {
+            budget.input(tx.transaction().view(), limits)?;
+            signed_with(tx, location, &budget, None)
+        })
+        .unwrap();
+    object.insert("transactions", items).unwrap();
+    let exact = Limits {
+        json_bytes: limits.json_bytes - budget.json.get(),
+        work_bytes: limits.work_bytes - budget.work.get(),
+        ..limits
+    };
+    assert_eq!(list(&txs, location, exact).unwrap(), object.finish());
+    for short in [
+        Limits {
+            json_bytes: exact.json_bytes - 1,
+            ..exact
+        },
+        Limits {
+            work_bytes: exact.work_bytes - 1,
+            ..exact
+        },
+    ] {
+        assert_eq!(list(&txs, location, short), Err(Error::ResourceLimit));
+    }
+}

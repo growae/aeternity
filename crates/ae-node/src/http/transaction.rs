@@ -5,7 +5,7 @@ use ae_tx::{SignedTransaction, Transaction, TransactionKind, TransactionRef, Wra
 use ae_types::{Hash256, Id, Signature, Unsigned};
 use num_bigint::BigUint;
 use serde_json::{Map, Value};
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 
 pub mod calls;
 mod channels;
@@ -95,13 +95,16 @@ impl Budget {
         let decimal = BigUint::from_bytes_be(n.as_bytes()).to_str_radix(10);
         Ok(serde_json::from_str(&decimal).expect("unsigned integer JSON"))
     }
-    fn encoded(&self, kind: ApiType, bytes: &[u8]) -> Result<Value, Error> {
+    fn encoded_cost(&self, kind: ApiType, bytes: &[u8]) -> Result<(), Error> {
         self.charge(bytes.len().saturating_mul(2).saturating_add(128))?;
         self.work(if kind.is_base64() {
             bytes.len()
         } else {
             bytes.len().saturating_add(4).saturating_pow(2)
-        })?;
+        })
+    }
+    fn encoded(&self, kind: ApiType, bytes: &[u8]) -> Result<Value, Error> {
+        self.encoded_cost(kind, bytes)?;
         Ok(Value::String(api::encode(kind, bytes)))
     }
     fn id(&self, id: Id) -> Result<Value, Error> {
@@ -228,7 +231,12 @@ pub fn signed(
     location: Location,
     limits: Limits,
 ) -> Result<Value, Error> {
-    signed_with(tx, location, &Budget::new(tx.transaction().view(), limits)?)
+    signed_with(
+        tx,
+        location,
+        &Budget::new(tx.transaction().view(), limits)?,
+        None,
+    )
 }
 pub(super) fn list<T: std::borrow::Borrow<SignedTransaction<Transaction>>>(
     txs: &[T],
@@ -239,13 +247,15 @@ pub(super) fn list<T: std::borrow::Borrow<SignedTransaction<Transaction>>>(
         json: Cell::new(limits.json_bytes),
         work: Cell::new(limits.work_bytes),
     };
+    // All mined entries in this response refer to the same microblock.
+    let block_hash = (txs.len() > 1).then(OnceCell::new);
     let mut out = Object::new(&budget)?;
     out.insert(
         "transactions",
         budget.array(txs, |tx| {
             let tx = tx.borrow();
             budget.input(tx.transaction().view(), limits)?;
-            signed_with(tx, location, &budget)
+            signed_with(tx, location, &budget, block_hash.as_ref())
         })?,
     )?;
     Ok(out.finish())
@@ -254,6 +264,7 @@ fn signed_with(
     tx: &SignedTransaction<Transaction>,
     location: Location,
     budget: &Budget,
+    block_hash: Option<&OnceCell<String>>,
 ) -> Result<Value, Error> {
     let view = tx.transaction().view();
     let value = unsigned_with(view, budget)?;
@@ -275,7 +286,15 @@ fn signed_with(
         }
         Location::Mined { height, block } => {
             out.small("block_height", height)?;
-            out.encoded("block_hash", ApiType::MicroBlockHash, block.as_ref())?;
+            // Preserve the same JSON and work limits per item on cache hits.
+            let kind = ApiType::MicroBlockHash;
+            budget.encoded_cost(kind, block.as_ref())?;
+            let encode = || api::encode(kind, block.as_ref());
+            let hash = match block_hash {
+                Some(cache) => cache.get_or_init(encode).clone(),
+                None => encode(),
+            };
+            out.insert("block_hash", Value::String(hash))?;
         }
         Location::Inner => unreachable!(),
     }
