@@ -465,9 +465,9 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                     .take(n)
                     .cloned()
                     .collect();
-                self.state.accumulator.drop_n(n, &mut self.state.meter);
-                self.native_meter()?;
                 if ins.opcode == Opcode::Call {
+                    let stack = self.state.accumulator.save_caller(n, &mut self.state.meter);
+                    self.native_meter()?;
                     if cursor.frames.len() >= self.remaining.max_depth {
                         return Err(DataError::ResourceLimit.into());
                     }
@@ -475,11 +475,6 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                         return Err(self.native("badarith"));
                     };
                     let return_block = Value::Integer(self.native_integer(bb + 1)?);
-                    let mut stack = std::mem::take(&mut self.state.accumulator.rest);
-                    let acc = std::mem::replace(&mut self.state.accumulator.top, Value::Void);
-                    if acc != Value::Void {
-                        stack.push_front(acc);
-                    }
                     cursor.debug_push();
                     cursor.frames.push_frame(
                         Frame::Local(Box::new(LocalFrame {
@@ -492,6 +487,9 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                         })),
                         &mut self.remaining,
                     )?;
+                } else {
+                    self.state.accumulator.drop_n(n, &mut self.state.meter);
+                    self.native_meter()?;
                 }
                 self.bind_arguments(args);
                 self.set_function(

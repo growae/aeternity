@@ -23,6 +23,10 @@ impl Operands {
         self.0.pop_front().map(Arc::unwrap_or_clone)
     }
 
+    pub(super) fn discard_front(&mut self, count: usize) {
+        self.0.drain(..count.min(self.0.len()));
+    }
+
     pub(super) fn take_nth(&mut self, n: usize) -> Option<Value> {
         debug_assert!(n > 0);
         if n > self.len() {
@@ -80,5 +84,50 @@ mod tests {
         assert_eq!(work.take_nth(3), None);
         assert!(work.is_empty());
         assert_eq!(original.len(), 3);
+    }
+
+    #[test]
+    fn local_call_saves_the_original_suffix_and_shares_nested_values() {
+        use crate::{gas::Meter, stack::Accumulator};
+
+        // Compare with dropping the arguments and saving the promoted top.
+        // Include short pre-Iris stacks, zero arguments and embedded Void.
+        for length in 0..=5 {
+            for mask in 0..(1 << (length + 1)) {
+                let item = |i: usize| {
+                    if mask & (1 << i) == 0 {
+                        Value::Void
+                    } else {
+                        Value::List(vec![Value::Integer(i.into()); 8])
+                    }
+                };
+                let entry = Accumulator {
+                    top: item(0),
+                    rest: (1..=length).map(item).collect(),
+                };
+                for count in 0..=length + 2 {
+                    let mut meter = Meter {
+                        gas: 100.into(),
+                        created_cells: 1.into(),
+                        protocol: 4,
+                        metering_floor: None,
+                    };
+                    let mut expected_meter = meter.clone();
+                    let mut expected = entry.clone();
+                    expected.drop_n(count, &mut expected_meter);
+                    if expected.top != Value::Void {
+                        expected.rest.push_front(expected.top);
+                    }
+                    let mut callee = entry.clone();
+                    let saved = callee.save_caller(count, &mut meter);
+                    assert_eq!(callee, Accumulator::default());
+                    assert_eq!(meter, expected_meter);
+                    assert_eq!(saved, expected.rest);
+                    for (a, b) in saved.iter().rev().zip(entry.rest.iter().rev()) {
+                        assert!(std::ptr::eq(a, b));
+                    }
+                }
+            }
+        }
     }
 }

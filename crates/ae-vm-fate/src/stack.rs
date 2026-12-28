@@ -124,6 +124,27 @@ impl Accumulator {
         self.top = self.rest.take_nth(n).unwrap_or(Value::Void);
         meter.created_cells -= BigInt::from(n);
     }
+
+    // A local CALL saves the stack below its arguments until RETURN.
+    // Keep the caller's next operand shared with the rollback snapshot
+    // instead of cloning an entire value into top just to push it back.
+    pub(crate) fn save_caller(&mut self, n: usize, meter: &mut Meter) -> Operands {
+        let Self { top, mut rest } = std::mem::take(self);
+        if n == 0 {
+            if top != Value::Void {
+                rest.push_front(top);
+            }
+        } else {
+            rest.discard_front(n - 1);
+            // As in drop_n followed by saving top, omit only a Void at
+            // the promoted position. Deeper Void operands remain visible.
+            if !rest.is_empty() && rest[0] == Value::Void {
+                rest.discard_front(1);
+            }
+            meter.created_cells -= BigInt::from(n);
+        }
+        rest
+    }
 }
 fn new_cell(meter: &mut Meter) -> Result<(), Error> {
     // The original helper publishes the new cell count before checking gas.
