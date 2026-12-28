@@ -1166,3 +1166,115 @@ fn adjustment_locks_at_capacity_keep_both_directions() {
         check_peer_history(direction, codec::Message::WithdrawLocked(data.clone()));
     }
 }
+
+#[test]
+fn peer_adjustment_request_and_reply_keep_the_exact_frame_at_capacity() {
+    let created = codec::Created {
+        channel_id: &[1; 32],
+        block_hash: &[2; 32],
+        tx: &[3; 512],
+        updates: vec![&[4; 128]],
+    };
+    let signed = codec::Signed {
+        channel_id: created.channel_id,
+        block_hash: created.block_hash,
+        tx: &[5; 576],
+    };
+    check_peer_history(
+        Direction::Received,
+        codec::Message::DepositCreated(created.clone()),
+    );
+    check_peer_history(
+        Direction::Received,
+        codec::Message::WithdrawCreated(created),
+    );
+    check_peer_history(
+        Direction::Sent,
+        codec::Message::DepositSigned(signed.clone()),
+    );
+    check_peer_history(Direction::Sent, codec::Message::WithdrawSigned(signed));
+}
+
+#[tokio::test]
+async fn peer_adjustment_signing_preserves_the_request_when_a_reply_is_abandoned() {
+    use ae_channels::adjustment::Kind;
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../ae-channels/tests/fixtures/erlang_channel_adjustment_prepare.json"
+    ))
+    .unwrap();
+    for kind in [Kind::Deposit, Kind::Withdraw] {
+        let row = fixture["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["kind"] == kind.name() && c["result"]["signed"].is_string())
+            .unwrap();
+        let raw = hex::decode(row["result"]["signed"].as_str().unwrap()).unwrap();
+        let signed = ae_execution::channels::state::Signed::decode(&raw).unwrap();
+        let updates: Vec<_> = row["updates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| {
+                ae_tx::channels::Update::decode(&hex::decode(u.as_str().unwrap()).unwrap()).unwrap()
+            })
+            .collect();
+        let tag = kind.created_tag();
+        let request = signing::Request::new(tag, &signed, &updates, [4; 32]).unwrap();
+        let (mut reports, mut rx) = Session::new(
+            Policy {
+                log_keep: 64,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        reports.log_close_error(&"x".repeat(MESSAGE - 256)).unwrap();
+        let first = reports.log.iter().next().unwrap().clone();
+        for _ in 1..BYTES / MESSAGE {
+            reports.log.add(first.clone());
+        }
+        reports
+            .stage_signing(
+                request.clone(),
+                signing::Source::Signed,
+                [1; 32],
+                ae_types::AccountPublicKey([2; 32]),
+                false,
+            )
+            .unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        assert!(reports.deliver_signature_request(deadline).await.unwrap());
+        assert_eq!(
+            rx.recv(deadline).await.unwrap().message.info,
+            Payload::Sign(request)
+        );
+        let before = reports.log.clone();
+        let reply = codec::Signed {
+            channel_id: &[1; 32],
+            block_hash: &[4; 32],
+            tx: &raw,
+        };
+        let message = match kind {
+            Kind::Deposit => codec::Message::DepositSigned(reply),
+            Kind::Withdraw => codec::Message::WithdrawSigned(reply),
+        };
+        let stage = |s: &Session| {
+            let signature = s.prepare_signature(tag, &signed).unwrap();
+            s.prepare_peer_after(Some(signature), Direction::Sent, &message)
+                .unwrap()
+        };
+        drop(stage(&reports));
+        assert!(reports.log.iter().eq(before.iter()));
+        let accepted = stage(&reports);
+        reports.commit_history(accepted);
+        let rows: Vec<_> = reports
+            .log
+            .iter()
+            .take(3)
+            .map(|r| r.entry.tag.as_str())
+            .collect();
+        assert_eq!(rows, [message.name(), "signed", "sign"]);
+        assert!(reports.log.iter().map(|row| row.bytes).sum::<usize>() <= BYTES);
+    }
+}

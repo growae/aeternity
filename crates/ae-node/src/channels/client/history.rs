@@ -243,22 +243,24 @@ impl Session {
         // A validated co-signed response precedes pool submission.
         // Reserve its row here and the eventual report only once the
         // pool outcome is known.
-        // In-band traffic and adjustment locks can displace older
-        // diagnostics in either direction. A failed outgoing post discards
-        // this candidate window, so retrying cannot evict twice.
+        // For a peer adjustment, admit the validated request first.
+        // Later, stage its signed reply with the local signature. A failed
+        // post discards both rows and their evictions.
         let previous = if matches!(
             message,
             codec::Message::Update(_)
                 | codec::Message::Inband { .. }
                 | codec::Message::DepositLocked(_)
                 | codec::Message::WithdrawLocked(_)
+                | codec::Message::DepositSigned(_)
+                | codec::Message::WithdrawSigned(_)
         ) || matches!(
             (direction, message),
             (
                 Direction::Received,
                 codec::Message::ShutdownError(_)
-                    | codec::Message::DepositSigned(_)
-                    | codec::Message::WithdrawSigned(_)
+                    | codec::Message::DepositCreated(_)
+                    | codec::Message::WithdrawCreated(_)
                     | codec::Message::ShutdownAck(_)
             )
         ) {
@@ -302,6 +304,15 @@ impl Session {
             weight,
         )
     }
+    pub(super) fn reserves_signing_history(tag: signing::Tag) -> bool {
+        matches!(
+            tag,
+            signing::Tag::Update
+                | signing::Tag::UpdateAck
+                | signing::Tag::DepositCreated
+                | signing::Tag::WithdrawCreated
+        )
+    }
     pub(in crate::channels) fn prepare_signature(
         &self,
         tag: signing::Tag,
@@ -311,7 +322,7 @@ impl Session {
         let raw = signed.encode();
         let weight = raw.len() + 256;
         // Both sides record their own signature before posting the update.
-        let previous = if matches!(tag, signing::Tag::Update | signing::Tag::UpdateAck) {
+        let previous = if Self::reserves_signing_history(tag) {
             let mut next = self.history_checkpoint();
             Self::reserve_space_in(&mut next.0, weight)?;
             Some(next)
