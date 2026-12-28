@@ -1203,3 +1203,48 @@ fn packaged_database_recapture_keeps_the_selected_chain_through_reload_and_resta
         b"MANIFEST-000001\n"
     );
 }
+
+#[test]
+fn operator_database_open_files_are_captured_and_reapplied_on_disk_reopen() {
+    let lab = persistence_lab();
+    std::fs::write(lab.0.join("first.config"), "[].").unwrap();
+    let exe = Path::new(env!("CARGO_BIN_EXE_ae-node"));
+    let args = arguments(&lab);
+    let mut environment = BTreeMap::from([
+        (OsString::from("HOME"), lab.0.as_os_str().into()),
+        ("AE_OPEN_FILES_LIMIT".into(), "561".into()),
+    ]);
+    let staged = args.clone().stage(&lab.0, &environment, exe).unwrap();
+    environment.insert("AE_OPEN_FILES_RESERVE".into(), "500".into());
+    let mut tip = None;
+    for (plan, expected) in [
+        (staged, 49),
+        (args.stage(&lab.0, &environment, exe).unwrap(), 61),
+    ] {
+        let path = plan.database().to_owned();
+        let opened = plan.open().unwrap();
+        let status = opened.storage().database().view().unwrap().status();
+        assert!(status.tip.is_some());
+        if let Some(previous) = tip {
+            assert_eq!(status.tip, Some(previous));
+        }
+        tip = status.tip;
+        let latest = std::fs::read_dir(path)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("OPTIONS-")
+            })
+            .max()
+            .unwrap();
+        let options = std::fs::read_to_string(latest).unwrap();
+        assert!(
+            options
+                .lines()
+                .any(|line| line.trim() == format!("max_open_files={expected}"))
+        );
+    }
+}

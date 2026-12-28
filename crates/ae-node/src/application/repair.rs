@@ -243,10 +243,9 @@ impl Prepared {
     pub fn run(self) -> Result<ae_storage::repair::Receipt, Failure> {
         let backend = self
             .configured
-            .logical_backend()
-            .disk_profile()
+            .disk_options()
             .ok_or_else(|| preflight("repair requires persistent storage"))?;
-        let mut maintenance = ae_storage::maintenance::Maintenance::open_with_backend(
+        let mut maintenance = ae_storage::maintenance::Maintenance::open_with_options(
             &self.database,
             self.identity,
             self.read,

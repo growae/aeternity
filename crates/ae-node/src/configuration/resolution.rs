@@ -89,6 +89,7 @@ pub struct Directories {
 }
 #[derive(Clone)]
 pub struct Context {
+    pub(crate) database_open_files: Option<std::num::NonZeroU32>,
     operator_environment: Option<Arc<super::application_input::Environment>>,
     directories: Directories,
     applications: BTreeMap<String, BTreeMap<String, Value>>,
@@ -148,6 +149,7 @@ impl Context {
 
     pub fn new(directories: Directories) -> Result<Self, Error> {
         let result = Self {
+            database_open_files: None,
             operator_environment: None,
             directories,
             applications: BTreeMap::new(),
@@ -517,6 +519,9 @@ impl Resolved<'_> {
             user: self.user.clone(),
             context: Arc::new(self.context.clone()),
         }
+    }
+    pub(crate) fn database_open_files(&self) -> Option<std::num::NonZeroU32> {
+        self.context.database_open_files
     }
     pub(crate) fn jobs_sampler_selection(&self) -> Option<ae_sync::tx_pool_feedback::Sampling> {
         self.context.jobs_sampler_selection

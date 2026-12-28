@@ -99,3 +99,49 @@ fn database_path_preserves_rust_default_and_configured_path_layout() {
         );
     }
 }
+
+#[test]
+fn database_open_files_follow_signed_decimal_limits_and_explicit_reserve() {
+    for (limit, reserve, expected) in [
+        ("1024", None, Some(512)),
+        ("4096", Some("256"), Some(3840)),
+        ("+0800", Some("-01"), Some(801)),
+        ("-51", Some("-56"), Some(5)),
+        ("513", Some("bad"), Some(1)),
+        ("512", None, None),
+        ("1000", Some("1001"), None),
+        (" 1024", None, None),
+        ("1_024", None, None),
+        ("unlimited", None, None),
+        (
+            "18446744073709553110",
+            Some("18446744073709551615"),
+            Some(1495),
+        ),
+        ("18446744073709553110", None, Some(i32::MAX as u32)),
+    ] {
+        let mut env = BTreeMap::from([(OsString::from("AE_OPEN_FILES_LIMIT"), limit.into())]);
+        if let Some(reserve) = reserve {
+            env.insert("AE_OPEN_FILES_RESERVE".into(), reserve.into());
+        }
+        for packaged in [false, true] {
+            assert_eq!(
+                database_open_files(&env, packaged).map(|n| n.get()),
+                expected
+            );
+        }
+    }
+    let mut env = BTreeMap::new();
+    assert_eq!(database_open_files(&env, true), None);
+    env.insert(OsString::from("AE_OPEN_FILES_RESERVE"), "17".into());
+    assert_eq!(database_open_files(&env, false), None);
+    #[cfg(unix)]
+    {
+        use rustix::process::{Resource, getrlimit};
+        let expected = getrlimit(Resource::Nofile)
+            .current
+            .and_then(|value| value.checked_sub(17))
+            .and_then(|value| std::num::NonZeroU32::new(value.min(i32::MAX as u64) as u32));
+        assert_eq!(database_open_files(&env, true), expected);
+    }
+}

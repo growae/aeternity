@@ -34,6 +34,7 @@ pub enum Error {
 }
 #[derive(Clone)]
 pub struct Prepared {
+    open_files: Option<std::num::NonZeroU32>,
     access: DatabaseAccess,
     dry_run: std::sync::Arc<crate::dry_run_worker::pipeline::configuration::Settings>,
     cwd: PathBuf,
@@ -83,6 +84,12 @@ impl Prepared {
     }
     pub fn logical_backend(&self) -> LogicalBackend {
         self.access.backend
+    }
+    pub(crate) fn disk_options(&self) -> Option<ae_storage::DiskOptions> {
+        Some(ae_storage::DiskOptions {
+            backend: self.logical_backend().disk_profile()?,
+            max_open_files: self.open_files,
+        })
     }
     pub(crate) fn persistent(&self) -> bool {
         self.access.backend.persistence() == Persistence::Disk
@@ -173,6 +180,7 @@ impl Prepared {
         )
         .map_err(Error::Genesis)?;
         Ok(Self {
+            open_files: resolved.database_open_files(),
             access: DatabaseAccess::resolve(resolved).map_err(Error::Resolution)?,
             dry_run: std::sync::Arc::new(
                 crate::dry_run_worker::pipeline::configuration::Settings::from_snapshot(
@@ -229,7 +237,7 @@ impl Prepared {
             self.genesis.trees(),
             self.execution.fingerprint(),
             config,
-            self.access.backend.disk_profile(),
+            self.disk_options(),
         )
         .map_err(|e| Error::Genesis(genesis::Error::Database(e)))?;
         Ok(self.with_chain(chain))

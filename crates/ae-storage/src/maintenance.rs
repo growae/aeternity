@@ -21,6 +21,14 @@ impl Maintenance {
         config: ReadConfig,
         backend: DiskBackend,
     ) -> Result<Self, Error> {
+        Self::open_with_options(path, identity, config, backend.into())
+    }
+    pub fn open_with_options(
+        path: impl AsRef<Path>,
+        identity: Identity,
+        config: ReadConfig,
+        backend: DiskOptions,
+    ) -> Result<Self, Error> {
         Ok(Self {
             database: Database::open_disposition(
                 Some((path.as_ref(), backend)),

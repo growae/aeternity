@@ -151,10 +151,9 @@ impl Prepared {
     pub fn start(self) -> Result<Import, Error> {
         let backend = self
             .configured
-            .logical_backend()
-            .disk_profile()
+            .disk_options()
             .ok_or_else(|| Error::at("import destination", "persistent storage required"))?;
-        let replay = Replay::open_with_backend(
+        let replay = Replay::open_with_options(
             self.database,
             self.identity,
             self.archive.manifest().clone(),

@@ -55,6 +55,34 @@ pub enum DiskBackend {
     MnesiaCompat,
 }
 
+/// Operational settings for one open. Only the backend is persisted.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DiskOptions {
+    pub backend: DiskBackend,
+    pub max_open_files: Option<std::num::NonZeroU32>,
+}
+
+impl From<DiskBackend> for DiskOptions {
+    fn from(backend: DiskBackend) -> Self {
+        Self {
+            backend,
+            max_open_files: None,
+        }
+    }
+}
+
+impl DiskOptions {
+    fn file_budget(self) -> i32 {
+        if self.backend == DiskBackend::RocksDb
+            && let Some(limit) = self.max_open_files
+        {
+            // RocksDB applies its own minimum and platform descriptor limit.
+            return i32::try_from(limit.get()).unwrap_or(i32::MAX);
+        }
+        disk_open_files()
+    }
+}
+
 // Databases created before backend selection used the RocksDB profile.
 // Preserve their exact representation, including the default import marker.
 const BACKEND_KEY: &[u8] = b"\0disk-backend";
@@ -186,6 +214,15 @@ impl Database {
         recovery: repo::rollback::Limits,
         backend: DiskBackend,
     ) -> Result<Self, Error> {
+        Self::open_with_options(path, identity, config, recovery, backend.into())
+    }
+    pub fn open_with_options(
+        path: impl AsRef<Path>,
+        identity: Identity,
+        config: ReadConfig,
+        recovery: repo::rollback::Limits,
+        backend: DiskOptions,
+    ) -> Result<Self, Error> {
         Self::open_disposition(
             Some((path.as_ref(), backend)),
             identity,
@@ -251,7 +288,7 @@ impl Database {
         notifications: Notifications,
     ) -> Result<Self, Error> {
         Self::open_disposition(
-            Some((path.as_ref(), DiskBackend::default())),
+            Some((path.as_ref(), DiskOptions::default())),
             identity,
             config,
             recovery,
@@ -260,7 +297,7 @@ impl Database {
         )
     }
     fn open_disposition(
-        disk: Option<(&Path, DiskBackend)>,
+        disk: Option<(&Path, DiskOptions)>,
         identity: Identity,
         config: ReadConfig,
         recovery: repo::rollback::Limits,
@@ -268,7 +305,7 @@ impl Database {
         notifications: Notifications,
     ) -> Result<Self, Error> {
         let path = disk.map(|(path, _)| path);
-        let disk_backend = disk.map(|(_, profile)| profile);
+        let disk_backend = disk.map(|(_, profile)| profile.backend);
         let importing = disposition == OpenDisposition::Import;
         let maintenance = disposition == OpenDisposition::Maintenance;
         notifications.chain.validate()?;
@@ -295,11 +332,8 @@ impl Database {
         o.set_write_buffer_size(16 * 1024 * 1024);
         o.set_max_write_buffer_number(2);
         o.set_max_background_jobs(2);
-        if path.is_none() {
-            o.set_max_open_files(64);
-            o.set_env(&Env::mem_env().map_err(backend)?);
-        } else {
-            o.set_max_open_files(disk_open_files());
+        if let Some((_, options)) = disk {
+            o.set_max_open_files(options.file_budget());
             // RocksDB reserves ten files and divides the table cache into
             // shards. With 64 shards a small budget holds only one reader
             // per shard. Eight shards let hot tables share the space.
@@ -310,6 +344,9 @@ impl Database {
             let mut table = rocksdb::BlockBasedOptions::default();
             table.set_bloom_filter(10.0, false);
             o.set_block_based_table_factory(&table);
+        } else {
+            o.set_max_open_files(64);
+            o.set_env(&Env::mem_env().map_err(backend)?);
         }
         // rocksdb 0.24 calls std::fs::create_dir_all even with a memory Env.
         // Use the already-existing filesystem root as the virtual DB name,

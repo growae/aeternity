@@ -378,6 +378,47 @@ impl Command {
         }
     }
 }
+
+// aecore_env:check_open_files_limit/1 uses signed decimal environment
+// values. Keep the difference exact until the RocksDB option boundary.
+fn database_open_files(
+    environment: &BTreeMap<OsString, OsString>,
+    packaged: bool,
+) -> Option<std::num::NonZeroU32> {
+    use num_bigint::BigInt;
+    use std::ffi::OsStr;
+    fn integer(value: &OsStr) -> Option<BigInt> {
+        let value = value.to_str()?;
+        let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        value.parse().ok()
+    }
+    let limit = environment
+        .get(OsStr::new("AE_OPEN_FILES_LIMIT"))
+        .map(OsString::as_os_str);
+    let reserve = environment
+        .get(OsStr::new("AE_OPEN_FILES_RESERVE"))
+        .map(OsString::as_os_str);
+    let limit = match limit.filter(|s| !s.is_empty()) {
+        Some(raw) => integer(raw)?,
+        // Only the release hook supplies ulimit -n. Keep the Rust fallback
+        // when the operator has requested no adjustment.
+        #[cfg(unix)]
+        None if packaged && reserve.is_some_and(|s| !s.is_empty()) => {
+            use rustix::process::{Resource, getrlimit};
+            BigInt::from(getrlimit(Resource::Nofile).current?)
+        }
+        _ => return None,
+    };
+    let reserve = reserve
+        .and_then(integer)
+        .unwrap_or_else(|| BigInt::from(512));
+    let available = limit - reserve;
+    std::num::NonZeroU32::new(available.min(BigInt::from(i32::MAX)).try_into().ok()?)
+}
+
 // aecore_env reads the setup-expanded aeutils user map. Expand only
 // the selected field here. The Rust command-line path is always literal.
 fn database_path(
@@ -529,6 +570,7 @@ impl Arguments {
             log: directory(&release.join("log"))?,
         })
         .map_err(|e| Error::at("release directories", e))?;
+        context.database_open_files = database_open_files(environment, packaged);
         operator
             .apply(&mut context)
             .map_err(|e| Error::at("operator application input", e))?;

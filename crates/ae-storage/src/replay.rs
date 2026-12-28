@@ -301,6 +301,25 @@ impl Replay {
         recovery: repo::rollback::Limits,
         profile: DiskBackend,
     ) -> Result<Self, Failure> {
+        Self::open_with_options(
+            path,
+            identity,
+            manifest,
+            config,
+            limits,
+            recovery,
+            profile.into(),
+        )
+    }
+    pub fn open_with_options(
+        path: impl AsRef<Path>,
+        identity: Identity,
+        manifest: Manifest,
+        config: ReadConfig,
+        limits: Limits,
+        recovery: repo::rollback::Limits,
+        profile: DiskOptions,
+    ) -> Result<Self, Failure> {
         manifest.validate(limits)?;
         if identity.network != manifest.network || identity.genesis != manifest.genesis {
             return Err(Error::Identity.into());
@@ -310,7 +329,7 @@ impl Replay {
         let path = path.as_ref();
         let mut binding = identity.binding();
         binding.extend(manifest_index.id.0);
-        if profile == DiskBackend::MnesiaCompat {
+        if profile.backend == DiskBackend::MnesiaCompat {
             binding.extend_from_slice(MNESIA_PROFILE);
         }
         let name = format!(
