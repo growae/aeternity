@@ -389,3 +389,6 @@ fn native_competing_hc_branches_preserve_side_events_and_reorganize_shared_trans
         open(&path, &c).view().unwrap().verify_tip().unwrap();
     }
 }
+
+#[path = "storage/pin_fork.rs"]
+mod pin_fork;
