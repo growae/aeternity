@@ -216,6 +216,47 @@ fn native_account_dispatcher_prefixes_errors_fields_pending_and_nonce_strategies
 }
 
 #[test]
+fn account_reads_distinguish_long_typed_values_from_overload() {
+    let tx = api::encode(ApiType::Transaction, &vec![42; 3585]).into_bytes();
+    let mut bad = tx.clone();
+    bad[3] = b'!';
+    let key = api::encode(ApiType::AccountPubkey, &[1; 32]).into_bytes();
+    for v3 in [false, true] {
+        for (value, code) in [(&tx, "invalid_prefix"), (&bad, "invalid_encoding")] {
+            for op in [
+                Operation::Current(value.clone()),
+                Operation::Pending(value.clone()),
+                Operation::Hash {
+                    key: key.clone(),
+                    hash: value.clone(),
+                },
+            ] {
+                let expected = if matches!(op, Operation::Hash { .. }) {
+                    json!({"reason":format!("Illegal hash: {code}")})
+                } else {
+                    json!({"reason":"Invalid public key","error_code":code})
+                };
+                let response = op.request(v3).unwrap_err();
+                assert_eq!(response.status, 400);
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response.body).unwrap(),
+                    expected
+                );
+            }
+        }
+    }
+    for raw in [
+        format!("nm_{}", "1".repeat(4094)).into_bytes(),
+        api::encode(ApiType::Transaction, &vec![0; 6000]).into_bytes(),
+    ] {
+        assert_eq!(
+            Operation::Current(raw).request(true).unwrap_err().status,
+            503
+        );
+    }
+}
+
+#[test]
 fn account_paths_groups_decode_priority_and_render_limits_are_explicit() {
     let config = Config {
         groups: std::collections::BTreeSet::from(["account".into()]),

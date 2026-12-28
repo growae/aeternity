@@ -55,11 +55,27 @@ fn error_code(e: SafeDecodeError) -> &'static str {
         SafeDecodeError::InvalidEncoding => "invalid_encoding",
     }
 }
-fn text(raw: &[u8]) -> Result<&str, Response> {
-    // Bound work before the variable-width Base58 decoder as well as fixed keys.
-    if raw.len() > 4096 {
-        return Err(Response::unavailable(true));
+fn check_size(raw: &[u8]) -> Result<(), Response> {
+    if raw.len() <= 4096 {
+        return Ok(());
     }
+    // Preserve the tighter work bound for Base58. Linear Base64 decoding can
+    // distinguish a misplaced transaction from bad encoding within Cowboy's
+    // default 8000-byte request line, without asking the client to retry.
+    if raw.len() <= 8000
+        && std::str::from_utf8(raw)
+            .ok()
+            .and_then(|s| s.split_once('_'))
+            .and_then(|(prefix, _)| ApiType::from_prefix(prefix))
+            .is_some_and(ApiType::is_base64)
+    {
+        Ok(())
+    } else {
+        Err(Response::unavailable(true))
+    }
+}
+fn text(raw: &[u8]) -> Result<&str, Response> {
+    check_size(raw)?;
     std::str::from_utf8(raw).map_err(|_| {
         Response::json(
             400,
@@ -126,9 +142,7 @@ impl Operation {
                 Kind::State(Selection::Height(super::blocks::height(height, v3)?))
             }
             Self::Hash { hash, .. } => {
-                if hash.len() > 4096 {
-                    return Err(Response::unavailable(true));
-                }
+                check_size(hash)?;
                 let result = std::str::from_utf8(hash)
                     .map_err(|_| SafeDecodeError::InvalidEncoding)
                     .and_then(api::decode_block_hash);
