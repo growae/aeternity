@@ -13,6 +13,8 @@ use serde_json::Value as Json;
 
 #[path = "ceres_stale_names/settlement.rs"]
 mod settlement;
+#[path = "ceres_stale_names/sponsored.rs"]
+mod sponsored;
 
 fn bytes(v: &Json) -> Vec<u8> {
     hex::decode(v.as_str().unwrap()).unwrap()
