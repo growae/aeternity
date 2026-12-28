@@ -117,10 +117,9 @@ impl<S: NodeWriter> Channels<S> {
                 return Err(Error::InvalidValue);
             };
             let key = Nibbles::from_bytes(&key);
-            if result.tree.get(&key)?.is_some() {
+            if !result.tree.insert_if_absent(&key, Value::Bytes(value))? {
                 return Err(Error::AlreadyPresent);
             }
-            result.tree.put(&key, Value::Bytes(value))?;
         }
         Ok(result)
     }

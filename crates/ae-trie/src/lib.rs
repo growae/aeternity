@@ -356,9 +356,16 @@ fn common(a: &[u8], b: &[u8]) -> usize {
     a.iter().zip(b).take_while(|(a, b)| a == b).count()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriteMode {
+    Upsert,
+    Insert,
+}
+
 // None propagates an unchanged subtree without staging any ancestor writes.
 // A deletion that removes the subtree returns Some(Reference::Empty).
 fn put<S: NodeWriter>(
+    mode: WriteMode,
     reference: &Reference,
     key: &[u8],
     value: Value,
@@ -369,7 +376,7 @@ fn put<S: NodeWriter>(
         Node::Leaf { path, value: old } => {
             let n = common(key, &path);
             if n == key.len() && n == path.len() {
-                if value == old {
+                if mode == WriteMode::Insert || value == old {
                     return Ok(None);
                 }
                 return leaf(key, value, store).map(Some);
@@ -398,7 +405,8 @@ fn put<S: NodeWriter>(
         Node::Extension { path, child } => {
             let n = common(key, &path);
             if n == path.len() {
-                let Some(child) = put(&Reference::Hash(child), &key[n..], value, store)? else {
+                let Some(child) = put(mode, &Reference::Hash(child), &key[n..], value, store)?
+                else {
                     return Ok(None);
                 };
                 return extension(&path, child, store).map(Some);
@@ -427,12 +435,12 @@ fn put<S: NodeWriter>(
         } => {
             let value = if let Some((first, rest)) = key.split_first() {
                 let slot = &mut children[usize::from(*first)];
-                let Some(child) = put(slot, rest, value, store)? else {
+                let Some(child) = put(mode, slot, rest, value, store)? else {
                     return Ok(None);
                 };
                 *slot = child;
                 old
-            } else if old == value {
+            } else if old == value || (mode == WriteMode::Insert && !old.is_empty()) {
                 return Ok(None);
             } else {
                 value
@@ -638,15 +646,41 @@ impl<S: NodeWriter> Trie<S> {
         if value.is_empty() {
             return self.delete(key);
         }
-        if let Some(root) = put(
+        self.write_nonempty(key, value, WriteMode::Upsert)
+            .map(|_| ())
+    }
+
+    // aeu_mtrees:insert rejects an occupied key, even if the value matches.
+    // Return true on acceptance. Empty bytes retain put's deletion semantics,
+    // so an absent key stays absent and an existing key cannot be erased.
+    pub fn insert_if_absent(&mut self, key: &Nibbles, value: Value) -> Result<bool, Error> {
+        if key.0.is_empty() {
+            return Err(Error::EmptyKey);
+        }
+        if value.is_empty() {
+            return Ok(self.get(key)?.is_none());
+        }
+        self.write_nonempty(key, value, WriteMode::Insert)
+    }
+
+    fn write_nonempty(
+        &mut self,
+        key: &Nibbles,
+        value: Value,
+        mode: WriteMode,
+    ) -> Result<bool, Error> {
+        let Some(root) = put(
+            mode,
             &self.root_reference(),
             key.as_slice(),
             value,
             &mut self.store,
-        )? {
-            self.root = Some(force_hash(root, &mut self.store)?);
-        }
-        Ok(())
+        )?
+        else {
+            return Ok(false);
+        };
+        self.root = Some(force_hash(root, &mut self.store)?);
+        Ok(true)
     }
     pub fn delete(&mut self, key: &Nibbles) -> Result<(), Error> {
         let Some(root) = delete(&self.root_reference(), key.as_slice(), &mut self.store)? else {

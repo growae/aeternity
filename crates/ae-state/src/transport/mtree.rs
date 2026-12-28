@@ -71,10 +71,9 @@ pub(super) fn deserialize<S: NodeWriter>(
         };
         b.entry(&key)?;
         let key = Nibbles::from_bytes(&key);
-        if tree.get(&key)?.is_some() {
+        if !tree.insert_if_absent(&key, ae_trie::Value::Bytes(value))? {
             return Err(Error::AlreadyPresent);
         }
-        tree.put(&key, ae_trie::Value::Bytes(value))?;
     }
     finish_import(tree)
 }

@@ -83,3 +83,85 @@ fn traversal_key_limit_errors_on_leaves_extensions_and_branches_without_partial_
         Some(Err(Error::ResourceLimit))
     );
 }
+
+#[test]
+fn insert_if_absent_checks_branch_values_and_leaves_in_one_pass() {
+    use ae_trie::{MemoryStore, NodeReader, NodeWriter};
+    use ae_types::Hash256;
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    struct Count {
+        store: MemoryStore,
+        reads: Cell<usize>,
+        writes: usize,
+    }
+    impl NodeReader for Count {
+        fn node(&self, h: &Hash256) -> Result<Option<Vec<u8>>, Error> {
+            self.reads.set(self.reads.get() + 1);
+            self.store.node(h)
+        }
+    }
+    impl NodeWriter for Count {
+        fn put_node(&mut self, h: Hash256, bytes: Vec<u8>) -> Result<(), Error> {
+            self.writes += 1;
+            self.store.put_node(h, bytes)
+        }
+    }
+
+    let mut tree = Trie::new(Count::default());
+    let mut expected = Trie::new(Count::default());
+    let key = |path: &[u8]| Nibbles::new(path.to_vec()).unwrap();
+    let paths: [&[u8]; 6] = [
+        &[1, 2, 3, 4],
+        &[1, 2, 5, 6],
+        &[1, 2],
+        &[1, 2, 5],
+        &[1, 2, 5, 6, 7],
+        &[2],
+    ];
+    let value = Value::Bytes(vec![1; 64]);
+    for path in paths {
+        let k = key(path);
+        // A split may also resolve an inline child. Compare with a plain
+        // write, which performs that same work without a lookup first.
+        expected.store().reads.set(0);
+        expected.put(&k, value.clone()).unwrap();
+        tree.store().reads.set(0);
+        assert!(tree.insert_if_absent(&k, value.clone()).unwrap());
+        assert_eq!(tree.store().reads.get(), expected.store().reads.get());
+        assert_eq!(tree.root_hash(), expected.root_hash());
+    }
+    let writes = tree.store().writes;
+    for path in paths {
+        for duplicate in [value.clone(), Value::Bytes(vec![2]), Value::empty()] {
+            assert!(!tree.insert_if_absent(&key(path), duplicate).unwrap());
+        }
+    }
+    assert!(
+        tree.insert_if_absent(&key(&[1, 2, 4]), Value::empty())
+            .unwrap()
+    );
+    assert_eq!(
+        tree.insert_if_absent(&key(&[]), value),
+        Err(Error::EmptyKey)
+    );
+    assert_eq!(tree.store().writes, writes);
+    assert_eq!(tree.root_hash(), expected.root_hash());
+
+    let store = Overlay::new(
+        expected.store().store.clone(),
+        OverlayLimits { nodes: 0, bytes: 0 },
+    );
+    let mut limited = Trie::from_root(expected.root_hash(), store).unwrap();
+    assert!(
+        !limited
+            .insert_if_absent(&key(&[1, 2]), Value::Bytes(vec![3]))
+            .unwrap()
+    );
+    assert_eq!(
+        limited.insert_if_absent(&key(&[1, 3]), Value::Bytes(vec![4])),
+        Err(Error::ResourceLimit)
+    );
+    assert_eq!(limited.root_hash(), expected.root_hash());
+}
