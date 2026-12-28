@@ -622,3 +622,105 @@ fn release_refuses_reintroduced_ampersand_matches_before_file_changes() {
         }
     }
 }
+
+#[test]
+fn launcher_defaults_and_legacy_timeout_reach_the_typed_snapshot() {
+    let lab = Lab::new();
+    let version = format!("releases/{}/sys.config.src", env!("CARGO_PKG_VERSION"));
+    lab.write(&version,br#"[{jobs,[{sample_interval,${PERIOD}}]},{aecore,[{config,"${TERM}-${EMU}-${PROGNAME}-${RUN_ERL_DISABLE_FLOWCNTRL}.json"}]}]."#);
+    let mut env = BTreeMap::from([
+        (
+            OsString::from("PERIOD"),
+            OsString::from("${RELX_RPC_TIMEOUT:-888}"),
+        ),
+        ("TERM".into(), "dumb".into()),
+        ("EMU".into(), "other".into()),
+        ("PROGNAME".into(), "another".into()),
+        ("RUN_ERL_DISABLE_FLOWCNTRL".into(), "".into()),
+    ]);
+    let first = Snapshot::capture(&[], &lab.0, &lab.0, &env).unwrap();
+    let interval = |s: &Snapshot| {
+        s.environment()
+            .unwrap()
+            .get("jobs", "sample_interval")
+            .unwrap()
+            .clone()
+    };
+    use super::super::super::Term;
+    assert_eq!(interval(&first), Term::Integer(60.into()));
+    assert_eq!(
+        first.application_config(),
+        Some(Path::new("screen-beam-erl-true.json"))
+    );
+    env.insert("NODETOOL_TIMEOUT".into(), "15999".into());
+    env.insert("RELX_RPC_TIMEOUT".into(), "".into());
+    env.insert("TERM".into(), "xterm".into());
+    env.insert("RUN_ERL_DISABLE_FLOWCNTRL".into(), "false".into());
+    let expected = env.clone();
+    let next = Snapshot::capture(&[], &lab.0, &lab.0, &env).unwrap();
+    assert_eq!(interval(&next), Term::Integer(15.into()));
+    assert_eq!(
+        next.application_config(),
+        Some(Path::new("xterm-beam-erl-false.json"))
+    );
+    assert_eq!(env, expected);
+    assert_eq!(interval(&first), Term::Integer(60.into()));
+    env.insert("RELX_RPC_TIMEOUT".into(), "77".into());
+    env.insert("NODETOOL_TIMEOUT".into(), "08".into());
+    assert_eq!(
+        interval(&Snapshot::capture(&[], &lab.0, &lab.0, &env).unwrap()),
+        Term::Integer(77.into())
+    );
+}
+
+#[test]
+fn packaged_program_binding_distinguishes_empty_and_missing_script_name() {
+    let lab = Lab::new();
+    let program = lab.0.join("bin").join("aeternity");
+    let mut env = BTreeMap::from([(OsString::from("RELEASE_PROG"), OsString::from("stale"))]);
+    let line = b"${RELEASE_PROG}|${ESCRIPT_NAME:-empty}";
+    for (inherited, expected) in [
+        (None, program.to_str().unwrap()),
+        (Some(""), "empty"),
+        (Some("tool"), "tool"),
+    ] {
+        if let Some(name) = inherited {
+            env.insert("ESCRIPT_NAME".into(), name.into());
+        }
+        assert_eq!(
+            substitute(line, &lab.0, &env).unwrap(),
+            format!("{}|{expected}\n", program.display()).as_bytes()
+        );
+    }
+}
+
+#[test]
+fn launcher_timeout_uses_integer_literals_and_checks_unsupported_input_before_writing() {
+    let lab = Lab::new();
+    let mut env = BTreeMap::from([(OsString::from("RELX_REPLACE_OS_VARS"), OsString::from("1"))]);
+    let line = b"${RELX_RPC_TIMEOUT}";
+    for (source, expected) in [
+        ("999", 0),
+        ("-2499", -2),
+        ("02000", 1),
+        ("+3000", 3),
+        ("0X2710", 10),
+        (" 4567 ", 4),
+    ] {
+        env.insert("NODETOOL_TIMEOUT".into(), source.into());
+        assert_eq!(
+            substitute(line, &lab.0, &env).unwrap(),
+            format!("{expected}\n").as_bytes()
+        );
+    }
+    lab.write("sys.config", line);
+    let before = files(&lab.0);
+    for source in ["08", "0x", "9223372036854775808"] {
+        env.insert("NODETOOL_TIMEOUT".into(), source.into());
+        assert!(matches!(
+            prepare(&lab.0, &lab.0, None, &env),
+            Err(Error::Unsupported(_))
+        ));
+        assert_eq!(files(&lab.0), before);
+    }
+}

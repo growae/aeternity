@@ -388,3 +388,40 @@ fn release_template_uses_the_configuration_path_after_environment_escapes() {
         assert_eq!(fs::read(lab.0.join("sys.config.src")).unwrap(), src);
     }
 }
+
+#[test]
+fn release_template_observes_launcher_exports_before_file_selection() {
+    let lab = Lab::new();
+    let config = lab.0.join("sys.config");
+    let src=br#"[{jobs,[{sample_interval,${RELX_RPC_TIMEOUT:-888}}]},{aecore,[{config,"${TERM}-${PROGNAME}-${RELX_RPC_TIMEOUT:-888}.json"}]}]."#;
+    fs::write(lab.0.join("sys.config.src"), src).unwrap();
+    for (setting, expected) in [("", 71), ("27", 27)] {
+        let selected = format!("screen-erl-{expected}.json");
+        fs::write(lab.0.join(&selected), b"{}").unwrap();
+        let (code, out, error) = call_with(
+            &lab,
+            &["--release-home", ".", "--execution-profile", "absent.json"],
+            |cmd| {
+                cmd.env("RELX_CONFIG_PATH", &config)
+                    .env("PROGNAME", "old")
+                    .env("TERM", "dumb")
+                    .env("NODETOOL_TIMEOUT", "71999")
+                    .env("RELX_RPC_TIMEOUT", setting);
+            },
+        );
+        assert_ne!(code, 0);
+        assert!(out.is_empty());
+        assert!(
+            String::from_utf8(error)
+                .unwrap()
+                .contains("execution profile file")
+        );
+        assert_eq!(
+            fs::read_to_string(&config).unwrap(),
+            format!(
+                "[{{jobs,[{{sample_interval,{expected}}}]}},{{aecore,[{{config,\"{selected}\"}}]}}].\n"
+            )
+        );
+        assert_eq!(fs::read(lab.0.join("sys.config.src")).unwrap(), src);
+    }
+}

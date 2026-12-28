@@ -323,11 +323,94 @@ fn environment_bytes(bytes: &[u8], posix: bool) -> Result<Cow<'_, [u8]>, Error> 
     Ok(Cow::Owned(out))
 }
 
+// The release launcher converts the legacy timeout in milliseconds with
+// shell integer division. Support signed integer literals, including the
+// leading-zero and hexadecimal forms used by the Unix shell.
+fn legacy_timeout(value: &OsStr) -> Option<OsString> {
+    let text = value.to_str()?.trim_ascii();
+    if text.is_empty() {
+        return Some("0".into());
+    }
+    let digits = text
+        .strip_prefix(['-', '+'])
+        .unwrap_or(text)
+        .trim_ascii_start();
+    let (digits, radix) = if let Some(hex) = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
+        (hex, 16)
+    } else if digits.starts_with('0') {
+        (digits, 8)
+    } else {
+        (digits, 10)
+    };
+    if digits.starts_with(['-', '+']) {
+        return None;
+    }
+    let magnitude = i128::from_str_radix(digits, radix).ok()?;
+    let millis = i64::try_from(if text.starts_with('-') {
+        -magnitude
+    } else {
+        magnitude
+    })
+    .ok()?;
+    Some((millis / 1000).to_string().into())
+}
+
+// scripts/aeternity_bin exports these before check_replace_os_vars. The
+// packaged launch wrapper invokes bin/aeternity by its absolute path.
+// Bindings are local to this template capture, never process-wide.
+struct Launcher<'a> {
+    root: &'a Path,
+    program: PathBuf,
+    env: &'a BTreeMap<OsString, OsString>,
+    rpc_default: Option<OsString>,
+}
+
+impl<'a> Launcher<'a> {
+    fn new(root: &'a Path, env: &'a BTreeMap<OsString, OsString>) -> Self {
+        let rpc_default = match value(env, "NODETOOL_TIMEOUT") {
+            Some(millis) => legacy_timeout(millis),
+            None => Some("60".into()),
+        };
+        Self {
+            root,
+            program: root.join("bin").join("aeternity"),
+            env,
+            rpc_default,
+        }
+    }
+
+    fn lookup(&self, key: &str) -> Result<Option<&OsStr>, Error> {
+        let inherited = self.env.get(OsStr::new(key)).map(OsString::as_os_str);
+        let nonempty = inherited.filter(|v| !v.is_empty());
+        let selected = match key {
+            "ROOTDIR" => self.root.as_os_str(),
+            "REL_NAME" | "RELEASE_NAME" => OsStr::new("aeternity"),
+            "RELEASE_VSN" => OsStr::new(env!("CARGO_PKG_VERSION")),
+            "RELEASE_PROG" => self.program.as_os_str(),
+            // ESCRIPT_NAME uses the default only if unset, even when empty.
+            "ESCRIPT_NAME" => inherited.unwrap_or(self.program.as_os_str()),
+            "EMU" => OsStr::new("beam"),
+            "PROGNAME" => OsStr::new("erl"),
+            "TERM" => nonempty
+                .filter(|v| *v != "dumb")
+                .unwrap_or(OsStr::new("screen")),
+            "RUN_ERL_DISABLE_FLOWCNTRL" => nonempty.unwrap_or(OsStr::new("true")),
+            "RELX_RPC_TIMEOUT" => nonempty
+                .or(self.rpc_default.as_deref())
+                .ok_or(Error::Unsupported("legacy release timeout"))?,
+            _ => return Ok(nonempty),
+        };
+        Ok((!selected.is_empty()).then_some(selected))
+    }
+}
+
 fn replacement<'a>(
     key: &[u8],
     default: Option<&'a [u8]>,
-    root: &'a Path,
-    env: &'a BTreeMap<OsString, OsString>,
+    launcher: &'a Launcher<'_>,
 ) -> Result<Cow<'a, [u8]>, Error> {
     if default.is_some_and(|v| v.iter().any(|b| b"^$*+?()[]{}|\\&".contains(b))) {
         // The original interpolates the expression into an awk regex
@@ -336,21 +419,16 @@ fn replacement<'a>(
         return Err(Error::Unsupported("release substitution default"));
     }
     let key = std::str::from_utf8(key).map_err(|_| Error::Shape)?;
-    // scripts/aeternity_bin exports these before check_replace_os_vars.
-    // Only template lookup changes, never the caller's environment.
-    let value = match key {
-        "ROOTDIR" => Some(root.as_os_str()),
-        "REL_NAME" | "RELEASE_NAME" => Some(OsStr::new("aeternity")),
-        "RELEASE_VSN" => Some(OsStr::new(env!("CARGO_PKG_VERSION"))),
-        _ => env.get(OsStr::new(key)).map(OsString::as_os_str),
-    };
-    match value.filter(|v| !v.is_empty()) {
+    match launcher.lookup(key)? {
         Some(value) => {
             let bytes = value
                 .to_str()
                 .ok_or(Error::Unsupported("non-UTF-8 substitution value"))?
                 .as_bytes();
-            environment_bytes(bytes, env.contains_key(OsStr::new("POSIXLY_CORRECT")))
+            environment_bytes(
+                bytes,
+                launcher.env.contains_key(OsStr::new("POSIXLY_CORRECT")),
+            )
         }
         None => Ok(Cow::Borrowed(default.unwrap_or_default())),
     }
@@ -364,12 +442,11 @@ fn replacement<'a>(
 // which dotted defaults consume later occurrences.
 fn expand_record(
     line: &[u8],
-    root: &Path,
-    env: &BTreeMap<OsString, OsString>,
+    launcher: &Launcher<'_>,
     work: &mut usize,
     remaining: &mut usize,
 ) -> Result<Vec<u8>, Error> {
-    let utf8 = utf8_locale(env);
+    let utf8 = utf8_locale(launcher.env);
     let mut current = line.to_vec();
     let mut next = Vec::new();
     let mut rounds = crate::configuration::MAX_DEPTH;
@@ -382,7 +459,7 @@ fn expand_record(
         *work = work.checked_sub(current.len()).ok_or(Error::Limit)?;
         let pattern = &tail[..end];
         let (key, default) = parse_expression(pattern)?;
-        let bytes = replacement(key, default, root, env)?;
+        let bytes = replacement(key, default, launcher)?;
         if utf8 && pattern.contains(&b'.') && std::str::from_utf8(&current).is_err() {
             return Err(Error::Encoding);
         }
@@ -421,6 +498,7 @@ fn substitute(
     if input.contains(&0) {
         return Err(Error::Unsupported("NUL release template"));
     }
+    let launcher = Launcher::new(root, env);
     let mut output = Vec::new();
     let mut remaining = crate::configuration::MAX_NODES;
     let utf8 = utf8_locale(env);
@@ -454,7 +532,7 @@ fn substitute(
                 default = Some(chosen);
                 end = offset + consumed;
             }
-            let bytes = replacement(key, default, root, env)?;
+            let bytes = replacement(key, default, &launcher)?;
             rest = &rest[end + 1..];
             let left_join =
                 output.ends_with(b"$") && bytes.first().or_else(|| rest.first()) == Some(&b'{');
@@ -462,7 +540,7 @@ fn substitute(
             if left_join || right_join || bytes.windows(2).any(|w| w == b"${") {
                 output.truncate(record_start);
                 remaining = record_budget;
-                let record = expand_record(line, root, env, &mut work, &mut remaining)?;
+                let record = expand_record(line, &launcher, &mut work, &mut remaining)?;
                 append(&mut output, &record)?;
                 rest = &[];
                 break;
