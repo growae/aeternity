@@ -160,7 +160,7 @@ impl Session {
     ) -> Result<Prepared, Error> {
         self.check_owner()?;
         let weight = from.len() + to.len() + info.len() + 256;
-        self.prepare_history(
+        self.prepare_reserved_entry(
             "snd",
             "inband_msg",
             HistoryValue::UnboundMessage { from, to, info },
@@ -240,16 +240,15 @@ impl Session {
         // candidate window. Publish neither if posting the update fails.
         // A received shutdown_error can precede or follow its conflict
         // notice. Reserve its own row at the point the callback records it.
-        // Accepted in-band messages also retain their receive entry even
-        // when message reports are disabled.
-        let previous = if matches!(message, codec::Message::Update(_))
-            || matches!(
-                (direction, message),
-                (
-                    Direction::Received,
-                    codec::Message::ShutdownError(_) | codec::Message::Inband { .. }
-                )
-            ) {
+        // In-band traffic can displace older diagnostics in either
+        // direction. A failed outgoing post discards this candidate window.
+        let previous = if matches!(
+            message,
+            codec::Message::Update(_) | codec::Message::Inband { .. }
+        ) || matches!(
+            (direction, message),
+            (Direction::Received, codec::Message::ShutdownError(_))
+        ) {
             let mut next = previous.unwrap_or_else(|| self.history_checkpoint());
             Self::reserve_space_in(&mut next.0, peer.logical.retained_bytes())?;
             Some(next)

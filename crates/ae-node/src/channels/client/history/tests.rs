@@ -940,3 +940,79 @@ async fn received_inband_retry_displaces_history_only_after_delivery() {
     )
     .await;
 }
+
+fn check_outgoing_history(channel: Option<[u8; 32]>) {
+    use crate::channels::message::Outgoing;
+    let (mut reports, mut receiver) = Session::new(Policy::default(), None).unwrap();
+    let message = Outgoing::new(
+        &[1; 32],
+        &[2; 32],
+        None,
+        &Arc::from([2; 32]),
+        &Arc::from(b"delivery".as_slice()),
+        false,
+    )
+    .unwrap();
+    let prepare = |session: &Session| match &channel {
+        Some(id) => session.prepare_peer(Direction::Sent, &message.frame(id)),
+        None => session.prepare_unbound_message(
+            message.from.clone(),
+            message.to.clone(),
+            message.info.clone(),
+        ),
+    };
+    let weight = prepare(&reports).unwrap().0.iter().next().unwrap().bytes;
+    for room in [weight, weight - 1, 0] {
+        // Keep the count below rotation and vary only the byte budget.
+        reports.log = Window::new(4).unwrap();
+        for (i, bytes) in [(0, weight), (1, BYTES - room - weight)] {
+            reports.log.add(Logged {
+                entry: Entry {
+                    operation: "evt".into(),
+                    tag: "close".into(),
+                    timestamp: (1, 0, i),
+                    value: Arc::new(HistoryValue::Event(Event::CloseAtom(format!("old-{i}")))),
+                },
+                bytes,
+            });
+        }
+        // A rejected post drops the staged history without publishing evictions.
+        let prior = reports.log.clone();
+        drop(prepare(&reports).unwrap());
+        assert!(reports.log.iter().eq(prior.iter()));
+        message
+            .send(&mut reports, channel.as_ref(), None, Instant::now())
+            .unwrap();
+        let mut rows = reports.log.iter();
+        let entry = &rows.next().unwrap().entry;
+        assert_eq!(
+            (entry.operation.as_str(), entry.tag.as_str()),
+            ("snd", "inband_msg")
+        );
+        match (&channel, entry.value.as_ref()) {
+            (Some(id), HistoryValue::Peer(record)) => {
+                assert_eq!(record.message().unwrap(), message.frame(id))
+            }
+            (None, HistoryValue::UnboundMessage { from, to, info }) => {
+                assert_eq!(
+                    (from, to, info),
+                    (&message.from, &message.to, &message.info)
+                );
+            }
+            _ => panic!("unexpected sent message"),
+        }
+        assert!(rows.eq(prior.iter().take(1 + usize::from(room == weight))));
+        assert!(reports.log.iter().map(|row| row.bytes).sum::<usize>() <= BYTES);
+        assert!(receiver.0.try_recv().is_err());
+    }
+}
+
+#[test]
+fn outgoing_inband_admission_at_history_capacity_is_transactional() {
+    check_outgoing_history(Some([3; 32]));
+}
+
+#[test]
+fn outgoing_inband_before_channel_assignment_at_history_capacity_is_transactional() {
+    check_outgoing_history(None);
+}
