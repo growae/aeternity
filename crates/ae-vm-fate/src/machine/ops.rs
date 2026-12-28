@@ -268,9 +268,14 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                 if op == Length && self.context.vm_version >= VmVersion::Two {
                     return Err(Fault::Abort(Reason::Unavailable("length")));
                 }
-                let v = self.read(&a[1])?;
-                let Value::List(mut vs) = v else {
-                    return Err(self.type_error(name, vec![v]));
+                use std::borrow::Cow;
+                let vs = match self.read_operand(&a[1])? {
+                    Cow::Borrowed(Value::List(vs)) => Cow::Borrowed(vs.as_slice()),
+                    Cow::Owned(Value::List(vs)) => Cow::Owned(vs),
+                    other => {
+                        let v = other.into_owned();
+                        return Err(self.type_error(name, vec![v]));
+                    }
                 };
                 let result = match op {
                     IsNil => Value::Boolean(vs.is_empty()),
@@ -279,14 +284,22 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                         if vs.is_empty() {
                             return Err(Fault::Abort(Reason::HeadEmpty));
                         }
-                        vs.swap_remove(0)
+                        match vs {
+                            Cow::Borrowed(vs) => vs[0].clone(),
+                            Cow::Owned(mut vs) => vs.swap_remove(0),
+                        }
                     }
                     Tl => {
                         if vs.is_empty() {
                             return Err(Fault::Abort(Reason::TailEmpty));
                         }
-                        vs.remove(0);
-                        Value::List(vs)
+                        match vs {
+                            Cow::Borrowed(vs) => Value::List(vs[1..].to_vec()),
+                            Cow::Owned(mut vs) => {
+                                vs.remove(0);
+                                Value::List(vs)
+                            }
+                        }
                     }
                     _ => unreachable!(),
                 };

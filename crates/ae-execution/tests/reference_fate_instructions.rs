@@ -5,7 +5,9 @@ use ae_vm_fate::{
     Limits,
     code::{Instruction, Operand},
     gas::Meter,
-    machine::{Context, Control, Error, Exception, Executor, Outcome, Reason, Register, State},
+    machine::{
+        Context, Control, Error, Exception, Executor, Memory, Outcome, Reason, Register, State,
+    },
     maps::listing::Overrides,
     opcodes::Opcode,
     stack::Accumulator,
@@ -118,7 +120,7 @@ fn register(kind: &J, name: &J) -> Register {
         _ => unreachable!(),
     }
 }
-fn memory(j: &J) -> BTreeMap<Register, Value> {
+fn memory(j: &J) -> Memory {
     rows(j)
         .iter()
         .map(|v| (register(&v[0], &v[1]), value(&v[2])))
@@ -740,7 +742,7 @@ fn element_materializes_the_entry_state_only_on_abort() {
             metering_floor: None,
         },
         stores,
-        memory: BTreeMap::new(),
+        memory: Default::default(),
     };
     let read = |index: u32| {
         executor
@@ -1422,5 +1424,186 @@ fn native_overflow_bits_term_preserves_helper_acceptance_and_rejection() {
             actual.ok().map(|r| r.gas),
             r["gas"].as_str().map(|s| s.parse().unwrap())
         );
+    }
+}
+
+#[test]
+fn unary_list_register_reads_charge_the_entire_source_before_aliasing_the_write() {
+    let mut ctx = context(&FIXTURE["cases"][0]);
+    ctx.vm_version = VmVersion::One;
+    let executor = Executor {
+        context: &ctx,
+        order: &otp_order::profile(&FIXTURE["profile"]),
+        overrides: &Overrides::default(),
+        contracts: &BTreeMap::new(),
+    };
+    let index = Value::Integer(1.into());
+    let head = Value::Tuple(vec![Value::String(b"abc".to_vec()), index.clone()]);
+    let list = Value::List(vec![head.clone(), Value::String(vec![42; 128])]);
+    for (register, operand) in [
+        (
+            Register::Argument(index.clone()),
+            Operand::Argument(index.clone()),
+        ),
+        (
+            Register::Variable(index.clone()),
+            Operand::Variable(index.clone()),
+        ),
+    ] {
+        let mut input = State::<Backend> {
+            accumulator: Accumulator {
+                top: Value::Void,
+                rest: Default::default(),
+            },
+            meter: Meter {
+                protocol: 4,
+                gas: 1000.into(),
+                created_cells: 0.into(),
+                metering_floor: None,
+            },
+            stores: Stores::new(Version::Lima),
+            memory: Default::default(),
+        };
+        input.memory.insert(register.clone(), list.clone());
+        // Preflight charges the accumulator, key, list and two operands.
+        // The register read adds five visits and 132 bytes, including the tail.
+        // This leaves 14 visits and 267 bytes charged before the write.
+        for (opcode, expected, nodes, bytes) in [
+            (Opcode::IsNil, Value::Boolean(false), 15, 267),
+            (Opcode::Length, Value::Integer(2.into()), 15, 268),
+            (Opcode::Hd, head.clone(), 17, 271),
+            (
+                Opcode::Tl,
+                Value::List(vec![Value::String(vec![42; 128])]),
+                16,
+                395,
+            ),
+        ] {
+            let ins = Instruction {
+                opcode,
+                operands: vec![operand.clone(), operand.clone()],
+            };
+            let run = |max_nodes, max_bytes| {
+                executor.step(
+                    &input,
+                    &ins,
+                    Limits {
+                        max_nodes,
+                        max_bytes,
+                        max_depth: 2,
+                    },
+                )
+            };
+            for (n, b) in [
+                (13, bytes),
+                (nodes, 266),
+                (nodes - 1, bytes),
+                (nodes, bytes - 1),
+            ] {
+                assert!(
+                    matches!(
+                        run(n, b),
+                        Err(Error::Data(ae_vm_fate::Error::ResourceLimit))
+                    ),
+                    "{opcode:?} {n} {b}"
+                );
+            }
+            let Outcome::Continue {
+                state,
+                remaining_limits,
+                ..
+            } = run(nodes, bytes).unwrap()
+            else {
+                panic!("expected success for {opcode:?}");
+            };
+            assert_eq!(state.memory.get(&register), Some(&expected));
+            assert_eq!(state.meter.gas, 990.into());
+            assert_eq!(state.meter.created_cells, 0.into());
+            assert_eq!(
+                (remaining_limits.max_nodes, remaining_limits.max_bytes),
+                (0, 0)
+            );
+            assert_eq!(input.memory.get(&register), Some(&list));
+            assert_eq!(input.meter.gas, 1000.into());
+        }
+    }
+}
+
+#[test]
+fn unary_list_register_errors_keep_original_arguments_and_dispatch_order() {
+    let index = Value::Integer(1.into());
+    let mut input = state(&FIXTURE["cases"][0], &J::String("1000".into()));
+    input.meter.protocol = 4;
+    input.stores = Stores::new(Version::Lima);
+    input.memory = Default::default();
+    let op = Operand::Argument(index.clone());
+    let run = |s: &State<Backend>, vm_version, opcode, src| {
+        let mut ctx = context(&FIXTURE["cases"][0]);
+        ctx.vm_version = vm_version;
+        Executor {
+            context: &ctx,
+            order: &otp_order::profile(&FIXTURE["profile"]),
+            overrides: &Overrides::default(),
+            contracts: &BTreeMap::new(),
+        }
+        .step(
+            s,
+            &Instruction {
+                opcode,
+                operands: vec![Operand::Stack, src],
+            },
+            Limits::default(),
+        )
+    };
+    assert!(matches!(
+        run(&input, VmVersion::One, Opcode::IsNil, op.clone()),
+        Ok(Outcome::Abort {reason: Reason::Undefined(Register::Argument(i)), ..}) if i==index
+    ));
+    assert!(matches!(
+        run(&input, VmVersion::Two, Opcode::Length, op.clone()),
+        Ok(Outcome::Abort {
+            reason: Reason::Unavailable("length"),
+            ..
+        })
+    ));
+    assert!(matches!(
+        run(
+            &input,
+            VmVersion::One,
+            Opcode::Hd,
+            Operand::Variable(Value::Integer((-1).into()))
+        ),
+        Err(Error::NeedContract(KEY))
+    ));
+    let reg = Register::Argument(index);
+    input.memory.insert(reg.clone(), Value::List(vec![]));
+    assert!(matches!(
+        run(&input, VmVersion::One, Opcode::Hd, op.clone()),
+        Ok(Outcome::Abort {
+            reason: Reason::HeadEmpty,
+            ..
+        })
+    ));
+    let bad = Value::Tuple(vec![Value::Boolean(false)]);
+    input.memory.insert(reg.clone(), bad.clone());
+    for (opcode, name) in [
+        (Opcode::IsNil, "is_nil"),
+        (Opcode::Length, "length"),
+        (Opcode::Hd, "hd"),
+    ] {
+        let Outcome::Abort { state, reason, .. } =
+            run(&input, VmVersion::One, opcode, op.clone()).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            reason,
+            Reason::Type {
+                operation: name,
+                arguments: vec![bad.clone()]
+            }
+        );
+        assert_eq!(state.memory.get(&reg), Some(&bad));
+        assert_eq!(state.meter.gas, 18.into());
     }
 }

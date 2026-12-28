@@ -216,7 +216,7 @@ mod tests {
                 ])]);
                 8
             ])]),
-            memory: BTreeMap::new(),
+            memory: Default::default(),
             call_value: 0.into(),
         }))
     }

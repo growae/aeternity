@@ -94,7 +94,7 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
                 top: Value::Void,
                 rest: Default::default(),
             },
-            memory: BTreeMap::new(),
+            memory: Default::default(),
             stores,
             meter: gas::Meter {
                 protocol: env.protocol,

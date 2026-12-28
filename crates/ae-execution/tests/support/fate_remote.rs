@@ -39,7 +39,7 @@ pub(super) fn start<H: Host<ae_execution::fate_chain::Error>, O: ae_vm_fate::map
             top: Value::Void,
             rest: Default::default(),
         },
-        memory: BTreeMap::new(),
+        memory: Default::default(),
         stores,
         meter: Meter {
             protocol: row["protocol"].as_u64().unwrap() as u32,
@@ -897,7 +897,7 @@ fn remote_programs_and_protected_recovery_match_original_instruction_and_whole_e
                     top: Value::Void,
                     rest: Default::default(),
                 },
-                memory: BTreeMap::new(),
+                memory: Default::default(),
                 stores,
                 meter: Meter {
                     protocol: row["protocol"].as_u64().unwrap() as u32,

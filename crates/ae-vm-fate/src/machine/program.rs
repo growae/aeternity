@@ -19,7 +19,7 @@ pub struct LocalFrame {
     pub bindings: Bindings,
     pub return_block: Value,
     pub stack: VecDeque<Value>,
-    pub memory: BTreeMap<Register, Value>,
+    pub memory: Memory,
     pub call_value: BigInt,
 }
 #[derive(Debug, Clone)]
@@ -101,11 +101,8 @@ fn bindings_budget(bindings: &Bindings, mut limits: Limits) -> Result<Limits, Da
     }
     Ok(limits)
 }
-fn memory_budget(
-    memory: &BTreeMap<Register, Value>,
-    mut limits: Limits,
-) -> Result<Limits, DataError> {
-    for (key, v) in memory {
+fn memory_budget(memory: &Memory, mut limits: Limits) -> Result<Limits, DataError> {
+    for (key, v) in memory.iter() {
         let (Register::Argument(k) | Register::Variable(k)) = key;
         limits = value::check_limits(k, limits)?;
         limits = value::check_limits(v, limits)?;

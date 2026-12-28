@@ -17,6 +17,8 @@ mod binary;
 mod bls;
 mod compare;
 mod crypto;
+mod memory;
+pub use memory::Memory;
 mod numbers;
 mod ops;
 pub mod program;
@@ -31,7 +33,7 @@ pub enum Register {
 #[derive(Debug, Clone)]
 pub struct State<S> {
     pub accumulator: Accumulator,
-    pub memory: BTreeMap<Register, Value>,
+    pub memory: Memory,
     pub meter: Meter,
     pub stores: Stores<S>,
 }
@@ -366,15 +368,10 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
                 .value(Phase::Accumulator(index), value, remaining)
                 .map_err(Error::Data)?;
         }
-        for (index, (key, value)) in state.memory.iter().enumerate() {
-            let (Register::Argument(k) | Register::Variable(k)) = key;
-            remaining = checkpoint
-                .value(Phase::MemoryKey(index), k, remaining)
-                .map_err(Error::Data)?;
-            remaining = checkpoint
-                .value(Phase::MemoryValue(index), value, remaining)
-                .map_err(Error::Data)?;
-        }
+        remaining = state
+            .memory
+            .charge(checkpoint, remaining)
+            .map_err(Error::Data)?;
         for (index, operand) in operands.iter().enumerate() {
             if let Operand::Argument(v) | Operand::Variable(v) | Operand::Immediate(v) = operand {
                 remaining = checkpoint
@@ -545,15 +542,25 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
         Ok(())
     }
     fn read(&mut self, operand: &Operand) -> Result<Value, Fault<S::Error>> {
+        self.read_operand(operand).map(std::borrow::Cow::into_owned)
+    }
+
+    // Preserve the full read charge even when an operation only inspects a
+    // register. Stack pops and store reads still produce their owned values.
+    fn read_operand<'s>(
+        &'s mut self,
+        operand: &'s Operand,
+    ) -> Result<std::borrow::Cow<'s, Value>, Fault<S::Error>> {
+        use std::borrow::Cow;
         match operand {
             Operand::Stack => {
                 let result = self.state.accumulator.pop(&mut self.state.meter);
                 self.native_meter()?;
-                result.map_err(Self::stack_fault)
+                result.map(Cow::Owned).map_err(Self::stack_fault)
             }
             Operand::Immediate(v) => {
                 self.check(v)?;
-                Ok(v.clone())
+                Ok(Cow::Borrowed(v))
             }
             Operand::Variable(Value::Integer(n)) if n.sign() == Sign::Minus => {
                 self.ensure_store()?;
@@ -572,7 +579,7 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                     RegisterRead::Missing => Err(self.native("function_clause")),
                     RegisterRead::Cached(v) => {
                         self.check(&v)?;
-                        Ok(v)
+                        Ok(Cow::Owned(v))
                     }
                     RegisterRead::Loaded {
                         value,
@@ -598,7 +605,7 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                                 .map_err(Self::gas_fault)?;
                         }
                         self.check(&value)?;
-                        Ok(value)
+                        Ok(Cow::Owned(value))
                     }
                     _ => unreachable!(),
                 }
@@ -615,7 +622,7 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                     .get(&register)
                     .ok_or_else(|| Fault::Abort(Reason::Undefined(register.clone())))?;
                 self.remaining = value::check_limits(v, self.remaining)?;
-                Ok(v.clone())
+                Ok(Cow::Borrowed(v))
             }
         }
     }
