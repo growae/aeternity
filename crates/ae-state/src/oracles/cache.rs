@@ -26,9 +26,32 @@ pub(super) fn encode(height: &Unsigned, key: Key) -> Vec<u8> {
     }
     out
 }
-pub(super) fn decode(mut bytes: &[u8]) -> Result<(Unsigned, Key), Error> {
+// The original transport rebuild calls cache_push(TTL, Key) instead of
+// cache_push(Id, TTL), producing {binary tree key, integer TTL}.
+pub(super) fn encode_imported(key: &[u8], ttl: &Unsigned) -> Vec<u8> {
+    let mut out = vec![16, 0, 0, 0, 2, 18];
+    encode_binary(key, &mut out);
+    encode_integer(ttl, &mut out);
+    out
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Entry {
+    Expiry(Unsigned, Key),
+    Imported,
+}
+
+pub(super) fn decode(mut bytes: &[u8]) -> Result<Entry, Error> {
     if take(&mut bytes, 5)? != [16, 0, 0, 0, 2] {
         return Err(Error::InvalidCache);
+    }
+    if let Some(mut payload) = bytes.strip_prefix(&[18]) {
+        decode_binary(&mut payload)?;
+        decode_integer(&mut payload)?;
+        if !payload.is_empty() {
+            return Err(Error::InvalidCache);
+        }
+        return Ok(Entry::Imported);
     }
     let height = decode_integer(&mut bytes)?;
     if take(&mut bytes, 4)? != [16, 0, 0, 0] {
@@ -63,5 +86,25 @@ pub(super) fn decode(mut bytes: &[u8]) -> Result<(Unsigned, Key), Error> {
     if !bytes.is_empty() {
         return Err(Error::InvalidCache);
     }
-    Ok((height, key))
+    Ok(Entry::Expiry(height, key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imported_cache_requires_a_complete_binary_and_integer_pair() {
+        for n in [1, 32, 64] {
+            for ttl in [0u64, 81, u64::MAX] {
+                let mut key = encode_imported(&vec![42; n], &ttl.into());
+                assert_eq!(decode(&key), Ok(Entry::Imported));
+                for end in 0..key.len() {
+                    assert_eq!(decode(&key[..end]), Err(Error::InvalidCache));
+                }
+                key.push(0);
+                assert_eq!(decode(&key), Err(Error::InvalidCache));
+            }
+        }
+    }
 }

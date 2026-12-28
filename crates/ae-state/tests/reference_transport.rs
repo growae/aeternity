@@ -528,3 +528,47 @@ fn transport_backend_failure_prefixes_preserve_roots_and_proofs_for_retry() {
         eprintln!("transport operation {op} failure prefixes: {operations}");
     }
 }
+
+#[test]
+fn imported_oracles_do_not_block_live_expiry_or_trigger_refunds() {
+    use ae_state::oracles;
+
+    // The exported oracle and its open query rebuild as {Key, TTL}.
+    // aeo_state_tree:prune/3 leaves these entries after every integer height.
+    let row = &DATA["states"][5];
+    let mut trees = Trees::deserialize_from_binary(
+        &bytes(&row["encoded"]),
+        MemoryStore::default(),
+        MemoryStore::default(),
+        Config::default(),
+    )
+    .unwrap();
+    let original = &row["result"]["ok"];
+    assert_eq!(snapshot(&trees), *original);
+    let prune = |t: &mut Trees, height| {
+        t.oracles
+            .prune_with_refunds::<oracles::Error>(height, |_| panic!("unexpected refund"))
+    };
+    for h in 1..=120 {
+        prune(&mut trees, h).unwrap();
+    }
+    assert_eq!(snapshot(&trees), *original);
+
+    // A fresh numeric expiry sorts before the imported entries. It still
+    // expires at TTL + 1, including the missed-height error and rollback.
+    let mut live = trees.oracles.oracle(small(70)).unwrap().unwrap();
+    live.public_key = small(71);
+    live.expires_by = 12.into();
+    trees.oracles.insert_oracle(&live).unwrap();
+    let mixed = snapshot(&trees);
+    prune(&mut trees, 12).unwrap();
+    assert_eq!(
+        prune(&mut trees, 14),
+        Err(oracles::Error::SkippedExpiryHeight)
+    );
+    assert_eq!(snapshot(&trees), mixed);
+    prune(&mut trees, 13).unwrap();
+    assert!(trees.oracles.oracle(small(71)).unwrap().is_none());
+    prune(&mut trees, u64::MAX).unwrap();
+    assert_eq!(snapshot(&trees), *original);
+}

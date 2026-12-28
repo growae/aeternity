@@ -195,11 +195,7 @@ impl<S: NodeWriter, C: NodeWriter> Oracles<S, C> {
                 }
                 _ => return Err(E::InvalidValue),
             };
-            // create_cache_from_mtree passes TTL,Key to cache_push(Id,TTL).
-            // Preserve its {binary key, integer TTL}, not the live index shape.
-            let mut index = vec![16, 0, 0, 0, 2, 18];
-            crate::sext::encode_binary(&key, &mut index);
-            crate::sext::encode_integer(&ttl, &mut index);
+            let index = cache::encode_imported(&key, &ttl);
             budget.entry(&index)?;
             budget.charge(index.len())?;
             cache_tree.put(&Nibbles::from_bytes(&index), Value::Bytes(vec![0]))?;
@@ -296,7 +292,12 @@ impl<S: NodeWriter, C: NodeWriter> Oracles<S, C> {
                 if value != Value::Bytes(vec![0]) {
                     return Err(Error::InvalidCache.into());
                 }
-                let (height, id) = cache::decode(&byte_key(&key)?)?;
+                let cache::Entry::Expiry(height, id) = cache::decode(&byte_key(&key)?)? else {
+                    // aeo_state_tree:int_prune/5 stops when the current height
+                    // sorts before the next deadline. In Erlang every integer
+                    // precedes the binary key of a transport-rebuilt entry.
+                    break;
+                };
                 if height > previous {
                     break;
                 }
