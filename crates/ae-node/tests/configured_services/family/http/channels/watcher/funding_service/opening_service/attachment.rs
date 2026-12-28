@@ -4,6 +4,7 @@ use ae_channels::codec::Message;
 #[derive(Clone, Copy)]
 pub(in super::super) enum Case {
     Accept,
+    RouteExpired,
     MissingTimeout,
     ValidSignature,
     MissingSignature,
@@ -18,6 +19,10 @@ async fn check(case: Case) {
 #[tokio::test]
 async fn attachment_lookup_cancels_event_timer_until_valid_callback_returns() {
     check(Case::Accept).await;
+}
+#[tokio::test]
+async fn expired_route_during_account_read_allows_another_open_on_the_same_listener() {
+    check(Case::RouteExpired).await;
 }
 #[tokio::test]
 async fn rejected_attachment_rearms_idle_timer_after_blocked_lookup() {
@@ -104,9 +109,9 @@ pub(super) async fn run(case: Case, handle: &ae_node::runtime::Handle, input: su
     up(&mut client).await;
     let mut peer = opening::connect_pending(
         address,
-        setup,
+        setup.clone(),
         &admission,
-        budget,
+        budget.clone(),
         Default::default(),
         deadline(),
     )
@@ -127,6 +132,40 @@ pub(super) async fn run(case: Case, handle: &ae_node::runtime::Handle, input: su
             .await,
         Err(Error::Timeout)
     ));
+    if matches!(case, Case::RouteExpired) {
+        // Wait for the first route to close while the account lookup is
+        // still blocked. Only the replacement may reach the client.
+        assert!(
+            tokio::time::timeout_at(deadline(), peer.receive())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        peer.shutdown().await;
+        drop(held);
+        let replacement = opening::connect(
+            address,
+            [10; 32],
+            setup,
+            &admission,
+            budget,
+            Default::default(),
+            deadline(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            client.recv(deadline()).await.unwrap().message.info,
+            Payload::Info("channel_open".into())
+        );
+        service.stop();
+        assert!(matches!(
+            service.finish(deadline()).await,
+            Err(Error::Stopped)
+        ));
+        replacement.shutdown().await;
+        return;
+    }
     if matches!(case, Case::Stop | Case::Shutdown) {
         if matches!(case, Case::Stop) {
             service.stop();

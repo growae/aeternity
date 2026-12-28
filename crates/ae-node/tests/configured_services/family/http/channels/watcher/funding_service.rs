@@ -616,7 +616,11 @@ async fn run_inner(case: Case) {
         },
     };
     let admission = Admission::new(4, 4);
-    let router = Router::new(Default::default()).unwrap();
+    let mut routing = ae_channels::routing::Config::default();
+    if matches!(case, Case::Opening(which) if which.expiring_route()) {
+        routing.attach_timeout = Duration::from_millis(300);
+    }
+    let router = Router::new(routing).unwrap();
     let budget = Budget::new(8 << 20, 8 << 20).unwrap();
     let prologue = if matches!(case, Case::Reconnect(reconnect::Case::CachedPrologue)) {
         reconnect::SAVED_PROLOGUE.to_vec()

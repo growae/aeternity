@@ -39,6 +39,9 @@ pub(super) enum Case {
     Retry(retry::Case),
 }
 impl Case {
+    pub(super) fn expiring_route(self) -> bool {
+        matches!(self, Self::Attachment(attachment::Case::RouteExpired))
+    }
     pub(super) fn wildcard(self) -> bool {
         matches!(self, Self::Wildcard | Self::Attachment(_))
     }
