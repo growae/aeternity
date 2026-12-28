@@ -291,7 +291,11 @@ async fn drive_updates(
     mut stopped: watch::Receiver<bool>,
     publish: &Publisher,
 ) -> Result<updates::Outcome, Error> {
-    let mut running = match parent.start_update_session_retained(&mut session, config.clone()) {
+    let mut running = match parent.start_update_session_retained(
+        &mut session,
+        config.clone(),
+        updates::InbandDelivery::Managed,
+    ) {
         Ok(running) => running,
         Err(error) => {
             session

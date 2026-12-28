@@ -3,6 +3,7 @@ use super::*;
 pub enum Case {
     Open,
     Busy,
+    Inband,
     Drop,
     Shutdown,
 }
@@ -21,6 +22,10 @@ async fn accepted_resumption_remains_runtime_owned_after_all_resident_handles_dr
 #[tokio::test]
 async fn shutdown_joins_resumption_accepted_before_the_supervisor_is_scheduled() {
     super::run(super::Case::Resume(Case::Shutdown)).await
+}
+#[tokio::test]
+async fn resumed_resident_keeps_inband_frames_until_the_client_drains() {
+    super::run(super::Case::Resume(Case::Inband)).await
 }
 async fn active(resident: &mut Resident) {
     loop {
@@ -90,7 +95,11 @@ pub(super) async fn established(
     ));
     assert!(matches!(ar.status(), Status::Handoff));
     assert_eq!(handle.phase(), service::Phase::Handoff);
-    ar.resume(node, Default::default()).unwrap();
+    let mut config = updates::Config::default();
+    if matches!(case, Case::Inband) {
+        config.operation_timeout = Duration::from_millis(40);
+    }
+    ar.resume(node, config).unwrap();
     assert!(ar.take_handoff().is_none());
     assert!(matches!(
         ar.resume(node, Default::default()),
@@ -163,6 +172,47 @@ pub(super) async fn established(
                 .id,
             found.id
         );
+    }
+    if matches!(case, Case::Inband) {
+        // A managed owner must keep the 33rd report while the client's
+        // 32-slot mailbox is full, then continue without another resume.
+        for n in 0..34u8 {
+            b.message(
+                None,
+                Arc::from(payer().public_key().0),
+                Arc::from([n]),
+                deadline(),
+            )
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(matches!(ar.status(), Status::Running));
+        for n in 0..34u8 {
+            let received = ac.recv(deadline()).await.unwrap();
+            assert_eq!(received.message.tag, "message");
+            assert_eq!(received.message.notice.as_deref(), Some("direct"));
+            assert_eq!(
+                received.message.info,
+                Payload::Message {
+                    from: Arc::from(responder().public_key().0),
+                    to: Arc::from(payer().public_key().0),
+                    info: Arc::from([n]),
+                }
+            );
+        }
+        let mut ticket = original
+            .query(ae_channels::query::Request::Round, 1 << 20, deadline())
+            .unwrap();
+        assert!(
+            matches!(ticket.wait(deadline()).await.unwrap(),updates::Reply::Query(ae_channels::query::Reply::Round(round)) if round==1u64.into())
+        );
+        assert!(matches!(ar.status(), Status::Running));
+        handle.stop();
+        status(&mut ar, false).await;
+        return false;
     }
     // The same resident and original service handle survive a second cycle.
     original

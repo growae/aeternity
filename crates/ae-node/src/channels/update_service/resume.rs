@@ -54,7 +54,15 @@ impl runtime::Handle {
     pub fn resume_channel_updates_retained(
         &self,
         owner: &mut Option<Handoff>,
+        config: Config,
+    ) -> Result<Running, Error> {
+        self.resume_channel_updates_with_delivery(owner, config, InbandDelivery::Standalone)
+    }
+    pub(in crate::channels) fn resume_channel_updates_with_delivery(
+        &self,
+        owner: &mut Option<Handoff>,
         mut config: Config,
+        inband_delivery: InbandDelivery,
     ) -> Result<Running, Error> {
         let handoff = owner.as_ref().ok_or(Error::Configuration)?;
         config.updates = handoff.session.configuration();
@@ -72,7 +80,7 @@ impl runtime::Handle {
             return Err(Error::Round(Box::new(error)));
         }
         let mut session = Some(session);
-        match self.start_update_session_retained(&mut session, config) {
+        match self.start_update_session_retained(&mut session, config, inband_delivery) {
             Ok(running) => Ok(running),
             Err(error) => {
                 let mut session = session.expect("start failure preserves session");

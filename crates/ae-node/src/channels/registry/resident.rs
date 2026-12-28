@@ -89,7 +89,11 @@ impl Resident {
             return Err(updates::Error::Completed);
         }
         let operation_timeout = config.operation_timeout;
-        let running = parent.resume_channel_updates_retained(&mut pending.handoff, config)?;
+        let running = parent.resume_channel_updates_with_delivery(
+            &mut pending.handoff,
+            config,
+            updates::InbandDelivery::Managed,
+        )?;
         pending.ready = Some(Ready {
             running,
             operation_timeout,

@@ -325,3 +325,26 @@ fn client_cache_timeout_resumes_but_ownership_conflicts_stop() {
         assert!(!retryable(&publication(error)));
     }
 }
+
+#[test]
+fn only_managed_inband_delivery_retries_transient_deadlines() {
+    for error in [
+        round::Error::Timeout,
+        round::Error::Client(Box::new(client::Error::Timeout)),
+    ] {
+        assert!(InbandDelivery::Managed.retry(&error));
+        assert!(!InbandDelivery::Standalone.retry(&error));
+    }
+    for error in [
+        round::Error::Binding,
+        round::Error::AlreadyAccepted,
+        round::Error::Client(Box::new(client::Error::Closed)),
+        round::Error::Client(Box::new(client::Error::Capacity)),
+        round::Error::Client(Box::new(client::Error::Cache(
+            super::super::cache::Error::Timeout,
+        ))),
+    ] {
+        assert!(!InbandDelivery::Managed.retry(&error));
+        assert!(!InbandDelivery::Standalone.retry(&error));
+    }
+}

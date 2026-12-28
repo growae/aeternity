@@ -622,12 +622,13 @@ impl runtime::Handle {
         self.start_update_session(session, config)
     }
     fn start_update_session(&self, session: Session, config: Config) -> Result<Running, Error> {
-        self.start_update_session_retained(&mut Some(session), config)
+        self.start_update_session_retained(&mut Some(session), config, InbandDelivery::Standalone)
     }
     pub(super) fn start_update_session_retained(
         &self,
         owner: &mut Option<Session>,
         config: Config,
+        inband_delivery: InbandDelivery,
     ) -> Result<Running, Error> {
         let session = owner.as_mut().ok_or(Error::Configuration)?;
         if self.information.channel_cache.is_closed() {
@@ -680,6 +681,7 @@ impl runtime::Handle {
         };
         let (stop, mut cancelled) = signal::channel(false);
         let mut driver = Driver {
+            inband_delivery,
             inbox,
             session: owner.take().expect("validated session owner"),
             config,
@@ -755,7 +757,27 @@ pub(super) struct Continuation {
     client_down: bool,
     rejection: Option<Rejected>,
 }
+// The standalone API gives undelivered frames back to its caller. The
+// composed service owns the client mailbox. Parking that owner would need
+// an external resume even after the client has drained the queue.
+#[derive(Clone, Copy)]
+pub(super) enum InbandDelivery {
+    Standalone,
+    Managed,
+}
+impl InbandDelivery {
+    fn retry(self, error: &round::Error) -> bool {
+        matches!(self, Self::Managed)
+            && match error {
+                round::Error::Timeout => true,
+                round::Error::Client(e) => matches!(e.as_ref(), client::Error::Timeout),
+                _ => false,
+            }
+    }
+}
+
 struct Driver {
+    inband_delivery: InbandDelivery,
     inbox: Inbox,
     session: Session,
     config: Config,
@@ -805,6 +827,22 @@ async fn prepare_peer_down(
 impl Driver {
     fn deadline(&self) -> Instant {
         Instant::now() + self.config.operation_timeout
+    }
+    async fn receive_inband_frame(&mut self, frame: &Received) -> Result<(), round::Error> {
+        loop {
+            match self
+                .session
+                .incoming_message(frame, self.config.message_forwarding, self.deadline())
+                .await
+            {
+                Err(error) if self.inband_delivery.retry(&error) => {
+                    // The session remembers the receive row and notice. Keep
+                    // the same frame and its byte credits through this retry.
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                result => return result,
+            }
+        }
     }
     async fn receive_update_frame(&mut self, frame: &Received) -> Result<(), round::Error> {
         loop {
@@ -1795,15 +1833,7 @@ impl Driver {
                         .message()
                         .map_err(|e| Error::Round(Box::new(round::Error::Codec(e))))?;
                     if matches!(message, codec::Message::Inband { .. }) {
-                        if let Err(error) = self
-                            .session
-                            .incoming_message(
-                                &frame,
-                                self.config.message_forwarding,
-                                self.deadline(),
-                            )
-                            .await
-                        {
+                        if let Err(error) = self.receive_inband_frame(&frame).await {
                             return Ok(Exit::Handoff(Reason::Operational {
                                 error,
                                 event: Some(funding::Event::Peer(frame)),
