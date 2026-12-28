@@ -1,4 +1,7 @@
 use super::*;
+
+#[path = "queued.rs"]
+mod queued;
 use std::{
     io::BufRead,
     process::{Command, Stdio},
@@ -87,9 +90,9 @@ async fn killed_agents_resume_parent_note_and_proof_boundaries_without_duplicate
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    for phase in ["parent", "note", "proof"] {
+    for phase in ["parent", "queued", "note", "proof"] {
         let wallet = Wallet::new();
-        if phase == "parent" {
+        if matches!(phase, "parent" | "queued") {
             wallet.mode.store(3, Ordering::Release);
         }
         let path = Directory(
@@ -104,7 +107,10 @@ async fn killed_agents_resume_parent_note_and_proof_boundaries_without_duplicate
                     "--nocapture",
                 ])
                 .env("AE_AGENT_CRASH_PATH", &path.0)
-                .env("AE_AGENT_CRASH_PHASE", phase)
+                .env(
+                    "AE_AGENT_CRASH_PHASE",
+                    if phase == "queued" { "parent" } else { phase },
+                )
                 .env("AE_AGENT_CRASH_ENDPOINT", wallet.node.origin().as_str())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::inherit())
@@ -128,6 +134,11 @@ async fn killed_agents_resume_parent_note_and_proof_boundaries_without_duplicate
         child.0.wait().unwrap();
         wallet.mode.store(0, Ordering::Release);
         let mut node = Node::at_path(path.0.clone(), 0);
+        if phase == "queued" {
+            queued::reconcile(node, &wallet).await;
+            eprintln!("Pinning agent crash recovery queued: no second submission");
+            continue;
+        }
         let before = saved(&node);
         let original = stored_children(&node);
         if phase == "parent" {

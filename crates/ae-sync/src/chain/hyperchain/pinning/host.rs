@@ -509,19 +509,22 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> core::Host for Host<O> {
                 request.cancel();
             }
             if let Some(outcome) = request.try_result() {
-                // A shutdown can cancel a queued or in-flight reconciliation.
-                // Retain the observation for the exiting owner, but leave the
-                // operation undecided so the next owner can read it again.
+                // A queued AE request or a cancelled nonce read has not
+                // started a broadcast. Keep its prepared event for the next
+                // owner. Once a POST begins only an interrupted read of an
+                // existing submission can leave the decision open.
                 use parent_pins::posting::{Failure, Outcome};
-                if resuming_spend
-                    && matches!(
-                        &outcome,
-                        Outcome::Unknown {
-                            reason: Failure::Local(parent_pins::Error::Closed),
-                            ..
-                        } | Outcome::NotSubmitted(Failure::Local(parent_pins::Error::Closed))
-                    )
-                {
+                let resume = match &outcome {
+                    Outcome::NotSubmitted(Failure::Local(parent_pins::Error::Closed)) => {
+                        metadata.chain == parent_pins::Chain::Aeternity
+                    }
+                    Outcome::Unknown {
+                        reason: Failure::Local(parent_pins::Error::Closed),
+                        ..
+                    } => resuming_spend,
+                    _ => false,
+                };
+                if resume {
                     self.effects.push(Effect::Parent(outcome));
                     return Err(interrupted.unwrap_or(Error::Parent(parent_pins::Error::Closed)));
                 }
