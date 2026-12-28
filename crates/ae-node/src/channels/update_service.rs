@@ -773,31 +773,53 @@ struct Driver {
 async fn prepare_peer_down(
     reports: &mut client::Session,
     action: ae_channels::lifecycle::Disconnect,
-    deadline: Instant,
+    operation_timeout: Duration,
 ) -> Result<bool, Error> {
     use ae_channels::lifecycle::Disconnect;
     reports.observe_peer_down(action);
     match action {
         Disconnect::Keep => Ok(false),
         Disconnect::Stop => Err(Error::PeerClosed),
-        Disconnect::Reestablish => {
-            reports
+        // A full local mailbox must not turn a retained disconnect into
+        // termination. report() times out before publishing either the
+        // notice or its history row. Keep the original receive row and
+        // retry just this send under the driver's stop and runtime guards.
+        Disconnect::Reestablish => loop {
+            match reports
                 .report(
                     "info",
                     client::Payload::Info("peer_disconnected".into()),
                     None,
-                    deadline,
+                    Instant::now() + operation_timeout,
                 )
                 .await
-                .map_err(|e| Error::Round(Box::new(round::Error::Client(Box::new(e)))))?;
-            Ok(true)
-        }
+            {
+                Ok(_) => return Ok(true),
+                Err(client::Error::Timeout) => tokio::time::sleep(Duration::from_millis(1)).await,
+                Err(e) => return Err(Error::Round(Box::new(round::Error::Client(Box::new(e))))),
+            }
+        },
     }
 }
 
 impl Driver {
     fn deadline(&self) -> Instant {
         Instant::now() + self.config.operation_timeout
+    }
+    async fn receive_update_frame(&mut self, frame: &Received) -> Result<(), round::Error> {
+        loop {
+            match self.session.receive(frame, self.deadline()).await {
+                Err(error) if retryable(&error) => match update_retry(self.session.phase()) {
+                    // Keep the exact frame, including its byte credits, until
+                    // the session owns the operation. The next peer message
+                    // must not overtake this reply.
+                    UpdateRetry::ReceiveAgain => tokio::time::sleep(Duration::from_millis(1)).await,
+                    UpdateRetry::ResumeSession => return Ok(()),
+                    UpdateRetry::Handoff => return Err(error),
+                },
+                result => return result.map(|_| ()),
+            }
+        }
     }
     fn publish(&mut self) -> Result<(), Error> {
         self.status.send_replace(status_of(&mut self.session)?);
@@ -1191,8 +1213,8 @@ impl Driver {
                             // closing owner keeps the same state.
                             self.clock.on_event();
                             let action = self.session.peer_disconnected(self.keep_running);
-                            let deadline = self.deadline();
-                            if prepare_peer_down(self.session.reports(), action, deadline).await? {
+                            let timeout = self.config.operation_timeout;
+                            if prepare_peer_down(self.session.reports(), action, timeout).await? {
                                 self.session.disconnected_recovery().map_err(|e|Error::Round(Box::new(e)))?;
                             }
                             continue;
@@ -1998,14 +2020,11 @@ impl Driver {
                     let ack = matches!(message, codec::Message::UpdateAck(_));
                     let rejection = matches!(message, codec::Message::UpdateError(_));
                     if update || state == State::AwaitingAck && (ack || rejection) {
-                        if let Err(error) = self.session.receive(&frame, self.deadline()).await {
+                        if let Err(error) = self.receive_update_frame(&frame).await {
                             // aesc_fsm:awaiting_update_ack closes a mismatched update_error
                             // before logging the frame or falling back to the stable state.
                             if rejection && matches!(error, round::Error::ChannelId) {
                                 self.session.stage_update_close();
-                                continue;
-                            }
-                            if retryable(&error) && self.session.phase() != Phase::Open {
                                 continue;
                             }
                             if !rejection && peer_rejection(&error) {
@@ -2058,6 +2077,26 @@ impl Driver {
         }
     }
 }
+// A timeout alone does not tell us who owns a received frame. An update
+// request can be returned to the caller before validation. A reply that
+// still has no accepted commit or recovery belongs to this driver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpdateRetry {
+    ReceiveAgain,
+    ResumeSession,
+    Handoff,
+}
+
+fn update_retry(phase: Phase) -> UpdateRetry {
+    match phase {
+        Phase::AwaitingAck => UpdateRetry::ReceiveAgain,
+        Phase::AwaitingSignature | Phase::Committing | Phase::Recovering => {
+            UpdateRetry::ResumeSession
+        }
+        _ => UpdateRetry::Handoff,
+    }
+}
+
 fn polling_timeout(error: &round::Error) -> bool {
     matches!(error, round::Error::Timeout)
         || matches!(error,round::Error::Funding(e) if matches!(e.as_ref(),funding::Error::Timeout|funding::Error::Watcher(super::watcher::Error::Timeout)))

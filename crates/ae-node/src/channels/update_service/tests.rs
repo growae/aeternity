@@ -124,7 +124,7 @@ async fn peer_loss_records_a_single_notice_before_responder_recovery() {
             }
             let action = disconnected(false, Role::Responder, true, true);
             assert!(
-                prepare_peer_down(&mut reports, action, deadline())
+                prepare_peer_down(&mut reports, action, Duration::from_secs(5))
                     .await
                     .unwrap()
             );
@@ -160,12 +160,69 @@ async fn peer_loss_records_a_single_notice_before_responder_recovery() {
 }
 
 #[tokio::test]
+async fn peer_loss_waits_for_client_room_without_repeating_the_disconnect() {
+    use ae_channels::lifecycle::Disconnect;
+
+    let (mut reports, mut receiver) = client::Session::new(Default::default(), None).unwrap();
+    reports.set_channel([9; 32]).unwrap();
+    // Occupy the report queue without adding unrelated history entries.
+    const CLIENT_SLOTS: usize = 32;
+    for n in 0..CLIENT_SLOTS {
+        assert!(
+            reports
+                .transient_report("info", client::Payload::Info(n.to_string()), deadline())
+                .await
+                .unwrap()
+        );
+    }
+    {
+        let pending = prepare_peer_down(
+            &mut reports,
+            Disconnect::Reestablish,
+            Duration::from_millis(5),
+        );
+        tokio::pin!(pending);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), &mut pending)
+                .await
+                .is_err()
+        );
+        let first = receiver.recv(deadline()).await.unwrap();
+        assert_eq!(first.message.info, client::Payload::Info("0".into()));
+        assert!(timeout_at(deadline(), pending).await.unwrap().unwrap());
+    }
+
+    let history = reports.history(10, None, None);
+    assert_eq!(history.len(), 2);
+    assert_eq!(
+        history[1].entry.value.as_ref(),
+        &client::HistoryValue::Event(client::Event::PeerDisconnected)
+    );
+    let report = history[0].entry.value.as_report().unwrap();
+    assert_eq!(report.channel, Some([9; 32]));
+    assert_eq!(
+        report.info,
+        client::Payload::Info("peer_disconnected".into())
+    );
+    for n in 1..CLIENT_SLOTS {
+        let entry = receiver.recv(deadline()).await.unwrap();
+        assert_eq!(entry.message.info, client::Payload::Info(n.to_string()));
+    }
+    assert_eq!(&receiver.recv(deadline()).await.unwrap().message, report);
+    drop(reports);
+    assert!(matches!(
+        receiver.recv(deadline()).await,
+        Err(client::Error::Closed)
+    ));
+}
+
+#[tokio::test]
 async fn peer_loss_during_closing_or_terminal_shutdown_does_not_reaccept() {
     use ae_channels::lifecycle::disconnected;
     for closing in [true, false] {
         let (mut reports, mut receiver) = client::Session::new(Default::default(), None).unwrap();
         let action = disconnected(closing, Role::Initiator, false, true);
-        let result = prepare_peer_down(&mut reports, action, deadline()).await;
+        let result = prepare_peer_down(&mut reports, action, Duration::from_secs(5)).await;
         if closing {
             assert!(matches!(result, Ok(false)));
         } else {
@@ -239,6 +296,19 @@ fn routed_attachment_follows_unhandled_call_policy_during_updates() {
             PeerAttachment::Reject,
             "{state:?}"
         );
+    }
+}
+
+#[test]
+fn unaccepted_update_reply_is_retried_before_reading_another_frame() {
+    assert_eq!(update_retry(Phase::AwaitingAck), UpdateRetry::ReceiveAgain);
+    assert_eq!(update_retry(Phase::Open), UpdateRetry::Handoff);
+    for phase in [
+        Phase::AwaitingSignature,
+        Phase::Committing,
+        Phase::Recovering,
+    ] {
+        assert_eq!(update_retry(phase), UpdateRetry::ResumeSession, "{phase:?}");
     }
 }
 
