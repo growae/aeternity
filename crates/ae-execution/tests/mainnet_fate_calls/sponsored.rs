@@ -190,6 +190,177 @@ fn two_ga_payers_preserve_named_oracle_escrow_and_refunds() {
     check_history(&fixture, None);
 }
 
+// Repack all six groups at the second height into one candidate. Each of
+// the two payers can pay for its own authorization despite the stale inner
+// counter. At Ceres the second one is cheaper, so a one-gas cut switches
+// which payer is charged. The later schedules reverse their cost order.
+#[test]
+fn oracle_candidate_reconsiders_the_other_payer_after_a_gas_rejection() {
+    let fixture: J =
+        serde_json::from_str(include_str!("../fixtures/ceres_ga_oracles.json")).unwrap();
+    let history = fixture["history"].as_array().unwrap();
+    let body = |groups: &[J]| {
+        groups
+            .iter()
+            .flat_map(|row| row["signed"].as_array().unwrap())
+            .map(|s| SignedTransaction::<Transaction>::decode(&bytes(s)).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let (first, second) = history.split_at(3);
+    let initial = body(first);
+    let signed = body(second);
+    assert_eq!(signed.len(), 14);
+    for profile in DATA["profiles"].as_array().unwrap() {
+        let mut opening = trees(&fixture["initial"]);
+        with_config(&first[0], profile, |ctx, cfg| {
+            batch::apply_micro(
+                &initial,
+                &mut opening,
+                ctx,
+                &cfg,
+                6_000_000.into(),
+                0.into(),
+            )
+            .unwrap();
+        });
+        opening.calls = Calls::default();
+        let before = snapshot(&opening);
+        assert_eq!(before["state_root"], second[0]["before"]);
+        with_config(&second[0], profile, |ctx, cfg| {
+            let gas = "gas_limit_exceeded";
+            let auth = "authentication_failed";
+            let ceres = &[Protocol::Ceres][..];
+            let later = &[Protocol::Arcus, Protocol::Salus][..];
+            let first_only = &[(9, gas), (10, gas), (11, auth), (12, auth), (13, auth)][..];
+            let attempts = [
+                (
+                    ceres,
+                    1_588_471,
+                    Some(9),
+                    384,
+                    &[(8, gas), (10, auth), (11, gas), (12, auth), (13, auth)][..],
+                    "91ef350d30be1c41dfc5eba604a8cc4d9d3ad53ae405c87c5375e3e65d3a1fe5",
+                ),
+                (
+                    ceres,
+                    1_588_472,
+                    Some(8),
+                    0,
+                    first_only,
+                    second[3]["prefix"].as_str().unwrap(),
+                ),
+                (
+                    later,
+                    1_502_851,
+                    None,
+                    84_085,
+                    &[
+                        (8, gas),
+                        (9, gas),
+                        (10, auth),
+                        (11, auth),
+                        (12, auth),
+                        (13, auth),
+                    ][..],
+                    "93a10d70bd3a2b007373230a87c678b10f9538e53089b879d21c4d6aaeb2a32c",
+                ),
+                (
+                    later,
+                    1_502_852,
+                    Some(8),
+                    0,
+                    first_only,
+                    "5bba5e4a2599a5b323da0a05e27db82c7f0ae0e670291a1dc865c54ec0bd7c9d",
+                ),
+            ];
+            for (protocols, limit, extra, left, rejected, root) in attempts {
+                for &p in protocols {
+                    let context = Context::transaction(ctx.height, p);
+                    let mut strict = opening.clone();
+                    let err = batch::apply_micro(
+                        &signed,
+                        &mut strict,
+                        &context,
+                        &cfg,
+                        limit.into(),
+                        0.into(),
+                    )
+                    .unwrap_err();
+                    assert_eq!(err.index, rejected[0].0);
+                    assert!(matches!(err.failure, Failure::GasLimitExceeded));
+                    assert_eq!(snapshot(&strict), before);
+
+                    let mut candidate = opening.clone();
+                    let opts = Options {
+                        gas_limit: Some(limit.into()),
+                        tx_events: true,
+                        ..Options::default()
+                    };
+                    let result =
+                        batch::apply(&signed, &mut candidate, &context, &cfg, &opts).unwrap();
+                    let indices = (0..8).chain(extra).collect::<Vec<_>>();
+                    assert_eq!(
+                        result.accepted.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+                        indices
+                    );
+                    assert_eq!(
+                        result
+                            .rejected
+                            .iter()
+                            .map(|(i, e)| {
+                                let reason = transactions::reasons::rejection(e).unwrap();
+                                assert!(!reason.tuple);
+                                (*i, reason.tag)
+                            })
+                            .collect::<Vec<_>>(),
+                        rejected
+                    );
+                    assert_eq!(result.remaining_gas, Some(left.into()));
+                    assert_eq!(hex::encode(candidate.roots().hash().0), root);
+                    assert_eq!(entries(candidate.names.cache()), second[3]["prefix_expiry"]);
+                    assert_eq!(oracle_cache(&candidate), second[3]["prefix_oracle_cache"]);
+
+                    // Rejected calls must not affect events, fees or stored state.
+                    let selected = indices
+                        .into_iter()
+                        .map(|i| signed[i].clone())
+                        .collect::<Vec<_>>();
+                    let exact = batch::apply_micro(
+                        &selected,
+                        &mut strict,
+                        &context,
+                        &cfg,
+                        (limit - left).into(),
+                        0.into(),
+                    )
+                    .unwrap();
+                    let fee_units = if extra.is_some() { 31u64 } else { 30 };
+                    assert_eq!(exact.fees, (fee_units * 1_000_000_000_000_000).into());
+                    assert_eq!(exact.transactions.remaining_gas, Some(0.into()));
+                    assert_eq!(exact.transactions.events, result.events);
+                    assert_eq!(snapshot(&strict), snapshot(&candidate));
+                    if p == Protocol::Ceres {
+                        let hashes = selected
+                            .iter()
+                            .map(|s| hex::encode(s.hash().0))
+                            .collect::<Vec<_>>();
+                        let expected = second
+                            .iter()
+                            .flat_map(|row| row["events"].as_array().unwrap())
+                            .filter(|ev| hashes.iter().any(|hash| ev[0] == *hash))
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        assert_eq!(
+                            result.events.iter().map(event).collect::<Vec<_>>(),
+                            expected
+                        );
+                    }
+                }
+            }
+        });
+    }
+}
+
 fn oracle_cache(state: &Trees) -> J {
     json!(
         state
