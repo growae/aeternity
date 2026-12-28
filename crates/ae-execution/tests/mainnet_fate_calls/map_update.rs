@@ -333,6 +333,21 @@ fn lima_long_key_lookups_recover_after_the_two_gib_invocation_limit() {
     check_lookups(block, 264_364, 0, 2 * 1024 * 1024 * 1024);
 }
 
+// The eleventh microblock at 274,789 includes 2,000 long string
+// lookups. Check the signed block and the projected OTP call receipt.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn lima_long_string_lookups_retry_after_the_three_gib_invocation_limit() {
+    let block: J = serde_json::from_str(include_str!("../fixtures/lima_map_274789.json")).unwrap();
+    assert_eq!(block["signed"].as_array().unwrap().len(), 2);
+    assert_eq!(block["cases"].as_array().unwrap().len(), 1);
+    let case = &block["cases"][0];
+    assert_eq!(case["call"]["output_bytes"], 147_644);
+    assert_eq!(case["call"]["public"]["gas_used"], 531_274);
+    assert_eq!(case["used_gas"], 3_586_274);
+    check_lookups(block, 274_789, 0, 3usize << 30);
+}
+
 fn check_lookups(block: J, height: u64, first: usize, previous_bytes: usize) {
     let transactions: Vec<_> = block["signed"]
         .as_array()

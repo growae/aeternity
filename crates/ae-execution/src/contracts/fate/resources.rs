@@ -12,12 +12,14 @@ use ae_vm_fate::{
 /// 1 billion bytes. At 262,290 a shorter 1,900-key lookup returns
 /// populated values and charges over 1.62 billion bytes. At 264,364
 /// the repeated visits to 2,000 longer keys charge 2,514,337,461 bytes
-/// in the projected call even with no hits. These cumulative charges
-/// do not reserve memory or change the per-operation ceiling.
+/// in the projected call even with no hits. At 274,789, visits to 2,000
+/// longer keys and the returned pairs charge 6,573,472,736 bytes.
+/// These cumulative charges do not reserve memory or change the
+/// per-operation ceiling.
 pub fn transaction_limits() -> Limits {
     Limits {
         max_nodes: 256_000_000,
-        max_bytes: 3 * 1024 * 1024 * 1024,
+        max_bytes: 8usize.saturating_mul(1 << 30),
         ..Limits::default()
     }
 }
