@@ -43,15 +43,13 @@ fn content_type(mut bytes: &[u8]) -> bool {
         }
         bytes = &bytes[1..];
         space(&mut bytes);
-        if word(&mut bytes).is_empty() {
-            return false;
-        }
-        space(&mut bytes);
-        if !bytes.starts_with(b"=") {
+        // cow_http_hd requires the '=' to be adjacent to the parameter
+        // name and value. Only literal lowercase charset= permits no token.
+        let name = word(&mut bytes);
+        if name.is_empty() || !bytes.starts_with(b"=") {
             return false;
         }
         bytes = &bytes[1..];
-        space(&mut bytes);
         if bytes.starts_with(b"\"") {
             bytes = &bytes[1..];
             loop {
@@ -74,7 +72,7 @@ fn content_type(mut bytes: &[u8]) -> bool {
                     return false;
                 }
             }
-        } else if word(&mut bytes).is_empty() {
+        } else if word(&mut bytes).is_empty() && name != b"charset" {
             return false;
         }
     }

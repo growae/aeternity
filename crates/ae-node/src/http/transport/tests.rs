@@ -937,6 +937,41 @@ fn ordinary_json_accept_matches_native_fixed_offer_for_all_http_targets() {
 }
 
 #[test]
+fn json_media_parameters_follow_cowboy_charset_and_separator_rules() {
+    for (value, accept, content) in [
+        ("application/json", 200, 200),
+        ("application/json; charset=UTF-8", 406, 200),
+        ("application/json; charset=", 406, 200),
+        ("application/json; charset=;profile=json", 406, 200),
+        ("application/json; charset=\"\"", 406, 200),
+        ("application/json; CHARSET=", 400, 415),
+        ("application/json; charset =UTF-8", 400, 415),
+        ("application/json; charset= UTF-8", 400, 415),
+        ("application/json; name=", 400, 415),
+        ("application/json; name=\"x y\"", 406, 200),
+        ("application/json; q=1; charset=", 400, 200),
+        ("text/plain; charset=, application/json", 200, 415),
+    ] {
+        let accepted = super::super::specification::negotiate_json(&Headers::from([(
+            "accept".into(),
+            value.into(),
+        )]));
+        let posted =
+            body::validate_headers(&Headers::from([("content-type".into(), value.into())]));
+        assert_eq!(
+            accepted.map_or_else(|r| r.status, |_| 200),
+            accept,
+            "Accept {value}"
+        );
+        assert_eq!(
+            posted.map_or_else(|r| r.status, |_| 200),
+            content,
+            "Content-Type {value}"
+        );
+    }
+}
+
+#[test]
 fn ordinary_json_accept_preserves_method_preflight_gate_and_validation_order() {
     let config = Config {
         target: crate::http::Target::Internal,

@@ -43,9 +43,11 @@ pub(super) fn accepts_json(value: Option<&str>) -> Result<bool, ()> {
                 input.quality()?;
                 weighted = true;
             } else {
-                input.token()?;
+                let name = input.token()?;
                 if input.take(b'=') {
-                    input.value()?;
+                    // Before q= only, cow_http_hd has a dedicated lowercase
+                    // charset= clause that allows an empty unquoted value.
+                    input.value(!weighted && name == b"charset")?;
                 } else if !weighted {
                     return Err(());
                 }
@@ -163,7 +165,10 @@ impl<'a> Input<'a> {
             Ok(&self.bytes[start..self.pos])
         }
     }
-    fn value(&mut self) -> Result<(), ()> {
+    fn value(&mut self, allow_empty: bool) -> Result<(), ()> {
+        if allow_empty && matches!(self.peek(), None | Some(b' ' | b'\t' | b',' | b';')) {
+            return Ok(());
+        }
         if !self.take(b'"') {
             return self.token().map(|_| ());
         }
