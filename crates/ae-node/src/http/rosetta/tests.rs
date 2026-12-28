@@ -8,6 +8,69 @@ fn op(id: &Value) -> Operation {
         .unwrap()
 }
 #[test]
+fn construction_parse_preserves_spend_recipients_signers_and_exact_amounts() {
+    use ae_codec::api::{self, ApiType};
+    use ae_tx::CanonicalTransaction;
+
+    let fixture = crate::http::json_fixture("erlang_transaction_client.json");
+    let network = json!({"blockchain":"aeternity","network":"ae_mainnet"});
+    let mut compared = 0;
+    for row in fixture["rows"].as_array().unwrap() {
+        let spend = &row["inner"]["tx"];
+        if spend["type"] != "SpendTx" {
+            continue;
+        }
+        // Original spend vectors include account, name, oracle and contract IDs.
+        let encoded = &row["metadata"]["encoded_tx"];
+        let envelope = construction::signed(encoded, 5_000_000).unwrap();
+        let unsigned = api::encode(ApiType::Transaction, &envelope.transaction().encode());
+        let amount = spend["amount"]
+            .as_number()
+            .unwrap()
+            .as_str()
+            .parse::<num_bigint::BigInt>()
+            .unwrap();
+        let mut input = json!({"network_identifier":network,"transaction":unsigned,"signed":false});
+        for signed in [false, true] {
+            if signed {
+                input["transaction"] = encoded.clone();
+                input["signed"] = json!(true);
+            }
+            let (code, body) =
+                execute(Operation::Parse, &input, b"ae_mainnet", b"", b"", 5_000_000).unwrap();
+            assert_eq!(code, 200);
+            assert_eq!(
+                body["account_identifier_signers"],
+                if signed {
+                    json!([{"address":spend["sender_id"]}])
+                } else {
+                    json!([])
+                }
+            );
+            let ops = &body["operations"];
+            assert_eq!(ops.as_array().unwrap().len(), 2);
+            for (i, id, delta) in [
+                (0, "sender_id", -&amount),
+                (1, "recipient_id", amount.clone()),
+            ] {
+                assert_eq!(
+                    ops[i],
+                    json!({
+                        "operation_identifier":{"index":i},"type":"Spend.amount",
+                        "account":{"address":spend[id]},
+                        "amount":{"value":delta.to_string(),"currency":{"symbol":"AE","decimals":18}}
+                    }),
+                    "{}",
+                    row["id"]
+                );
+            }
+            compared += 1;
+        }
+    }
+    assert_eq!(compared, 278);
+}
+
+#[test]
 fn original_dispatcher_construction_and_network_contracts() {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/erlang_rosetta_core.json"

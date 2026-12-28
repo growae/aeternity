@@ -192,10 +192,13 @@ pub(super) fn execute(op: Operation, v: &Value, network: &[u8], maximum: usize) 
         }
         Operation::Parse => {
             let is_signed = v["signed"].as_bool().ok_or_else(invalid)?;
+            // Parsing needs only a borrowed view, even for a spend with a large payload.
+            let envelope;
             let transaction = if is_signed {
-                signed(&v["transaction"], maximum)?.transaction().clone()
+                envelope = signed(&v["transaction"], maximum)?;
+                envelope.transaction()
             } else {
-                decode(&v["transaction"], maximum)?
+                &decode(&v["transaction"], maximum)?
             };
             if !transaction.layers().is_empty() {
                 return Err(invalid());
@@ -215,9 +218,16 @@ pub(super) fn execute(op: Operation, v: &Value, network: &[u8], maximum: usize) 
                 format!("-{value}")
             };
             let operation = |i, address, amount| json!({"operation_identifier":{"index":i},"type":"Spend.amount","account":{"address":address},"amount":{"value":amount,"currency":{"symbol":"AE","decimals":18}}});
-            Ok(
-                json!({"operations":[operation(0,&from,negative),operation(1,&to,value)],"account_identifier_signers":if is_signed {vec![json!({"address":from})]}else{vec![]}}),
-            )
+            let operations = vec![operation(0, &from, negative), operation(1, &to, value)];
+            let signers = if is_signed {
+                json!([{"address":from}])
+            } else {
+                json!([])
+            };
+            Ok(Value::Object(serde_json::Map::from_iter([
+                ("operations".into(), Value::Array(operations)),
+                ("account_identifier_signers".into(), signers),
+            ])))
         }
         Operation::Combine => {
             let signatures = v["signatures"]

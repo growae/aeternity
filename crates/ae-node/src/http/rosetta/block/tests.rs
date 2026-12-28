@@ -85,6 +85,31 @@ fn header(v: &Value) -> Header {
     .unwrap()
 }
 #[test]
+fn block_assembly_reuses_rendered_transaction_storage() {
+    let fixture = crate::http::json_fixture("erlang_rosetta_block.json");
+    let context = Context {
+        header: header(&fixture["headers"][1]["bytes"]),
+        parent: header(&fixture["headers"][0]["bytes"]),
+    };
+    let rows = fixture["rows"].as_array().unwrap();
+    let transactions = rows
+        .iter()
+        .find_map(|row| {
+            row["response"]["body"]["block"]["transactions"]
+                .as_array()
+                .filter(|txs| !txs.is_empty())
+        })
+        .unwrap()
+        .clone();
+    let storage = transactions.as_ptr();
+    let body = assemble(&context, transactions).unwrap();
+    assert_eq!(
+        body["block"]["transactions"].as_array().unwrap().as_ptr(),
+        storage
+    );
+}
+
+#[test]
 fn original_block_selection_order_aliases_and_synthetic_prefix() {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/erlang_rosetta_block.json"

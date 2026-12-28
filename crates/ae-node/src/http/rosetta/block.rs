@@ -160,9 +160,15 @@ fn assemble(context: &Context, transactions: Vec<Value>) -> Result<Value> {
         Header::Key(k) => k.time,
         Header::Micro(m) => m.time,
     };
-    Ok(
-        json!({"block":{"block_identifier":identifier(&context.header)?,"parent_block_identifier":identifier(&context.parent)?,"timestamp":timestamp,"transactions":transactions}}),
-    )
+    let mut body = json!({"block":{
+        "block_identifier":identifier(&context.header)?,
+        "parent_block_identifier":identifier(&context.parent)?,
+        "timestamp":timestamp
+    }});
+    // Move the rendered generation directly. Interpolating it into json!
+    // serializes every operation into a second set of JSON values.
+    body["block"]["transactions"] = Value::Array(transactions);
+    Ok(body)
 }
 pub(in crate::http) fn admission_error(error: ae_sync::dry_run::Error, direct: bool) -> Response {
     let response = transactions::admission_error(error);
