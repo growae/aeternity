@@ -99,7 +99,7 @@ impl Prepared {
             Default::default(),
             Default::default(),
         )
-        .map_err(|e| Error::at("genesis and execution", e))?;
+        .map_err(Error::genesis)?;
         let genesis = configured.genesis();
         let settings = genesis.settings();
         let identity = settings

@@ -281,6 +281,9 @@ pub(crate) fn persistence(
     logical_backend(resolved).map(LogicalBackend::persistence)
 }
 
+pub(crate) const BLOCK_GAS_LIMIT: &str = "aecore.block_gas_limit";
+pub(crate) const FIXED_BLOCK_GAS_LIMIT: &str = "aecore.block_gas_limit is fixed on this network";
+
 // aec_governance:ensure_env/0 checks the raw application value before startup.
 // The caller's fallback is an embedding default, not an operator override.
 fn block_gas_limit(
@@ -290,7 +293,7 @@ fn block_gas_limit(
 ) -> Result<Unsigned, execution::Error> {
     use crate::configuration::application_input::Term;
 
-    let invalid = execution::Error::Field("aecore.block_gas_limit");
+    let invalid = execution::Error::Field(BLOCK_GAS_LIMIT);
     let configured = if let Some(value) = resolved.raw_application("aecore", "block_gas_limit") {
         value
             .as_number()
@@ -310,9 +313,7 @@ fn block_gas_limit(
     if let Some(fixed) = settings.profile().fixed_block_gas_limit()
         && value != fixed.into()
     {
-        return Err(execution::Error::Field(
-            "aecore.block_gas_limit is fixed on this network",
-        ));
+        return Err(execution::Error::Field(FIXED_BLOCK_GAS_LIMIT));
     }
     Unsigned::from_field_bytes(&value.to_bytes_be()).map_err(|_| invalid)
 }

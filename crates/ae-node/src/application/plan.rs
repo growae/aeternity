@@ -164,7 +164,7 @@ impl Plan {
             Default::default(),
             Default::default(),
         )
-        .map_err(|e| Error::at("genesis and execution", e))?;
+        .map_err(Error::genesis)?;
         Ok(Self {
             bootstrap,
             assembly: Assembly {

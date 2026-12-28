@@ -1090,6 +1090,12 @@ fn operator_block_gas_limit_rejects_public_overrides_before_loading_presets() {
                 .err()
                 .expect("fixed network setting must match the exact integer");
             assert_eq!(error.phase, "genesis and execution");
+            let message = error.to_string();
+            assert!(message.contains("aecore.block_gas_limit"), "{message}");
+            assert!(message.contains("6000000"), "{message}");
+            if term == "6000001" {
+                assert!(!message.contains(term), "{message}");
+            }
             assert!(
                 error.detail().contains("aecore.block_gas_limit"),
                 "{error:?}"

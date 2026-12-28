@@ -39,6 +39,24 @@ impl Error {
             hint: None,
         }
     }
+    fn genesis(error: bootstrap::configured::Error) -> Self {
+        use bootstrap::configured::Error::Execution;
+        use configuration::execution::Error::Field;
+
+        let mut failure = Self::at("genesis and execution", &error);
+        // Give operators the rule without printing arbitrary configuration
+        // values, paths or the rest of the execution profile.
+        failure.hint = match error {
+            Execution(Field(bootstrap::configured::FIXED_BLOCK_GAS_LIMIT)) => Some(
+                "aecore.block_gas_limit is fixed on this network. Remove the override or set it to the integer 6000000.",
+            ),
+            Execution(Field(bootstrap::configured::BLOCK_GAS_LIMIT)) => Some(
+                "Set aecore.block_gas_limit to a nonnegative integer. Mainnet and UAT require 6000000 or no override.",
+            ),
+            _ => None,
+        };
+        failure
+    }
     fn database(error: bootstrap::configured::Error) -> Self {
         let mut failure = Self::at("database", &error);
         if let bootstrap::configured::Error::Genesis(bootstrap::genesis::Error::Database(
@@ -448,6 +466,21 @@ impl Running {
         plugins.map_err(|e| Error::at("plugin shutdown", e))?;
         Ok(exit)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn genesis_guidance_only_names_recognized_gas_settings() {
+    use bootstrap::configured::Error::Execution;
+    use configuration::execution::Error::Field;
+
+    let message = |name| Error::genesis(Execution(Field(name))).to_string();
+    assert!(message("aecore.block_gas_limit").contains("nonnegative integer"));
+    assert!(message("aecore.block_gas_limit is fixed on this network").contains("6000000"));
+    assert_eq!(
+        message("unrelated profile field"),
+        "node startup failed during genesis and execution"
+    );
 }
 
 #[cfg(test)]
