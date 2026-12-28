@@ -1197,6 +1197,15 @@ fn peer_adjustment_request_and_reply_keep_the_exact_frame_at_capacity() {
 
 #[tokio::test]
 async fn peer_adjustment_signing_preserves_the_request_when_a_reply_is_abandoned() {
+    check_adjustment_signing(true).await;
+}
+
+#[tokio::test]
+async fn local_adjustment_signing_preserves_the_request_when_an_offer_is_abandoned() {
+    check_adjustment_signing(false).await;
+}
+
+async fn check_adjustment_signing(peer: bool) {
     use ae_channels::adjustment::Kind;
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../../ae-channels/tests/fixtures/erlang_channel_adjustment_prepare.json"
@@ -1219,7 +1228,7 @@ async fn peer_adjustment_signing_preserves_the_request_when_a_reply_is_abandoned
                 ae_tx::channels::Update::decode(&hex::decode(u.as_str().unwrap()).unwrap()).unwrap()
             })
             .collect();
-        let tag = kind.created_tag();
+        let tag = if peer { kind.created_tag() } else { kind.tag() };
         let request = signing::Request::new(tag, &signed, &updates, [4; 32]).unwrap();
         let (mut reports, mut rx) = Session::new(
             Policy {
@@ -1229,35 +1238,70 @@ async fn peer_adjustment_signing_preserves_the_request_when_a_reply_is_abandoned
             None,
         )
         .unwrap();
-        reports.log_close_error(&"x".repeat(MESSAGE - 256)).unwrap();
-        let first = reports.log.iter().next().unwrap().clone();
-        for _ in 1..BYTES / MESSAGE {
-            reports.log.add(first.clone());
+        // Fill the window so the request, signature and peer frame each
+        // have to evict a distinct oldest row, even on a retry.
+        let request_bytes = request.weight() + tag.name().len() + 256;
+        let signature_bytes = raw.len() + 256;
+        for bytes in [
+            request_bytes,
+            signature_bytes,
+            MESSAGE - request_bytes - signature_bytes,
+        ] {
+            reports.log_close_error(&"x".repeat(bytes - 256)).unwrap();
         }
-        reports
-            .stage_signing(
-                request.clone(),
-                signing::Source::Signed,
-                [1; 32],
-                ae_types::AccountPublicKey([2; 32]),
-                false,
-            )
-            .unwrap();
+        reports.log_close_error(&"x".repeat(MESSAGE - 256)).unwrap();
+        let large = reports.log.iter().next().unwrap().clone();
+        for _ in 2..BYTES / MESSAGE {
+            reports.log.add(large.clone());
+        }
+        assert_eq!(reports.log.iter().map(|r| r.bytes).sum::<usize>(), BYTES);
+        if peer {
+            reports
+                .stage_signing(
+                    request.clone(),
+                    signing::Source::Signed,
+                    [1; 32],
+                    ae_types::AccountPublicKey([2; 32]),
+                    false,
+                )
+                .unwrap();
+        } else {
+            reports
+                .replace_unsigned_signing(
+                    request.clone(),
+                    [1; 32],
+                    ae_types::AccountPublicKey([2; 32]),
+                )
+                .unwrap();
+        }
         let deadline = Instant::now() + std::time::Duration::from_secs(2);
         assert!(reports.deliver_signature_request(deadline).await.unwrap());
         assert_eq!(
             rx.recv(deadline).await.unwrap().message.info,
             Payload::Sign(request)
         );
+        assert_eq!(reports.log.iter().map(|r| r.bytes).sum::<usize>(), BYTES);
         let before = reports.log.clone();
         let reply = codec::Signed {
             channel_id: &[1; 32],
             block_hash: &[4; 32],
             tx: &raw,
         };
-        let message = match kind {
-            Kind::Deposit => codec::Message::DepositSigned(reply),
-            Kind::Withdraw => codec::Message::WithdrawSigned(reply),
+        let encoded: Vec<_> = updates
+            .iter()
+            .map(ae_tx::channels::Update::encode)
+            .collect();
+        let offer = codec::Created {
+            channel_id: reply.channel_id,
+            block_hash: reply.block_hash,
+            tx: &raw,
+            updates: encoded.iter().map(Vec::as_slice).collect(),
+        };
+        let message = match (kind, peer) {
+            (Kind::Deposit, true) => codec::Message::DepositSigned(reply),
+            (Kind::Withdraw, true) => codec::Message::WithdrawSigned(reply),
+            (Kind::Deposit, false) => codec::Message::DepositCreated(offer),
+            (Kind::Withdraw, false) => codec::Message::WithdrawCreated(offer),
         };
         let stage = |s: &Session| {
             let signature = s.prepare_signature(tag, &signed).unwrap();
@@ -1268,6 +1312,13 @@ async fn peer_adjustment_signing_preserves_the_request_when_a_reply_is_abandoned
         assert!(reports.log.iter().eq(before.iter()));
         let accepted = stage(&reports);
         reports.commit_history(accepted);
+        assert!(
+            reports
+                .log
+                .iter()
+                .skip(3)
+                .eq(before.iter().skip(1).take(BYTES / MESSAGE - 1))
+        );
         let rows: Vec<_> = reports
             .log
             .iter()
@@ -1277,4 +1328,19 @@ async fn peer_adjustment_signing_preserves_the_request_when_a_reply_is_abandoned
         assert_eq!(rows, [message.name(), "signed", "sign"]);
         assert!(reports.log.iter().map(|row| row.bytes).sum::<usize>() <= BYTES);
     }
+}
+
+#[test]
+fn local_adjustment_offers_keep_the_exact_frame_at_capacity() {
+    let created = codec::Created {
+        channel_id: &[1; 32],
+        block_hash: &[2; 32],
+        tx: &[3; 512],
+        updates: vec![&[4; 128], b"memo"],
+    };
+    check_peer_history(
+        Direction::Sent,
+        codec::Message::DepositCreated(created.clone()),
+    );
+    check_peer_history(Direction::Sent, codec::Message::WithdrawCreated(created));
 }

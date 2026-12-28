@@ -243,25 +243,24 @@ impl Session {
         // A validated co-signed response precedes pool submission.
         // Reserve its row here and the eventual report only once the
         // pool outcome is known.
-        // For a peer adjustment, admit the validated request first.
-        // Later, stage its signed reply with the local signature. A failed
-        // post discards both rows and their evictions.
+        // For adjustments, admit received offers and replies immediately.
+        // Stage outgoing offers and replies with the local signature so a
+        // failed post discards both rows and their evictions.
         let previous = if matches!(
             message,
             codec::Message::Update(_)
                 | codec::Message::Inband { .. }
                 | codec::Message::DepositLocked(_)
                 | codec::Message::WithdrawLocked(_)
+                | codec::Message::DepositCreated(_)
+                | codec::Message::WithdrawCreated(_)
                 | codec::Message::DepositSigned(_)
                 | codec::Message::WithdrawSigned(_)
         ) || matches!(
             (direction, message),
             (
                 Direction::Received,
-                codec::Message::ShutdownError(_)
-                    | codec::Message::DepositCreated(_)
-                    | codec::Message::WithdrawCreated(_)
-                    | codec::Message::ShutdownAck(_)
+                codec::Message::ShutdownError(_) | codec::Message::ShutdownAck(_)
             )
         ) {
             let mut next = previous.unwrap_or_else(|| self.history_checkpoint());
@@ -309,6 +308,8 @@ impl Session {
             tag,
             signing::Tag::Update
                 | signing::Tag::UpdateAck
+                | signing::Tag::Deposit
+                | signing::Tag::Withdraw
                 | signing::Tag::DepositCreated
                 | signing::Tag::WithdrawCreated
         )
