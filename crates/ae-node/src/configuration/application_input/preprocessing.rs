@@ -193,6 +193,28 @@ fn identifier(bytes: &[u8]) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
 }
 
+// Match the supported part of the launcher regex, including the literal
+// closing brace. A period can consume a brace or a multibyte character.
+fn pattern_len(pattern: &[u8], tail: &[u8], utf8: bool) -> Option<usize> {
+    let mut remaining = tail;
+    for &expected in pattern {
+        let (&actual, rest) = remaining.split_first()?;
+        if expected != b'.' && expected != actual {
+            return None;
+        }
+        remaining = rest;
+        if expected == b'.' && utf8 && !actual.is_ascii() {
+            // The complete record was checked before matching.
+            while remaining.first().is_some_and(|b| b & 0xc0 == 0x80) {
+                remaining = &remaining[1..];
+            }
+        }
+    }
+    remaining
+        .starts_with(b"}")
+        .then_some(tail.len() - remaining.len())
+}
+
 // replace_os_vars invokes awk gsub for each first remaining expression.
 // A dot in its pattern consumes one character, even in a filename. Keep the
 // earlier patterns for the same key in order, including literal patterns,
@@ -204,28 +226,10 @@ fn record_default<'a>(
     utf8: bool,
     work: &mut usize,
 ) -> Result<(&'a [u8], usize), Error> {
-    'patterns: for &pattern in patterns.iter() {
+    for &pattern in patterns.iter() {
         *work = work.checked_sub(pattern.len() + 1).ok_or(Error::Limit)?;
-        let mut remaining = tail;
-        for &expected in pattern {
-            let Some((&actual, rest)) = remaining.split_first() else {
-                continue 'patterns;
-            };
-            if expected != b'.' && expected != actual {
-                continue 'patterns;
-            }
-            remaining = rest;
-            if expected == b'.' && utf8 && !actual.is_ascii() {
-                // The complete record was checked before matching.
-                while remaining.first().is_some_and(|b| b & 0xc0 == 0x80) {
-                    remaining = &remaining[1..];
-                }
-            }
-        }
-        // The wildcard may have consumed a closing brace. The pattern
-        // requires its own literal closing brace after the default.
-        if remaining.starts_with(b"}") {
-            return Ok((pattern, tail.len() - remaining.len()));
+        if let Some(consumed) = pattern_len(pattern, tail, utf8) {
+            return Ok((pattern, consumed));
         }
     }
     patterns.push(candidate);
@@ -268,6 +272,109 @@ fn dotted_keys(line: &[u8]) -> Result<BTreeMap<&[u8], Vec<&[u8]>>, Error> {
     Ok(keys)
 }
 
+fn parse_expression(expression: &[u8]) -> Result<(&[u8], Option<&[u8]>), Error> {
+    let default_at = expression.windows(2).position(|w| w == b":-");
+    let (key, default) = match default_at {
+        Some(i) => (&expression[..i], Some(&expression[i + 2..])),
+        None => (expression, None),
+    };
+    if !identifier(key) || expression.len() > 4096 {
+        return Err(Error::Unsupported("release substitution expression"));
+    }
+    Ok((key, default))
+}
+
+fn replacement<'a>(
+    key: &[u8],
+    default: Option<&'a [u8]>,
+    root: &'a Path,
+    env: &'a BTreeMap<OsString, OsString>,
+) -> Result<&'a [u8], Error> {
+    if default.is_some_and(|v| v.iter().any(|b| b"^$*+?()[]{}|\\&".contains(b))) {
+        // The original interpolates the expression into an awk regex
+        // and interprets default replacement escapes. Do not silently
+        // substitute a different template language for these cases.
+        return Err(Error::Unsupported("release substitution default"));
+    }
+    let key = std::str::from_utf8(key).map_err(|_| Error::Shape)?;
+    // scripts/aeternity_bin exports these before check_replace_os_vars.
+    // Only template lookup changes, never the caller's environment.
+    let value = match key {
+        "ROOTDIR" => Some(root.as_os_str()),
+        "REL_NAME" | "RELEASE_NAME" => Some(OsStr::new("aeternity")),
+        "RELEASE_VSN" => Some(OsStr::new(env!("CARGO_PKG_VERSION"))),
+        _ => env.get(OsStr::new(key)).map(OsString::as_os_str),
+    };
+    let bytes = match value.filter(|v| !v.is_empty()) {
+        Some(value) => {
+            let bytes = value
+                .to_str()
+                .ok_or(Error::Unsupported("non-UTF-8 substitution value"))?
+                .as_bytes();
+            if bytes.contains(&b'\\') || bytes.contains(&0) {
+                return Err(Error::Unsupported("escaped substitution value"));
+            }
+            bytes
+        }
+        None => default.unwrap_or_default(),
+    };
+    Ok(bytes)
+}
+
+// An environment value can introduce more expressions, including one
+// spanning its boundary with the template. The launcher replaces every
+// match of the first pattern before looking for the next expression.
+// Replay the original record in that order when the fast path encounters
+// indirection. Resolving each environment value independently would change
+// which dotted defaults consume later occurrences.
+fn expand_record(
+    line: &[u8],
+    root: &Path,
+    env: &BTreeMap<OsString, OsString>,
+    work: &mut usize,
+    remaining: &mut usize,
+) -> Result<Vec<u8>, Error> {
+    let utf8 = utf8_locale(env);
+    let mut current = line.to_vec();
+    let mut next = Vec::new();
+    let mut rounds = crate::configuration::MAX_DEPTH;
+    while let Some(first) = current.windows(2).position(|w| w == b"${") {
+        let tail = &current[first + 2..];
+        let Some(end) = tail.iter().position(|b| *b == b'}') else {
+            break;
+        };
+        rounds = rounds.checked_sub(1).ok_or(Error::Limit)?;
+        *work = work.checked_sub(current.len()).ok_or(Error::Limit)?;
+        let pattern = &tail[..end];
+        let (key, default) = parse_expression(pattern)?;
+        let bytes = replacement(key, default, root, env)?;
+        if utf8 && pattern.contains(&b'.') && std::str::from_utf8(&current).is_err() {
+            return Err(Error::Encoding);
+        }
+
+        next.clear();
+        let mut rest = current.as_slice();
+        while let Some(pos) = rest.windows(2).position(|w| w == b"${") {
+            append(&mut next, &rest[..pos])?;
+            rest = &rest[pos + 2..];
+            *work = work.checked_sub(pattern.len() + 1).ok_or(Error::Limit)?;
+            if let Some(n) = pattern_len(pattern, rest, utf8) {
+                *remaining = remaining.checked_sub(1).ok_or(Error::Limit)?;
+                append(&mut next, bytes)?;
+                rest = &rest[n + 1..];
+            } else {
+                append(&mut next, b"${")?;
+            }
+        }
+        append(&mut next, rest)?;
+        if current == next {
+            return Err(Error::Limit);
+        }
+        std::mem::swap(&mut current, &mut next);
+    }
+    Ok(current)
+}
+
 fn substitute(
     input: &[u8],
     root: &Path,
@@ -280,7 +387,7 @@ fn substitute(
         return Err(Error::Unsupported("NUL release template"));
     }
     let mut output = Vec::new();
-    let mut substitutions = 0usize;
+    let mut remaining = crate::configuration::MAX_NODES;
     let utf8 = utf8_locale(env);
     // Charge comparisons across the entire file, independently of output size.
     let mut work = MAX_BYTES;
@@ -294,6 +401,7 @@ fn substitute(
         }
         let mut rest = line;
         let record_start = output.len();
+        let record_budget = remaining;
         while let Some(start) = rest.windows(2).position(|w| w == b"${") {
             let Some(end) = rest[start + 2..].iter().position(|b| *b == b'}') else {
                 break;
@@ -301,14 +409,7 @@ fn substitute(
             append(&mut output, &rest[..start])?;
             let mut end = start + 2 + end;
             let expression = &rest[start + 2..end];
-            let default_at = expression.windows(2).position(|w| w == b":-");
-            let (key, mut default) = match default_at {
-                Some(i) => (&expression[..i], Some(&expression[i + 2..])),
-                None => (expression, None),
-            };
-            if !identifier(key) || expression.len() > 4096 {
-                return Err(Error::Unsupported("release substitution expression"));
-            }
+            let (key, mut default) = parse_expression(expression)?;
             if let Some(candidate) = default
                 && let Some(group) = patterns.get_mut(key)
             {
@@ -318,59 +419,23 @@ fn substitute(
                 default = Some(chosen);
                 end = offset + consumed;
             }
-            if default.is_some_and(|v| v.iter().any(|b| b"^$*+?()[]{}|\\&".contains(b))) {
-                // The original interpolates the expression into an awk regex
-                // and interprets default replacement escapes. Do not silently
-                // substitute a different template language for these cases.
-                return Err(Error::Unsupported("release substitution default"));
-            }
-            substitutions = substitutions.checked_add(1).ok_or(Error::Limit)?;
-            if substitutions > crate::configuration::MAX_NODES {
-                return Err(Error::Limit);
-            }
-            let key = std::str::from_utf8(key).map_err(|_| Error::Shape)?;
-            // scripts/aeternity_bin exports these before check_replace_os_vars.
-            // Only template lookup changes, never the caller's environment.
-            let value = match key {
-                "ROOTDIR" => Some(root.as_os_str()),
-                "REL_NAME" | "RELEASE_NAME" => Some(OsStr::new("aeternity")),
-                "RELEASE_VSN" => Some(OsStr::new(env!("CARGO_PKG_VERSION"))),
-                _ => env.get(OsStr::new(key)).map(OsString::as_os_str),
-            };
-            let bytes = match value.filter(|v| !v.is_empty()) {
-                Some(value) => {
-                    // awk's escape/repeated-substitution behavior is broader
-                    // than the finite literal-value profile implemented here.
-                    let bytes = value
-                        .to_str()
-                        .ok_or(Error::Unsupported("non-UTF-8 substitution value"))?
-                        .as_bytes();
-                    if bytes.contains(&b'\\')
-                        || bytes.contains(&0)
-                        || bytes.windows(2).any(|w| w == b"${")
-                    {
-                        return Err(Error::Unsupported(
-                            "recursive or escaped substitution value",
-                        ));
-                    }
-                    bytes
-                }
-                None => default.unwrap_or_default(),
-            };
-            append(&mut output, bytes)?;
+            let bytes = replacement(key, default, root, env)?;
             rest = &rest[end + 1..];
+            let left_join =
+                output.ends_with(b"$") && bytes.first().or_else(|| rest.first()) == Some(&b'{');
+            let right_join = bytes.ends_with(b"$") && rest.starts_with(b"{");
+            if left_join || right_join || bytes.windows(2).any(|w| w == b"${") {
+                output.truncate(record_start);
+                remaining = record_budget;
+                let record = expand_record(line, root, env, &mut work, &mut remaining)?;
+                append(&mut output, &record)?;
+                rest = &[];
+                break;
+            }
+            remaining = remaining.checked_sub(1).ok_or(Error::Limit)?;
+            append(&mut output, bytes)?;
         }
         append(&mut output, rest)?;
-        // Even a nonrecursive value can form a new expression at the join
-        // with adjacent template bytes. Native awk would run its loop again.
-        let record = &output[record_start..];
-        if record
-            .windows(2)
-            .position(|pair| pair == b"${")
-            .is_some_and(|i| record[i + 2..].contains(&b'}'))
-        {
-            return Err(Error::Unsupported("recursive substitution boundary"));
-        }
         append(&mut output, b"\n")?;
     }
     Ok(output)

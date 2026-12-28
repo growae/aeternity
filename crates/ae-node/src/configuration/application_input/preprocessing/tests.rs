@@ -183,11 +183,6 @@ fn literal_expansion_limits_and_unsupported_templates_precede_file_writes() {
         b"prefix ${unfinished\n"
     );
     assert_eq!(substitute(b"", Path::new("release"), &env).unwrap(), b"");
-    let joined = BTreeMap::from([(OsString::from("VALUE"), OsString::from("$"))]);
-    assert!(matches!(
-        substitute(b"${VALUE}{OTHER}", Path::new("release"), &joined),
-        Err(Error::Unsupported(_))
-    ));
     let lab = Lab::new();
     let mut env = BTreeMap::from([(
         OsString::from("RELX_REPLACE_OS_VARS"),
@@ -195,7 +190,7 @@ fn literal_expansion_limits_and_unsupported_templates_precede_file_writes() {
     )]);
     for template in [b"${MISSING:-a+b}".as_slice(), b"${A[B]}", b"${VALUE}"] {
         lab.write("sys.config", template);
-        env.insert("VALUE".into(), "${OTHER}".into());
+        env.insert("VALUE".into(), r"one\two".into());
         let before = files(&lab.0);
         assert!(matches!(
             prepare(&lab.0, &lab.0, None, &env),
@@ -491,4 +486,62 @@ fn dotted_release_matching_obeys_character_width_and_work_limit() {
         std::fs::read(lab.0.join("sys.config")).unwrap(),
         record.as_bytes()
     );
+}
+
+#[test]
+fn environment_references_use_launcher_order_and_generated_boundaries() {
+    let root = Path::new("release");
+    let env = BTreeMap::from([
+        (OsString::from("PERIOD"), OsString::from("${SAMPLE}")),
+        ("SAMPLE".into(), "${LONG:-7300}".into()),
+        (
+            "FILE".into(),
+            "${ROOTDIR}/etc/${RELEASE_NAME}/node.yaml".into(),
+        ),
+        ("A".into(), "${B:-a.b}".into()),
+        ("L".into(), "$".into()),
+        ("R".into(), "{VALUE}".into()),
+        ("VALUE".into(), "one&two".into()),
+    ]);
+    for (template, want) in [
+        (
+            "${PERIOD} ${FILE}",
+            "7300 release/etc/aeternity/node.yaml\n",
+        ),
+        ("${B:-axb} ${A} ${B:-ayb}", "axb a.b a.b\n"),
+        ("${A} ${B:-axb} ${B:-ayb}", "a.b a.b a.b\n"),
+        ("${A} ${B:-a}b}", "a.b a.b\n"),
+        (
+            "${L}{VALUE} $${R} ${L}${R} $${MISSING}{VALUE}",
+            "one&two one&two one&two one&two\n",
+        ),
+    ] {
+        assert_eq!(
+            substitute(template.as_bytes(), root, &env).unwrap(),
+            want.as_bytes(),
+            "{template}"
+        );
+    }
+}
+
+#[test]
+fn repeated_references_stop_at_limits_before_writing_configuration() {
+    let lab = Lab::new();
+    lab.write("sys.config", b"${A}");
+    let mut env = BTreeMap::from([
+        (OsString::from("RELX_REPLACE_OS_VARS"), OsString::from("1")),
+        ("B".into(), "${A}".into()),
+    ]);
+    let before = files(&lab.0);
+    for value in ["${A}", "${B}", "${A}${A}"] {
+        env.insert("A".into(), value.into());
+        assert_eq!(prepare(&lab.0, &lab.0, None, &env), Err(Error::Limit));
+        assert_eq!(files(&lab.0), before);
+    }
+    env.insert("A".into(), "${MISSING:-a+b}".into());
+    assert!(matches!(
+        prepare(&lab.0, &lab.0, None, &env),
+        Err(Error::Unsupported(_))
+    ));
+    assert_eq!(files(&lab.0), before);
 }

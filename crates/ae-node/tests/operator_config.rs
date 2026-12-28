@@ -319,3 +319,33 @@ fn release_template_expands_dotted_defaults_and_environment_overrides() {
         assert_eq!(fs::read(lab.0.join("sys.config.src")).unwrap(), src);
     }
 }
+
+#[test]
+fn release_template_expands_environment_indirection_before_loading() {
+    let lab = Lab::new();
+    let config = lab.0.join("sys.config");
+    let src = br#"[{jobs,[{sample_interval,${PERIOD:-7300}}]},{marker,[{value,"${FILE}"}]}]."#;
+    fs::write(lab.0.join("sys.config.src"), src).unwrap();
+    let (code, out, error) = call_with(
+        &lab,
+        &["--release-home", ".", "--execution-profile", "absent.json"],
+        |cmd| {
+            cmd.env("RELX_CONFIG_PATH", &config)
+                .env("PERIOD", "${SAMPLE_PERIOD:-5000}")
+                .env("SAMPLE_PERIOD", "7300")
+                .env("FILE", "${RELEASE_NAME}.cfg");
+        },
+    );
+    assert_ne!(code, 0);
+    assert!(out.is_empty());
+    assert!(
+        String::from_utf8(error)
+            .unwrap()
+            .contains("execution profile file")
+    );
+    assert_eq!(
+        fs::read(&config).unwrap(),
+        b"[{jobs,[{sample_interval,7300}]},{marker,[{value,\"aeternity.cfg\"}]}].\n"
+    );
+    assert_eq!(fs::read(lab.0.join("sys.config.src")).unwrap(), src);
+}
