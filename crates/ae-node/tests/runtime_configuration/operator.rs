@@ -378,3 +378,88 @@ fn captured_keys_directory_rejects_unusable_paths_only_when_selected() {
         );
     }
 }
+
+#[test]
+fn captured_setup_directories_reach_user_paths_and_operational_logs() {
+    use ae_node::configuration::logging;
+
+    let input = Input::new(
+        r#"[{setup,[{base,<<"/srv/ae">>},{home,{'$value',"$env(base)"}},
+                    {data_dir,"$HOME/data"},{log_dir,<<"$DATA_DIR/trace">>}]}]."#,
+    );
+    let config = Configuration::from_value(json!({
+        "system": {"plugin_path": "$HOME/plugins"},
+        "chain": {"db_path": "$DATA_DIR/main"},
+        "sync": {"whitelist_file": "$LOG_DIR/blocks.json"}
+    }))
+    .unwrap();
+    let mut ctx = context();
+    input.capture().apply(&mut ctx).unwrap();
+    let snapshot = config.capture(Arc::new(ctx.clone())).unwrap();
+    let selected = snapshot.resolved();
+    assert_eq!(
+        selected.user_map(),
+        &json!({
+            "system": {"plugin_path": "/srv/ae/plugins"},
+            "chain": {"db_path": "/srv/ae/data/main"},
+            "sync": {"whitelist_file": "/srv/ae/data/trace/blocks.json"}
+        })
+    );
+    let cwd = Path::new("/startup");
+    assert_eq!(
+        logging::resolve(&selected, cwd).unwrap().root,
+        Path::new("/srv/ae/data/trace")
+    );
+    input.write(r#"[{setup,[{home,"/next"},{log_dir,"runtime/log"}]}]."#);
+    input.capture().apply(&mut ctx).unwrap();
+    let replacement = config.resolve(&ctx).unwrap();
+    assert_eq!(
+        replacement
+            .get(&["system", "plugin_path"])
+            .unwrap()
+            .unwrap(),
+        "/next/plugins"
+    );
+    assert_eq!(
+        logging::resolve(&replacement, cwd).unwrap().root,
+        Path::new("/startup/runtime/log")
+    );
+    assert_eq!(
+        logging::resolve(&snapshot.resolved(), cwd).unwrap().root,
+        Path::new("/srv/ae/data/trace")
+    );
+    assert_eq!(
+        config.get(&["system", "plugin_path"]).unwrap(),
+        "$HOME/plugins"
+    );
+}
+
+#[test]
+fn captured_setup_directories_are_lazy_and_embedding_settings_win() {
+    use ae_node::configuration::logging;
+
+    let input = Input::new(r#"[{setup,[{home,"/srv/ae"},{log_dir,23}]}]."#);
+    let mut ctx = context();
+    input.capture().apply(&mut ctx).unwrap();
+    let config =
+        Configuration::from_value(json!({"system":{"plugin_path":"$HOME/plugins"}})).unwrap();
+    let selected = config.resolve(&ctx).unwrap();
+    assert_eq!(
+        selected.get(&["system", "plugin_path"]).unwrap().unwrap(),
+        "/srv/ae/plugins"
+    );
+    let cwd = Path::new("/startup");
+    assert!(matches!(
+        logging::resolve(&selected, cwd),
+        Err(logging::Error::Resolution(resolution::Error::Directory))
+    ));
+    ctx.set("setup".into(), "home".into(), json!("/embedded"))
+        .unwrap();
+    ctx.set("setup".into(), "log_dir".into(), json!("$HOME/log"))
+        .unwrap();
+    let selected = config.resolve(&ctx).unwrap();
+    assert_eq!(
+        logging::resolve(&selected, cwd).unwrap().root,
+        Path::new("/embedded/log")
+    );
+}

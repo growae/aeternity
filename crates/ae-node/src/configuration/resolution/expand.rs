@@ -32,7 +32,9 @@ pub(super) struct State<'a> {
     context: &'a Context,
     nodes: usize,
     bytes: usize,
+    home_directory: Option<String>,
     data_directory: Option<String>,
+    log_directory: Option<String>,
 }
 impl<'a> State<'a> {
     pub(super) fn new(context: &'a Context) -> Self {
@@ -40,7 +42,9 @@ impl<'a> State<'a> {
             context,
             nodes: 0,
             bytes: 0,
+            home_directory: None,
             data_directory: None,
+            log_directory: None,
         }
     }
     fn charge(&mut self, nodes: usize, bytes: usize) -> Result<(), Error> {
@@ -318,10 +322,11 @@ impl<'a> State<'a> {
         visited: &[Visit],
         depth: usize,
     ) -> Result<Value, Error> {
-        let (key, fallback) = match kind {
-            Builtin::Home => ("home", &self.context.directories.home),
-            Builtin::Log => ("log_dir", &self.context.directories.log),
-            Builtin::Data => ("data_dir", &self.context.directories.data),
+        let dirs = &self.context.directories;
+        let (key, fallback, cached) = match kind {
+            Builtin::Home => ("home", &dirs.home, &mut self.home_directory),
+            Builtin::Log => ("log_dir", &dirs.log, &mut self.log_directory),
+            Builtin::Data => ("data_dir", &dirs.data, &mut self.data_directory),
             Builtin::App => return Ok(Value::String(text::atom(app))),
             Builtin::Library | Builtin::Private => {
                 let (l, p) = self.context.libraries.get(app).ok_or(Error::Directory)?;
@@ -348,21 +353,16 @@ impl<'a> State<'a> {
             let mut next = visited.to_vec();
             next.push(mark);
             self.value("setup", v, &next, depth + 1)
-        } else if matches!(kind, Builtin::Data) {
-            // Resolve the captured setup term once per expansion. A path can
-            // reference DATA_DIR more than once, or several fields can use it.
-            if self.data_directory.is_none() {
-                self.data_directory = Some(
-                    typed::captured_data_directory(self.context)?
-                        .unwrap_or_else(|| fallback.clone()),
-                );
+        } else {
+            // Use the typed operator setting once per directory per expansion.
+            // Explicit embedding settings above retain their own JSON semantics.
+            let path = match cached {
+                Some(path) => path,
+                None => cached.insert(typed::captured_directory(self.context, key, fallback)?),
             }
-            let path = self.data_directory.as_ref().expect("set above").clone();
+            .clone();
             self.charge(0, path.len())?;
             Ok(Value::String(path))
-        } else {
-            self.charge(0, fallback.len())?;
-            Ok(Value::String(fallback.clone()))
         }
     }
 }

@@ -186,25 +186,27 @@ pub(super) fn application_term(
     let value = State::new(context)?.expand(app, raw, &[], 0)?;
     Ok(lookup(&value, rest)?.cloned())
 }
-// setup:env_value("DATA_DIR", Vis) delegates to setup:data_dir_ with loop
-// detection. Keep the capture lazy so unused operator terms stay unexpanded.
-pub(super) fn captured_data_directory(context: &Context) -> Result<Option<String>, Error> {
+// Reuse setup's typed directory lookup for variables in user configuration.
+// The caller visits only referenced settings, so unused terms stay unexpanded.
+pub(super) fn captured_directory(
+    context: &Context,
+    key: &str,
+    fallback: &str,
+) -> Result<String, Error> {
     if context
         .operator_environment()
-        .and_then(|env| env.get("setup", "data_dir"))
+        .and_then(|env| env.get("setup", key))
         .is_none()
     {
-        return Ok(None);
+        return Ok(fallback.to_owned());
     }
     let mut state = State::new(context)?;
-    let dir = state.builtin(Builtin::Data, "setup", &[], 0)?;
+    let dir = state.directory(key, fallback, &[], 0)?;
     if !matches!(dir, Term::List(_)) {
         return Err(Error::Directory);
     }
     let raw = value::stringify(&dir, &mut state.work)?;
-    String::from_utf8(raw)
-        .map(Some)
-        .map_err(|_| Error::Encoding)
+    String::from_utf8(raw).map_err(|_| Error::Encoding)
 }
 
 pub(super) fn key_directory(context: &Context) -> Result<Option<PathBuf>, Error> {
@@ -877,6 +879,15 @@ impl<'a> State<'a> {
                 return Ok(value::charlist(bytes));
             }
         };
+        self.directory(key, fallback, visited, depth)
+    }
+    fn directory(
+        &mut self,
+        key: &str,
+        fallback: &str,
+        visited: &[Visit],
+        depth: usize,
+    ) -> Result<Term, Error> {
         match self.reference("setup", key, visited, depth + 1) {
             Ok(Some(Term::Bits { bytes, length })) if length.is_multiple_of(8) => {
                 self.work.charge(bytes.len(), bytes.len())?;
