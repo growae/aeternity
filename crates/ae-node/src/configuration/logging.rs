@@ -4,6 +4,7 @@ use crate::operational_log::{HistoryLayout, Level, Settings};
 use std::{
     fmt,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
@@ -22,16 +23,54 @@ impl fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
+
+// aeu_logging_env:set_lager_log_root/0 runs after user file selection and
+// before plugins and aecore. Later setup reads see the absolute log_dir.
+// Keep the captured operator environment immutable for reload and inspection.
+pub(crate) fn after_setup(
+    mut context: Arc<resolution::Context>,
+    cwd: &Path,
+) -> Result<Arc<resolution::Context>, Error> {
+    if context
+        .operator_environment()
+        .and_then(|env| env.get("setup", "log_dir"))
+        .is_none()
+    {
+        return Ok(context);
+    }
+    let expanded = context.expand("setup", &serde_json::json!("$LOG_DIR"))?;
+    let root = directory(&expanded)?;
+    if Path::new(root).is_relative() {
+        if !cwd.is_absolute() {
+            return Err(Error::Directory);
+        }
+        // filename:absname removes duplicate separators and intermediate
+        // dots, preserving parent components without consulting the disk.
+        let mut absolute: PathBuf = cwd.join(root).components().collect();
+        if root.rsplit(std::path::is_separator).next() == Some(".") {
+            absolute.push(".");
+        }
+        let path = absolute
+            .into_os_string()
+            .into_string()
+            .map_err(|_| Error::Directory)?;
+        Arc::make_mut(&mut context).set("setup".into(), "log_dir".into(), path.into())?;
+    }
+    Ok(context)
+}
+
+fn directory(expanded: &serde_json::Value) -> Result<&str, Error> {
+    expanded
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or(Error::Directory)
+}
 pub fn resolve(resolved: &Resolved<'_>, cwd: &Path) -> Result<Settings, Error> {
     if !cwd.is_absolute() {
         return Err(Error::Directory);
     }
     let expanded = resolved.expand_value("setup", &serde_json::json!("$LOG_DIR"))?;
-    let root = expanded
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or(Error::Directory)?;
-    let root = cwd.join(PathBuf::from(root));
+    let root = cwd.join(directory(&expanded)?);
     let level = resolved
         .get(&["logging", "level"])?
         .map(|v| {

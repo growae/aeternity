@@ -538,7 +538,10 @@ impl Arguments {
             serde_json::from_slice(&profile).map_err(|e| Error::at("execution profile JSON", e))?;
         let specification =
             Specification::from_value(&profile).map_err(|e| Error::at("execution profile", e))?;
-        let context = Arc::new(context);
+        // Filename selection above is an early setup read. The original logging
+        // hook fixes the root before plugins and aecore read the user map.
+        let context = configuration::logging::after_setup(Arc::new(context), vm_cwd)
+            .map_err(|e| Error::at("logging configuration", e))?;
         let database = database_path(cwd, self.database.as_deref(), &configuration, &context)?;
         let worker = self.worker.map_or_else(
             || {

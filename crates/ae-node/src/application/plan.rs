@@ -69,6 +69,10 @@ impl Plan {
         if !options.cwd.is_absolute() {
             return Err(Error::at("working directory", "absolute path required"));
         }
+        // Embedders can enter here directly. The CLI has already fixed the
+        // root relative to the VM directory, which may differ from options.cwd.
+        let context = configuration::logging::after_setup(context, &options.cwd)
+            .map_err(|e| Error::at("logging configuration", e))?;
         let (configuration, plugins) = crate::plugins::Plan::prepare(
             configuration,
             context.clone(),

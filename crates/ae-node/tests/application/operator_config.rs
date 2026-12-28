@@ -632,3 +632,137 @@ async fn operator_strict_top_reaches_the_live_producer_without_changing_user_con
         assert!(!snapshot.retained_only().contains(&("aecore", KEY)));
     }
 }
+
+#[test]
+fn log_root_is_fixed_before_packaged_database_and_plugin_selection_on_reload() {
+    let lab = persistence_lab();
+    let release = lab.0.join("package");
+    let first = release.join("server/trace");
+    let second = release.join("next");
+    let env = BTreeMap::from([(OsString::from("HOME"), lab.0.as_os_str().into())]);
+    let executable = Path::new(env!("CARGO_BIN_EXE_ae-node"));
+    let mut args = arguments(&lab);
+    args.application_configs.clear();
+    args.release_home = Some("package".into());
+    args.config = None;
+    args.database = None;
+    let mut config = lab.config();
+    config["chain"]["db_path"] = json!("$LOG_DIR/db");
+    config["system"]["plugin_path"] = json!("$LOG_DIR/plugins");
+    config["sync"]["whitelist_file"] = json!("$LOG_DIR/initial.json");
+    std::fs::create_dir_all(&first).unwrap();
+    let sys = release.join("sys.config");
+    std::fs::write(
+        &sys,
+        r#"[{setup,[{home,"server"},{log_dir,"$HOME/trace"}]},
+            {aecore,[{config,"$LOG_DIR/node.json"}]}]."#,
+    )
+    .unwrap();
+    lab.write("package/server/trace/node.json", &config);
+    let operator = args.capture_operator(&lab.0, &env, executable).unwrap();
+    // Capture precedes setup hook 102 and remains reusable for JSON reload.
+    assert_eq!(
+        operator.application_config(),
+        Some(Path::new("$LOG_DIR/node.json"))
+    );
+    let stage = || {
+        args.clone()
+            .stage_with_operator(&lab.0, &env, executable, &operator)
+            .unwrap()
+    };
+    let check = |plan: &ae_node::application::Plan, root: &Path, file: &str| {
+        let resolved = plan.configuration().resolved();
+        assert_eq!(plan.logging().unwrap().root, root);
+        assert_eq!(plan.database(), root.join("db"));
+        for (section, key, name) in [
+            ("system", "plugin_path", "plugins"),
+            ("chain", "db_path", "db"),
+            ("sync", "whitelist_file", file),
+        ] {
+            assert_eq!(
+                resolved.get(&[section, key]).unwrap().unwrap(),
+                &json!(root.join(name))
+            );
+        }
+    };
+    let active = stage();
+    check(&active, &first, "initial.json");
+    std::fs::write(
+        &sys,
+        r#"[{setup,[{log_dir,"next"}]},{aecore,[{config,"$LOG_DIR/node.json"}]}]."#,
+    )
+    .unwrap();
+    config["sync"]["whitelist_file"] = json!("$LOG_DIR/new.json");
+    lab.write("package/server/trace/node.json", &config);
+    std::fs::create_dir_all(&second).unwrap();
+    lab.write("package/next/node.json", &config);
+    let reload = stage();
+    check(&reload, &first, "new.json");
+    let fresh = args.stage(&lab.0, &env, executable).unwrap();
+    check(&fresh, &second, "new.json");
+    check(&active, &first, "initial.json");
+    assert!(!first.join("db").exists() && !second.join("db").exists());
+}
+
+#[test]
+fn log_root_transition_preserves_earlier_reads_and_the_embedding_context() {
+    use ae_node::{
+        application::{Options, Plan},
+        configuration::{
+            Configuration,
+            execution::Specification,
+            resolution::{Context, Directories},
+        },
+    };
+    use std::sync::Arc;
+    let lab = persistence_lab();
+    let mut config = lab.config();
+    config["sync"]["whitelist_file"] = json!("$LOG_DIR/blocks.json");
+    let config = Configuration::from_value(config).unwrap();
+    let mut ctx = Context::new(Directories {
+        home: lab.0.to_str().unwrap().into(),
+        data: lab.0.join("resources").to_str().unwrap().into(),
+        log: lab.0.join("log").to_str().unwrap().into(),
+    })
+    .unwrap();
+    let env = BTreeMap::from([(OsString::from("HOME"), lab.0.as_os_str().into())]);
+    std::fs::write(
+        lab.0.join("first.config"),
+        r#"[{setup,[{log_dir,<<"runtime/log">>}]}]."#,
+    )
+    .unwrap();
+    arguments(&lab)
+        .capture_operator(&lab.0, &env, Path::new(env!("CARGO_BIN_EXE_ae-node")))
+        .unwrap()
+        .apply(&mut ctx)
+        .unwrap();
+    let ctx = Arc::new(ctx);
+    let path = ["sync", "whitelist_file"];
+    let initial = config.capture(ctx.clone()).unwrap();
+    let options = Options::new(
+        lab.0.clone(),
+        lab.0.join("chain"),
+        ae_node::http::DryRunConfig::new(
+            env!("CARGO_BIN_EXE_ae-dry-run-worker").into(),
+            lab.0.join("dry-run"),
+        ),
+    );
+    let spec = Specification::from_value(&profile::default_value()).unwrap();
+    let plan = Plan::load(&config, ctx.clone(), &spec, options).unwrap();
+    let expected = lab.0.join("runtime/log");
+    assert_eq!(plan.logging().unwrap().root, expected);
+    assert_eq!(
+        plan.configuration().resolved().get(&path).unwrap().unwrap(),
+        &json!(expected.join("blocks.json"))
+    );
+    assert_eq!(
+        initial.resolved().get(&path).unwrap().unwrap(),
+        "runtime/log/blocks.json"
+    );
+    assert_eq!(
+        config.resolve(&ctx).unwrap().get(&path).unwrap().unwrap(),
+        "runtime/log/blocks.json"
+    );
+    assert_eq!(config.get(&path).unwrap(), "$LOG_DIR/blocks.json");
+    assert!(!expected.exists());
+}
