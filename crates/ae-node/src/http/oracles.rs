@@ -242,8 +242,20 @@ impl Budget {
     }
     fn query(&mut self, q: &Query) -> Result<(), Response> {
         self.charge(1024)?;
-        self.binary(&q.query, false)?;
-        self.binary(q.response.as_deref().unwrap_or_default(), false)?;
+        let response = q.response.as_deref().unwrap_or_default();
+        // Both payloads must fit inside one serialized state record, which
+        // also contains the sender, oracle, nonce, TTLs and fee.
+        if q.query.len().saturating_add(response.len())
+            >= ae_chain::oracle::Limits::default().reads.value_bytes
+        {
+            return Err(Response::unavailable(true));
+        }
+        // ov_ and or_ contain padded Base64 of the payload plus four checksum
+        // bytes. Charge that width per field, retaining the prefix/JSON margin.
+        for bytes in [&q.query[..], response] {
+            let encoded = bytes.len().saturating_add(4).div_ceil(3).saturating_mul(4);
+            self.charge(encoded.saturating_add(16))?;
+        }
         for n in [&q.sender_nonce, &q.expires_by, &q.response_ttl, &q.fee] {
             self.number(n)?;
         }

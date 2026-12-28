@@ -128,9 +128,23 @@ fn query_record() -> Query {
     .unwrap()
 }
 #[test]
+fn oracle_query_pages_charge_padded_base64_for_both_fields() {
+    for (request, response) in [(4096, None), (2048, Some(2048))] {
+        let mut q = query_record();
+        q.query = vec![b'Q'; request];
+        q.response = response.map(|size| vec![b'R'; size]);
+        let expected = query_body(q.clone()).unwrap();
+        let page = body(Reply::Queries(vec![q; 1000])).unwrap();
+        let rows = page["oracle_queries"].as_array().unwrap();
+        assert_eq!(rows.len(), 1000);
+        assert!(rows.iter().all(|row| row == &expected));
+        assert!(serde_json::to_vec(&page).unwrap().len() <= JSON_BYTES);
+    }
+}
+#[test]
 fn oracle_response_budgets_reject_whole_pages_and_sum_decimal_work_before_rendering() {
     let mut q = query_record();
-    q.query = vec![0; 4096];
+    q.query = vec![0; 6144];
     assert_eq!(body(Reply::Queries(vec![q; 1000])).unwrap_err().status, 503);
     let mut q = query_record();
     q.fee = Unsigned::from_field_bytes(&vec![255; 6000]).unwrap();
