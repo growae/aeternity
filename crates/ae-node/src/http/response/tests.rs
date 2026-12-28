@@ -24,6 +24,52 @@ fn json_preserves_jsx_line_separators_in_oracle_text() {
 }
 
 #[test]
+fn dispatcher_error_pairs_keep_jsx_field_order() {
+    for (status, reason, code, expected) in [
+        (
+            404,
+            "Name not found",
+            "name_not_found",
+            r#"{"reason":"Name not found","error_code":"name_not_found"}"#,
+        ),
+        (
+            400,
+            "Invalid hash",
+            "invalid_encoding",
+            r#"{"reason":"Invalid hash","error_code":"invalid_encoding"}"#,
+        ),
+        (
+            400,
+            "a\"b\\c\n\u{2028}",
+            "x\u{2029}",
+            r#"{"reason":"a\"b\\c\n\u2028","error_code":"x\u2029"}"#,
+        ),
+    ] {
+        let body = json!({"error_code":code,"reason":reason});
+        let response = Response::json(status, body.clone());
+        assert_eq!(response.body, expected.as_bytes());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&response.body).unwrap(),
+            body
+        );
+    }
+    for (status, body) in [
+        (200, json!({"reason":"value","error_code":"test"})),
+        (
+            400,
+            json!({"reason":"value","error_code":"test","details":[]}),
+        ),
+        (404, json!({"error_code":"test","message":"value"})),
+        (500, json!({"reason":"Internal server error"})),
+    ] {
+        assert_eq!(
+            Response::json(status, body.clone()).body,
+            serde_json::to_vec(&body).unwrap()
+        );
+    }
+}
+
+#[test]
 fn original_cors_and_height_headers_match_preflight_and_normal_requests() {
     let corpus = corpus();
     let rows = corpus["cors"].as_array().unwrap();

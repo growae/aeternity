@@ -102,7 +102,22 @@ impl Response {
         }
     }
     pub fn json(status: u16, body: Value) -> Self {
-        let mut encoded = serde_json::to_string(&body).expect("JSON value");
+        // The external dispatcher uses atom keys for this pair. JSX writes
+        // reason first, whereas serde_json sorts object keys alphabetically.
+        let mut encoded = match &body {
+            Value::Object(fields)
+                if status >= 400
+                    && fields.len() == 2
+                    && fields.contains_key("reason")
+                    && fields.contains_key("error_code") =>
+            {
+                format!(
+                    r#"{{"reason":{},"error_code":{}}}"#,
+                    fields["reason"], fields["error_code"]
+                )
+            }
+            _ => serde_json::to_string(&body).expect("JSON value"),
+        };
         // JSX escapes Unicode line and paragraph separators even in UTF-8
         // text. Keep the response on one line for clients that split records
         // at those characters. Literal backslash escapes are already quoted.
