@@ -3,6 +3,8 @@ use ae_execution::transactions::batch;
 
 #[path = "checkpoints/canonical.rs"]
 mod canonical;
+#[path = "checkpoints/oracles.rs"]
+mod oracles;
 
 fn check_accounts(state: &Trees, expected: &J) {
     let rows = expected.as_array().unwrap();

@@ -34,6 +34,15 @@ pub(super) fn event(e: &transactions::batch::Event) -> J {
             let label = std::str::from_utf8(spend.payload()).unwrap();
             return json!([tx, ty, label, hex::encode(spend.encode())]);
         }
+        E::Contract(C::Internal(TransferEvent::OracleCall { info, transaction })) => {
+            return json!([tx, ty, info, hex::encode(transaction.encode())]);
+        }
+        E::Contract(C::Internal(TransferEvent::OracleDelta {
+            info,
+            account,
+            amount,
+            debit,
+        })) => (*account, amount, *debit, *info),
         E::Primitive(P::NameDebit { account, amount }) => (*account, amount, true, "Name.lock"),
         E::Primitive(P::NameFeeLocked { amount }) => {
             (AccountPublicKey::ZERO, amount, false, "Chain.lock")
