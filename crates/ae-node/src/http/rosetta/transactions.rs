@@ -157,10 +157,13 @@ pub(super) fn select(op: Operation, input: &Value, source: &mut impl Source) -> 
         }
         let signed = source.signed(target)?.ok_or(Error::Native)?;
         let view = signed.transaction().view();
-        let mut transactions = if view.nonce() == 0.into() {
+        let nonce = view.nonce();
+        // aeapi resolves the sender even when nonce zero skips the pool lookup.
+        let sender = view.origin().map_err(|_| Error::Native)?;
+        let mut transactions = if nonce == 0.into() {
             vec![]
         } else {
-            source.pending_before(view.origin().ok(), &view.nonce())?
+            source.pending_before(Some(sender), &nonce)?
         };
         transactions.insert(0, signed);
         bound(&transactions)?;

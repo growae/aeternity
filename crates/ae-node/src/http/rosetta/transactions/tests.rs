@@ -127,6 +127,56 @@ impl Source for Fixture<'_> {
     }
 }
 #[test]
+fn mempool_transaction_requires_origin_before_peek_even_at_nonce_zero() {
+    let records = crate::http::json_fixture("erlang_transaction_client.json");
+    let blocks = crate::http::json_fixture("erlang_rosetta_transactions.json");
+    let micro = Header::decode(
+        &hex::decode(blocks["rows"][0]["micro"].as_str().unwrap()).unwrap(),
+        ae_codec::headers::HeaderMode::ProofOfWork,
+    )
+    .unwrap();
+    // Inject stored records directly. A missing origin fails in aeapi before
+    // either the pool peek or dry-run, including off-chain round zero.
+    let row = json!({"settings":{"location":"pool"}});
+    let mut compared = 0;
+    for record in records["rows"].as_array().unwrap() {
+        let tx = &record["inner"]["tx"];
+        match tx["type"].as_str() {
+            Some("ChannelOffchainTx") => {}
+            Some("ChannelCloseMutualTx") if !tx["from_id"].as_str().unwrap().starts_with("ak_") => {
+            }
+            _ => continue,
+        }
+        let signed =
+            Signed::decode(&hex::decode(record["canonical"].as_str().unwrap()).unwrap()).unwrap();
+        let mut source = Fixture {
+            row: &row,
+            headers: vec![],
+            txs: vec![Arc::new(signed)],
+            micro: micro.clone(),
+            calls: vec![],
+        };
+        let input = json!({
+            "network_identifier":{"blockchain":"aeternity","network":"ae_mainnet"},
+            "transaction_identifier":{"hash":record["metadata"]["hash"]}
+        });
+        let result = select(Operation::MempoolTransaction, &input, &mut source);
+        assert!(matches!(result, Err(Error::Native)), "{}", record["id"]);
+        assert_eq!(
+            source.calls,
+            [
+                json!({"location":record["hash"]}),
+                json!({"signed":record["hash"]}),
+            ],
+            "{}",
+            record["id"]
+        );
+        compared += 1;
+    }
+    assert_eq!(compared, 46);
+}
+
+#[test]
 fn original_selection_prefixes_ties_failures_and_signed_hashes_match_both_transaction_routes() {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/erlang_rosetta_transactions.json"
