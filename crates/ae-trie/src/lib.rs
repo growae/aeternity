@@ -343,6 +343,20 @@ fn extension<S: NodeWriter>(
         store,
     )
 }
+fn split_branch<S: NodeWriter>(
+    prefix: &[u8],
+    children: Box<[Reference; 16]>,
+    value: Value,
+    store: &mut S,
+) -> Result<Reference, Error> {
+    let branch = store_node(Node::Branch { children, value }, store)?;
+    if prefix.is_empty() {
+        // A fresh branch already has its canonical inline or hashed form.
+        // Only a shortened existing extension may need to recover a short child.
+        return Ok(branch);
+    }
+    extension(prefix, branch, store)
+}
 fn leaf<S: NodeWriter>(path: &[u8], value: Value, store: &mut S) -> Result<Reference, Error> {
     store_node(
         Node::Leaf {
@@ -393,14 +407,7 @@ fn put<S: NodeWriter>(
             } else {
                 children[usize::from(key[n])] = leaf(&key[n + 1..], value, store)?;
             }
-            let branch = store_node(
-                Node::Branch {
-                    children,
-                    value: branch_value,
-                },
-                store,
-            )?;
-            extension(&key[..n], branch, store).map(Some)
+            split_branch(&key[..n], children, branch_value, store).map(Some)
         }
         Node::Extension { path, child } => {
             let n = common(key, &path);
@@ -420,14 +427,7 @@ fn put<S: NodeWriter>(
                 children[usize::from(key[n])] = leaf(&key[n + 1..], value, store)?;
                 Value::empty()
             };
-            let branch = store_node(
-                Node::Branch {
-                    children,
-                    value: branch_value,
-                },
-                store,
-            )?;
-            extension(&key[..n], branch, store).map(Some)
+            split_branch(&key[..n], children, branch_value, store).map(Some)
         }
         Node::Branch {
             mut children,

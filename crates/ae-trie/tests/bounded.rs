@@ -165,3 +165,71 @@ fn insert_if_absent_checks_branch_values_and_leaves_in_one_pass() {
     );
     assert_eq!(limited.root_hash(), expected.root_hash());
 }
+
+#[test]
+fn splits_only_read_the_old_path_and_shortened_extension_child() {
+    use ae_trie::{MemoryStore, NodeReader, NodeWriter};
+    use ae_types::Hash256;
+    use std::cell::Cell;
+
+    struct Budget {
+        store: MemoryStore,
+        remaining: Cell<usize>,
+    }
+    impl NodeReader for Budget {
+        fn node(&self, h: &Hash256) -> Result<Option<Vec<u8>>, Error> {
+            let left = self
+                .remaining
+                .get()
+                .checked_sub(1)
+                .ok_or(Error::ResourceLimit)?;
+            self.remaining.set(left);
+            self.store.node(h)
+        }
+    }
+    impl NodeWriter for Budget {
+        fn put_node(&mut self, h: Hash256, bytes: Vec<u8>) -> Result<(), Error> {
+            self.store.put_node(h, bytes)
+        }
+    }
+
+    let key = |path: &[u8]| Nibbles::new(path.to_vec()).unwrap();
+    let left = key(&[1, 2]);
+    let right = key(&[1, 3]);
+    let other = key(&[2, 5]);
+    for split_extension in [false, true] {
+        let mut source = Trie::default();
+        source.put(&left, Value::Bytes(vec![7])).unwrap();
+        if split_extension {
+            // Removing the extension must restore its short child inline.
+            source.put(&right, Value::Bytes(vec![8])).unwrap();
+        }
+        let reads = if split_extension { 2 } else { 1 };
+        for value in [Value::Bytes(vec![9]), Value::Bytes(vec![9; 64])] {
+            // Inserting in a different order avoids splitting the extension.
+            let mut expected = Trie::default();
+            expected.put(&other, value.clone()).unwrap();
+            expected.put(&left, Value::Bytes(vec![7])).unwrap();
+            if split_extension {
+                expected.put(&right, Value::Bytes(vec![8])).unwrap();
+            }
+            for insert in [false, true] {
+                let store = Budget {
+                    store: source.store().clone(),
+                    remaining: Cell::new(reads - 1),
+                };
+                let mut tree = Trie::from_root_lazy(source.root_hash(), store);
+                assert_eq!(tree.put(&other, value.clone()), Err(Error::ResourceLimit));
+                assert_eq!(tree.root_hash(), source.root_hash());
+                tree.store().remaining.set(reads);
+                if insert {
+                    assert!(tree.insert_if_absent(&other, value.clone()).unwrap());
+                } else {
+                    tree.put(&other, value.clone()).unwrap();
+                }
+                assert_eq!(tree.store().remaining.get(), 0);
+                assert_eq!(tree.root_hash(), expected.root_hash());
+            }
+        }
+    }
+}
