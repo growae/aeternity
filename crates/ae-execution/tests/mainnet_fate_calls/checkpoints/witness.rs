@@ -21,7 +21,7 @@ fn check_missing(
         ae_trie::MemoryStore::default(),
     );
     match signed[index].transaction().view().kind() {
-        Kind::ContractCall | Kind::GaMeta | Kind::GaAttach => {
+        Kind::ContractCreate | Kind::ContractCall | Kind::GaMeta | Kind::GaAttach => {
             incomplete.contracts = empty.contracts
         }
         Kind::NamePreclaim | Kind::NameClaim | Kind::NameTransfer | Kind::NameRevoke => {

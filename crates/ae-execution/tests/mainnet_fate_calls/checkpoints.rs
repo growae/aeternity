@@ -9,6 +9,8 @@ mod canonical;
 mod disputes;
 #[path = "checkpoints/fate_queries.rs"]
 mod fate_queries;
+#[path = "checkpoints/lifecycle.rs"]
+mod lifecycle;
 #[path = "checkpoints/names.rs"]
 mod names;
 #[path = "checkpoints/oracles.rs"]
