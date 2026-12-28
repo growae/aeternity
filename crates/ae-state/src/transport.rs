@@ -242,6 +242,29 @@ impl<S: NodeWriter> NodeWriter for WriteBudget<'_, S> {
         self.store.put_node(hash, bytes)
     }
 }
+// Name and oracle entries are visited in object-key order. Expiry is
+// ordered by TTL. Repeated cache puts of the same marker are idempotent.
+#[derive(Default)]
+pub(crate) struct ExpiryIndex(Vec<(Nibbles, [u8; 1])>);
+impl ExpiryIndex {
+    pub(crate) fn add(&mut self, index: &[u8], budget: &Budget) -> Result<(), Error> {
+        budget.entry(index)?;
+        budget.charge(index.len() + 2 * size_of::<(Nibbles, [u8; 1])>())?;
+        self.0.push((Nibbles::from_bytes(index), [0]));
+        Ok(())
+    }
+    pub(crate) fn finish<S: NodeWriter>(
+        mut self,
+        store: S,
+        budget: &Budget,
+    ) -> Result<Trie<S>, Error> {
+        self.0.sort_unstable();
+        self.0.dedup();
+        let tree = Trie::from_sorted_bytes(WriteBudget { store, budget }, &self.0)?;
+        finish_import(tree)
+    }
+}
+
 pub(crate) fn finish_import<S: NodeReader>(
     tree: Trie<WriteBudget<'_, S>>,
 ) -> Result<Trie<S>, Error> {

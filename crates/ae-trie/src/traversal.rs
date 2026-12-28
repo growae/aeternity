@@ -318,44 +318,158 @@ pub fn transaction_root<'a>(
     // stops being lexicographic at 256 (01 00), a descendant of 1 (01).
     entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     let mut store = MemoryStore::default();
-    let root = transaction_subtree(&entries, 0, &mut store)?;
-    force_hash(root, &mut store)
+    build_sorted(&entries, &mut store)
 }
 
-// The first and last sorted keys determine the shared prefix. Each
-// recursive call consumes at least one of the at most 16 key nibbles.
-fn transaction_subtree(
-    entries: &[(Nibbles, &[u8])],
-    depth: usize,
-    store: &mut MemoryStore,
-) -> Result<Reference, Error> {
-    let (key, tx) = &entries[0];
-    let path = &key.as_slice()[depth..];
-    if entries.len() == 1 {
-        return leaf(path, Value::Bytes(tx.to_vec()), store);
+impl<S: NodeWriter> Trie<S> {
+    // Build only the final nodes. The input must contain one nonempty
+    // value per nonempty key, in strictly ascending nibble order.
+    pub fn from_sorted_bytes<B: AsRef<[u8]>>(
+        mut store: S,
+        entries: &[(Nibbles, B)],
+    ) -> Result<Self, Error> {
+        if entries.is_empty() {
+            return Ok(Self::new(store));
+        }
+        if entries[0].0.as_slice().is_empty() {
+            return Err(Error::EmptyKey);
+        }
+        if entries.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+            || entries.iter().any(|(_, v)| v.as_ref().is_empty())
+        {
+            return Err(Error::InvalidNode);
+        }
+        let root = build_sorted(entries, &mut store)?;
+        Ok(Self::from_root_lazy(Some(root), store))
     }
-    let last = &entries[entries.len() - 1].0.as_slice()[depth..];
-    let shared = common(path, last);
-    if shared != 0 {
-        let child = transaction_subtree(entries, depth + shared, store)?;
-        return extension(&path[..shared], child, store);
+}
+
+// The first and last sorted keys determine each shared prefix. State keys
+// can nest far more deeply than transaction indices. Keep the unfinished
+// path on a work stack instead of recursing for each nibble.
+fn build_sorted<S: NodeWriter, B: AsRef<[u8]>>(
+    entries: &[(Nibbles, B)],
+    store: &mut S,
+) -> Result<Hash256, Error> {
+    enum Step<'a, B> {
+        Visit(&'a [(Nibbles, B)], usize),
+        Extend(&'a [u8]),
+        Branch(u16, &'a [u8]),
     }
-    let (value, rest) = if path.is_empty() {
-        (Value::Bytes(tx.to_vec()), &entries[1..])
-    } else {
-        (Value::empty(), entries)
-    };
-    let mut children = Box::new(std::array::from_fn(|_| Reference::Empty));
-    for group in rest.chunk_by(|a, b| a.0.as_slice()[depth] == b.0.as_slice()[depth]) {
-        let slot = group[0].0.as_slice()[depth] as usize;
-        children[slot] = transaction_subtree(group, depth + 1, store)?;
+    let mut steps = vec![Step::Visit(entries, 0)];
+    let mut ready = Vec::new();
+    while let Some(step) = steps.pop() {
+        match step {
+            Step::Visit(rows, depth) => {
+                let (key, value) = &rows[0];
+                let path = &key.as_slice()[depth..];
+                if rows.len() == 1 {
+                    ready.push(leaf(path, Value::Bytes(value.as_ref().to_vec()), store)?);
+                    continue;
+                }
+                let last = &rows[rows.len() - 1].0.as_slice()[depth..];
+                let shared = common(path, last);
+                if shared != 0 {
+                    steps.push(Step::Extend(&path[..shared]));
+                    steps.push(Step::Visit(rows, depth + shared));
+                    continue;
+                }
+                let (value, rest) = if path.is_empty() {
+                    (value.as_ref(), &rows[1..])
+                } else {
+                    (&[][..], rows)
+                };
+                // Schedule children in ascending order. They complete in
+                // reverse order, leaving the lowest slot on top of ready.
+                let at = steps.len();
+                let mut slots = 0_u16;
+                for group in rest.chunk_by(|a, b| a.0.as_slice()[depth] == b.0.as_slice()[depth]) {
+                    slots |= 1 << group[0].0.as_slice()[depth];
+                    steps.push(Step::Visit(group, depth + 1));
+                }
+                steps.insert(at, Step::Branch(slots, value));
+            }
+            Step::Extend(path) => {
+                let child = ready.pop().ok_or(Error::InvalidNode)?;
+                ready.push(extension(path, child, store)?);
+            }
+            Step::Branch(mut slots, value) => {
+                let mut children = Box::new(std::array::from_fn(|_| Reference::Empty));
+                while slots != 0 {
+                    let slot = slots.trailing_zeros() as usize;
+                    slots &= slots - 1;
+                    children[slot] = ready.pop().ok_or(Error::InvalidNode)?;
+                }
+                let value = Value::Bytes(value.to_vec());
+                ready.push(store_node(Node::Branch { children, value }, store)?);
+            }
+        }
     }
-    store_node(Node::Branch { children, value }, store)
+    debug_assert_eq!(ready.len(), 1);
+    force_hash(ready.pop().ok_or(Error::InvalidNode)?, store)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sorted_bytes_match_sequential_inserts_at_branch_and_inline_boundaries() {
+        let mut rows = Vec::new();
+        for n in 0..16u8 {
+            for suffix in [vec![], vec![0], vec![1, 2, 3], vec![1, 2, 3, 0], vec![15]] {
+                let mut key = vec![10, 11, 12, n];
+                key.extend(suffix);
+                rows.push((
+                    Nibbles::new(key).unwrap(),
+                    vec![n + 1; (rows.len() * 7) % 58 + 1],
+                ));
+            }
+        }
+        let mut sequential = Trie::default();
+        for i in 0..=rows.len() {
+            let bulk = Trie::from_sorted_bytes(MemoryStore::default(), &rows[..i]).unwrap();
+            assert_eq!(bulk.root_hash(), sequential.root_hash());
+            assert_eq!(
+                bulk.iter().collect::<Vec<_>>(),
+                sequential.iter().collect::<Vec<_>>()
+            );
+            if let Some((key, value)) = rows.get(i) {
+                sequential.put(key, Value::Bytes(value.clone())).unwrap();
+            }
+        }
+        let deep: Vec<_> = (1..=1024)
+            .map(|n| (Nibbles::new(vec![1; n]).unwrap(), [1]))
+            .collect();
+        let tree = Trie::from_sorted_bytes(MemoryStore::default(), &deep).unwrap();
+        assert_eq!(
+            tree.get(&deep.last().unwrap().0).unwrap(),
+            Some(Value::Bytes(vec![1]))
+        );
+    }
+    #[test]
+    fn sorted_import_rejects_empty_or_repeated_keys_and_nonascending_rows() {
+        let one = Nibbles::from_bytes(&[1]);
+        let two = Nibbles::from_bytes(&[2]);
+        let build =
+            |rows: &[(Nibbles, &[u8])]| Trie::from_sorted_bytes(MemoryStore::default(), rows);
+        assert_eq!(
+            build(&[(Nibbles::from_bytes(&[]), &[7])]).unwrap_err(),
+            Error::EmptyKey
+        );
+        assert_eq!(
+            build(&[(one.clone(), &[])]).unwrap_err(),
+            Error::InvalidNode
+        );
+        assert_eq!(
+            build(&[(one.clone(), &[1]), (one.clone(), &[2])]).unwrap_err(),
+            Error::InvalidNode
+        );
+        assert_eq!(
+            build(&[(two, &[1]), (one, &[2])]).unwrap_err(),
+            Error::InvalidNode
+        );
+    }
+
     fn fixture() -> Trie {
         let mut tree = Trie::default();
         for key in [vec![1], vec![1, 2], vec![1, 2, 3], vec![1, 3], vec![2]] {

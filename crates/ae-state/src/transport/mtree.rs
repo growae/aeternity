@@ -59,6 +59,9 @@ pub(super) fn deserialize<S: NodeWriter>(
         return Err(Error::InvalidValue);
     };
     let mut tree = Trie::new(WriteBudget { store, budget: b });
+    // aeu_mtrees exports in descending order. Preserve ordered insert
+    // semantics for noncanonical input, including empty values.
+    let mut pending: Vec<(Nibbles, Vec<u8>)> = Vec::new();
     for v in values {
         let V::Binary(bytes) = v else {
             return Err(Error::InvalidValue);
@@ -71,9 +74,29 @@ pub(super) fn deserialize<S: NodeWriter>(
         };
         b.entry(&key)?;
         let key = Nibbles::from_bytes(&key);
+        if !value.is_empty()
+            && !key.as_slice().is_empty()
+            && tree.root_hash().is_none()
+            && pending.last().is_none_or(|(prev, _)| *prev > key)
+        {
+            b.charge(
+                key.as_slice().len() + value.capacity() + 2 * size_of::<(Nibbles, Vec<u8>)>(),
+            )?;
+            pending.push((key, value));
+            continue;
+        }
+        if !pending.is_empty() {
+            pending.reverse();
+            tree = Trie::from_sorted_bytes(tree.into_store(), &pending)?;
+            pending.clear();
+        }
         if !tree.insert_if_absent(&key, ae_trie::Value::Bytes(value))? {
             return Err(Error::AlreadyPresent);
         }
+    }
+    if !pending.is_empty() {
+        pending.reverse();
+        tree = Trie::from_sorted_bytes(tree.into_store(), &pending)?;
     }
     finish_import(tree)
 }

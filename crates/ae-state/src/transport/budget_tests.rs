@@ -130,3 +130,95 @@ fn typed_account_and_call_values_respect_the_source_decode_limits() {
         )))
     ));
 }
+
+#[test]
+fn canonical_import_builds_only_reachable_nodes_and_retries_at_the_exact_limit() {
+    let mut expected = Trie::default();
+    for n in 0..1024u32 {
+        let key = Nibbles::from_bytes(&ae_crypto::blake2b_256(&n.to_be_bytes()).0);
+        expected
+            .put(&key, TrieValue::Bytes(n.to_be_bytes().repeat(8)))
+            .unwrap();
+    }
+    let tag = ObjectTag::AccountsMtree;
+    let wire =
+        mtree::serialize(&expected, tag, "accounts", &Budget::new(Limits::default())).unwrap();
+    let import = |limit| {
+        let b = Budget::new(Limits {
+            max_work_bytes: limit,
+            ..Default::default()
+        });
+        let tree = mtree::deserialize(&wire, tag, MemoryStore::default(), &b)?;
+        Ok::<_, Error>((tree, limit - b.bytes.get()))
+    };
+    let (tree, required) = import(1024 * 1024).unwrap();
+    assert_eq!(tree.root_hash(), expected.root_hash());
+    let mut reached = BTreeSet::new();
+    for item in expected.iter() {
+        let (key, value) = item.unwrap();
+        let (found, proof) = tree.lookup_with_proof(&key).unwrap();
+        assert_eq!(found, Some(value));
+        reached.extend(proof.nodes().keys().copied());
+    }
+    assert_eq!(reached.len(), tree.store().nodes().len());
+    assert!(expected.store().nodes().len() > reached.len() * 2);
+    assert_eq!(import(required - 1).unwrap_err(), Error::ResourceLimit);
+    assert_eq!(
+        import(required).unwrap().0.root_hash(),
+        expected.root_hash()
+    );
+}
+#[test]
+fn transport_preserves_noncanonical_insert_order_and_empty_values() {
+    let load = |pairs: &[(u8, &[u8])]| {
+        let values = pairs
+            .iter()
+            .map(|(key, value)| {
+                Value::Binary(
+                    encode(
+                        ObjectTag::MtreeValue,
+                        vec![
+                            ("key", FieldType::Binary, Value::Binary(vec![*key])),
+                            ("val", FieldType::Binary, Value::Binary(value.to_vec())),
+                        ],
+                    )
+                    .unwrap(),
+                )
+            })
+            .collect();
+        let inner = encode(
+            ObjectTag::Mtree,
+            vec![(
+                "values",
+                FieldType::List(Box::new(FieldType::Binary)),
+                Value::List(values),
+            )],
+        )
+        .unwrap();
+        let tag = ObjectTag::AccountsMtree;
+        let wire = encode(
+            tag,
+            vec![("accounts", FieldType::Binary, Value::Binary(inner))],
+        )
+        .unwrap();
+        mtree::deserialize(
+            &wire,
+            tag,
+            MemoryStore::default(),
+            &Budget::new(Limits::default()),
+        )
+    };
+    let want = load(&[(3, &[30]), (2, &[20]), (1, &[10])]).unwrap();
+    for pairs in [
+        [(2, &[20][..]), (1, &[10][..]), (3, &[][..]), (3, &[30][..])],
+        [(1, &[][..]), (1, &[10][..]), (3, &[30][..]), (2, &[20][..])],
+    ] {
+        assert_eq!(load(&pairs).unwrap().root_hash(), want.root_hash());
+    }
+    for last in [&[][..], &[30][..], &[31][..]] {
+        assert_eq!(
+            load(&[(3, &[30]), (2, &[20]), (3, last)]).unwrap_err(),
+            Error::AlreadyPresent
+        );
+    }
+}

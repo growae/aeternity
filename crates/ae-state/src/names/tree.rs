@@ -114,10 +114,7 @@ impl<S: NodeWriter, C: NodeWriter> Names<S, C> {
     ) -> Result<Self, crate::transport::Error> {
         use crate::transport::Error as E;
         use ae_codec::object::ObjectTag;
-        let mut cache_tree = Trie::new(crate::transport::WriteBudget {
-            store: cache_store,
-            budget,
-        });
+        let mut index_entries = crate::transport::ExpiryIndex::default();
         for row in tree.iter() {
             let (key, value) = row?;
             let key = crate::transport::byte_key(&key)?;
@@ -153,13 +150,11 @@ impl<S: NodeWriter, C: NodeWriter> Names<S, C> {
                 _ => return Err(E::InvalidValue),
             };
             let index = cache::encode(&ttl, &key, kind);
-            budget.entry(&index)?;
-            budget.charge(index.len())?;
-            cache_tree.put(&Nibbles::from_bytes(&index), Value::Bytes(vec![0]))?;
+            index_entries.add(&index, budget)?;
         }
         Ok(Self {
             tree,
-            cache: crate::transport::finish_import(cache_tree)?,
+            cache: index_entries.finish(cache_store, budget)?,
         })
     }
     // Compose with the account transaction when applying auction fee locks.
