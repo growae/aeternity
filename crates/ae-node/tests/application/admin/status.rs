@@ -34,6 +34,8 @@ fn mode_status_follows_active_generation_through_cache_updates_and_reload() {
         vec!["offline", "status", "-t", "0"],
         vec!["offline", "-t", "10", "status"],
         vec!["offline", "status", "-t0"],
+        vec!["offline", "status", "-t0", "-t1"],
+        vec!["offline", "-t", "1", "status", "-t", "-0"],
     ] {
         let output = command(&path, &args);
         assert!(output.status.success(), "{output:?}");
@@ -42,7 +44,7 @@ fn mode_status_follows_active_generation_through_cache_updates_and_reload() {
     for args in [
         vec!["maintenance", "status", "-t", "-1"],
         vec!["offline", "status", "-t"],
-        vec!["maintenance", "status", "-t0", "-t1"],
+        vec!["maintenance", "status", "-t0", "-t-1"],
         vec!["offline", "status", "status"],
         vec!["offline", "unknown"],
         vec!["offline", "on", "off"],

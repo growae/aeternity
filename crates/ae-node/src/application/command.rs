@@ -198,14 +198,28 @@ impl Command {
                 .map(Self::Cli)
                 .map_err(|e| Error::at("cli arguments", e));
         }
-        if matches!(args.as_slice(), [help, command] if help == "help" && command == "db_rollback")
+        if let [help, command] = args.as_slice()
+            && help == "help"
+            && matches!(
+                command.to_str(),
+                Some("db_rollback" | "status" | "offline" | "maintenance")
+            )
         {
             return Ok(Self::Help);
         }
-        if args
-            .first()
-            .is_some_and(|s| s == "admin" || s == "db_safe_access_scan" || s == "db_rollback")
-        {
+        if args.first().is_some_and(|s| {
+            matches!(
+                s.to_str(),
+                Some(
+                    "admin"
+                        | "db_safe_access_scan"
+                        | "db_rollback"
+                        | "status"
+                        | "offline"
+                        | "maintenance"
+                )
+            )
+        }) {
             let command = args.remove(0);
             if args.len() == 1
                 && (args[0] == "--help" || (args[0] == "-h" && command != "db_rollback"))
