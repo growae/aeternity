@@ -8,6 +8,8 @@ use ae_tx::{NameTransaction, SignedTransaction};
 use ae_types::AccountPublicKey;
 use serde_json::Value;
 
+#[path = "mainnet_roma_names/deadlines.rs"]
+mod deadlines;
 #[path = "mainnet_roma_names/batch.rs"]
 mod preclaims;
 
