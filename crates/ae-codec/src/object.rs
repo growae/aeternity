@@ -139,25 +139,18 @@ pub fn serialize(
     if template.len() != fields.len() {
         return Err(ObjectError::FieldCount);
     }
-    let mut encoded = vec![
-        rlp::encode(&Rlp::Bytes(Unsigned::from(tag as u64).as_bytes())),
-        rlp::encode(&Rlp::Bytes(version.as_bytes())),
-    ];
-    for (field, (name, value)) in template.iter().zip(fields) {
-        if &field.name != name {
-            return Err(ObjectError::FieldName);
+    let tag = Unsigned::from(tag as u64);
+    rlp::encode_with(true, |out| {
+        out.bytes(tag.as_bytes());
+        out.bytes(version.as_bytes());
+        for (field, (name, value)) in template.iter().zip(fields) {
+            if &field.name != name {
+                return Err(ObjectError::FieldName);
+            }
+            write_field(out, &field.kind, value)?;
         }
-        encoded.push(encode_field(&field.kind, value)?);
-    }
-    encode_list(&encoded)
-}
-
-fn encode_list(items: &[Vec<u8>]) -> Result<Vec<u8>, ObjectError> {
-    let mut payload = Vec::new();
-    for item in items {
-        payload.extend_from_slice(item);
-    }
-    Ok(rlp::with_size(0xc0, &payload))
+        Ok(())
+    })
 }
 
 fn integer(value: &Rlp<'_>) -> Result<Unsigned, ObjectError> {
@@ -206,34 +199,33 @@ pub fn decode_field(kind: &FieldType, value: &Rlp<'_>) -> Result<Value, ObjectEr
 }
 
 pub fn encode_field(kind: &FieldType, value: &Value) -> Result<Vec<u8>, ObjectError> {
+    rlp::encode_with(false, |out| write_field(out, kind, value))
+}
+fn write_field(out: &mut rlp::Encoder, kind: &FieldType, value: &Value) -> Result<(), ObjectError> {
     match (kind, value) {
-        (FieldType::Integer, Value::Integer(n)) => Ok(rlp::encode(&Rlp::Bytes(n.as_bytes()))),
-        (FieldType::Binary, Value::Binary(bytes)) => Ok(rlp::encode(&Rlp::Bytes(bytes))),
-        (FieldType::Id, Value::Id(id)) => Ok(rlp::encode(&Rlp::Bytes(&id.to_bytes()))),
-        (FieldType::Boolean, Value::Boolean(b)) => Ok(vec![u8::from(*b)]),
-        (FieldType::List(kind), Value::List(values)) => encode_list(
-            &values
-                .iter()
-                .map(|v| encode_field(kind, v))
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-        (FieldType::Tuple(kinds), Value::Tuple(values)) if kinds.len() == values.len() => {
-            encode_list(
-                &kinds
+        (FieldType::Integer, Value::Integer(n)) => out.bytes(n.as_bytes()),
+        (FieldType::Binary, Value::Binary(b)) => out.bytes(b),
+        (FieldType::Id, Value::Id(id)) => out.bytes(&id.to_bytes()),
+        (FieldType::Boolean, Value::Boolean(b)) => out.bytes(&[u8::from(*b)]),
+        (FieldType::List(kind), Value::List(values)) => {
+            out.list(|out| values.iter().try_for_each(|v| write_field(out, kind, v)))?
+        }
+        (FieldType::Tuple(kinds), Value::Tuple(values)) if kinds.len() == values.len() => out
+            .list(|out| {
+                kinds
                     .iter()
                     .zip(values)
-                    .map(|(k, v)| encode_field(k, v))
-                    .collect::<Result<Vec<_>, _>>()?,
-            )
-        }
-        (FieldType::Record(fields), Value::Record(values)) => encode_list(
-            &fields
-                .iter()
-                .map(|f| encode_field(&f.kind, values.get(&f.name).ok_or(ObjectError::FieldName)?))
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-        _ => Err(ObjectError::WrongType),
+                    .try_for_each(|(k, v)| write_field(out, k, v))
+            })?,
+        (FieldType::Record(fields), Value::Record(values)) => out.list(|out| {
+            fields.iter().try_for_each(|field| {
+                let value = values.get(&field.name).ok_or(ObjectError::FieldName)?;
+                write_field(out, &field.kind, value)
+            })
+        })?,
+        _ => return Err(ObjectError::WrongType),
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -273,6 +265,65 @@ mod tests {
         assert_eq!(
             deserialize(&raw, ObjectTag::Account, &2.into(), &template),
             Err(ObjectError::WrongVersion)
+        );
+    }
+    #[test]
+    fn nested_fields_keep_wire_order_and_first_validation_error() {
+        let tuple = FieldType::Tuple(vec![
+            FieldType::Boolean,
+            FieldType::List(Box::new(FieldType::Binary)),
+        ]);
+        let template = [
+            Field {
+                name: "rows".into(),
+                kind: FieldType::List(Box::new(tuple)),
+            },
+            Field {
+                name: "owner".into(),
+                kind: FieldType::Id,
+            },
+        ];
+        let mut key = [0; 32];
+        key[31] = 7;
+        let rows = Value::List(vec![
+            Value::Tuple(vec![
+                Value::Boolean(true),
+                Value::List(vec![Value::Binary(vec![0]), Value::Binary(vec![128])]),
+            ]),
+            Value::Tuple(vec![Value::Boolean(false), Value::List(vec![])]),
+        ]);
+        let mut fields = [
+            ("rows".into(), rows),
+            (
+                "owner".into(),
+                Value::Id(Id::new(ae_types::IdTag::Account, key)),
+            ),
+        ];
+        // Synthetic field template with a two-byte object tag.
+        let tag = ObjectTag::ChannelForceProgressTx;
+        let version = 2.into();
+        let expected=hex::decode("f082020902c9c501c3008180c200c0a1010000000000000000000000000000000000000000000000000000000000000007").unwrap();
+        assert_eq!(
+            serialize(tag, &version, &template, &fields).unwrap(),
+            expected
+        );
+        assert_eq!(
+            deserialize(&expected, tag, &version, &template).unwrap(),
+            fields
+        );
+        assert_eq!(
+            encode_field(&template[0].kind, &fields[0].1).unwrap(),
+            expected[5..15]
+        );
+        fields[1].0 = "other".into();
+        assert_eq!(
+            serialize(tag, &version, &template, &fields),
+            Err(ObjectError::FieldName)
+        );
+        fields[0].1 = Value::List(vec![Value::Tuple(vec![])]);
+        assert_eq!(
+            serialize(tag, &version, &template, &fields),
+            Err(ObjectError::WrongType)
         );
     }
     #[test]

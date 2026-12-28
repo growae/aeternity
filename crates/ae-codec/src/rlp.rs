@@ -190,36 +190,9 @@ pub fn decode_one_detailed(
     }
 }
 
-pub fn encode(value: &Rlp<'_>) -> Vec<u8> {
-    match value {
-        Rlp::Bytes([byte]) if *byte <= 0x7f => vec![*byte],
-        Rlp::Bytes(bytes) => with_size(0x80, bytes),
-        Rlp::List(values) => {
-            let mut bytes = Vec::new();
-            for value in values {
-                bytes.extend(encode(value));
-            }
-            with_size(0xc0, &bytes)
-        }
-    }
-}
-
-pub(crate) fn with_size(offset: u8, bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    if bytes.len() <= 55 {
-        out.push(offset + bytes.len() as u8);
-    } else {
-        let length = bytes.len().to_be_bytes();
-        let start = length
-            .iter()
-            .position(|b| *b != 0)
-            .expect("nonempty length");
-        out.push(offset + 55 + (length.len() - start) as u8);
-        out.extend_from_slice(&length[start..]);
-    }
-    out.extend_from_slice(bytes);
-    out
-}
+mod encode;
+pub(crate) use encode::{Encoder, encode_with};
+pub use encode::{encode, encode_list};
 
 #[cfg(test)]
 mod tests {
@@ -247,6 +220,37 @@ mod tests {
         for (raw, value) in cases {
             assert_eq!(encode(value), *raw);
             assert_eq!(decode(raw), Ok(value.clone()));
+        }
+    }
+    // aeser_rlp output for three sibling lists. The middle one changes
+    // length class independently of the outer envelope.
+    #[test]
+    fn nested_list_prefixes_match_erlang_across_length_boundaries() {
+        for (n, prefix) in [
+            (0, "c8c0c0"),
+            (1, "c9c0c1"),
+            (55, "f83fc0f7"),
+            (56, "f841c0f838"),
+            (255, "f90108c0f8ff"),
+            (256, "f9010ac0f90100"),
+            (65535, "fa010009c0f9ffff"),
+            (65536, "fa01000bc0fa010000"),
+        ] {
+            let items = [
+                Rlp::List(vec![]),
+                Rlp::List(vec![Rlp::Bytes(&[0]); n]),
+                Rlp::List(vec![
+                    Rlp::Bytes(&[127]),
+                    Rlp::Bytes(&[128]),
+                    Rlp::Bytes(&[]),
+                    Rlp::List(vec![]),
+                ]),
+            ];
+            let mut expected = hex::decode(prefix).unwrap();
+            expected.resize(expected.len() + n, 0);
+            expected.extend([0xc5, 0x7f, 0x81, 0x80, 0x80, 0xc0]);
+            assert_eq!(encode_list(&items), expected);
+            assert_eq!(encode(&Rlp::List(items.into())), expected);
         }
     }
     #[test]
