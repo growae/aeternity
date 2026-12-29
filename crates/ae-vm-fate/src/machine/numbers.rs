@@ -105,21 +105,22 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
             }
             Variant => self.variant(a),
             VariantTest | VariantElement => {
-                let x = self.read(&a[1])?;
-                let y = self.read(&a[2])?;
-                let (Value::Variant { tag, values, .. }, Value::Integer(index)) = (&x, &y) else {
-                    return Err(self.type_error(name(op), vec![x, y]));
+                let x = self.entry_operand(&a[1])?;
+                let y = self.entry_operand(&a[2])?;
+                let result = match (x.as_ref(), y.as_ref()) {
+                    (Value::Variant { tag, values, .. }, Value::Integer(index))
+                        if index.sign() != Sign::Minus =>
+                    {
+                        if op == VariantTest {
+                            Some(Value::Boolean(index == &BigInt::from(*tag)))
+                        } else {
+                            index.to_usize().and_then(|i| values.get(i)).cloned()
+                        }
+                    }
+                    _ => None,
                 };
-                if index.sign() == Sign::Minus {
-                    return Err(self.type_error(name(op), vec![x, y]));
-                }
-                let result = if op == VariantTest {
-                    Value::Boolean(index == &BigInt::from(*tag))
-                } else {
-                    let Some(i) = index.to_usize().filter(|&i| i < values.len()) else {
-                        return Err(self.type_error(name(op), vec![x, y]));
-                    };
-                    values[i].clone()
+                let Some(result) = result else {
+                    return Err(self.type_error(name(op), vec![x.into_owned(), y.into_owned()]));
                 };
                 self.write(&a[0], result)
             }

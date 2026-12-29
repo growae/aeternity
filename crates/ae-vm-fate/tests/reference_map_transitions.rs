@@ -682,3 +682,177 @@ fn map_queries_preserve_aliases_and_charge_every_operand_before_the_write() {
         }
     });
 }
+
+#[test]
+fn record_projections_keep_aliases_and_the_full_operand_budget() {
+    use ae_vm_fate::machine::{Error, Register};
+    each_profile(|executor, mut state| {
+        let key = Register::Variable(integer(1));
+        let src = Operand::Variable(integer(1));
+        let map = Value::Map((1..=33).map(|i| (integer(i), pair(1, i))).collect());
+        let items = vec![integer(42), map, integer(84)];
+        let tuple = Value::Tuple(items.clone());
+        let variant = Value::Variant {
+            arities: vec![0.into(), 3.into()],
+            tag: 1,
+            values: items,
+        };
+        for (opcode, input, index, expected) in [
+            (Element, &tuple, 2, integer(84)),
+            (
+                Setelement,
+                &tuple,
+                1,
+                Value::Tuple(vec![integer(42), integer(7), integer(84)]),
+            ),
+            (VariantTest, &variant, 1, Value::Boolean(true)),
+            (VariantElement, &variant, 0, integer(42)),
+        ] {
+            let index = integer(index);
+            state.accumulator.top = index.clone();
+            state.memory.insert(key.clone(), input.clone());
+            let mut operands = if matches!(opcode, Element | Setelement) {
+                vec![src.clone(), Stack, src.clone()]
+            } else {
+                vec![src.clone(), src.clone(), Stack]
+            };
+            let one = integer(1);
+            let replacement = integer(7);
+            // Entry includes the accumulator, a register and two operand
+            // names. The whole record is read even if the field is small.
+            let mut charged = vec![&index, &one, input, &one, &one, input, &expected];
+            let (gas, cells) = if opcode == Setelement {
+                operands.push(Imm(replacement.clone()));
+                charged.extend([&replacement, &replacement]);
+                (15, 984)
+            } else {
+                (10, 979)
+            };
+            let instruction = Instruction { opcode, operands };
+            let limits = Limits::default();
+            let left = charged
+                .into_iter()
+                .try_fold(limits, |limits, v| {
+                    ae_vm_fate::value::check_limits(v, limits)
+                })
+                .unwrap();
+            let exact = Limits {
+                max_nodes: limits.max_nodes - left.max_nodes,
+                max_bytes: limits.max_bytes - left.max_bytes,
+                ..limits
+            };
+            state.meter.gas = gas.into();
+            for low in [
+                Limits {
+                    max_nodes: exact.max_nodes - 1,
+                    ..exact
+                },
+                Limits {
+                    max_bytes: exact.max_bytes - 1,
+                    ..exact
+                },
+            ] {
+                assert!(matches!(
+                    executor.step(&state, &instruction, low),
+                    Err(Error::Data(ae_vm_fate::Error::ResourceLimit))
+                ));
+            }
+            let Outcome::Continue {
+                state: next,
+                remaining_limits,
+                ..
+            } = executor.step(&state, &instruction, exact).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(
+                (remaining_limits.max_nodes, remaining_limits.max_bytes),
+                (0, 0)
+            );
+            assert_eq!(next.memory.get(&key), Some(&expected));
+            assert_eq!(next.meter.gas, 0.into());
+            assert_eq!(next.meter.created_cells, cells.into());
+            assert_eq!(next.accumulator.top, Value::Void);
+            assert_eq!(state.memory.get(&key), Some(input));
+            assert_eq!(state.accumulator.top, index);
+        }
+    });
+}
+
+#[test]
+fn switch_and_projection_failures_preserve_the_native_checkpoint_across_iris() {
+    use ae_vm_fate::machine::Exception;
+    each_profile(|executor, mut state| {
+        let step = |state: &State<NoStore>, opcode, operands| {
+            executor
+                .step(state, &Instruction { opcode, operands }, Limits::default())
+                .unwrap()
+        };
+        let dst = Operand::Variable(integer(1));
+        let tuple = Imm(Value::Tuple(vec![integer(42)]));
+        state.accumulator.top = integer(1);
+        // ELEMENT reports the original stack. SETELEMENT reports the
+        // state after reading both the index and the replacement.
+        for op in [Element, Setelement] {
+            let mut operands = vec![dst.clone(), Stack, tuple.clone()];
+            if op == Setelement {
+                operands.push(Stack);
+            }
+            state.accumulator.rest = [integer(7)].into();
+            let Outcome::Abort {
+                reason: Reason::ElementBounds(index),
+                state: failed,
+                ..
+            } = step(&state, op, operands)
+            else {
+                panic!()
+            };
+            assert_eq!(index, integer(1));
+            if op == Element {
+                assert_eq!(failed.accumulator, state.accumulator);
+                assert_eq!(failed.meter.created_cells, 980.into());
+            } else {
+                assert_eq!(failed.accumulator, Default::default());
+                assert_eq!(failed.meter.created_cells, 978.into());
+            }
+        }
+        state.accumulator = Default::default();
+        let bad = Imm(Value::Variant {
+            arities: vec![0.into(), 0.into()],
+            tag: 2,
+            values: vec![],
+        });
+        let result = step(
+            &state,
+            SwitchV2,
+            vec![bad.clone(), Imm(integer(7)), Imm(integer(9))],
+        );
+        if state.meter.protocol == 4 {
+            assert!(matches!(
+                result,
+                Outcome::Exception(Exception::Native("case_clause"))
+            ));
+        } else {
+            assert!(matches!(
+                result,
+                Outcome::Abort {
+                    reason: Reason::BadVariantTag(2),
+                    ..
+                }
+            ));
+        }
+        let labels = Imm(Value::List(vec![integer(7), integer(9)]));
+        assert!(matches!(
+            step(&state, SwitchVn, vec![bad, labels.clone()]),
+            Outcome::Exception(Exception::Native("function_clause"))
+        ));
+        let good = Imm(Value::Variant {
+            arities: vec![0.into(), 1.into()],
+            tag: 1,
+            values: vec![integer(42)],
+        });
+        assert!(
+            matches!(step(&state,SwitchVn,vec![good,labels]),Outcome::Continue{control:Control::Jump(v),..} if v==integer(9))
+        );
+    });
+}

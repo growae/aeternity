@@ -169,46 +169,52 @@ impl<'entry, S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>>
                 self.write(&a[0], Value::Tuple(vs))?;
             }
             Element | Setelement => {
+                use std::borrow::Cow;
                 let index = self.read(&a[1])?;
-                let tuple = self.read(&a[2])?;
+                let tuple = self.entry_operand(&a[2])?;
                 let replacement = if op == Setelement {
                     Some(self.read(&a[3])?)
                 } else {
                     None
                 };
-                let valid = matches!(&index,Value::Integer(n)if n.sign()!=Sign::Minus)
-                    && matches!(&tuple, Value::Tuple(_));
-                if !valid {
-                    return Err(if op == Element {
-                        self.entry_abort(Reason::Type {
-                            operation: "element",
-                            arguments: vec![index, tuple],
-                        })
-                    } else {
-                        // Original abort/2 has no bad_arguments_to_setelement clause.
-                        self.native("function_clause")
-                    });
+                let (Value::Integer(n), Value::Tuple(values)) = (&index, tuple.as_ref()) else {
+                    return Err(self.invalid_element(op, index, tuple));
+                };
+                if n.sign() == Sign::Minus {
+                    return Err(self.invalid_element(op, index, tuple));
                 }
-                let Value::Integer(n) = &index else {
-                    unreachable!()
-                };
-                let Value::Tuple(mut vs) = tuple else {
-                    unreachable!()
-                };
-                let Some(i) = n.to_usize().filter(|&i| i < vs.len()) else {
+                let Some(i) = n.to_usize().filter(|&i| i < values.len()) else {
                     return Err(if op == Element {
                         self.entry_abort(Reason::ElementBounds(index))
                     } else {
                         Fault::Abort(Reason::ElementBounds(index))
                     });
                 };
-                if let Some(v) = replacement {
-                    vs[i] = v;
-                    self.cells(BigInt::from(vs.len()) + 2)?;
-                    self.write(&a[0], Value::Tuple(vs))?;
+                let result = if let Some(v) = replacement {
+                    self.cells(BigInt::from(values.len()) + 2)?;
+                    // Do not clone the field that is about to be discarded.
+                    match tuple {
+                        Cow::Borrowed(_) => {
+                            let mut next = Vec::with_capacity(values.len());
+                            next.extend_from_slice(&values[..i]);
+                            next.push(v);
+                            next.extend_from_slice(&values[i + 1..]);
+                            Value::Tuple(next)
+                        }
+                        Cow::Owned(Value::Tuple(mut owned)) => {
+                            owned[i] = v;
+                            Value::Tuple(owned)
+                        }
+                        _ => unreachable!(),
+                    }
                 } else {
-                    self.write(&a[0], vs.swap_remove(i))?;
-                }
+                    match tuple {
+                        Cow::Borrowed(_) => values[i].clone(),
+                        Cow::Owned(Value::Tuple(mut owned)) => owned.swap_remove(i),
+                        _ => unreachable!(),
+                    }
+                };
+                self.write(&a[0], result)?;
             }
             MapEmpty => {
                 self.write(&a[0], Value::Map(Map::new()))?;
@@ -454,29 +460,33 @@ impl<'entry, S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>>
                     let Value::List(v) = literal(&a[1]) else {
                         return Err(self.native("badarg"));
                     };
-                    v.clone()
+                    Some(v)
                 } else {
-                    a[1..].iter().map(|a| literal(a).clone()).collect()
+                    None
                 };
-                let v = self.read(&a[0])?;
-                let Value::Variant { arities, tag, .. } = v else {
+                let v = self.entry_operand(&a[0])?;
+                let Value::Variant { arities, tag, .. } = v.as_ref() else {
                     return Err(Fault::Abort(Reason::ValueType {
-                        value: v,
+                        value: v.into_owned(),
                         expected: "variant",
                     }));
                 };
-                if arities.len() != branches.len() {
+                if arities.len() != branches.map_or(a.len() - 1, Vec::len) {
                     return Err(Fault::Abort(if op == SwitchVn {
-                        Reason::BadVariantTag(tag)
+                        Reason::BadVariantTag(*tag)
                     } else {
                         Reason::BadVariantSize(arities.len())
                     }));
                 }
-                match branches.get(tag) {
+                let target = match branches {
+                    Some(list) => list.get(*tag),
+                    None => a[1..].get(*tag).map(literal),
+                };
+                match target {
                     Some(v) => return Ok(Control::Jump(v.clone())),
                     None if op == SwitchVn => return Err(self.native("function_clause")),
                     None if self.state.meter.protocol < 5 => return Err(self.native("case_clause")),
-                    None => return Err(Fault::Abort(Reason::BadVariantTag(tag))),
+                    None => return Err(Fault::Abort(Reason::BadVariantTag(*tag))),
                 }
             }
             Abort | Exit => {
@@ -503,10 +513,26 @@ impl<'entry, S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>>
         Ok(Control::Next)
     }
 
-    // Map queries read all arguments before writing the destination.
+    fn invalid_element(
+        &mut self,
+        op: Opcode,
+        index: Value,
+        tuple: std::borrow::Cow<'_, Value>,
+    ) -> Fault<S::Error> {
+        if op == Opcode::Element {
+            self.entry_abort(Reason::Type {
+                operation: "element",
+                arguments: vec![index, tuple.into_owned()],
+            })
+        } else {
+            // Original abort/2 has no bad_arguments_to_setelement clause.
+            self.native("function_clause")
+        }
+    }
+    // Use only for instructions that read all inputs before a write.
     // Borrow locals from that immutable entry even when a later argument
     // pops the stack, reads storage, or aliases the destination.
-    fn map_input<'v>(
+    pub(super) fn entry_operand<'v>(
         &mut self,
         operand: &'v Operand,
     ) -> Result<std::borrow::Cow<'v, Value>, Fault<S::Error>>
@@ -530,14 +556,14 @@ impl<'entry, S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>>
     }
     fn map_instruction(&mut self, op: Opcode, a: &[Operand]) -> Result<(), Fault<S::Error>> {
         use Opcode::*;
-        let map = self.map_input(&a[1])?;
+        let map = self.entry_operand(&a[1])?;
         let key = if matches!(op, MapLookup | MapLookupd | MapMember) {
-            Some(self.map_input(&a[2])?)
+            Some(self.entry_operand(&a[2])?)
         } else {
             None
         };
         let default = if op == MapLookupd {
-            Some(self.map_input(&a[3])?)
+            Some(self.entry_operand(&a[3])?)
         } else {
             None
         };
