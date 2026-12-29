@@ -806,7 +806,10 @@ impl Session {
     }
 
     pub(in crate::channels) fn log_close_atom(&mut self, reason: &str) -> Result<(), Error> {
-        let prepared = self.prepare_history(
+        // A funding rejection or misplaced signature may close directly,
+        // after early in-band messages have filled the history. Keep the
+        // close row even when the owner did not reserve a report sequence.
+        let prepared = self.prepare_reserved_entry(
             "evt",
             "close",
             HistoryValue::Event(Event::CloseAtom(reason.into())),

@@ -1,6 +1,91 @@
 use super::*;
 
 #[tokio::test]
+async fn funding_close_survives_full_history() {
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    for reason in [
+        "protocol_error",
+        "invalid_funding",
+        "invalid_funding_ack",
+        "bad_state_hash",
+        "not_create_tx",
+    ] {
+        for (info, debug) in [(true, true), (false, true), (true, false), (false, false)] {
+            let mut policy = Policy {
+                log_keep: 1024,
+                ..Default::default()
+            };
+            policy.flags.set("info", info).unwrap();
+            policy.flags.set("debug", debug).unwrap();
+            let (mut session, mut receiver) = Session::new(policy, None).unwrap();
+            // Before funding binds a channel ID, an outgoing message owns
+            // two account IDs, its data and 256 bytes of accounting overhead.
+            // Alternate payloads so a shared timestamp cannot coalesce adjacent rows.
+            let data: [Arc<[u8]>; 2] = [0, 1].map(|n| vec![n; 32768 - 320].into());
+            for i in 0..BYTES / 32768 {
+                let row = session
+                    .prepare_unbound_message(
+                        Arc::from([1; 32]),
+                        Arc::from([2; 32]),
+                        data[i % 2].clone(),
+                    )
+                    .unwrap();
+                session.commit_history(row);
+            }
+            assert_eq!(session.log.iter().map(|r| r.bytes).sum::<usize>(), BYTES);
+            let before: Vec<_> = session.log.iter().cloned().collect();
+            session.log_close_atom(reason).unwrap();
+            let notice = matches!(reason, "bad_state_hash" | "not_create_tx");
+            if notice {
+                assert_eq!(
+                    session
+                        .report_transition("info", Payload::Info(reason.into()), deadline)
+                        .await
+                        .unwrap(),
+                    info
+                );
+            }
+            let expected: Vec<_> = session.log.iter().cloned().collect();
+            let offset = usize::from(notice && info);
+            let close = &expected[offset].entry;
+            assert_eq!(
+                (close.operation.as_str(), close.tag.as_str()),
+                ("evt", "close")
+            );
+            assert_eq!(
+                close.value.as_ref(),
+                &HistoryValue::Event(Event::CloseAtom(reason.into()))
+            );
+            assert_eq!(&expected[offset + 1..], &before[..before.len() - 1]);
+            let exit = ExitReason::Atom(if notice { "normal" } else { reason }.into());
+            session.terminate(exit.clone(), deadline).await.unwrap();
+            if info {
+                if notice {
+                    let sent = receiver.recv(deadline).await.unwrap().message;
+                    assert_eq!(sent.info, Payload::Info(reason.into()));
+                    assert!(Arc::ptr_eq(
+                        expected[0].entry.value.as_report().unwrap(),
+                        &sent
+                    ));
+                }
+                assert_eq!(
+                    receiver.recv(deadline).await.unwrap().message.info,
+                    Payload::Died(exit)
+                );
+            }
+            if debug {
+                let sent = receiver.recv(deadline).await.unwrap().message;
+                let Payload::Log(snapshot) = &sent.info else {
+                    panic!("expected final log")
+                };
+                assert_eq!(snapshot.as_ref(), expected.as_slice());
+            }
+            assert!(matches!(receiver.recv(deadline).await, Err(Error::Closed)));
+        }
+    }
+}
+
+#[tokio::test]
 async fn protocol_error_logs_before_optional_terminal_reports() {
     let deadline = Instant::now() + std::time::Duration::from_secs(3);
     for (info, debug) in [(true, true), (true, false), (false, true), (false, false)] {
