@@ -110,6 +110,95 @@ fn installed_numeric_versions_dependencies_and_visible_suggestions_are_data_only
     );
 }
 #[test]
+fn absolute_plugin_expansion_selects_packages_without_freezing_the_user_map() {
+    let temp = Temp::new();
+    temp.package("main", "1", json!({}));
+    let initial = Arc::new(
+        Context::new(Directories {
+            home: temp.0.to_str().unwrap().into(),
+            data: temp.0.join("plugins").to_str().unwrap().into(),
+            log: temp.0.join("log").to_str().unwrap().into(),
+        })
+        .unwrap(),
+    );
+    let config = Configuration::from_value(json!({
+        "system": {"plugin_path": "$DATA_DIR", "plugins": [{"name":"main"}]}
+    }))
+    .unwrap();
+    let (prepared, plan) = Plan::prepare(
+        &config,
+        initial.clone(),
+        temp.0.clone(),
+        BTreeMap::new(),
+        Limits::default(),
+    )
+    .unwrap();
+    let path = ["system", "plugin_path"];
+    assert_eq!(prepared.get(&path), Some(&json!("$DATA_DIR")));
+    assert_eq!(
+        prepared.resolve(&initial).unwrap().get(&path).unwrap(),
+        Some(&json!(temp.0.join("plugins")))
+    );
+    assert_eq!(
+        prepared
+            .resolve(&temp.context())
+            .unwrap()
+            .get(&path)
+            .unwrap(),
+        Some(&json!(temp.0.join("data")))
+    );
+    assert_eq!(
+        plan.packages().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        ["main"]
+    );
+}
+
+#[test]
+fn relative_plugin_expansion_keeps_native_absname_and_is_fixed_once() {
+    let temp = Temp::new();
+    let path = ["system", "plugin_path"];
+    let absolute = temp.0.join("fixture//./child");
+    for (input, expected) in [
+        ("$DATA_DIR", temp.0.join("fixture/.")),
+        ("./fixture//./", temp.0.join("fixture")),
+        ("fixture/child/..", temp.0.join("fixture/child/..")),
+        (absolute.to_str().unwrap(), absolute.clone()),
+        ("", PathBuf::new()),
+    ] {
+        let initial = Arc::new(
+            Context::new(Directories {
+                home: temp.0.to_str().unwrap().into(),
+                data: "./fixture//.".into(),
+                log: "logs".into(),
+            })
+            .unwrap(),
+        );
+        let config =
+            Configuration::from_value(json!({"system":{"plugin_path":input,"plugins":[]}}))
+                .unwrap();
+        let (prepared, plan) = Plan::prepare(
+            &config,
+            initial,
+            temp.0.clone(),
+            BTreeMap::new(),
+            Limits::default(),
+        )
+        .unwrap();
+        assert_eq!(plan.packages().count(), 0);
+        assert_eq!(prepared.get(&path), Some(&json!(expected)), "{input}");
+        assert_eq!(
+            prepared
+                .resolve(&temp.context())
+                .unwrap()
+                .get(&path)
+                .unwrap(),
+            Some(&json!(expected)),
+            "{input}"
+        );
+    }
+}
+
+#[test]
 fn empty_plugin_selection_expands_the_path_without_scanning_the_catalog() {
     let temp = Temp::new();
     temp.package("main", "1", json!({}));

@@ -169,14 +169,27 @@ impl Plan {
         let packages = if path.is_empty() {
             Vec::new()
         } else {
-            let root = cwd.join(path);
-            let root_text = root
-                .to_str()
-                .ok_or(Error::Manifest("plugin path encoding"))?;
-            let patch = crate::configuration::Configuration::from_value(
-                serde_json::json!({"system":{"plugin_path":root_text}}),
-            )?;
-            configuration = configuration.update(patch, false)?.into_configuration();
+            // aeu_plugins:maybe_expand_relpath/1 patches only relative roots.
+            // Absolute expansions are used for discovery without freezing the
+            // user's setup variables in the stored configuration.
+            let root = if std::path::Path::new(path).is_absolute() {
+                PathBuf::from(path)
+            } else {
+                // filename:absname drops redundant separators and interior
+                // dots, keeping parent components and a final literal dot.
+                let mut root: PathBuf = cwd.join(path).components().collect();
+                if path.rsplit(std::path::is_separator).next() == Some(".") {
+                    root.push(".");
+                }
+                let root_text = root
+                    .to_str()
+                    .ok_or(Error::Manifest("plugin path encoding"))?;
+                let patch = crate::configuration::Configuration::from_value(
+                    serde_json::json!({"system":{"plugin_path":root_text}}),
+                )?;
+                configuration = configuration.update(patch, false)?.into_configuration();
+                root
+            };
             if names.is_empty() {
                 Vec::new()
             } else {
