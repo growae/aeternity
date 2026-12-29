@@ -18,7 +18,21 @@ const CONTACT: [u8; 32] = [41; 32];
 pub(super) struct Options {
     pub(super) report: bool,
     pub(super) forwarding: bool,
+    pub(super) slow_client: bool,
     pub(super) stop: Option<(Role, bool)>,
+}
+
+pub(super) const OPERATION_TIMEOUT: Duration = Duration::from_millis(250);
+
+#[tokio::test]
+async fn funding_message_waits_for_client_space_and_hands_off_once() {
+    super::run(Case::SigningMessages(Options {
+        report: true,
+        forwarding: false,
+        slow_client: true,
+        stop: None,
+    }))
+    .await;
 }
 
 #[tokio::test]
@@ -36,6 +50,7 @@ async fn scenarios(report: bool) {
         super::run(Case::SigningMessages(Options {
             report,
             forwarding,
+            slow_client: false,
             stop: None,
         }))
         .await;
@@ -49,6 +64,7 @@ async fn terminal_reports_acquire_the_id_at_the_first_signature() {
             super::run(Case::SigningMessages(Options {
                 report: true,
                 forwarding: false,
+                slow_client: false,
                 stop: Some((role, bound)),
             }))
             .await;
@@ -72,7 +88,10 @@ async fn messages(owner: &Found) -> HistorySnapshot {
     let tags = vec!["inband_msg".into(), "message".into()];
     let Reply::History(history) = owner
         .commands
-        .history(HistoryQuery::new(64, None, Some(tags)).unwrap(), deadline())
+        .history(
+            HistoryQuery::new(128, None, Some(tags)).unwrap(),
+            deadline(),
+        )
         .unwrap()
         .wait(deadline())
         .await
@@ -199,6 +218,76 @@ async fn deliver(
     let (received, earlier) = rows.split_first().unwrap();
     frame(received, "rcv", &expected);
     assert_eq!(earlier, before.entries());
+}
+
+async fn slow_client(
+    sender: &Sender,
+    left: &Found,
+    right: &Found,
+    client: &mut Receiver,
+    channel: &[u8; 32],
+    before: HistorySnapshot,
+) -> HistorySnapshot {
+    const QUEUE: u8 = 32;
+    // Each accepted peer message records the receive and the client report.
+    // Wait for a full queue before sending the final frame on the same peer.
+    for n in 0..=QUEUE {
+        if n == QUEUE {
+            within(async {
+                let full = before.entries().len() + 2 * usize::from(QUEUE);
+                while messages(right).await.entries().len() < full {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+        }
+        initial_funding::send(
+            sender,
+            &Message::Inband {
+                channel_id: channel,
+                from: &left.account,
+                to: &right.account,
+                info: &[n],
+            },
+        )
+        .await;
+    }
+    // Let at least two publication attempts expire before draining the queue.
+    tokio::time::sleep(OPERATION_TIMEOUT * 3).await;
+    let mut delivered = Vec::new();
+    for n in 0..=QUEUE {
+        let report = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(report.tag, "message");
+        assert_eq!(report.channel, Some(*channel));
+        assert_eq!(report.notice.as_deref(), Some("direct"));
+        assert_eq!(
+            report.info,
+            Payload::Message {
+                from: Arc::from(left.account),
+                to: Arc::from(right.account),
+                info: Arc::from([n]),
+            }
+        );
+        delivered.push(report);
+    }
+    let after = messages(right).await;
+    let mut rows = after.entries();
+    for (n, report) in delivered.iter().enumerate().rev() {
+        assert_eq!(rows[0].entry.value.as_report(), Some(report));
+        frame(
+            &rows[1],
+            "rcv",
+            &Message::Inband {
+                channel_id: channel,
+                from: &left.account,
+                to: &right.account,
+                info: &[n as u8],
+            },
+        );
+        rows = &rows[2..];
+    }
+    assert_eq!(rows, before.entries());
+    after
 }
 
 fn conflict(id: &[u8; 32]) -> Rejected<'_> {
@@ -406,6 +495,11 @@ pub(super) async fn run(
     let total = 1 + count * (2 + usize::from(options.report));
     assert_eq!(before_a.entries().len(), total);
     assert_eq!(before_b.entries().len(), total);
+    let before_b = if options.slow_client {
+        slow_client(&from_a, &left, &right, &mut bc, &channel, before_b).await
+    } else {
+        before_b
+    };
     let signed = sign(&request, network, true);
     b.handle
         .submit_signature(SignTag::FundingCreated, signed.clone(), deadline())

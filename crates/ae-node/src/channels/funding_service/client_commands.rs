@@ -44,19 +44,18 @@ impl Driver {
                 )
                 .map_err(|e| Error::Client(Box::new(e)))?;
             self.reports.commit_history(logged);
-            self.reports
-                .report(
-                    "message",
-                    client::Payload::Message {
-                        from: Arc::from(from),
-                        to: Arc::from(to),
-                        info: Arc::from(info),
-                    },
-                    Some(notice.name().into()),
-                    self.deadline(),
-                )
-                .await
-                .map_err(|e| Error::Client(Box::new(e)))?;
+            // The peer frame has already been consumed and logged. A slow
+            // client must only delay its notice, never replay the receive.
+            FundingReport::Inband {
+                message: client::Payload::Message {
+                    from: Arc::from(from),
+                    to: Arc::from(to),
+                    info: Arc::from(info),
+                },
+                notice,
+            }
+            .deliver(&mut self.reports, self.config.operation_timeout)
+            .await?;
         }
         Ok(())
     }

@@ -824,7 +824,10 @@ async fn run_inner(case: Case) {
             .set("debug", options.stop.is_some())
             .unwrap();
         config.message_forwarding = options.forwarding;
-        config.reports.log_keep = 64;
+        config.reports.log_keep = if options.slow_client { 128 } else { 64 };
+        if options.slow_client {
+            config.operation_timeout = signing_messages::OPERATION_TIMEOUT;
+        }
     }
     if let Case::InitialProtocol(which) = case {
         config.reports.flags.set("debug", which.debug).unwrap();

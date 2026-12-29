@@ -395,6 +395,10 @@ struct Driver {
 enum FundingReport<'a> {
     Watched(&'a Signed, &'static str),
     Locked(client::Direction),
+    Inband {
+        message: client::Payload,
+        notice: ae_channels::inband::Notice,
+    },
     Open {
         funding: &'a mut funding::Funding,
         temporary: &'a [u8],
@@ -418,6 +422,15 @@ impl FundingReport<'_> {
                         .await
                 }
                 Self::Locked(direction) => reports.report_funding_lock(*direction, deadline).await,
+                Self::Inband { message, notice } => reports
+                    .report(
+                        "message",
+                        message.clone(),
+                        Some(notice.name().into()),
+                        deadline,
+                    )
+                    .await
+                    .map(|_| ()),
                 Self::Open {
                     funding,
                     temporary,
