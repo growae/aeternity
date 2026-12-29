@@ -259,6 +259,10 @@ async fn retained_reconnect_keeps_accepted_attachment_under_client_backpressure(
     run(Case::Retained(retained::Case::Slow)).await;
 }
 #[tokio::test]
+async fn retained_reconnect_survives_peer_loss_before_ack() {
+    run(Case::Retained(retained::Case::LostBeforeAck)).await;
+}
+#[tokio::test]
 async fn retained_reconnect_closing_preserves_reports_and_cache_token() {
     run(Case::Retained(retained::Case::Closing)).await;
 }
@@ -850,6 +854,7 @@ async fn run_inner(case: Case) {
                 retained::Case::Pair
                     | retained::Case::History
                     | retained::Case::Slow
+                    | retained::Case::LostBeforeAck
                     | retained::Case::Watch
                     | retained::Case::Invalid
                     | retained::Case::InvalidSlow

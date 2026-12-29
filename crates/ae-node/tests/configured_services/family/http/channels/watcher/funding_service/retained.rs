@@ -14,6 +14,7 @@ pub(super) enum Case {
     History,
     TerminalHistory,
     Slow,
+    LostBeforeAck,
     Closing,
     Watch,
     Invalid,
@@ -109,6 +110,9 @@ pub(super) async fn run(
         .change_token(bt.clone(), deadline())
         .await
         .unwrap();
+    if matches!(case, Case::LostBeforeAck) {
+        b.reports.change_log_keep(64).unwrap();
+    }
     if matches!(case, Case::Slow | Case::InvalidSlow) {
         for _ in 0..31 {
             b.reports
@@ -337,8 +341,9 @@ pub(super) async fn run(
         .await;
         tokio::join!(a.shutdown(), b.shutdown());
     } else {
+        let address = listener.local_addr();
         let mut peer = transport::connect(
-            listener.local_addr(),
+            address,
             binding,
             &admission,
             budget.clone(),
@@ -352,15 +357,13 @@ pub(super) async fn run(
         } else {
             raw.as_slice()
         };
+        let message = codec::Message::ChannelReestablish(codec::Reestablish {
+            chain_hash: &binding.chain,
+            channel_id: &binding.channel,
+            tx: request,
+        });
         peer.sender()
-            .try_send(
-                &codec::Message::ChannelReestablish(codec::Reestablish {
-                    chain_hash: &binding.chain,
-                    channel_id: &binding.channel,
-                    tx: request,
-                }),
-                deadline(),
-            )
+            .try_send(&message, deadline())
             .unwrap()
             .wait()
             .await
@@ -383,11 +386,52 @@ pub(super) async fn run(
         })
         .await;
         let watched = handle.channel_watch_count();
-        drop(
-            b.handle
-                .attach_responder(transport, first, deadline())
-                .unwrap(),
-        );
+        if matches!(case, Case::LostBeforeAck) {
+            // Deliver the accepted request after its sender has gone away.
+            peer.shutdown().await;
+            within(async {
+                while transport.sender().is_running() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            assert!(matches!(
+                b.handle
+                    .attach_responder(transport, first, deadline())
+                    .unwrap()
+                    .wait(deadline())
+                    .await
+                    .unwrap(),
+                service::Reply::Done
+            ));
+            reconnect::reports(&mut bc, &raw).await;
+            info(&mut bc, "peer_disconnected").await;
+            disconnected(&b.handle).await;
+            // The retained owner must listen again on the same address and
+            // handle a subsequent request without another direct attachment.
+            peer = transport::connect(
+                address,
+                binding,
+                &admission,
+                budget.clone(),
+                Default::default(),
+                deadline(),
+            )
+            .await
+            .unwrap();
+            peer.sender()
+                .try_send(&message, deadline())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+        } else {
+            drop(
+                b.handle
+                    .attach_responder(transport, first, deadline())
+                    .unwrap(),
+            );
+        }
         if matches!(case, Case::InvalidSlow) {
             assert!(matches!(
                 peer.receive(Instant::now() + Duration::from_millis(10))
@@ -443,9 +487,11 @@ pub(super) async fn run(
             assert!(
                 matches!(frame.message().unwrap(),codec::Message::ChannelReestablishAck(m) if m.tx==raw)
             );
-            if matches!(case, Case::Watch) {
+            if matches!(case, Case::Watch | Case::LostBeforeAck) {
                 info(&mut bc, "open").await;
                 assert_eq!(update_service::update(&mut bc, 1).await, raw);
+            }
+            if matches!(case, Case::Watch) {
                 deposit(handle, network, binding.channel, 3, &mut bc).await;
             }
             assert_eq!(handle.channel_watch_count(), watched);
@@ -454,6 +500,15 @@ pub(super) async fn run(
                 Err(ae_node::channels::client::Error::Timeout)
             ));
             let mut b = take(b).await;
+            if matches!(case, Case::LostBeforeAck) {
+                assert!(b.peer_connected());
+                let acknowledgments = b.reports().history(
+                    64,
+                    Some(&["snd".into()]),
+                    Some(&["channel_reest_ack".into()]),
+                );
+                assert_eq!(acknowledgments.len(), 2);
+            }
             if matches!(case, Case::Closing) {
                 reconnect::history::check(&mut b, "retained_closing", binding, &raw);
             }

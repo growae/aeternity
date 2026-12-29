@@ -3,7 +3,6 @@
 use super::*;
 use crate::channels::{reconnect::Connecting, reestablish};
 use ae_channels::opening::reconnect::{Binding, Transport};
-use std::{future::Future, pin::Pin};
 
 #[derive(Clone, Copy)]
 enum Stage {
@@ -18,11 +17,9 @@ enum Stage {
     Close,
     Failed,
 }
-type Sending = Pin<Box<dyn Future<Output = Result<(), session::Error>> + Send>>;
 pub(super) struct Pending {
     stage: Stage,
     first: Option<session::Received>,
-    sending: Option<Sending>,
     closing: bool,
     close: Option<client::PeerClose>,
     base: Arc<State>,
@@ -75,7 +72,6 @@ impl Session {
         self.reconnect = Some(Pending {
             stage: Stage::Validate,
             first: Some(first),
-            sending: None,
             closing: true,
             close: None,
             base: self
@@ -160,7 +156,6 @@ impl Session {
         self.reconnect = Some(Pending {
             stage: Stage::Retire,
             first: Some(first),
-            sending: None,
             closing,
             close: None,
             base,
@@ -272,57 +267,36 @@ impl Session {
                     self.reconnect.as_mut().unwrap().stage = Stage::Ack;
                 }
                 Stage::Ack => {
-                    if self.reconnect.as_ref().unwrap().sending.is_none() {
-                        let raw = self
-                            .reconnect
-                            .as_ref()
-                            .unwrap()
-                            .state
-                            .latest_signed()
-                            .map_err(|_| Error::Binding)?
-                            .1
-                            .encode();
-                        let message = codec::Message::ChannelReestablishAck(codec::Reestablish {
-                            chain_hash: &self.genesis,
-                            channel_id: &self.channel,
-                            tx: &raw,
-                        });
-                        let logged = self
-                            .established
-                            .reports
-                            .prepare_peer(client::Direction::Sent, &message)
-                            .map_err(|e| Error::Client(Box::new(e)))?;
-                        let ticket = self
-                            .established
-                            .channel
-                            .sender()
-                            .ok_or(Error::Peer(session::Error::Closed))?
-                            .try_send(&message, deadline)
-                            .map_err(Error::Peer)?;
-                        self.established.reports.commit_history(logged);
-                        // send_reestablish_ack_msg clears the FSM operation. A
-                        // closing responder may still have a signed settlement
-                        // waiting for unlock. Its watcher remains registered, but
-                        // the later notification must no longer submit that tx.
-                        let pending = self.reconnect.as_mut().unwrap();
-                        if pending.closing {
-                            self.solo = None;
-                        }
-                        pending.sending = Some(Box::pin(ticket.wait()));
-                    }
-                    let result = tokio::time::timeout_at(
-                        deadline,
-                        self.reconnect.as_mut().unwrap().sending.as_mut().unwrap(),
-                    )
-                    .await
-                    .map_err(|_| Error::Timeout)?;
+                    let raw = self
+                        .reconnect
+                        .as_ref()
+                        .unwrap()
+                        .state
+                        .latest_signed()
+                        .map_err(|_| Error::Binding)?
+                        .1
+                        .encode();
+                    let message = codec::Message::ChannelReestablishAck(codec::Reestablish {
+                        chain_hash: &self.genesis,
+                        channel_id: &self.channel,
+                        tx: &raw,
+                    });
+                    let logged = self
+                        .established
+                        .reports
+                        .prepare_peer(client::Direction::Sent, &message)
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    // aesc_session_noise:channel_reestablish_ack/2 is a cast.
+                    // A peer that left after sending its request still has a
+                    // separate disconnect event, processed after open entry.
+                    self.established.channel.post(&message, deadline)?;
+                    self.established.reports.commit_history(logged);
                     let p = self.reconnect.as_mut().unwrap();
-                    p.sending = None;
-                    if let Err(error) = result {
-                        p.stage = Stage::Failed;
-                        return Err(Error::Peer(error));
-                    }
-                    if !p.closing {
+                    if p.closing {
+                        // The watcher survives, but the operation waiting for
+                        // unlock must no longer submit its signed settlement.
+                        self.solo = None;
+                    } else {
                         self.established.reports.force_update_report();
                     }
                     p.stage = Stage::Enter;
