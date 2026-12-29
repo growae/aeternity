@@ -14,6 +14,7 @@ pub(super) enum Case {
     Busy,
     RejectionCapacity,
     Timer,
+    BusyTimeout { stop: bool },
     RetainedInvalid,
     RetainedCapacity,
     LatePeer,
@@ -43,6 +44,14 @@ async fn update_signature_rejection_at_full_history_recovers_before_retry() {
 #[tokio::test]
 async fn same_state_handoff_does_not_extend_absolute_idle_deadline() {
     super::run(super::Case::Inbox(Case::Timer)).await;
+}
+#[tokio::test]
+async fn busy_open_timeout_delivers_once_after_the_client_drains() {
+    super::run(super::Case::Inbox(Case::BusyTimeout { stop: false })).await;
+}
+#[tokio::test]
+async fn busy_open_timeout_still_honors_stop_with_a_full_client_queue() {
+    super::run(super::Case::Inbox(Case::BusyTimeout { stop: true })).await;
 }
 #[tokio::test]
 async fn rejected_resume_returns_exact_event_owner_and_keeps_original_receipts() {
@@ -219,6 +228,59 @@ async fn reject_at_capacity(
         .unwrap()
 }
 
+async fn busy_timeout(
+    node: &ae_node::runtime::Handle,
+    mut established: funding::Established,
+    mut client: Receiver,
+    stop: bool,
+) {
+    let channel = established.channel.id();
+    // Queue real reports on the established client before starting the
+    // dispatcher. The zero open timer fires with no free mailbox slots.
+    for n in 0..32 {
+        assert!(
+            established
+                .reports
+                .report("info", Payload::Info(n.to_string()), None, deadline())
+                .await
+                .unwrap()
+        );
+    }
+    let prior = established
+        .reports
+        .history_snapshot(&HistoryQuery::new(128, None, None).unwrap())
+        .unwrap();
+    let config = service::Config {
+        operation_timeout: Duration::from_millis(40),
+        ..Default::default()
+    };
+    let mut owner = node.start_channel_updates(established, config).unwrap();
+    // Keep the client stalled across several local delivery deadlines.
+    assert!(matches!(
+        owner
+            .finish(Instant::now() + Duration::from_millis(300))
+            .await,
+        Err(service::Error::Timeout)
+    ));
+    if stop {
+        owner.stop();
+        assert!(matches!(
+            owner.finish(deadline()).await,
+            Err(service::Error::Stopped)
+        ));
+        return;
+    }
+    for n in 0..32 {
+        let report = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(report.channel, Some(channel));
+        assert_eq!(report.info, Payload::Info(n.to_string()));
+    }
+    open_timeout(&mut client, channel, prior.entries(), None).await;
+    assert!(
+        matches!(owner.finish(deadline()).await, Err(service::Error::EventTimeout(state)) if state == "open")
+    );
+}
+
 pub(super) async fn run(
     case: Case,
     node: &ae_node::runtime::Handle,
@@ -232,6 +294,11 @@ pub(super) async fn run(
     funding_handle: funding::Handle,
     signed: ae_execution::channels::state::Signed,
 ) {
+    if let Case::BusyTimeout { stop } = case {
+        boxed_case(|| busy_timeout(node, a, ac, stop)).await;
+        b.shutdown().await;
+        return;
+    }
     if matches!(case, Case::LatePeer | Case::DiscardCapacity) {
         continuity(
             node,

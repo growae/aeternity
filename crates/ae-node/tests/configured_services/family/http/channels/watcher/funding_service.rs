@@ -806,7 +806,10 @@ async fn run_inner(case: Case) {
             )]))
             .unwrap();
     }
-    if matches!(case, Case::SignatureZero) {
+    if matches!(
+        case,
+        Case::SignatureZero | Case::Inbox(inbox::Case::BusyTimeout { .. })
+    ) {
         config.timeouts =
             ae_channels::timers::Policy::normalize(std::collections::BTreeMap::from([(
                 "open".into(),

@@ -834,25 +834,35 @@ async fn prepare_peer_down(
     match action {
         Disconnect::Keep => Ok(false),
         Disconnect::Stop => Err(Error::PeerClosed),
-        // A full local mailbox must not turn a retained disconnect into
-        // termination. report() times out before publishing either the
-        // notice or its history row. Keep the original receive row and
-        // retry just this send under the driver's stop and runtime guards.
-        Disconnect::Reestablish => loop {
-            match reports
-                .report(
-                    "info",
-                    client::Payload::Info("peer_disconnected".into()),
-                    None,
-                    Instant::now() + operation_timeout,
-                )
-                .await
-            {
-                Ok(_) => return Ok(true),
-                Err(client::Error::Timeout) => tokio::time::sleep(Duration::from_millis(1)).await,
-                Err(e) => return Err(Error::Round(Box::new(round::Error::Client(Box::new(e))))),
-            }
-        },
+        Disconnect::Reestablish => {
+            deliver_info(reports, "peer_disconnected", operation_timeout).await?;
+            Ok(true)
+        }
+    }
+}
+
+// Both events are already logged. A full mailbox must not change the
+// native outcome. A timed-out reservation commits neither the report
+// nor its history row, so retry just the send under the driver's guards.
+async fn deliver_info(
+    reports: &mut client::Session,
+    info: &'static str,
+    operation_timeout: Duration,
+) -> Result<(), Error> {
+    loop {
+        match reports
+            .report(
+                "info",
+                client::Payload::Info(info.into()),
+                None,
+                Instant::now() + operation_timeout,
+            )
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(client::Error::Timeout) => tokio::time::sleep(Duration::from_millis(1)).await,
+            Err(e) => return Err(Error::Round(Box::new(round::Error::Client(Box::new(e))))),
+        }
     }
 }
 
@@ -893,15 +903,6 @@ impl Driver {
     }
     fn publish(&mut self) -> Result<(), Error> {
         self.status.send_replace(status_of(&mut self.session)?);
-        Ok(())
-    }
-    async fn report(&mut self, tag: &str, info: client::Payload) -> Result<(), Error> {
-        let deadline = self.deadline();
-        self.session
-            .reports()
-            .report(tag, info, None, deadline)
-            .await
-            .map_err(|e| Error::Round(Box::new(round::Error::Client(Box::new(e)))))?;
         Ok(())
     }
     fn answer(command: Command, result: Result<Reply, CommandError>) {
@@ -1354,8 +1355,12 @@ impl Driver {
                             .map_err(|e| {
                                 Error::Round(Box::new(round::Error::Client(Box::new(e))))
                             })?;
-                        self.report("info", client::Payload::Info("timeout".into()))
-                            .await?;
+                        deliver_info(
+                            self.session.reports(),
+                            "timeout",
+                            self.config.operation_timeout,
+                        )
+                        .await?;
                         return Err(Error::EventTimeout(name));
                     }
                 },
