@@ -317,6 +317,34 @@ impl Budget {
             .ok_or(Stop::ResourceLimit)?;
         self.bytes(count.checked_mul(bytes).ok_or(Stop::ResourceLimit)?)
     }
+    // MSTORE and MSTORE8 touch at most two sparse words. A zero fragment
+    // can only preserve or remove an entry. Write it first so the other
+    // fragment can reuse a freed slot, even when it is at the lower address.
+    fn store(&mut self, memory: &mut Memory, address: BigUint, data: &[u8]) -> Result<(), Stop> {
+        debug_assert!(matches!(data.len(), 1 | 32));
+        if data.iter().all(|&v| v == 0) {
+            memory.write_area(&address, data);
+            return Ok(());
+        }
+        let offset = (&address % 32u8).to_usize().expect("remainder below 32");
+        let (address, data) = if offset + data.len() > 32 {
+            let (low, high) = data.split_at(32 - offset);
+            if low.iter().all(|&v| v == 0) {
+                memory.write_area(&address, low);
+                (address + low.len(), high)
+            } else if high.iter().all(|&v| v == 0) {
+                memory.write_area(&(&address + low.len()), high);
+                (address, low)
+            } else {
+                (address, data)
+            }
+        } else {
+            (address, data)
+        };
+        self.memory(memory, &address, data.len())?;
+        memory.write_area(&address, data);
+        Ok(())
+    }
     pub fn bytes(&mut self, n: usize) -> Result<(), Stop> {
         self.check()?;
         self.bytes = self.bytes.checked_sub(n).ok_or(Stop::ResourceLimit)?;
@@ -860,17 +888,15 @@ fn run<E>(
                 let v = s.memory.load(&a);
                 push(&mut s, budget, v)?;
             }
-            0x52 => {
-                let a = pop(&mut s)?.unsigned();
-                let v = pop(&mut s)?;
-                budget.memory(&s.memory, &a, 32)?;
-                s.memory.store(&a, v);
-            }
-            0x53 => {
-                let a = pop(&mut s)?.unsigned();
-                let v = pop(&mut s)?;
-                budget.memory(&s.memory, &a, 1)?;
-                s.memory.store8(&a, v.0[31]);
+            0x52 | 0x53 => {
+                let address = pop(&mut s)?.unsigned();
+                let value = pop(&mut s)?;
+                let data = if op == 0x53 {
+                    &value.0[31..]
+                } else {
+                    &value.0[..]
+                };
+                budget.store(&mut s.memory, address, data)?;
             }
             0x54 => {
                 let address = pop(&mut s)?.unsigned();

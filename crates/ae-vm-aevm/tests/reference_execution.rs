@@ -831,3 +831,117 @@ fn padded_extcodecopy_clips_partial_words_and_honors_work_limits() {
     assert!(matches!(limited(20), Ok(Outcome::Complete(_))));
     assert_eq!(s, before);
 }
+
+#[test]
+fn zero_stores_expand_msize_and_charge_gas_without_retaining_words() {
+    // Unaligned MSTORE 0 at byte 1 and MSTORE8 256 at byte 64.
+    let code = vec![0x60, 0, 0x60, 1, 0x52, 0x61, 1, 0, 0x60, 64, 0x53, 0x59, 0];
+    let limits = Limits {
+        max_memory_words: 0,
+        ..Limits::default()
+    };
+    for version in [
+        Version::Sophia1,
+        Version::Solidity1,
+        Version::Sophia2,
+        Version::Sophia3,
+        Version::Sophia4,
+    ] {
+        let mut s = State::new(
+            version,
+            code.clone(),
+            29u8.into(),
+            gas::FloatProfile::Otp26Word64,
+        );
+        let Outcome::Complete(done) = execution::evaluate(&s, limits).unwrap() else {
+            panic!("zero stores should finish")
+        };
+        assert_eq!(done.stack, [Word::from(96)]);
+        assert!(done.gas.is_zero());
+        assert!(done.memory.words().is_empty());
+        s.gas -= 1u8;
+        assert_eq!(
+            execution::evaluate(&s, limits).unwrap(),
+            Outcome::Error {
+                reason: Failure::OutOfGas,
+                gas: BigUint::zero()
+            }
+        );
+        s.code[7] = 1;
+        s.gas += 1u8;
+        assert_eq!(execution::evaluate(&s, limits), Err(Stop::ResourceLimit));
+    }
+}
+
+#[test]
+fn unaligned_stores_reuse_the_last_live_word_in_either_direction() {
+    let limits = Limits {
+        max_memory_words: 1,
+        ..Limits::default()
+    };
+    let mut high_byte = [0; 32];
+    high_byte[0] = 1;
+    for offset in 1..32u8 {
+        let right = vec![0x60, 1, 0x60, 0, 0x52, 0x60, 7, 0x60, offset, 0x52, 0x59, 0];
+        let mut left = vec![0x60, 7, 0x60, offset, 0x52, 0x7f];
+        left.extend(high_byte);
+        left.extend([0x60, offset, 0x52, 0x59, 0]);
+        for (code, address, byte) in [(right, 31 + offset, 7), (left, offset, 1)] {
+            let s = State::new(
+                Version::Sophia1,
+                code,
+                26u8.into(),
+                gas::FloatProfile::Otp26Word64,
+            );
+            let before = s.clone();
+            let Outcome::Complete(done) = execution::evaluate(&s, limits).unwrap() else {
+                panic!("one live word should fit")
+            };
+            let mut expected = Memory::default();
+            expected.store8(&63u8.into(), 0);
+            expected.store8(&address.into(), byte);
+            assert_eq!(done.memory, expected);
+            assert_eq!(done.stack, [Word::from(64)]);
+            assert!(done.gas.is_zero());
+            assert_eq!(s, before);
+        }
+    }
+    // A write that leaves nonzero data on both sides still requires two slots.
+    high_byte[31] = 7;
+    let mut s = State::new(
+        Version::Sophia1,
+        vec![0x52, 0],
+        9u8.into(),
+        gas::FloatProfile::Otp26Word64,
+    );
+    s.stack = vec![Word::from(1), Word(high_byte)];
+    let before = s.clone();
+    assert_eq!(execution::evaluate(&s, limits), Err(Stop::ResourceLimit));
+    assert_eq!(s, before);
+    let Outcome::Complete(done) = execution::evaluate(&s, Limits::default()).unwrap() else {
+        panic!("retry with room for both words")
+    };
+    assert_eq!(done.memory.words().len(), 2);
+    assert!(done.gas.is_zero());
+}
+
+#[test]
+fn repeated_unaligned_zero_stores_finish_at_the_original_gas_boundary() {
+    let mut code = vec![0x61, 0x10, 0, 0x5b];
+    for _ in 0..128 {
+        code.extend([0x60, 0, 0x60, 1, 0x52]);
+    }
+    code.extend([0x60, 1, 0x90, 3, 0x80, 0x60, 3, 0x57, 0x59, 0]);
+    let s = State::new(
+        Version::Sophia1,
+        code,
+        4_825_099u32.into(),
+        gas::FloatProfile::Otp26Word64,
+    );
+    let Outcome::Complete(done) = execution::evaluate(&s, Limits::default()).unwrap() else {
+        panic!("4,096 batches should fit")
+    };
+    assert_eq!(done.stack, [Word::from(64), Word::ZERO]);
+    assert!(done.gas.is_zero());
+    assert!(done.memory.words().is_empty());
+}
