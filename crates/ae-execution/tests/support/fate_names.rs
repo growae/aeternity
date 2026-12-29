@@ -423,3 +423,195 @@ fn protected_name_host_faults_escape_contract_catches_and_retry_original_outcome
         assert!(remote_tests::check(outcome, terminal(&row)).is_none());
     }
 }
+
+#[test]
+fn projected_name_operations_publish_without_rewriting_cached_objects() {
+    for id in [24, 36, 48, 60, 72] {
+        let faults = Faults::default();
+        let mut host = fault_host(context_tests::chain_base(&selected(id)), &faults);
+        host.name_write(&request(id), 6, VmVersion::Three, Limits::default())
+            .unwrap();
+        remote_tests::assert_chain(&host, &terminal(&selected(id))["state"]["chain"]);
+        let store = host.names.tree().store().clone();
+        let calls = ae_state::calls::Calls::from_root(None, store.clone()).unwrap();
+        let channels = ae_state::channels::Channels::from(ae_trie::Trie::new(store));
+        faults.writes_left.set(Some(0));
+        faults.reads_left.set(Some(0));
+        if id == 48 {
+            // Reading a cached record must preserve the projected indexes.
+            assert!(
+                host.name_read(b"abcdefghijklmn.chain", None, Limits::default())
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        assert!(matches!(
+            host.final_trees(
+                &calls,
+                &channels,
+                Limits {
+                    max_nodes: 0,
+                    ..Limits::default()
+                }
+            ),
+            Err(HostFailure::ResourceLimit)
+        ));
+        let (published, left) = host
+            .final_trees(&calls, &channels, Limits::default())
+            .unwrap();
+        assert_eq!(published.names.root_hash(), host.names.root_hash());
+        assert_eq!(
+            published.names.cache_root_hash(),
+            host.names.cache_root_hash()
+        );
+        faults.writes_left.set(None);
+        faults.reads_left.set(None);
+
+        // Rebuilding the same records must charge exactly the same budget.
+        let mut cold = host.clone();
+        let mut records = std::mem::take(&mut cold.name_cache);
+        cold.name_cache.names.append(&mut records.names);
+        cold.name_cache.commitments.append(&mut records.commitments);
+        cold.name_cache.auctions.append(&mut records.auctions);
+        let (rebuilt, budget) = cold
+            .final_trees(&calls, &channels, Limits::default())
+            .unwrap();
+        assert_eq!(rebuilt.roots(), published.roots());
+        assert_eq!(
+            rebuilt.names.cache_root_hash(),
+            published.names.cache_root_hash()
+        );
+        assert_eq!(
+            (left.max_nodes, left.max_bytes),
+            (budget.max_nodes, budget.max_bytes)
+        );
+    }
+}
+
+#[test]
+fn repeated_preclaims_only_write_the_new_commitment_and_retry_every_step() {
+    let faults = Faults::default();
+    let mut host = fault_host(context_tests::chain_base(&selected(24)), &faults);
+    let request = |n| Request::Preclaim {
+        owner: small(1).to_vec(),
+        commitment: small(n),
+    };
+    let mut expected = host.names.clone();
+    for n in 80..88 {
+        host.name_write(&request(n), 6, VmVersion::Three, Limits::default())
+            .unwrap();
+        let c = host.name_cache.commitments.get(&small(n)).unwrap();
+        expected.insert_commitment(c).unwrap();
+        assert_eq!(expected.root_hash(), host.names.root_hash());
+        assert_eq!(expected.cache_root_hash(), host.names.cache_root_hash());
+    }
+    let mut reference = host.clone();
+    reference
+        .name_write(&request(88), 6, VmVersion::Three, Limits::default())
+        .unwrap();
+    faults.writes_left.set(Some(256));
+    expected
+        .insert_commitment(&reference.name_cache.commitments[&small(88)])
+        .unwrap();
+    let required = 256 - faults.writes_left.take().unwrap();
+    assert!(required > 0);
+    for allowed in 0..=required {
+        let mut trial = host.clone();
+        let initial = format!("{trial:?}");
+        faults.writes_left.set(Some(allowed));
+        let run = trial.name_write(&request(88), 6, VmVersion::Three, Limits::default());
+        let remaining = faults.writes_left.take().unwrap();
+        assert_eq!(remaining, 0);
+        if allowed < required {
+            assert!(matches!(run, Err(HostFailure::Backend(_))));
+            assert_eq!(format!("{trial:?}"), initial);
+            trial
+                .name_write(&request(88), 6, VmVersion::Three, Limits::default())
+                .unwrap();
+        } else {
+            run.unwrap();
+        }
+        assert_eq!(trial.names.root_hash(), expected.root_hash());
+        assert_eq!(trial.names.cache_root_hash(), expected.cache_root_hash());
+        assert_eq!(trial.events, reference.events);
+        let before = format!("{trial:?}");
+        assert!(
+            trial
+                .name_write(&request(88), 6, VmVersion::Three, Limits::default())
+                .is_err()
+        );
+        assert_eq!(format!("{trial:?}"), before);
+    }
+}
+
+#[test]
+fn restored_name_indexes_and_in_place_edits_force_fresh_projection() {
+    use ae_state::names::Names;
+    let mut host = context_tests::chain_base(&selected(48));
+    let hash = hashing::name_hash(b"abcdefghijklmn.chain").0;
+    host.name_write(&request(48), 6, VmVersion::Three, Limits::default())
+        .unwrap();
+    for base in [false, true] {
+        let mut restored = host.clone();
+        let tree = if base {
+            restored.name_base.as_mut().unwrap()
+        } else {
+            &mut restored.names
+        };
+        let mut changed = tree.clone();
+        let mut extra = changed.name(hash).unwrap().unwrap();
+        extra.expires_by = 20111.into();
+        changed.enter_name(&extra).unwrap();
+        assert_ne!(changed.cache_root_hash(), tree.cache_root_hash());
+        *tree = Names::from_roots(
+            tree.root_hash(),
+            changed.cache_root_hash(),
+            tree.tree().store().clone(),
+            changed.cache().store().clone(),
+        )
+        .unwrap();
+        let mut expected = restored.name_base.clone().unwrap();
+        expected.enter_name(&host.name_cache.names[&hash]).unwrap();
+        let (published, _) = restored
+            .final_trees(&Default::default(), &Default::default(), Limits::default())
+            .unwrap();
+        assert_eq!(published.names.root_hash(), expected.root_hash());
+        assert_eq!(
+            published.names.cache_root_hash(),
+            expected.cache_root_hash()
+        );
+        restored
+            .name_write(&request(24), 6, VmVersion::Three, Limits::default())
+            .unwrap();
+        expected
+            .insert_commitment(restored.name_cache.commitments.values().next().unwrap())
+            .unwrap();
+        assert_eq!(restored.names.cache_root_hash(), expected.cache_root_hash());
+        assert_eq!(restored.names.root_hash(), expected.root_hash());
+    }
+    host.name_cache.names.get_mut(&hash).unwrap().expires_by = 21111.into();
+    let (changed, _) = host
+        .final_trees(&Default::default(), &Default::default(), Limits::default())
+        .unwrap();
+    assert_ne!(changed.names.root_hash(), host.names.root_hash());
+    assert_ne!(
+        changed.names.cache_root_hash(),
+        host.names.cache_root_hash()
+    );
+    assert_eq!(
+        changed.names.name(hash).unwrap().unwrap().expires_by,
+        21111.into()
+    );
+    // A second update supersedes the first one in the invocation.
+    let mut next = request(48);
+    let Request::Update { ttl: Some(ttl), .. } = &mut next else {
+        unreachable!()
+    };
+    ttl.value = Value::Integer(20.into());
+    host.name_write(&next, 6, VmVersion::Three, Limits::default())
+        .unwrap();
+    let mut expected = host.name_base.clone().unwrap();
+    expected.enter_name(&host.name_cache.names[&hash]).unwrap();
+    assert_eq!(host.names.cache_root_hash(), expected.cache_root_hash());
+    assert_eq!(host.names.root_hash(), expected.root_hash());
+}

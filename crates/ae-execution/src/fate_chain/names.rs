@@ -27,11 +27,14 @@ use num_bigint::{BigInt, Sign};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Default)]
-pub struct Cache {
+pub struct Records {
     pub names: BTreeMap<[u8; 32], Name>,
     pub commitments: BTreeMap<[u8; 32], Commitment>,
     pub auctions: BTreeMap<[u8; 33], Auction>,
 }
+
+pub type Cache = super::publication::Cache<Records>;
+
 impl Cache {
     pub(super) fn budget(&self, mut limits: Limits) -> Result<Limits, HostFailure<Error>> {
         let mut take = |n: usize| {
@@ -143,7 +146,8 @@ pub(super) fn read_hash<S: NodeReader, C: NodeReader>(
     limits: Limits,
 ) -> Result<Option<Read>, HostFailure<Error>> {
     cache.budget(limits)?;
-    let found = match cache.names.get(&key) {
+    let cached = cache.names.get(&key);
+    let found = match cached {
         Some(n) => Some(n.clone()),
         None => names.name(key).map_err(backend)?,
     };
@@ -168,10 +172,12 @@ pub(super) fn read_hash<S: NodeReader, C: NodeReader>(
             pointers: ae_state::names::sanitize_pointers(&n.pointers),
         }
     };
-    let mut next = cache.clone();
-    next.names.insert(key, n);
-    next.budget(limits)?;
-    *cache = next;
+    if cached.is_none() {
+        let mut next = cache.clone();
+        next.names.insert(key, n);
+        next.budget(limits)?;
+        *cache = next;
+    }
     Ok(Some(result))
 }
 fn scalar(n: &Unsigned) -> BigInt {
@@ -265,8 +271,11 @@ pub fn write<A: NodeWriter + Clone, C: NodeWriter + Clone>(
     state.name_cache.budget(limits)?;
     let mut next = state.clone();
     let mut base = state.name_base.as_ref().unwrap_or(&state.names).clone();
-    next.names = base.clone();
-    next.name_cache.flush(&mut next.names)?;
+    if !state.name_cache.matches(&base, &state.names) {
+        next.names = base.clone();
+        next.name_cache.flush(&mut next.names)?;
+    }
+    let mut fresh_preclaim = false;
     let context = Context {
         name_claim_bid_timeout: next.name_claim_bid_timeout.clone(),
         height: next.height,
@@ -301,13 +310,17 @@ pub fn write<A: NodeWriter + Clone, C: NodeWriter + Clone>(
                 next.height,
             )
             .map_err(|e| fail(op, e))?;
-            next.name_cache.commitments.insert(
-                *commitment,
-                next.names
-                    .commitment(*commitment)
-                    .map_err(backend)?
-                    .expect("inserted"),
-            );
+            fresh_preclaim = next
+                .name_cache
+                .commitments
+                .insert(
+                    *commitment,
+                    next.names
+                        .commitment(*commitment)
+                        .map_err(backend)?
+                        .expect("inserted"),
+                )
+                .is_none();
             (
                 owner,
                 NameOperation::Preclaim {
@@ -502,9 +515,14 @@ pub fn write<A: NodeWriter + Clone, C: NodeWriter + Clone>(
         },
     );
     next.name_cache.budget(limits)?;
-    next.name_base = Some(base.clone());
-    next.names = base;
-    next.name_cache.flush(&mut next.names)?;
+    // A new preclaim already added its only record and expiry entry.
+    // Rebuild replacements from the base so superseded TTLs stay local.
+    if !fresh_preclaim {
+        next.names = base.clone();
+        next.name_cache.flush(&mut next.names)?;
+    }
+    next.name_cache.mark_projected(&base, &next.names);
+    next.name_base = Some(base);
     *state = next;
     Ok(dynamic)
 }
