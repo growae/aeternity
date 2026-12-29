@@ -885,6 +885,8 @@ impl Driver {
                                 &codec::Message::FundingSigned(message),
                             )
                             .map_err(|e| Error::Client(Box::new(e)))?;
+                        // half_signed/3 only returns the new log after pool admission.
+                        owned.opening_history = self.opening_history();
                         self.reports.commit_history(logged);
                     }
                     (
@@ -916,6 +918,7 @@ impl Driver {
                 .broadcast(self.deadline())
                 .await
                 .map_err(|e| Error::Funding(Box::new(e)))?;
+            owned.opening_history = None;
             self.info("funding_signed").await?;
         }
         let watch_deadline = self.deadline();

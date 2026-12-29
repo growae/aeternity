@@ -10,6 +10,7 @@ pub(super) enum Case {
     Broadcast,
     PeerDisconnect,
     PeerBeforeSignature,
+    PoolRejected,
     PeerAwaitingCreated,
 }
 #[tokio::test]
@@ -23,6 +24,48 @@ async fn funding_termination_deadline_retires_a_full_client_queue() {
 #[tokio::test]
 async fn broadcast_funding_owner_survives_cancelled_report_until_terminal_delivery() {
     super::run(super::Case::FundingTermination(Case::Broadcast)).await;
+}
+
+#[tokio::test]
+async fn rejected_channel_create_restores_half_signed_terminal_history() {
+    super::run(super::Case::FundingTermination(Case::PoolRejected)).await;
+}
+
+async fn rejected_create(owner: &mut Running, client: &mut Receiver) {
+    use ae_storage::pool::{Failure, worker};
+    let Err(Error::Funding(error)) = owner.finish(deadline()).await else {
+        panic!("expected a pool rejection")
+    };
+    assert!(
+        matches!(
+            error.as_ref(),
+            ae_node::channels::funding::Error::Pool(worker::Error::Service(Failure::Policy(
+                ae_mempool::pool::Error::NonceTooHigh
+            )))
+        ),
+        "{error:?}"
+    );
+    let died = client.recv(deadline()).await.unwrap().message;
+    assert!(died.channel.is_some());
+    assert_eq!(
+        died.info,
+        Payload::Died(ExitReason::Exception("function_clause".into()))
+    );
+    let debug = client.recv(deadline()).await.unwrap().message;
+    assert_eq!(debug.channel, died.channel);
+    let Payload::Log(entries) = &debug.info else {
+        panic!("missing half_signed history")
+    };
+    let sent = &entries[0].entry;
+    assert_eq!(
+        (sent.operation.as_str(), sent.tag.as_str()),
+        ("snd", "funding_created")
+    );
+    assert!(!entries.iter().any(|row| row.entry.tag == "funding_signed"));
+    assert!(matches!(
+        client.recv(deadline()).await,
+        Err(client::Error::Closed)
+    ));
 }
 
 #[tokio::test]
@@ -160,18 +203,23 @@ pub(super) async fn run(
         assert!(!sender.is_running());
         return;
     }
-    for _ in 0..32 {
-        let invalid = SignedTransaction::new(request.signed().transaction().clone(), vec![]);
-        assert!(matches!(
-            a.handle
-                .submit_signature(SignTag::Create, invalid, deadline())
-                .unwrap()
-                .wait(deadline())
-                .await,
-            Err(CommandError::Signature(_))
-        ));
+    if !matches!(case, Case::PoolRejected) {
+        for _ in 0..32 {
+            let invalid = SignedTransaction::new(request.signed().transaction().clone(), vec![]);
+            assert!(matches!(
+                a.handle
+                    .submit_signature(SignTag::Create, invalid, deadline())
+                    .unwrap()
+                    .wait(deadline())
+                    .await,
+                Err(CommandError::Signature(_))
+            ));
+        }
     }
-    if matches!(case, Case::Broadcast | Case::PeerDisconnect) {
+    if matches!(
+        case,
+        Case::Broadcast | Case::PeerDisconnect | Case::PoolRejected
+    ) {
         a.handle
             .submit_signature(SignTag::Create, sign(&request, network, false), deadline())
             .unwrap()
@@ -187,6 +235,15 @@ pub(super) async fn run(
             .wait(deadline())
             .await
             .unwrap();
+        if matches!(case, Case::PoolRejected) {
+            rejected_create(&mut a, &mut ac).await;
+            assert!(!sender.is_running());
+            transaction_report(&mut bc, "funding_created").await;
+            assert!(
+                matches!(b.finish(deadline()).await, Err(Error::Funding(error)) if matches!(error.as_ref(), ae_node::channels::funding::Error::Closed))
+            );
+            return;
+        }
         let pool = handle
             .pow()
             .unwrap()

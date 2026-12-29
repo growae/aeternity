@@ -833,6 +833,13 @@ async fn run_inner(case: Case) {
         config.reports.flags.set("debug", which.debug).unwrap();
         config.reports.log_keep = 64;
     }
+    if matches!(
+        case,
+        Case::FundingTermination(funding_termination::Case::PoolRejected)
+    ) {
+        // Both parties can sign this create, but the local pool rejects its future nonce.
+        config.create.nonce = Some(100_000.into());
+    }
     if matches!(case, Case::FundingTermination(_)) {
         config.operation_timeout = Duration::from_millis(500);
     }

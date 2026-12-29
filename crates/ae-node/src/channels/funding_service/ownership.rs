@@ -183,6 +183,17 @@ impl Driver {
                     {
                         client::ExitReason::Atom("normal".into())
                     }
+                    // A rejected create enters fallback_to_stable_state/1 before
+                    // there is a signed state. A failed worker or a later watch
+                    // lookup is not a rejection of this broadcast.
+                    Error::Funding(e)
+                        if matches!(e.as_ref(), funding::Error::Pool(error) if !error.is_operational())
+                            && owned.funding.as_ref().is_some_and(|funding| {
+                                funding.exchange().phase() == Phase::AwaitingBroadcast
+                            }) =>
+                    {
+                        client::ExitReason::Exception("function_clause".into())
+                    }
                     Error::PeerClosed => client::ExitReason::Atom("disconnect".into()),
                     Error::Funding(error) if matches!(error.as_ref(), funding::Error::Closed) => {
                         client::ExitReason::Atom("disconnect".into())
