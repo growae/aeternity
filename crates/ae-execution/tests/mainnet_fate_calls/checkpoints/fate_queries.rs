@@ -48,7 +48,7 @@ fn check_logs(record: &Call, call: &J, subject: [u8; 32]) {
 
 // Replay a second way, one signed transaction at a time. Queries can be
 // created and answered in one microblock, leaving no pending value at its tip.
-fn check_trace(
+pub(super) fn check_trace(
     state: &Trees,
     ctx: &Context,
     cfg: &transactions::Config<'_>,
@@ -97,7 +97,11 @@ fn check_trace(
         if let Some(call) = &result.transactions.accepted[0].1.call {
             let item = calls.next().unwrap();
             assert_eq!(item["index"], i);
-            check_logs(call, item, key(&step["subject"]));
+            check_logs(
+                call,
+                item,
+                key(item.get("subject").unwrap_or(&step["subject"])),
+            );
         }
         let (after, names, oracles) = roots(&current);
         assert_eq!(after.hash().0, key(&expected["root"]));

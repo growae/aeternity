@@ -5,6 +5,8 @@ use ae_execution::transactions::batch;
 mod accounts;
 #[path = "checkpoints/aevm.rs"]
 mod aevm;
+#[path = "checkpoints/answered_queries.rs"]
+mod answered_queries;
 #[path = "checkpoints/canonical.rs"]
 mod canonical;
 #[path = "checkpoints/channel_history.rs"]

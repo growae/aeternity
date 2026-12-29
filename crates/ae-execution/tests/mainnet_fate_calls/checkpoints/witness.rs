@@ -1,5 +1,6 @@
 use super::*;
 use crate::historical_state::{open, roots};
+use ae_state::oracles::Oracles;
 use ae_tx::TransactionKind as Kind;
 use ae_types::Hash256;
 
@@ -24,6 +25,7 @@ fn check_missing(
         Kind::ContractCreate | Kind::ContractCall | Kind::GaMeta | Kind::GaAttach => {
             incomplete.contracts = empty.contracts
         }
+        Kind::OracleResponse => incomplete.oracles = empty.oracles,
         Kind::NamePreclaim | Kind::NameClaim | Kind::NameTransfer | Kind::NameRevoke => {
             incomplete.names = empty.names
         }
@@ -59,6 +61,22 @@ pub(super) fn replay_checked(
         &J,
     ),
 ) -> Kind {
+    replay_in(case, &DATA["profiles"][0], None, check_subject, inspect).0
+}
+
+pub(super) fn replay_in(
+    case: &J,
+    profile: &J,
+    carried: Option<Oracles>,
+    check_subject: fn(&Trees, &J, &J),
+    inspect: impl FnOnce(
+        &Trees,
+        &Context,
+        &transactions::Config<'_>,
+        &[SignedTransaction<Transaction>],
+        &J,
+    ),
+) -> (Kind, Oracles) {
     let step = &case["step"];
     let mut row = case["context"].clone();
     let decode = |v: &J| Header::decode(&bytes(v), HeaderMode::ProofOfWork).unwrap();
@@ -107,8 +125,13 @@ pub(super) fn replay_checked(
     }
     let fees = case["prior_fees"].as_u64().unwrap();
     let mut state = open(case, parent.common().state_hash);
+    if let Some(oracles) = carried {
+        assert_eq!(oracles.root_hash(), state.oracles.root_hash());
+        assert_eq!(oracles.cache_root_hash(), state.oracles.cache_root_hash());
+        state.oracles = oracles;
+    }
     check_subject(&state, step, &step["before"]);
-    with_config(&row, &DATA["profiles"][0], |ctx, cfg| {
+    with_config(&row, profile, |ctx, cfg| {
         check_missing(&state, &signed, index, ctx, &cfg);
         inspect(&state, ctx, &cfg, &signed, step);
         execute_step(&mut state, ctx, &cfg, &signed, step, fees, roots);
@@ -122,5 +145,5 @@ pub(super) fn replay_checked(
     assert_eq!(names, cache(&step["expiry"][0]));
     assert_eq!(oracles, cache(&step["expiry"][1]));
     check_subject(&state, step, &step["after"]);
-    signed[index].transaction().view().kind()
+    (signed[index].transaction().view().kind(), state.oracles)
 }
