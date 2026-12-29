@@ -290,10 +290,21 @@ fn original_history_parameter_types_enums_and_integer_coercions() {
             n
         );
     }
+    let numeric: Value = serde_json::from_str(&format!(r#"{{"n":{}}}"#, "1".repeat(4097))).unwrap();
     assert!(matches!(
-        Query::from_params(&serde_json::json!({"n":"1".repeat(4097)})),
+        Query::from_params(&numeric),
         Err(QueryError::Capacity)
     ));
+    for text in [
+        format!("{}x", "9".repeat(4097)),
+        format!("-{}.0", "9".repeat(4097)),
+        format!("{}+2", "0".repeat(4096)),
+    ] {
+        assert_eq!(
+            Query::from_params(&serde_json::json!({"n":text})).unwrap_err(),
+            QueryError::Invalid("n")
+        );
+    }
     let repeated = Query::from_params(&serde_json::json!({"type":vec!["rpt";65]})).unwrap();
     assert_eq!(repeated.operations, Some(vec!["rpt".to_owned()]));
     assert!(matches!(

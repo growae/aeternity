@@ -1,6 +1,5 @@
 use super::*;
 use serde_json::Value;
-use std::borrow::Cow;
 
 #[derive(Debug, Clone)]
 pub struct Query {
@@ -46,23 +45,27 @@ impl Query {
             None => 10,
             Some(value) => {
                 let text = match value {
-                    Value::String(s) => Cow::Borrowed(s.as_str()),
-                    Value::Number(n) => Cow::Owned(n.to_string()),
+                    // The frame decoder limits numeric tokens independently
+                    // from strings. A decimal string may include leading zeros.
+                    Value::String(s) => s.as_str(),
+                    Value::Number(n) => {
+                        let text = n.as_str();
+                        if text.len() > ae_codec::jsx::Limits::default().number_bytes {
+                            return Err(QueryError::Capacity);
+                        }
+                        text
+                    }
                     _ => return Err(QueryError::Invalid("n")),
                 };
-                if text.len() > 4096 {
-                    return Err(QueryError::Capacity);
-                }
-                let digits = text.strip_prefix(['-', '+']).unwrap_or(&text);
+                // Validate the full spelling even after the count overflows.
+                let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
                 if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
                     return Err(QueryError::Invalid("n"));
                 }
                 if text.starts_with('-') {
                     1
                 } else {
-                    text.parse::<u64>()
-                        .ok()
-                        .map_or(i64::MAX, |n| n.min(i64::MAX as u64) as i64)
+                    digits.parse::<i64>().unwrap_or(i64::MAX)
                 }
             }
         };

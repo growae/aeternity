@@ -58,7 +58,15 @@ mod tests {
         types.push("rpt");
         let mut tags = vec!["debug"; 65];
         tags.push("info");
+        let zeros = "0".repeat(4096);
+        let digits = "9".repeat(4097);
         for (params, count) in [
+            (json!({"n":format!("+{zeros}2")}), 2),
+            (json!({"n":format!("{zeros}0")}), 1),
+            (json!({"n":format!("-{zeros}")}), 1),
+            (json!({"n":format!("-{digits}")}), 1),
+            (json!({"n":digits}), 3),
+            (json!({"n":format!("{zeros}9223372036854775808")}), 3),
             (json!({}), 3),
             (json!({"type":[]}), 0),
             (json!({"tag":[]}), 0),
@@ -75,8 +83,11 @@ mod tests {
             let direct = client::HistoryQuery::from_params(&params).unwrap();
             let request =
                 json!({"jsonrpc":"2.0","method":"channels.history.fetch","params":params,"id":9});
-            let jsonrpc::Action::Invoke(invocation) = jsonrpc::decode(request.as_object().unwrap())
-            else {
+            let frame = serde_json::to_vec(&request).unwrap();
+            let requests = jsonrpc::unpack_websocket(&frame, Default::default())
+                .unwrap()
+                .unwrap();
+            let jsonrpc::Action::Invoke(invocation) = jsonrpc::decode(&requests[0]) else {
                 panic!("history request was rejected");
             };
             let [jsonrpc::Argument::Options(options)] = invocation.arguments.as_slice() else {
