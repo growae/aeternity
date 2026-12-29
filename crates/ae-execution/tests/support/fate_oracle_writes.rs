@@ -829,9 +829,109 @@ fn cached_queries_check_both_expiry_indexes_when_restoring_snapshots() {
             changed.cache().store().clone(),
         )
         .unwrap();
+        // Publishing the restored snapshot directly must also detect the
+        // changed index. Only pre-invocation deadlines survive a rebuild.
+        let (published, _) = restored
+            .final_trees(&Default::default(), &Default::default(), Limits::default())
+            .unwrap();
+        let mut expected = restored.oracle_base.clone().unwrap();
+        for oracle in host.oracle_reads.oracles.values() {
+            expected.enter_oracle(oracle).unwrap();
+        }
+        for query in host.oracle_reads.queries.values() {
+            expected.enter_query(query).unwrap();
+        }
+        assert_eq!(published.oracles.root_hash(), expected.root_hash());
+        assert_eq!(
+            published.oracles.cache_root_hash(),
+            expected.cache_root_hash()
+        );
         restored
             .oracle_write(&request(29), 6, Limits::default())
             .unwrap();
         assert_oracle_projection(&restored);
+    }
+}
+
+#[test]
+fn published_oracles_reuse_clean_projections_and_retry_changed_records() {
+    for id in [0, 29, 58, 87] {
+        let faults = Faults::default();
+        let mut host = fault_host(context_tests::chain_base(&selected(id)), &faults);
+        let store = host.oracles.tree().store().clone();
+        let calls = ae_state::calls::Calls::from_root(None, store.clone()).unwrap();
+        let channels = ae_state::channels::Channels::from(ae_trie::Trie::new(store));
+        for _ in 0..if id == 29 { 8 } else { 1 } {
+            host.oracle_write(&request(id), 6, Limits::default())
+                .unwrap();
+            assert_oracle_projection(&host);
+            faults.writes_left.set(Some(0));
+            faults.reads_left.set(Some(0));
+            assert!(matches!(
+                host.final_trees(
+                    &calls,
+                    &channels,
+                    Limits {
+                        max_nodes: 0,
+                        ..Limits::default()
+                    }
+                ),
+                Err(HostFailure::ResourceLimit)
+            ));
+            let (published, left) = host
+                .final_trees(&calls, &channels, Limits::default())
+                .unwrap();
+            faults.reads_left.set(None);
+            faults.writes_left.set(None);
+            assert_eq!(published.oracles.root_hash(), host.oracles.root_hash());
+            assert_eq!(
+                published.oracles.cache_root_hash(),
+                host.oracles.cache_root_hash()
+            );
+            let mut dirty = host.clone();
+            // Force a full projection of the same values for comparison.
+            let records = &mut *dirty.oracle_reads;
+            assert!(!records.oracles.is_empty());
+            let (rebuilt, budget) = dirty
+                .final_trees(&calls, &channels, Limits::default())
+                .unwrap();
+            assert_eq!(rebuilt.roots(), published.roots());
+            assert_eq!(
+                rebuilt.oracles.cache_root_hash(),
+                published.oracles.cache_root_hash()
+            );
+            assert_eq!(left.max_nodes, budget.max_nodes);
+            assert_eq!(left.max_bytes, budget.max_bytes);
+        }
+        // Record edits do not touch the working trie. A failed fallback
+        // cannot publish a partially updated expiry index.
+        let mut changed = host.clone();
+        changed
+            .oracle_reads
+            .oracles
+            .get_mut(&small(1))
+            .unwrap()
+            .expires_by = 2000.into();
+        let before = format!("{changed:?}");
+        faults.writes_left.set(Some(0));
+        assert!(matches!(
+            changed.final_trees(&calls, &channels, Limits::default()),
+            Err(HostFailure::Backend(_))
+        ));
+        faults.writes_left.set(None);
+        assert_eq!(before, format!("{changed:?}"));
+        let (after, _) = changed
+            .final_trees(&calls, &channels, Limits::default())
+            .unwrap();
+        assert_ne!(after.oracles.root_hash(), host.oracles.root_hash());
+        assert_ne!(
+            after.oracles.cache_root_hash(),
+            host.oracles.cache_root_hash()
+        );
+        assert_eq!(
+            after.oracles.oracle(small(1)).unwrap().unwrap().expires_by,
+            2000.into()
+        );
+        assert_eq!(before, format!("{changed:?}"));
     }
 }

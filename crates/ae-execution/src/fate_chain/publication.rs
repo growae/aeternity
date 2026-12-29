@@ -23,9 +23,7 @@ impl<A: NodeWriter + Clone, C: NodeWriter + Clone> State<A, C> {
         let remaining = self.name_cache.budget(remaining)?;
         let remaining = self.oracle_reads.budget(remaining)?;
         let contracts = self.contract_cache.materialize(&self.contracts, limits)?;
-        // Earlier host operations may have projected intermediate cache
-        // values for reads. Rebuild against their saved base, so superseded
-        // TTLs are not added to the final expiry indexes.
+        // Rebuild names against the saved base to exclude superseded TTLs.
         let mut names = self.name_base.as_ref().unwrap_or(&self.names).clone();
         self.name_cache
             .flush(&mut names)
@@ -35,8 +33,17 @@ impl<A: NodeWriter + Clone, C: NodeWriter + Clone> State<A, C> {
                 }
                 error => error,
             })?;
-        let mut oracles = self.oracle_base.as_ref().unwrap_or(&self.oracles).clone();
-        self.oracle_reads.flush(&mut oracles)?;
+        // An oracle operation may already have published the entire cache
+        // to its working tree. Reads and restored snapshots can invalidate
+        // that projection even if the primary records look unchanged.
+        let oracles = match self.oracle_base.as_ref() {
+            Some(base) if self.oracle_reads.matches(base, &self.oracles) => self.oracles.clone(),
+            base => {
+                let mut tree = base.unwrap_or(&self.oracles).clone();
+                self.oracle_reads.flush(&mut tree)?;
+                tree
+            }
+        };
         Ok((
             Trees {
                 accounts: self.accounts.clone(),
