@@ -12,8 +12,8 @@ fn submit(
 ) -> Result<(UnixStream, Waiter), Response> {
     let (socket, client) = UnixStream::pair().unwrap();
     let arguments = RollbackArguments::parse(&["--height=-2", "-b", "deferred", "-w"]).unwrap();
-    let waiter = modes.submit_rollback(
-        arguments,
+    let waiter = modes.submit_database(
+        DatabaseCommand::Rollback(arguments),
         stopped,
         socket.into_split().0,
         Instant::now() + WAIT,
@@ -24,7 +24,7 @@ fn submit(
 async fn claim(modes: &Modes) -> RollbackRequest {
     match modes.next_transition().await.unwrap() {
         TransitionRequest::Rollback(ticket) => ticket,
-        TransitionRequest::Switch(_) => panic!("expected rollback"),
+        _ => panic!("expected rollback"),
     }
 }
 
@@ -87,11 +87,11 @@ async fn reload_rejects_queued_stale_and_detached_requests_without_disturbing_a_
     assert!(submit(&modes, &old).is_err());
     let (_retire, fresh) = watch::channel(false);
     let (_client, wait) = submit(&modes, &fresh).unwrap();
-    assert_eq!(stale.wait().await, rejected());
+    assert_eq!(stale.wait().await, rejected(false));
     let ticket = claim(&modes).await;
     assert!(ticket.is_open());
     drop(ticket);
-    assert_eq!(wait.wait().await, uncertain());
+    assert_eq!(wait.wait().await, uncertain(false));
     assert!(modes.select(Offline).unwrap().is_none());
 }
 
@@ -115,11 +115,11 @@ async fn close_and_expiry_distinguish_unclaimed_work_from_an_uncertain_result() 
             }
             if let Some(ticket) = ticket {
                 assert!(!ticket.is_open());
-                assert_eq!(wait.wait().await, uncertain());
+                assert_eq!(wait.wait().await, uncertain(false));
                 assert!(modes.select(Offline).is_err());
                 ticket.finish(Ok("late".into()));
             } else {
-                assert_eq!(wait.wait().await, rejected());
+                assert_eq!(wait.wait().await, rejected(false));
             }
             assert_eq!(modes.select(Offline).is_err(), close);
         }
@@ -136,7 +136,7 @@ async fn disconnect_cancels_unclaimed_work_and_keeps_a_claimed_slot_exclusive_un
         tokio::time::timeout(Duration::from_secs(2), wait.wait())
             .await
             .unwrap(),
-        rejected()
+        rejected(false)
     );
     let (client, wait) = submit(&modes, &stopped).unwrap();
     let owner = claim(&modes).await;
@@ -146,7 +146,7 @@ async fn disconnect_cancels_unclaimed_work_and_keeps_a_claimed_slot_exclusive_un
         .unwrap()
         .unwrap();
     assert!(!owner.is_open());
-    assert_eq!(wait.wait().await, uncertain());
+    assert_eq!(wait.wait().await, uncertain(false));
     assert!(submit(&modes, &stopped).is_err());
     drop(owner);
     let (_client, wait) = submit(&modes, &stopped).unwrap();
@@ -165,7 +165,7 @@ async fn an_unpolled_waiter_cannot_authorize_late_dispatch_or_a_legacy_mode_owne
             .await
             .is_err()
     );
-    assert_eq!(expired.wait().await, rejected());
+    assert_eq!(expired.wait().await, rejected(false));
     let (_second, pending) = submit(&modes, &stopped).unwrap();
     assert!(
         tokio::time::timeout(Duration::from_secs(1), modes.next())
@@ -177,4 +177,60 @@ async fn an_unpolled_waiter_cannot_authorize_late_dispatch_or_a_legacy_mode_owne
         Response::error("Rollback owner unavailable")
     );
     assert!(modes.select(Offline).unwrap().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn migration_excludes_rollbacks_and_switches_even_if_its_waiter_leaves() {
+    let modes = Modes::new(Offline);
+    let (_, stopped) = watch::channel(false);
+    let (socket, client) = UnixStream::pair().unwrap();
+    let waiter = modes
+        .submit_database(
+            DatabaseCommand::Migrate { silent: true },
+            &stopped,
+            socket.into_split().0,
+            Instant::now() + WAIT,
+        )
+        .unwrap();
+    assert!(modes.select(Maintenance).is_err());
+    assert!(submit(&modes, &stopped).is_err());
+    let TransitionRequest::Migrate(ticket) = modes.next_transition().await.unwrap() else {
+        panic!()
+    };
+    assert!(ticket.silent() && ticket.is_open());
+    ticket.mode(Offline, Maintenance);
+    modes.suspend();
+    assert_eq!(modes.selected(), Maintenance);
+    ticket.mode(Maintenance, Offline);
+    assert_eq!(modes.selected(), Offline);
+    ticket.mode(Maintenance, Maintenance);
+    modes.resume();
+    drop(client);
+    assert_eq!(waiter.wait().await, uncertain(true));
+    assert!(!ticket.is_open());
+    assert!(modes.select(Offline).is_err());
+    assert!(submit(&modes, &stopped).is_err());
+    ticket.finish(Err("not_rocksdb".into()));
+    assert_eq!(modes.selected(), Maintenance);
+    assert!(submit(&modes, &stopped).is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn unclaimed_migration_cannot_cross_a_generation_boundary() {
+    let modes = Modes::new(Offline);
+    let (_retire, stopped) = watch::channel(false);
+    let (socket, _client) = UnixStream::pair().unwrap();
+    let waiter = modes
+        .submit_database(
+            DatabaseCommand::Migrate { silent: false },
+            &stopped,
+            socket.into_split().0,
+            Instant::now() + WAIT,
+        )
+        .unwrap();
+    modes.suspend();
+    assert_eq!(waiter.wait().await, rejected(true));
+    modes.resume();
+    assert_eq!(modes.selected(), Offline);
+    assert!(submit(&modes, &stopped).is_ok());
 }

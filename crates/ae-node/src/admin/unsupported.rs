@@ -15,6 +15,9 @@ impl Listener {
     pub fn path(&self) -> &Path {
         unreachable!("unsupported listener")
     }
+    pub fn with_migrations(self) -> Self {
+        self
+    }
     pub fn with_rollbacks(self) -> Self {
         self
     }
@@ -55,6 +58,28 @@ impl ModeChange {
 pub enum TransitionRequest {
     Switch(ModeChange),
     Rollback(RollbackRequest),
+    Migrate(MigrationRequest),
+}
+pub struct MigrationRequest {
+    _private: (),
+}
+impl MigrationRequest {
+    pub fn silent(&self) -> bool {
+        unreachable!("unsupported listener")
+    }
+    pub fn mode(
+        &self,
+        _: crate::configuration::resolution::ApplicationMode,
+        _: crate::configuration::resolution::ApplicationMode,
+    ) {
+        unreachable!("unsupported listener")
+    }
+    pub fn is_open(&self) -> bool {
+        false
+    }
+    pub fn finish(self, _: std::result::Result<String, String>) {
+        unreachable!("unsupported listener")
+    }
 }
 pub struct RollbackRequest {
     _private: (),

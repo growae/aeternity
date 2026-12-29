@@ -16,7 +16,7 @@ use tokio::{
 mod modes;
 mod state_scan;
 use modes::Modes;
-pub use modes::{ModeChange, RollbackRequest, TransitionRequest};
+pub use modes::{MigrationRequest, ModeChange, RollbackRequest, TransitionRequest};
 
 // Keep the socket and mode selection for the application lifetime. Other
 // commands must be bound to the generation that accepted their connection.
@@ -49,11 +49,13 @@ struct Services {
     logging: Option<crate::operational_log::Handle>,
     modes: Option<Modes>,
     rollbacks: bool,
+    migrations: bool,
     generation: Arc<Mutex<Option<Arc<Generation>>>>,
 }
 pub struct Listener {
     mode_changes: bool,
     rollbacks: bool,
+    migrations: bool,
     listener: UnixListener,
     path: SocketPath,
     cpu: blocking::Pool,
@@ -77,6 +79,7 @@ impl Listener {
             logging: None,
             mode_changes: false,
             rollbacks: false,
+            migrations: false,
         })
     }
     /// Bind the application-owned logger without transferring its shutdown owner.
@@ -87,6 +90,11 @@ impl Listener {
     /// Enable when the process owner polls next_mode_change or next_transition.
     pub fn with_mode_changes(mut self) -> Self {
         self.mode_changes = true;
+        self
+    }
+    /// Also requires with_mode_changes and an owner polling next_transition.
+    pub fn with_migrations(mut self) -> Self {
+        self.migrations = true;
         self
     }
     /// Also requires with_mode_changes and an owner polling next_transition.
@@ -127,6 +135,7 @@ impl Listener {
             logging: self.logging.clone(),
             modes: self.mode_changes.then(|| Modes::new(parent.mode())),
             rollbacks: self.mode_changes && self.rollbacks,
+            migrations: self.mode_changes && self.migrations,
             generation: Arc::new(Mutex::new(Some(Generation::new(
                 parent,
                 configuration,
@@ -295,6 +304,7 @@ async fn serve(
     let received = tokio::time::Instant::now();
     let Services {
         rollbacks,
+        migrations,
         logging,
         modes,
         scans,
@@ -325,6 +335,8 @@ async fn serve(
                     Operation::ModeStatus(_) | Operation::Switch(_)
                 ) {
                     "Application mode unavailable"
+                } else if matches!(request.operation, Operation::Migrate { .. }) {
+                    "Migration owner unavailable"
                 } else if matches!(request.operation, Operation::Rollback(_)) {
                     "Rollback owner unavailable"
                 } else if matches!(request.operation, Operation::Status) {
@@ -408,9 +420,17 @@ async fn serve(
                 if *stopped.borrow() || !parent.status().ready || cancel.cancelled() {
                     return Err(Response::error(unavailable));
                 }
+                if let Operation::Migrate { silent } = request.operation {
+                    return Ok((
+                        Pending::Database(DatabaseCommand::Migrate { silent }),
+                        request.timeout,
+                        mutates,
+                        outcome,
+                    ));
+                }
                 if let Operation::Rollback(arguments) = request.operation {
                     return Ok((
-                        Pending::Rollback(arguments),
+                        Pending::Database(DatabaseCommand::Rollback(arguments)),
                         request.timeout,
                         mutates,
                         outcome,
@@ -581,13 +601,17 @@ async fn serve(
             return;
         }
     };
-    if let Pending::Rollback(arguments) = pending {
+    if let Pending::Database(arguments) = pending {
+        let enabled = match &arguments {
+            DatabaseCommand::Rollback(_) => rollbacks,
+            DatabaseCommand::Migrate { .. } => migrations,
+        };
         let (reader, mut writer) = socket.into_split();
         let ticket = match (&modes, &lease) {
-            (Some(owner), Some(generation)) if rollbacks => {
-                owner.submit_rollback(arguments, &generation.stopped, reader, received + timeout)
+            (Some(owner), Some(generation)) if enabled => {
+                owner.submit_database(arguments, &generation.stopped, reader, received + timeout)
             }
-            _ => Err(Response::error("Rollback owner unavailable")),
+            _ => Err(arguments.unavailable()),
         };
         // A process-owner command can drain this very generation. The
         // waiter must not keep a lease, retire receiver or preparation credit.

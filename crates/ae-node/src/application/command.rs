@@ -202,7 +202,7 @@ impl Command {
             && help == "help"
             && matches!(
                 command.to_str(),
-                Some("db_rollback" | "status" | "offline" | "maintenance")
+                Some("db_rollback" | "db_migrate" | "status" | "offline" | "maintenance")
             )
         {
             return Ok(Self::Help);
@@ -213,6 +213,7 @@ impl Command {
                 Some(
                     "admin"
                         | "db_safe_access_scan"
+                        | "db_migrate"
                         | "db_rollback"
                         | "status"
                         | "offline"

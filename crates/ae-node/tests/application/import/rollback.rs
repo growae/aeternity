@@ -479,3 +479,104 @@ fn db_rollback_whitelist_uses_loaded_roma_checkpoints_below_each_tip() {
     assert_eq!(view.client_location(tx.hash()).unwrap(), Some(micro_id));
     assert_eq!(source(&lab), original);
 }
+
+#[test]
+fn db_migrate_checks_the_imported_store_and_restores_each_prior_mode() {
+    let lab = imported();
+    let dir = Directory::new();
+    let socket = dir.path();
+    let mut process = start(&lab, &socket);
+    let first = ready(&process);
+    top(&first, row("key", 4));
+    for args in [&["--bad"][..], &["--silent=maybe"], &["-s", "bad"]] {
+        assert!(!cli(&socket, "db_migrate", args).status.success());
+        modes(&socket, false, false);
+        top(&first, row("key", 4));
+    }
+    let out = cli(&socket, "db_migrate", &[]);
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    let output = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        output.contains(" Will migrate []\nMigrate complete. Res: {ok,{{0,{0,0,"),
+        "{output}"
+    );
+    assert!(output.ends_with("}},[]}}\n"), "{output}");
+    assert!(addresses(&ready(&process)).is_empty());
+    top(&ready(&process), row("key", 4));
+    modes(&socket, false, false);
+
+    change_mode(&socket, "offline");
+    assert!(ready(&process)["sync"].is_null());
+    let out = cli(&socket, "admin", &["db_migrate", "--silent"]);
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    let output = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        output.starts_with("Migrate complete. Res: {ok,{{0,{0,0,"),
+        "{output}"
+    );
+    assert_eq!(output.lines().count(), 1);
+    assert!(addresses(&ready(&process)).is_empty());
+    let current = ready(&process);
+    assert!(current["sync"].is_null());
+    modes(&socket, true, false);
+
+    change_mode(&socket, "maintenance");
+    assert!(addresses(&ready(&process)).is_empty());
+    let out = cli(&socket, "db_migrate", &["-s"]);
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    modes(&socket, false, true);
+    stop(&mut process);
+    // A layout check keeps the complete imported chain, including the
+    // spend in the microblock immediately before the last key.
+    let opened = open(&lab);
+    let view = opened.configured().chain().database().view().unwrap();
+    let end = row("key", 4);
+    let tip = hash(&end["hash"]);
+    let micro = hash(&row("micro", 3)["hash"]);
+    let tx = hash(&DATA["transaction_hash"]);
+    assert_eq!(view.status().tip, Some(tip));
+    assert_eq!(view.canonical_key(4).unwrap(), Some(tip));
+    assert_eq!(
+        view.require_record(tip).unwrap().roots,
+        roots(&end["snapshot"])
+    );
+    assert!(view.is_canonical(micro).unwrap());
+    assert_eq!(view.location(tx).unwrap(), Some(micro));
+    assert_eq!(view.client_location(tx).unwrap(), Some(micro));
+    view.verify_tip().unwrap();
+}
+
+#[test]
+fn db_migrate_rejects_other_backends_in_maintenance_and_allows_recovery() {
+    for persist in [true, false] {
+        let lab = native_archive(&DATA, "key");
+        let mut config = lab.config();
+        config["chain"]["persist"] = json!(persist);
+        config["chain"]["db_backend"] = json!(if persist { "mnesia" } else { "rocksdb" });
+        lab.write("node.json", &config);
+        let dir = Directory::new();
+        let socket = dir.path();
+        let mut process = start(&lab, &socket);
+        let first = ready(&process);
+        let address = addresses(&first)[0];
+        let original = get(address, "/v3/key-blocks/current");
+        let out = cli(&socket, "db_migrate", &[]);
+        assert!(!out.status.success(), "{out:?}");
+        let message = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            message.contains("ERROR: {error,not_rocksdb}\nNode will remain in maintenance mode"),
+            "{message}"
+        );
+        assert!(addresses(&ready(&process)).is_empty());
+        modes(&socket, false, true);
+        let back = cli(&socket, "maintenance", &["off"]);
+        assert!(back.status.success(), "{back:?}");
+        let current = ready(&process);
+        modes(&socket, false, false);
+        assert_eq!(
+            get(addresses(&current)[0], "/v3/key-blocks/current"),
+            original
+        );
+        stop(&mut process);
+    }
+}

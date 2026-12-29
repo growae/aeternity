@@ -1,4 +1,4 @@
-use super::{Modes, Response, State, watch};
+use super::{ApplicationMode, Modes, Response, State, TransitionRequest, watch};
 use crate::admin::{RESPONSE_BYTES, RollbackArguments};
 use std::{
     io,
@@ -9,10 +9,10 @@ use std::{
 };
 use tokio::{net::unix::OwnedReadHalf, sync::oneshot, time::Instant};
 
-// Unlike mode selections a rollback has exactly one client. Its identity and
+// Unlike mode selections a database command has exactly one client. Its identity and
 // liveness follow the request across the owner's intentional generation drain.
 struct Call {
-    arguments: RollbackArguments,
+    migration: bool,
     client: OwnedReadHalf,
     lost: AtomicBool,
     deadline: Instant,
@@ -36,9 +36,22 @@ impl Call {
 pub(super) struct Slot {
     call: Arc<Call>,
     reply: oneshot::Sender<Response>,
-    pub(super) claimed: bool,
+    command: Option<DatabaseCommand>,
 }
-pub struct RollbackRequest {
+impl Slot {
+    pub(super) fn rolling_back(&self) -> bool {
+        !self.call.migration && self.claimed()
+    }
+
+    pub(super) fn claimed(&self) -> bool {
+        self.command.is_none()
+    }
+}
+use crate::admin::DatabaseCommand;
+pub type RollbackRequest = DatabaseRequest<RollbackArguments>;
+pub type MigrationRequest = DatabaseRequest<bool>;
+pub struct DatabaseRequest<T> {
+    arguments: T,
     modes: Option<Modes>,
     call: Arc<Call>,
 }
@@ -48,25 +61,34 @@ pub(in crate::admin::unix) struct Waiter {
     reply: oneshot::Receiver<Response>,
 }
 
-fn uncertain() -> Response {
+fn uncertain(migration: bool) -> Response {
+    if migration {
+        return Response::error(
+            "Migration outcome is unknown. Check the application mode before retrying.",
+        );
+    }
     Response::error("Rollback outcome is unknown. Check the chain before issuing another command.")
 }
-fn rejected() -> Response {
+fn rejected(migration: bool) -> Response {
+    if migration {
+        return Response::error("Migration cancelled before the owner accepted it");
+    }
     Response::error("Rollback cancelled before the owner accepted it")
 }
 
 impl State {
     fn matches_call(&self, call: &Arc<Call>) -> bool {
-        self.rollback
+        self.database
             .as_ref()
             .is_some_and(|s| Arc::ptr_eq(&s.call, call))
     }
-    pub(super) fn retire_rollback(&mut self, closing: bool) {
-        if let Some(slot) = self.rollback.take_if(|s| closing || !s.claimed) {
-            let _ = slot.reply.send(if slot.claimed {
-                uncertain()
+    pub(super) fn retire_database(&mut self, closing: bool) {
+        if let Some(slot) = self.database.take_if(|s| closing || !s.claimed()) {
+            let claimed = slot.claimed();
+            let _ = slot.reply.send(if claimed {
+                uncertain(slot.call.migration)
             } else {
-                rejected()
+                rejected(slot.call.migration)
             });
         }
     }
@@ -76,45 +98,46 @@ impl Modes {
     pub(in crate::admin::unix) fn suspend(&self) {
         let mut state = self.0.state.lock().unwrap();
         state.suspended = true;
-        state.retire_rollback(false);
+        state.retire_database(false);
     }
 
     pub(in crate::admin::unix) fn resume(&self) {
         self.0.state.lock().unwrap().suspended = false;
     }
 
-    pub(in crate::admin::unix) fn submit_rollback(
+    pub(in crate::admin::unix) fn submit_database(
         &self,
-        arguments: RollbackArguments,
+        command: DatabaseCommand,
         retired: &watch::Receiver<bool>,
         client: OwnedReadHalf,
         deadline: Instant,
     ) -> Result<Waiter, Response> {
         let mut state = self.0.state.lock().unwrap();
+        let migration = matches!(command, DatabaseCommand::Migrate { .. });
         // Suspend marks this state first and retires the old generation
         // before resume. Check both under the same lock as admission.
         if state.closed || state.suspended || *retired.borrow() {
-            return Err(rejected());
+            return Err(rejected(migration));
         }
-        if state.rollback.is_some() || state.pending.is_some() || state.selected != state.current {
+        if state.database.is_some() || state.pending.is_some() || state.selected != state.current {
             return Err(Response::error(
                 "An application transition is already pending",
             ));
         }
         let call = Arc::new(Call {
-            arguments,
+            migration,
             client,
             lost: AtomicBool::new(false),
             deadline,
         });
         if !call.live() {
-            return Err(rejected());
+            return Err(rejected(migration));
         }
         let (send, reply) = oneshot::channel();
-        state.rollback = Some(Slot {
+        state.database = Some(Slot {
             call: call.clone(),
             reply: send,
-            claimed: false,
+            command: Some(command),
         });
         self.0.changed.notify_one();
         Ok(Waiter {
@@ -124,32 +147,57 @@ impl Modes {
         })
     }
 
-    pub(super) fn claim_rollback(&self, state: &mut State) -> Option<RollbackRequest> {
-        let slot = state.rollback.as_mut()?;
-        if slot.claimed {
+    pub(super) fn claim_database(&self, state: &mut State) -> Option<TransitionRequest> {
+        let slot = state.database.as_mut()?;
+        if slot.claimed() {
             return None;
         }
         if slot.reply.is_closed() || !slot.call.live() {
-            state.retire_rollback(false);
+            state.retire_database(false);
             return None;
         }
-        slot.claimed = true;
-        Some(RollbackRequest {
-            modes: Some(self.clone()),
-            call: slot.call.clone(),
+        let modes = Some(self.clone());
+        let call = slot.call.clone();
+        Some(match slot.command.take()? {
+            DatabaseCommand::Rollback(arguments) => TransitionRequest::Rollback(DatabaseRequest {
+                modes,
+                call,
+                arguments,
+            }),
+            DatabaseCommand::Migrate { silent } => TransitionRequest::Migrate(DatabaseRequest {
+                modes,
+                call,
+                arguments: silent,
+            }),
         })
     }
 }
 
-impl RollbackRequest {
-    pub fn arguments(&self) -> &RollbackArguments {
-        &self.call.arguments
+impl MigrationRequest {
+    pub fn silent(&self) -> bool {
+        self.arguments
     }
 
+    // Keep status and the next operator selection in step with the owner
+    // throughout both transitions, including a failed restoration.
+    pub fn mode(&self, current: ApplicationMode, selected: ApplicationMode) {
+        let mut state = self.modes.as_ref().unwrap().0.state.lock().unwrap();
+        if state.matches_call(&self.call) {
+            state.current = current;
+            state.selected = selected;
+        }
+    }
+}
+impl RollbackRequest {
+    pub fn arguments(&self) -> &RollbackArguments {
+        &self.arguments
+    }
+}
+impl<T> DatabaseRequest<T> {
     /// Check again before commit. A lost reply after that check is ambiguous.
     pub fn is_open(&self) -> bool {
         let state = self.modes.as_ref().unwrap().0.state.lock().unwrap();
-        state.rollback.as_ref().is_some_and(|slot| {
+        state.database.as_ref().is_some_and(|slot| {
             Arc::ptr_eq(&slot.call, &self.call) && !slot.reply.is_closed() && self.call.live()
         })
     }
@@ -162,7 +210,7 @@ impl RollbackRequest {
         self.complete(if reply.text.len() <= RESPONSE_BYTES {
             reply
         } else {
-            uncertain()
+            uncertain(self.call.migration)
         });
     }
 
@@ -170,15 +218,16 @@ impl RollbackRequest {
         if let Some(modes) = self.modes.take() {
             let mut state = modes.0.state.lock().unwrap();
             if state.matches_call(&self.call) {
-                let _ = state.rollback.take().unwrap().reply.send(reply);
+                state.selected = state.current;
+                let _ = state.database.take().unwrap().reply.send(reply);
             }
         }
     }
 }
-impl Drop for RollbackRequest {
+impl<T> Drop for DatabaseRequest<T> {
     fn drop(&mut self) {
         if self.modes.is_some() {
-            self.complete(uncertain());
+            self.complete(uncertain(self.call.migration));
         }
     }
 }
@@ -187,7 +236,7 @@ impl Waiter {
     pub(in crate::admin::unix) async fn wait(mut self) -> Response {
         tokio::select! {
             biased;
-            result = &mut self.reply => return result.unwrap_or_else(|_| uncertain()),
+            result = &mut self.reply => return result.unwrap_or_else(|_| uncertain(self.call.migration)),
             _ = self.call.disconnected() => (),
             _ = tokio::time::sleep_until(self.call.deadline) => (),
         }
@@ -197,12 +246,12 @@ impl Waiter {
             return reply;
         }
         self.reply.close();
-        if state.matches_call(&self.call) && !state.rollback.as_ref().unwrap().claimed {
-            state.rollback = None;
-            return rejected();
+        if state.matches_call(&self.call) && !state.database.as_ref().unwrap().claimed() {
+            state.database = None;
+            return rejected(self.call.migration);
         }
         // Only the owner can release a claimed slot, even after a timeout.
-        uncertain()
+        uncertain(self.call.migration)
     }
 }
 impl Drop for Waiter {
@@ -210,7 +259,7 @@ impl Drop for Waiter {
         let mut state = self.modes.0.state.lock().unwrap();
         self.reply.close();
         if state.matches_call(&self.call) {
-            state.retire_rollback(false);
+            state.retire_database(false);
         }
     }
 }

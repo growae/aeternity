@@ -8,6 +8,7 @@ mod configuration;
 mod forks;
 mod interactive;
 mod logging;
+mod migrate;
 mod peers;
 mod plugins;
 mod recording;
@@ -24,15 +25,18 @@ use std::{ffi::OsString, io, path::PathBuf, time::Duration};
 mod unix;
 #[cfg(unix)]
 pub use unix::{
-    Listener, ModeChange, RollbackRequest, Server, TransitionRequest, execute,
+    Listener, MigrationRequest, ModeChange, RollbackRequest, Server, TransitionRequest, execute,
     execute_with_progress,
 };
 #[cfg(not(unix))]
 mod unsupported;
 #[cfg(not(unix))]
-pub use unsupported::{Listener, ModeChange, RollbackRequest, Server, TransitionRequest, execute};
+pub use unsupported::{
+    Listener, MigrationRequest, ModeChange, RollbackRequest, Server, TransitionRequest, execute,
+};
 
 pub const USAGE: &str = concat!(
+    "ae-node db_migrate --socket PATH [-s|--silent]\n       ae-node admin --socket PATH db_migrate [-s|--silent]\nEnter maintenance and check the running Rust RocksDB layout for pending table migration. Restore the prior mode on success. This does not import an Erlang database. A failed database check leaves maintenance enabled.\n       ",
     "ae-node db_rollback --socket PATH [-h|--height HEIGHT] [-b|--blockhash kh_...|mh_...] [-w|--whitelist [true|false]]\n       ae-node admin --socket PATH db_rollback OPTIONS\nRoll back the chain under exclusive maintenance. Specify a height, a block hash or the loaded whitelist. Whitelist takes precedence. Height with a matching hash selects the key at that height. A lost response can follow a completed change. Check the chain before issuing another command. The wait limit is one hour. Encoded options are limited to 64 KiB.\n       ",
     "ae-node db_safe_access_scan --socket PATH [-t|--tree all|accounts|calls|contracts|oracles|channels|ns]\n       ae-node admin --socket PATH db_safe_access_scan [--tree TREE]\nCheck the selected key's stored tree nodes with garbage collection off. Defaults to all six trees. The scan has a one-hour deadline.\n       ",
     "ae-node offline|maintenance --socket PATH on|off|status [-t MILLISECONDS]\n       ae-node admin --socket PATH offline on|off|status [-t MILLISECONDS]\n       ae-node admin --socket PATH maintenance on|off|status [-t MILLISECONDS]\nOn selects the requested mode. Off selects normal. Status prints on or off. Changes restart services over retained storage and keep live settings. The timeout defaults to 10000 ms and applies only to waiting for changes. You can repeat -t before or after the action. The last value applies. A change can finish after timeout.\n       ",
@@ -70,6 +74,7 @@ enum Operation {
     ModeStatus(crate::configuration::resolution::ApplicationMode),
     Switch(crate::configuration::resolution::ApplicationMode),
     Rollback(RollbackArguments),
+    Migrate { silent: bool },
     Status,
     Forks(ae_chain::repository::forks::Request),
     Whitelist(ae_sync::chain::query::whitelist::Request),
@@ -91,6 +96,7 @@ impl Operation {
             self,
             Self::Switch(_)
                 | Self::Rollback(_)
+                | Self::Migrate { .. }
                 | Self::Console(_)
                 | Self::Delete(_)
                 | Self::Push { .. }
@@ -105,6 +111,8 @@ impl Operation {
     fn outcome(&self) -> &'static str {
         if matches!(self, Self::Switch(_)) {
             "mode change"
+        } else if matches!(self, Self::Migrate { .. }) {
+            "database migration"
         } else if matches!(self, Self::Rollback(_)) {
             "rollback"
         } else if matches!(self, Self::Recording(_)) {
@@ -182,6 +190,7 @@ impl Request {
     fn parse(arguments: Vec<String>) -> io::Result<Self> {
         use crate::configuration::resolution::ApplicationMode;
         match arguments.first().map(String::as_str) {
+            Some("db_migrate") => return migrate::parse(arguments),
             Some("db_rollback") => return rollback::parse(arguments),
             Some("offline") => return status::mode(arguments, ApplicationMode::Offline),
             Some("maintenance") => return status::mode(arguments, ApplicationMode::Maintenance),
@@ -392,9 +401,24 @@ impl Response {
     }
 }
 #[cfg(unix)]
+enum DatabaseCommand {
+    Rollback(RollbackArguments),
+    Migrate { silent: bool },
+}
+#[cfg(unix)]
+impl DatabaseCommand {
+    fn unavailable(&self) -> Response {
+        Response::error(match self {
+            Self::Rollback(_) => "Rollback owner unavailable",
+            Self::Migrate { .. } => "Migration owner unavailable",
+        })
+    }
+}
+
+#[cfg(unix)]
 enum Pending {
     Switch(crate::configuration::resolution::ApplicationMode),
-    Rollback(RollbackArguments),
+    Database(DatabaseCommand),
     Reply(Response),
     Interactive(interactive::Pending),
     Status(Box<status::Pending>),
@@ -442,7 +466,7 @@ impl Pending {
     }
     async fn finish(self, cpu: &ae_sync::blocking::Pool) -> Completed {
         let result = match self {
-            Self::Switch(_) | Self::Rollback(_) => {
+            Self::Switch(_) | Self::Database(_) => {
                 unreachable!("transitions belong to the release owner")
             }
             Self::Reply(response) => return response.into(),

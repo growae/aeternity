@@ -4,11 +4,13 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
 mod rollback;
-pub use rollback::RollbackRequest;
+
+pub use rollback::{MigrationRequest, RollbackRequest};
 
 pub enum TransitionRequest {
     Switch(ModeChange),
     Rollback(RollbackRequest),
+    Migrate(MigrationRequest),
 }
 
 // app_ctrl selects a mode before waiting for stability. A selection belongs
@@ -24,7 +26,7 @@ struct State {
     selected: ApplicationMode,
     pending: Option<watch::Sender<Option<bool>>>,
     claimed: bool,
-    rollback: Option<rollback::Slot>,
+    database: Option<rollback::Slot>,
     suspended: bool,
     closed: bool,
 }
@@ -93,7 +95,7 @@ impl Modes {
                 selected: current,
                 pending: None,
                 claimed: false,
-                rollback: None,
+                database: None,
                 suspended: false,
                 closed: false,
             }),
@@ -102,7 +104,12 @@ impl Modes {
     }
     pub(super) fn selected(&self) -> ApplicationMode {
         let state = self.0.state.lock().unwrap();
-        if state.suspended && state.rollback.as_ref().is_some_and(|s| s.claimed) {
+        if state.suspended
+            && state
+                .database
+                .as_ref()
+                .is_some_and(rollback::Slot::rolling_back)
+        {
             ApplicationMode::Maintenance
         } else {
             state.selected
@@ -111,7 +118,7 @@ impl Modes {
     pub(super) fn close(&self) {
         let mut state = self.0.state.lock().unwrap();
         state.closed = true;
-        state.retire_rollback(true);
+        state.retire_database(true);
         state.settle(false);
         self.0.changed.notify_one();
     }
@@ -119,6 +126,9 @@ impl Modes {
         loop {
             match self.next_transition().await? {
                 TransitionRequest::Switch(change) => return Some(change),
+                TransitionRequest::Migrate(ticket) => {
+                    ticket.finish(Err("Migration owner unavailable".into()))
+                }
                 TransitionRequest::Rollback(ticket) => {
                     ticket.finish(Err("Rollback owner unavailable".into()))
                 }
@@ -132,8 +142,8 @@ impl Modes {
                 if state.closed {
                     return None;
                 }
-                if let Some(ticket) = self.claim_rollback(&mut state) {
-                    return Some(TransitionRequest::Rollback(ticket));
+                if let Some(ticket) = self.claim_database(&mut state) {
+                    return Some(ticket);
                 }
                 if state.pending.is_some() && !state.claimed && state.selected != state.current {
                     state.claimed = true;
@@ -150,7 +160,7 @@ impl Modes {
         let mut state = self.0.state.lock().unwrap();
         // Leave capacity for a status query and a further control command.
         if state.closed
-            || state.rollback.is_some()
+            || state.database.is_some()
             || state
                 .pending
                 .as_ref()

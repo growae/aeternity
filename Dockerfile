@@ -92,7 +92,7 @@ case ${1-} in
         case ${1-} in --socket|--help) exec "$node" db_rollback "$@" ;; esac
         exec "$node" db_rollback --socket "$admin_socket" "$@"
         ;;
-    admin|cli|db_safe_access_scan|create_whitelist)
+    admin|cli|db_safe_access_scan|db_migrate|create_whitelist)
         action=$1
         shift
         case ${1-} in --socket|-h|--help) exec "$node" "$action" "$@" ;; esac

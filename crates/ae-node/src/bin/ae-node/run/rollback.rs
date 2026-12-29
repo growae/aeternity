@@ -14,6 +14,9 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
     ) -> Result<bool> {
         match request {
             TransitionRequest::Switch(change) => self.switch(active, previous, change).await,
+            TransitionRequest::Migrate(ticket) => {
+                Box::pin(self.migrate(active, previous, ticket)).await
+            }
             TransitionRequest::Rollback(ticket) => {
                 Box::pin(self.rollback(active, previous, ticket)).await
             }

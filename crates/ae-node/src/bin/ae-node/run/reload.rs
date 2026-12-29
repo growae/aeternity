@@ -2,6 +2,8 @@ use super::*;
 use ae_node::{admin, runtime};
 use tokio::task::JoinHandle;
 
+#[path = "migrate.rs"]
+mod migrate;
 #[path = "rollback.rs"]
 mod rollback;
 
@@ -28,7 +30,7 @@ impl Active {
             None => std::future::pending().await,
         }
     }
-    #[cfg(all(test, unix))]
+    #[cfg(all(test, unix, feature = "test-support"))]
     pub async fn next_mode_change(&mut self) -> Option<admin::ModeChange> {
         match self.admin.as_mut() {
             Some(server) => server.next_mode_change().await,

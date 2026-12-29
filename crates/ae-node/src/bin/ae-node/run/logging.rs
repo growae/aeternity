@@ -11,6 +11,7 @@ pub(super) fn start_admin(
     listener
         .with_mode_changes()
         .with_rollbacks()
+        .with_migrations()
         .with_logging(launch.logging.get().cloned())
         .start_with_plugins(
             running.handle(),
