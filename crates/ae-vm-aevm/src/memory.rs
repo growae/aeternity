@@ -95,16 +95,34 @@ impl Memory {
             return Ok(Vec::new());
         }
         let mut out = vec![0; size];
-        let (mut aligned, mut offset) = Self::aligned(address);
-        let mut dest = 0;
-        while dest < size {
-            let n = (32 - offset).min(size - dest);
-            let word = self.read(&aligned);
-            out[dest..dest + n].copy_from_slice(&word.0[offset..offset + n]);
-            self.extend(&aligned);
-            dest += n;
-            aligned += 32u8;
-            offset = 0;
+        let (mut first, mut offset) = Self::aligned(address);
+        // For short reads direct lookups avoid constructing a range iterator.
+        if size <= 128 {
+            let mut dest = 0;
+            loop {
+                let n = (32 - offset).min(size - dest);
+                out[dest..dest + n].copy_from_slice(&self.read(&first).0[offset..offset + n]);
+                dest += n;
+                if dest == size {
+                    self.extend(&first);
+                    return Ok(out);
+                }
+                first += 32u8;
+                offset = 0;
+            }
+        }
+        // The final byte determines expansion gas even when it lies in a gap.
+        // Walk only populated words. A word can straddle either end of the slice.
+        let last = &first + ((size - 1 + offset) / 32) * 32;
+        self.extend(&last);
+        for (base, word) in self.words.range(first..=last) {
+            if base < address {
+                out[..32 - offset].copy_from_slice(&word.0[offset..]);
+            } else {
+                let dest = (base - address).to_usize().expect("offset inside output");
+                let n = 32.min(size - dest);
+                out[dest..dest + n].copy_from_slice(&word.0[..n]);
+            }
         }
         Ok(out)
     }

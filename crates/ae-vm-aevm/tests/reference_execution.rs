@@ -297,6 +297,70 @@ fn native_float_gas_rounding_and_sparse_memory_traces_match_original_helpers() {
         assert_eq!(hex::encode(zero), row["zero"]);
     }
 }
+
+#[test]
+fn sparse_area_clips_both_ends_across_word_and_address_boundaries() {
+    let base = (BigUint::one() << 256usize) - 64u8;
+    let mut bytes = [0; 320];
+    let mut memory = Memory::default();
+    for offset in [0usize, 64, 128, 160, 288] {
+        let value = Word(std::array::from_fn(|i| (offset + i + 1) as u8));
+        memory.store(&(&base + offset), value);
+        bytes[offset..offset + 32].copy_from_slice(&value.0);
+    }
+    let before = memory.clone();
+    for offset in 0..32usize {
+        for len in [0, 1, 32, 127, 128, 129, 159, 160, 161, 256] {
+            let actual = memory.area(&(&base + offset), len, len).unwrap();
+            assert_eq!(actual, bytes[offset..offset + len]);
+        }
+    }
+    assert_eq!(memory, before);
+    assert_eq!(memory.area(&base, 4097, 4096), Err(Stop::ResourceLimit));
+    assert_eq!(memory, before);
+}
+
+#[test]
+fn sparse_log_charges_the_last_zero_word_at_the_native_gas_boundary() {
+    // MSTORE at 0, MSTORE8 at 1281, LOG0 of 4097 bytes from 31, MSIZE, STOP.
+    let code = hex::decode("611a2b600052604461050153611001601fa05900").unwrap();
+    let mut data = vec![0; 4097];
+    data[0] = 0x2b;
+    data[1250] = 0x44;
+    for version in [
+        Version::Sophia1,
+        Version::Solidity1,
+        Version::Sophia2,
+        Version::Sophia3,
+        Version::Sophia4,
+    ] {
+        let mut state = State::new(
+            version,
+            code.clone(),
+            33_596u32.into(),
+            gas::FloatProfile::Otp26Word64,
+        );
+        state.context.address = 101.into();
+        let Outcome::Complete(done) = execution::evaluate(&state, Limits::default()).unwrap()
+        else {
+            panic!("expected LOG0 to succeed on {version:?}")
+        };
+        assert!(done.gas.is_zero());
+        assert_eq!(done.stack, [Word::from(4128)]);
+        assert_eq!(done.memory.words().len(), 2);
+        assert_eq!(done.logs.len(), 1);
+        assert_eq!(done.logs[0].data, data);
+        state.gas -= 1u8;
+        assert_eq!(
+            execution::evaluate(&state, Limits::default()).unwrap(),
+            Outcome::Error {
+                reason: Failure::OutOfGas,
+                gas: BigUint::zero()
+            }
+        );
+    }
+}
+
 #[test]
 fn native_limb_rounding_matches_expanded_gas_helpers() {
     assert_eq!(EXPANDED["gas_helpers"].as_array().unwrap().len(), 1254);
