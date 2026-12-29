@@ -653,6 +653,13 @@ fn configured_hyperchain_genesis_matches_original_contract_roots_and_reopens() {
         // The same selected plugin must leave the user reward callbacks
         // intact, including their defaults and values above u64::MAX.
         let config = &mut user["chain"]["consensus"]["0"]["config"];
+        let parent = json!({"start_height":8, "parent_epoch_length":37, "finality":5});
+        config["parent_chain"] = parent.clone();
+        let margin = if protocol == 6 { 0u64 } else { protocol };
+        if protocol != 6 {
+            config["default_pinning_behavior"] = json!(protocol == 7);
+            config["parent_pin_sync_margin"] = json!(margin);
+        }
         let mut subsidy = 0.into();
         let mut shares = [0.into(), 100.into(), 0.into()];
         if protocol == 7 {
@@ -672,7 +679,9 @@ fn configured_hyperchain_genesis_matches_original_contract_roots_and_reopens() {
                 "consensus".into(),
                 json!({"0":{
                     "type":"hyperchain","config":{
-                        "parent_chain":{"parent_epoch_length":37},
+                        "parent_chain":parent,
+                        "default_pinning_behavior":protocol != 7,
+                        "parent_pin_sync_margin":17,
                         "fixed_coinbase":900, "fee_distribution":[10, 70, 20],
                         "election_contract":api::encode(ApiType::ContractPubkey,&[55;32]),
                         "initial_validators":[{}]
@@ -682,6 +691,8 @@ fn configured_hyperchain_genesis_matches_original_contract_roots_and_reopens() {
             .unwrap();
         let bound = settings(&user, &override_ctx, b"ae_hc_reference");
         for (name, value) in [
+            ("default_pinning_behavior", json!(protocol != 7)),
+            ("parent_pin_sync_margin", json!(17)),
             ("fixed_coinbase", json!(999)),
             ("fee_distribution", json!([5, 80, 15])),
         ] {
@@ -717,12 +728,20 @@ fn configured_hyperchain_genesis_matches_original_contract_roots_and_reopens() {
         assert_eq!(execution.rules.fixed_coinbase, subsidy);
         assert_eq!(execution.rules.fee_distribution, shares);
         assert_eq!(execution.rules.consensus.parent_epoch_length, 37u64.into());
+        assert_eq!(
+            ae_hyperchain::block::pin_interval(&execution.rules.consensus, &2.into()),
+            ((87 - margin).into(), (123 + margin).into())
+        );
         let open = mixed
             .open(tmp.0.join("configured-db"), Default::default())
             .unwrap();
         let prepared =
             bootstrap::configured::hyperchain::Prepared::new(open, Default::default()).unwrap();
         assert_eq!(prepared.execution().profile.contracts, ids);
+        assert_eq!(
+            prepared.execution().rules.consensus.pin_sync_margin,
+            margin.into()
+        );
         assert_eq!(prepared.execution().rules.fixed_coinbase, subsidy);
         assert_eq!(prepared.execution().rules.fee_distribution, shares);
         assert_eq!(

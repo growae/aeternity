@@ -232,7 +232,7 @@ fn selected_plugin_cannot_supply_or_override_user_contract_ids() {
         assert_eq!(ids, genesis.contracts);
         assert_eq!(genesis.validators[0].owner, AccountPublicKey([5; 32]));
         let selected = settings.consensus().genesis();
-        let plugin = selected.configured_hyperchain(ids.election).unwrap();
+        let plugin = settings.configured_hyperchain(ids.election).unwrap();
         assert_eq!(plugin.election, [2; 32]);
         assert_eq!(plugin.parent_epoch_length, Some(37u64.into()));
         assert_eq!(selected.config(), &application);
@@ -256,5 +256,47 @@ fn selected_plugin_cannot_supply_or_override_user_contract_ids() {
                 Err(Error::Configuration(name))
             );
         }
+    }
+}
+
+#[test]
+fn configured_pinning_uses_user_defaults_and_explicit_values_with_same_election() {
+    let mut ctx = context();
+    let application = json!({
+        "election_contract":contract(2),
+        "default_pinning_behavior":true,
+        "parent_pin_sync_margin":17,
+        "parent_chain":{"parent_epoch_length":37}
+    });
+    ctx.set(
+        "aecore".into(),
+        "consensus".into(),
+        json!({"0":{"type":"hyperchain","config":application}}),
+    )
+    .unwrap();
+    let bind = |cfg| {
+        let settings =
+            Chain::resolve(&user(cfg).resolve(&ctx).unwrap(), Some(b"ae_hc_test")).unwrap();
+        let plugin = settings.configured_hyperchain([2; 32]);
+        assert_eq!(settings.consensus().genesis().config(), &application);
+        plugin.map(|p| (p.default_pinning, p.pin_sync_margin))
+    };
+    let mut cfg = fields();
+    assert_eq!(bind(cfg.clone()), Ok((false, 0.into())));
+    cfg["default_pinning_behavior"] = json!(true);
+    cfg["parent_pin_sync_margin"] = serde_json::from_str("18446744073709551616").unwrap();
+    let wide = Unsigned::from_field_bytes(&[1, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    assert_eq!(bind(cfg.clone()), Ok((true, wide.clone())));
+    cfg["default_pinning_behavior"] = json!(false);
+    assert_eq!(bind(cfg.clone()), Ok((false, wide)));
+    for field in ["default_pinning_behavior", "parent_pin_sync_margin"] {
+        let mut invalid = cfg.clone();
+        invalid[field] = json!("invalid");
+        assert_eq!(
+            bind(invalid),
+            Err(crate::configuration::consensus::Error::Hyperchain(
+                ae_sync::chain::hyperchain::configuration::Error::Field(field)
+            ))
+        );
     }
 }

@@ -57,6 +57,26 @@ impl Kind {
         }
     }
 }
+// The pinning agent and epoch checks read the user map at literal height
+// zero even when aecore supplies the selected parent connection settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Pinning {
+    enabled: Option<bool>,
+    margin: Option<ae_types::Unsigned>,
+}
+impl Pinning {
+    pub(super) fn resolve(resolved: &Resolved<'_>) -> Result<Self, super::resolution::Error> {
+        let config = resolved.get(&["chain", "consensus", "0", "config"])?;
+        let field = |key: &str| config.and_then(|c| c.get(key));
+        // Preserve missing-key defaults and defer malformed inputs to plugin startup.
+        Ok(Self {
+            enabled: field("default_pinning_behavior").map_or(Some(false), Value::as_bool),
+            margin: field("parent_pin_sync_margin")
+                .map_or_else(|| Some(0.into()), |v| super::presets::balance(v).ok()),
+        })
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Specification {
     kind: Kind,
@@ -83,24 +103,36 @@ impl Specification {
         let bytes = Zeroizing::new(serde_json::to_vec(&self.config).map_err(|_| Error::Shape)?);
         hyperchain::configuration::Configuration::parse(&bytes).map_err(Error::Hyperchain)
     }
-    pub(crate) fn configured_hyperchain(
+    pub(super) fn configured_hyperchain(
         &self,
         election: [u8; 32],
+        pinning: &Pinning,
     ) -> Result<hyperchain::configuration::Configuration, Error> {
         use ae_codec::api::{self, ApiType};
+        use hyperchain::configuration::{Configuration, Error::Field};
         let Some(config) = self.config.as_object() else {
             return self.hyperchain();
         };
-        // Only the election ID consumed by the plugin comes from the
-        // height-zero contract settings. Preserve the raw schedule.
-        let id = Value::String(api::encode(ApiType::ContractPubkey, &election));
-        if self.kind != Kind::Hyperchain || config.get("election_contract") == Some(&id) {
-            return self.hyperchain();
+        if self.kind != Kind::Hyperchain {
+            return Err(Error::Kind);
         }
+        // Parse connection settings without letting the selected schedule
+        // override or invalidate the user callbacks. Keep the raw schedule intact.
+        let id = Value::String(api::encode(ApiType::ContractPubkey, &election));
         let mut fields: BTreeMap<_, _> = config.iter().map(|(k, v)| (k.as_str(), v)).collect();
         fields.insert("election_contract", &id);
+        fields.remove("default_pinning_behavior");
+        fields.remove("parent_pin_sync_margin");
         let bytes = Zeroizing::new(serde_json::to_vec(&fields).map_err(|_| Error::Shape)?);
-        hyperchain::configuration::Configuration::parse(&bytes).map_err(Error::Hyperchain)
+        let mut plugin = Configuration::parse(&bytes).map_err(Error::Hyperchain)?;
+        plugin.pin_sync_margin = pinning
+            .margin
+            .clone()
+            .ok_or(Error::Hyperchain(Field("parent_pin_sync_margin")))?;
+        plugin.default_pinning = pinning
+            .enabled
+            .ok_or(Error::Hyperchain(Field("default_pinning_behavior")))?;
+        Ok(plugin)
     }
 }
 #[derive(Debug, Clone, PartialEq)]

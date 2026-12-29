@@ -62,7 +62,6 @@ fn build(
     {
         return Err(Error::Binding);
     }
-    let specification = recipe.settings.consensus().genesis();
     // Genesis consumed the user validator list. The application-selected
     // plugin can supply a different config and does not own these IDs.
     let contracts = recipe
@@ -70,7 +69,8 @@ fn build(
         .hyperchain_contracts()
         .map_err(Error::Presets)?
         .ok_or(Error::Binding)?;
-    let mut plugin = specification
+    let mut plugin = recipe
+        .settings
         .configured_hyperchain(contracts.election)
         .map_err(Error::Consensus)?;
     plugin.child_block_time = recipe

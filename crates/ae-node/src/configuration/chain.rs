@@ -41,6 +41,7 @@ pub struct Settings {
     consensus: Checked,
     genesis_time: u64,
     child_timing: child_timing::Input,
+    hyperchain_pinning: consensus::Pinning,
     hyperchain_rewards: Option<Arc<Result<hyperchain_rewards::Rewards, presets::Error>>>,
     hyperchain_contracts: Option<Arc<Result<Contracts, presets::Error>>>,
     expected_mine_rate: mine_rate::Input,
@@ -58,6 +59,7 @@ impl PartialEq for Settings {
             && self.consensus == other.consensus
             && self.genesis_time == other.genesis_time
             && self.child_timing == other.child_timing
+            && self.hyperchain_pinning == other.hyperchain_pinning
             && self.hyperchain_rewards == other.hyperchain_rewards
             && self.hyperchain_contracts == other.hyperchain_contracts
             && self.expected_mine_rate == other.expected_mine_rate
@@ -113,10 +115,13 @@ impl Settings {
         } else {
             Default::default()
         };
-        let child_timing = if consensus.genesis().kind() == Kind::Hyperchain {
-            child_timing::Input::resolve(resolved)?
+        let (child_timing, hyperchain_pinning) = if consensus.genesis().kind() == Kind::Hyperchain {
+            (
+                child_timing::Input::resolve(resolved)?,
+                consensus::Pinning::resolve(resolved).map_err(Error::Resolution)?,
+            )
         } else {
-            child_timing::Input::default()
+            Default::default()
         };
         // Keep user IDs with the selected chain for execution and rebind.
         // Defer errors to the contract consumer so preset error ordering stays intact.
@@ -133,6 +138,7 @@ impl Settings {
             consensus,
             genesis_time,
             child_timing,
+            hyperchain_pinning,
             hyperchain_rewards,
             hyperchain_contracts,
             reward_delay: beneficiary_reward_delay(resolved)?,
@@ -152,6 +158,14 @@ impl Settings {
     }
     pub fn consensus(&self) -> &Checked {
         &self.consensus
+    }
+    pub(crate) fn configured_hyperchain(
+        &self,
+        election: [u8; 32],
+    ) -> Result<ae_sync::chain::hyperchain::configuration::Configuration, consensus::Error> {
+        self.consensus
+            .genesis()
+            .configured_hyperchain(election, &self.hyperchain_pinning)
     }
     pub(crate) fn hyperchain_contracts(&self) -> Result<Option<Contracts>, presets::Error> {
         self.hyperchain_contracts.as_deref().cloned().transpose()
