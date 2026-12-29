@@ -245,9 +245,13 @@ impl Session {
         // Admit received adjustment and mutual close messages immediately.
         // Stage outgoing offers and replies with the local signature so a
         // failed post discards both rows and their evictions.
+        // Reestablishment may follow a full log of discarded messages.
+        // Stage each frame independently of the optional info report.
         let previous = if matches!(
             message,
             codec::Message::Update(_)
+                | codec::Message::ChannelReestablish(_)
+                | codec::Message::ChannelReestablishAck(_)
                 | codec::Message::Inband { .. }
                 | codec::Message::FundingLocked { .. }
                 | codec::Message::DepositLocked(_)

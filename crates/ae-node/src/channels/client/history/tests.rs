@@ -554,6 +554,42 @@ fn terminal_peer_loss_does_not_publish_only_half_of_the_transition() {
     );
 }
 
+fn fill_error_history(reports: &mut Session, channel: [u8; 32], room: usize) -> usize {
+    // Reuse one actual, encodable history entry to fill the logical
+    // byte budget without allocating a second 16 MiB payload.
+    let weight = 1 << 16;
+    let overhead = PeerMessage::new(&codec::Message::Error(codec::Data {
+        channel_id: &channel,
+        data: &[0],
+    }))
+    .unwrap()
+    .logical
+    .retained_bytes()
+        - 1;
+    let data = vec![1; weight - overhead];
+    let dropped = |len| {
+        codec::Message::Error(codec::Data {
+            channel_id: &channel,
+            data: &data[..len],
+        })
+    };
+    reports.log_dropped_peer(&dropped(data.len())).unwrap();
+    let mut row = reports.log.iter().next().unwrap().clone();
+    assert_eq!(row.bytes, weight);
+    for i in 1..(BYTES / weight - 1) {
+        row.entry.timestamp = (0, 0, i as u32);
+        reports.log.add(row.clone());
+    }
+    reports
+        .log_dropped_peer(&dropped(data.len() - room))
+        .unwrap();
+    assert_eq!(
+        reports.log.iter().map(|r| r.bytes).sum::<usize>(),
+        BYTES - room
+    );
+    BYTES / weight
+}
+
 #[tokio::test]
 async fn terminal_peer_close_at_history_capacity_retains_error_and_single_reply() {
     use ae_channels::noise::{Role, connection::Connection, session};
@@ -616,35 +652,7 @@ async fn terminal_peer_close_at_history_capacity_retains_error_and_single_reply(
         }
         let (mut reports, mut receiver) = Session::new(policy, None).unwrap();
         reports.set_channel(channel).unwrap();
-        // Reuse one actual, encodable history entry to fill the logical
-        // byte budget without allocating a second 16 MiB payload.
-        let weight = 1 << 16;
-        let overhead = PeerMessage::new(&expected)
-            .unwrap()
-            .logical
-            .retained_bytes()
-            - reason.len();
-        let data = vec![1; weight - overhead];
-        let dropped = |len| {
-            codec::Message::Error(codec::Data {
-                channel_id: &channel,
-                data: &data[..len],
-            })
-        };
-        reports.log_dropped_peer(&dropped(data.len())).unwrap();
-        let mut row = reports.log.iter().next().unwrap().clone();
-        assert_eq!(row.bytes, weight);
-        for i in 1..(BYTES / weight - 1) {
-            row.entry.timestamp = (0, 0, i as u32);
-            reports.log.add(row.clone());
-        }
-        reports
-            .log_dropped_peer(&dropped(data.len() - room))
-            .unwrap();
-        assert_eq!(
-            reports.log.iter().map(|r| r.bytes).sum::<usize>(),
-            BYTES - room
-        );
+        let count = fill_error_history(&mut reports, channel, room);
 
         let mut close = PeerClose::new(reason);
         close
@@ -671,7 +679,7 @@ async fn terminal_peer_close_at_history_capacity_retains_error_and_single_reply(
         );
 
         let saved: Vec<_> = reports.log.iter().cloned().collect();
-        assert_eq!(saved.len(), BYTES / weight + usize::from(error));
+        assert_eq!(saved.len(), count + usize::from(error));
         assert_eq!(saved.last().unwrap().entry.timestamp, (0, 0, 1));
         assert_eq!(
             saved[usize::from(error)].entry.value.as_ref(),
@@ -1154,6 +1162,118 @@ fn check_peer_history(direction: Direction, message: codec::Message<'_>) {
         assert_eq!(peer.message().unwrap(), message);
         assert!(rows.eq(before.iter().take(1 + usize::from(room == weight))));
         assert!(reports.log.iter().map(|r| r.bytes).sum::<usize>() <= BYTES);
+    }
+}
+
+#[test]
+fn reestablishment_frames_at_capacity_keep_both_directions() {
+    let body = codec::Reestablish {
+        chain_hash: &[1; 32],
+        channel_id: &[2; 32],
+        tx: &[3; 512],
+    };
+    for direction in [Direction::Sent, Direction::Received] {
+        check_peer_history(direction, codec::Message::ChannelReestablish(body.clone()));
+        check_peer_history(
+            direction,
+            codec::Message::ChannelReestablishAck(body.clone()),
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn reestablishment_after_discarded_errors_commits_each_row_once() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ae-execution/tests/fixtures/erlang_channel_ga_closing_force.json"
+    )))
+    .unwrap();
+    let case = &fixture["cases"][0];
+    let tx = hex::decode(case["steps"][1]["signed"][1].as_str().unwrap()).unwrap();
+    let channel: [u8; 32] = hex::decode(case["channel_key"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let body = codec::Reestablish {
+        chain_hash: &[0; 32],
+        channel_id: &channel,
+        tx: &tx,
+    };
+    let request = codec::Message::ChannelReestablish(body.clone());
+    let ack = codec::Message::ChannelReestablishAck(body);
+    let frame = PeerMessage::new(&request).unwrap().logical.retained_bytes();
+    let notice = 256 + "info".len() + "channel_reestablished".len();
+    let deadline = || Instant::now() + std::time::Duration::from_secs(1);
+
+    for enabled in [true, false] {
+        let prefix = frame + if enabled { notice } else { 0 };
+        let total = prefix + frame;
+        // Cross the history limit at request, report or ACK, then
+        // exercise an exact fit. Muted reports must reserve nothing.
+        for room in [0, frame, prefix, total - 1, total] {
+            let mut policy = Policy {
+                log_keep: 300,
+                ..Default::default()
+            };
+            policy.flags.set("info", enabled).unwrap();
+            let (mut reports, mut receiver) = Session::new(policy, None).unwrap();
+            reports.set_channel(channel).unwrap();
+            let count = fill_error_history(&mut reports, channel, room);
+            let before = reports.log.clone();
+
+            let received = reports.prepare_peer(Direction::Received, &request).unwrap();
+            reports.commit_history(received);
+            let after_receive = reports.log.clone();
+            if enabled {
+                let held = reports
+                    .bytes
+                    .clone()
+                    .try_acquire_many_owned(BYTES as u32)
+                    .unwrap();
+                assert!(matches!(
+                    reports.report_reestablished(deadline()).await,
+                    Err(Error::Timeout)
+                ));
+                assert!(reports.log.iter().eq(after_receive.iter()));
+                assert!(receiver.0.try_recv().is_err());
+                drop(held);
+            }
+            reports.report_reestablished(deadline()).await.unwrap();
+            if enabled {
+                let report = receiver.recv(deadline()).await.unwrap().message;
+                assert_eq!(report.info, Payload::Info("channel_reestablished".into()));
+                let newest = reports.log.iter().next().unwrap();
+                assert!(Arc::ptr_eq(
+                    newest.entry.value.as_report().unwrap(),
+                    &report
+                ));
+            } else {
+                assert!(reports.log.iter().eq(after_receive.iter()));
+            }
+            assert!(receiver.0.try_recv().is_err());
+
+            let before_send = reports.log.clone();
+            drop(reports.prepare_peer(Direction::Sent, &ack).unwrap());
+            assert!(reports.log.iter().eq(before_send.iter()));
+            let posted = reports.prepare_peer(Direction::Sent, &ack).unwrap();
+            reports.commit_history(posted);
+
+            let mut rows = reports.log.iter();
+            for (operation, message) in [("snd", &ack), ("rcv", &request)] {
+                let row = rows.next().unwrap();
+                assert_eq!(row.entry.operation, operation);
+                let HistoryValue::Peer(peer) = row.entry.value.as_ref() else {
+                    panic!("missing reestablishment frame")
+                };
+                assert_eq!(&peer.message().unwrap(), message);
+                if enabled && operation == "snd" {
+                    assert_eq!(rows.next().unwrap().entry.tag, "info");
+                }
+            }
+            let retained = count - usize::from(room < total);
+            assert!(rows.eq(before.iter().take(retained)));
+            assert!(reports.log.iter().map(|r| r.bytes).sum::<usize>() <= BYTES);
+        }
     }
 }
 

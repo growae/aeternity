@@ -782,12 +782,7 @@ impl Session {
                         .unwrap()
                         .restored
                         .reports
-                        .report(
-                            "info",
-                            client::Payload::Info("channel_reestablished".into()),
-                            None,
-                            deadline,
-                        )
+                        .report_reestablished(deadline)
                         .await
                         .map_err(|e| Error::Client(Box::new(e)))?;
                     self.stage = Stage::Register;

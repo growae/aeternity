@@ -754,6 +754,16 @@ impl Session {
         Ok(())
     }
 
+    pub(super) async fn report_reestablished(&mut self, deadline: Instant) -> Result<(), Error> {
+        self.report_transition(
+            "info",
+            Payload::Info("channel_reestablished".into()),
+            deadline,
+        )
+        .await?;
+        Ok(())
+    }
+
     pub(super) async fn reestablished_phase(
         &mut self,
         closing: bool,
