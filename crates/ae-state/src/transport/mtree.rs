@@ -13,6 +13,8 @@ pub(super) fn serialize<S: NodeReader>(
         budget: b,
     };
     let view = Trie::from_root(tree.root_hash(), reader)?;
+    let row_tag = ae_types::Unsigned::from(ObjectTag::MtreeValue as u64);
+    let row_version = ae_types::Unsigned::from(version(ObjectTag::MtreeValue));
     let mut values = vec![];
     for row in view.iter() {
         let (key, value) = row?;
@@ -22,13 +24,14 @@ pub(super) fn serialize<S: NodeReader>(
             return Err(Error::InvalidValue);
         };
         b.charge(value.len())?;
-        let row = encode(
-            ObjectTag::MtreeValue,
-            vec![
-                ("key", T::Binary, V::Binary(key)),
-                ("val", T::Binary, V::Binary(value)),
-            ],
-        )?;
+        // aeu_mtrees:serialize/1 wraps each key and value as two binary
+        // fields. Borrow them directly and keep the work charges unchanged.
+        let row = rlp::encode_list(&[
+            rlp::Rlp::Bytes(row_tag.as_bytes()),
+            rlp::Rlp::Bytes(row_version.as_bytes()),
+            rlp::Rlp::Bytes(&key),
+            rlp::Rlp::Bytes(&value),
+        ]);
         b.charge(row.len())?;
         values.push(V::Binary(row));
     }

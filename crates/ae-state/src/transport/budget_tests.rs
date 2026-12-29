@@ -358,3 +358,63 @@ fn diagnostic_import_retains_wire_and_expiry_insertion_history_only_when_request
     limited.limits.max_entries = entries;
     Trees::deserialize_for_diagnostics(&bytes, limited).unwrap();
 }
+
+#[test]
+fn exported_rows_match_object_encoding_across_rlp_length_boundaries() {
+    // The export places the largest key first. Compare both the individual
+    // binary rows and the enclosing list against the object serializer.
+    let mut tree = Trie::new(MemoryStore::default());
+    let mut rows = Vec::new();
+    for size in [1, 2, 49, 50, 55, 56, 127, 128, 255, 256, 65_535, 65_536] {
+        let key = (size as u32).to_be_bytes();
+        let value = vec![0x7f; size];
+        tree.put(&Nibbles::from_bytes(&key), TrieValue::Bytes(value.clone()))
+            .unwrap();
+        rows.push(Value::Binary(
+            encode(
+                ObjectTag::MtreeValue,
+                vec![
+                    ("key", FieldType::Binary, Value::Binary(key.to_vec())),
+                    ("val", FieldType::Binary, Value::Binary(value)),
+                ],
+            )
+            .unwrap(),
+        ));
+    }
+    rows.reverse();
+    let expected = encode(
+        ObjectTag::Mtree,
+        vec![(
+            "values",
+            FieldType::List(Box::new(FieldType::Binary)),
+            Value::List(rows),
+        )],
+    )
+    .unwrap();
+    let expected = encode(
+        ObjectTag::AccountsMtree,
+        vec![("accounts", FieldType::Binary, Value::Binary(expected))],
+    )
+    .unwrap();
+    let export =
+        |budget: &Budget| mtree::serialize(&tree, ObjectTag::AccountsMtree, "accounts", budget);
+    let limits = Limits::default();
+    let b = Budget::new(limits);
+    assert_eq!(export(&b).unwrap(), expected);
+    let cost = limits.max_work_bytes - b.bytes.get();
+    assert_eq!(
+        export(&Budget::new(Limits {
+            max_work_bytes: cost,
+            ..limits
+        }))
+        .unwrap(),
+        expected
+    );
+    assert_eq!(
+        export(&Budget::new(Limits {
+            max_work_bytes: cost - 1,
+            ..limits
+        })),
+        Err(Error::ResourceLimit)
+    );
+}
