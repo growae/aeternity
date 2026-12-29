@@ -586,3 +586,159 @@ fn sponsored_oracle_query_debits_by_vm_and_always_refunds_the_contract() {
         }
     }
 }
+
+fn assert_oracle_projection<S: NodeWriter + Clone, C: NodeWriter + Clone>(host: &Chain<S, C>) {
+    let mut rebuilt = host.oracle_base.as_ref().unwrap().clone();
+    for o in host.oracle_reads.oracles.values() {
+        rebuilt.enter_oracle(o).unwrap();
+    }
+    for query in host.oracle_reads.queries.values() {
+        rebuilt.enter_query(query).unwrap();
+    }
+    assert_eq!(rebuilt.root_hash(), host.oracles.root_hash());
+    assert_eq!(rebuilt.cache_root_hash(), host.oracles.cache_root_hash());
+}
+fn read_oracle_fee(host: &mut Chain) {
+    use ae_vm_fate::machine::program::remote::hosts::{OracleOperation, OracleRead};
+    let fee = host
+        .oracle_read(
+            OracleRead {
+                operation: OracleOperation::Fee,
+                oracle: &small(1),
+                query: None,
+                question_type: None,
+                response_type: None,
+            },
+            Limits::default(),
+        )
+        .unwrap();
+    assert_eq!(fee, Value::Integer(7.into()));
+}
+#[test]
+fn cached_and_cold_queries_normalize_legacy_oracles_and_replace_deadlines() {
+    let row = selected(29);
+    let mut results = Vec::new();
+    for legacy in [false, true] {
+        for cached in [false, true] {
+            let mut input = row.clone();
+            if legacy {
+                // Legacy RLP also accepts a length-prefixed ABI byte (0x81, 0x03).
+                assert_eq!(input["oracles"][0]["encoded"], "c914010777078203e803");
+                input["oracles"][0]["encoded"] = J::String("ca14010777078203e88103".into());
+            }
+            let mut host = context_tests::chain_base(&input);
+            assert!(host.oracle_reads.oracles.is_empty());
+            if cached {
+                read_oracle_fee(&mut host);
+            }
+            let before = host.accounts.clone();
+            host.oracle_write(&request(29), 6, Limits::default())
+                .unwrap();
+            assert_oracle_projection(&host);
+            remote_tests::assert_chain(&host, &terminal(&row)["state"]["chain"]);
+            let query = host.oracle_reads.queries.values().next().unwrap().clone();
+            assert_eq!(query.expires_by, 310.into());
+            // Reuse the sender nonce while retaining the query in the overlay.
+            let mut duplicate = host.clone();
+            duplicate.accounts = before;
+            let saved = format!("{duplicate:?}");
+            let err = duplicate
+                .oracle_write(&request(29), 6, Limits::default())
+                .unwrap_err();
+            assert!(matches!(
+                err,
+                HostFailure::Primop {
+                    reason: "oracle_query_already_present",
+                    ..
+                }
+            ));
+            assert_eq!(saved, format!("{duplicate:?}"));
+            let mut reply = request(58);
+            let Request::Respond { query: id, .. } = &mut reply else {
+                unreachable!()
+            };
+            *id = query.id.to_vec();
+            host.oracle_write(&reply, 6, Limits::default()).unwrap();
+            assert_oracle_projection(&host);
+            assert_eq!(
+                host.oracle_reads.queries[&(small(1), query.id)].expires_by,
+                305.into()
+            );
+            for _ in 0..2 {
+                host.oracle_write(&request(87), 6, Limits::default())
+                    .unwrap();
+                assert_oracle_projection(&host);
+                read_oracle_fee(&mut host);
+                host.oracle_write(&request(29), 6, Limits::default())
+                    .unwrap();
+                assert_oracle_projection(&host);
+            }
+            assert_eq!(host.oracle_reads.oracles[&small(1)].expires_by, 1020.into());
+            assert_eq!(host.oracle_reads.queries.len(), 3);
+            results.push((
+                host.accounts.root_hash(),
+                host.oracles.root_hash(),
+                host.oracles.cache_root_hash(),
+                host.events,
+            ));
+        }
+    }
+    assert!(results.iter().all(|rebuilt| rebuilt == &results[0]));
+}
+#[test]
+fn subsequent_query_retries_every_write_without_replaying_the_entire_cache() {
+    let row = selected(29);
+    let mut host = context_tests::chain_base(&row);
+    read_oracle_fee(&mut host);
+    let faults = Faults::default();
+    let mut first = fault_host(host, &faults);
+    first
+        .oracle_write(&request(29), 6, Limits::default())
+        .unwrap();
+    assert_oracle_projection(&first);
+    let mut target = first.clone();
+    target
+        .oracle_write(&request(29), 6, Limits::default())
+        .unwrap();
+    assert_oracle_projection(&target);
+    let mut success = false;
+    for allowed in 0..256 {
+        let mut attempt = first.clone();
+        faults.writes_left.set(Some(allowed));
+        let start = format!("{attempt:?}");
+        let res = attempt.oracle_write(&request(29), 6, Limits::default());
+        match res {
+            Err(HostFailure::Backend(_)) => {
+                faults.writes_left.set(Some(allowed));
+                assert_eq!(start, format!("{attempt:?}"));
+                faults.writes_left.set(None);
+                attempt
+                    .oracle_write(&request(29), 6, Limits::default())
+                    .unwrap();
+            }
+            Ok(_) => {
+                faults.writes_left.set(None);
+                assert!(allowed > 1);
+                // A full second projection takes 39 writes for this fixture.
+                assert!(
+                    allowed < 39,
+                    "unexpected extra projection ({allowed} writes)"
+                );
+                success = true;
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_oracle_projection(&attempt);
+        assert_eq!(attempt.accounts.root_hash(), target.accounts.root_hash());
+        assert_eq!(attempt.oracles.root_hash(), target.oracles.root_hash());
+        assert_eq!(
+            attempt.oracles.cache_root_hash(),
+            target.oracles.cache_root_hash()
+        );
+        assert_eq!(attempt.events, target.events);
+        if success {
+            break;
+        }
+    }
+    assert!(success);
+}

@@ -179,16 +179,7 @@ pub(super) fn execute<A: NodeWriter + Clone, C: NodeWriter + Clone>(
     next.oracles = base.clone();
     // Read overlays may contain canonicalized legacy objects. The same values
     // must be visible to primitives and retained by final publication.
-    for o in next.oracle_reads.oracles.values() {
-        next.oracles
-            .enter_oracle(o)
-            .map_err(|e| HostFailure::Backend(Error::Oracles(e)))?;
-    }
-    for q in next.oracle_reads.queries.values() {
-        next.oracles
-            .enter_query(q)
-            .map_err(|e| HostFailure::Backend(Error::Oracles(e)))?;
-    }
+    next.oracle_reads.flush(&mut next.oracles)?;
     let context = Context {
         name_claim_bid_timeout: next.name_claim_bid_timeout.clone(),
         height: next.height,
@@ -210,6 +201,7 @@ pub(super) fn execute<A: NodeWriter + Clone, C: NodeWriter + Clone>(
         fate: limits,
         ..Default::default()
     };
+    let mut query_fully_applied = false;
     let result = match request {
         Request::Register {
             key,
@@ -395,6 +387,14 @@ pub(super) fn execute<A: NodeWriter + Clone, C: NodeWriter + Clone>(
             )
             .map_err(|e| primitive(op, e))?;
             let id = query.id;
+            // The initial projection already included this oracle. The query
+            // primitive checked absence and inserted the new record and TTL.
+            query_fully_applied = state
+                .oracle_reads
+                .oracles
+                .get(&key)
+                .is_some_and(|o| o == &oracle && o.public_key == key)
+                && !state.oracle_reads.queries.contains_key(&(key, id));
             next.oracle_reads.oracles.insert(key, oracle);
             next.oracle_reads.queries.insert((key, id), query);
             ResultValue {
@@ -477,16 +477,9 @@ pub(super) fn execute<A: NodeWriter + Clone, C: NodeWriter + Clone>(
     // final records against the invocation's original tree so superseded TTLs
     // from earlier host calls do not leak into the expiry cache.
     next.oracle_reads.budget(limits)?;
-    next.oracles = base;
-    for o in next.oracle_reads.oracles.values() {
-        next.oracles
-            .enter_oracle(o)
-            .map_err(|e| HostFailure::Backend(Error::Oracles(e)))?;
-    }
-    for q in next.oracle_reads.queries.values() {
-        next.oracles
-            .enter_query(q)
-            .map_err(|e| HostFailure::Backend(Error::Oracles(e)))?;
+    if !query_fully_applied {
+        next.oracles = base;
+        next.oracle_reads.flush(&mut next.oracles)?;
     }
     *state = next;
     Ok(result)
