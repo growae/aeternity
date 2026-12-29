@@ -63,6 +63,16 @@ pub(super) fn event(e: &transactions::batch::Event) -> J {
             debit,
             info,
         })
+        | E::Contract(C::Aevm(EnvironmentEvent {
+            event:
+                P::ContractDelta {
+                    account,
+                    amount,
+                    debit,
+                    info,
+                },
+            context: EventContext::None,
+        }))
         | E::Contract(C::Delta {
             account,
             amount,

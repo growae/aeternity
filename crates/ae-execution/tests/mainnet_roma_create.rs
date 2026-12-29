@@ -319,6 +319,193 @@ fn signed_roma_contracts_pay_out_balances_accumulated_across_generations() {
     assert_eq!(payouts, [3, 1, 1, 1, 7, 11, 1_000_000_000_000_000_002]);
 }
 
+#[test]
+fn signed_roma_oracle_creations_survive_out_of_gas_calls() {
+    use ae_state::calls::ReturnType;
+
+    let fixture: J =
+        serde_json::from_str(include_str!("fixtures/mainnet_roma_oracles.json")).unwrap();
+    let network = NetworkProfile::mainnet();
+    let blocks = fixture["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 25);
+    // Each microblock starts from its own historical parent. Pool identical
+    // trie nodes across those parents, including the repeated calls.
+    let mut witness = serde_json::json!({"nodes":fixture["nodes"]});
+    let (mut creates, mut errors, mut successes, mut spends, mut mixed) = (0, 0, 0, 0, 0);
+    for block in blocks {
+        witness["roots"] = block["roots"].clone();
+        let mut trees = historical_state::open(&witness, key(&block["parent"]));
+        let number = |field: &str| block[field].as_u64().unwrap();
+        let height = number("height");
+        let vm = roma_vm(
+            &network,
+            key(&block["key_hash"]),
+            AccountPublicKey(key(&block["beneficiary"])),
+            number("difficulty"),
+            number("time"),
+        );
+        let mut config = transactions::Config::primitives(&network);
+        config.aevm = Some(&vm);
+        let protocol = network.scheduled_protocol_at(height);
+        assert_eq!(protocol, Protocol::Roma);
+        let context = Context::transaction(height, protocol);
+        let steps = block["steps"].as_array().unwrap();
+        let txs: Vec<_> = steps.iter().map(|row| signed(&row["signed"])).collect();
+        let mut fees = number("prior_fees");
+        let mut remaining = 6_000_000u64;
+        let mut events = Vec::new();
+        let mut whole = trees.clone();
+        for (row, tx) in steps.iter().zip(&txs) {
+            let before = trees.clone();
+            let applied = batch::apply_micro(
+                std::slice::from_ref(tx),
+                &mut trees,
+                &context,
+                &config,
+                remaining.into(),
+                fees.into(),
+            )
+            .unwrap();
+            fees += row["fee"].as_u64().unwrap();
+            assert_eq!(applied.fees, fees.into());
+            let result = applied.transactions;
+            let [(0, receipt)] = result.accepted.as_slice() else {
+                panic!("expected accepted transaction at {height}")
+            };
+            assert!(result.rejected.is_empty());
+            assert_eq!(receipt.transaction_hash, Some(tx.hash()));
+            let charged = row["charged"].as_u64().unwrap();
+            remaining -= charged;
+            assert_eq!(receipt.gas, Unsigned::from(charged));
+            assert_eq!(result.remaining_gas, Some(remaining.into()));
+            assert_eq!(
+                trees.roots().hash().0,
+                key(&row["state"]),
+                "height {height}"
+            );
+            let observed: Vec<_> = result.events.iter().map(historical_event::event).collect();
+            assert_eq!(&observed, row["events"].as_array().unwrap());
+            events.extend(result.events);
+            if tx.transaction().leaf().kind() == TransactionKind::Spend {
+                assert_eq!(height, 27_534);
+                assert!(receipt.call.is_none());
+                spends += 1;
+                continue;
+            }
+            let call = receipt.call.as_ref().unwrap();
+            check_oracle_call(row, tx, call, &before, &trees);
+            match (tx.transaction().leaf().kind(), call.return_type) {
+                (TransactionKind::ContractCreate, ReturnType::Ok) => creates += 1,
+                (TransactionKind::ContractCall, ReturnType::Error) => errors += 1,
+                (TransactionKind::ContractCall, ReturnType::Ok) => successes += 1,
+                other => panic!("unexpected operation {other:?} at {height}"),
+            }
+        }
+        // A failed VM call is still an accepted transaction. In particular
+        // the preceding deployment and its oracle must remain published.
+        if txs.len() > 1 {
+            let batch = batch::apply_micro(
+                &txs,
+                &mut whole,
+                &context,
+                &config,
+                vm.environment.block_gas_limit.clone(),
+                number("prior_fees").into(),
+            )
+            .unwrap();
+            assert_eq!(batch.fees, fees.into());
+            let result = batch.transactions;
+            assert_eq!(result.accepted.len(), steps.len());
+            assert!(result.rejected.is_empty());
+            assert_eq!(result.remaining_gas, Some(remaining.into()));
+            assert_eq!(result.events, events);
+            for (index, (position, receipt)) in result.accepted.iter().enumerate() {
+                assert_eq!(*position, index);
+                assert_eq!(receipt.transaction_hash, Some(txs[index].hash()));
+                let encoded = receipt
+                    .call
+                    .as_ref()
+                    .map(|c| hex::encode(c.serialize().unwrap()));
+                assert_eq!(encoded.as_deref(), steps[index]["receipt"].as_str());
+            }
+            assert_eq!(
+                historical_state::roots(&whole),
+                historical_state::roots(&trees)
+            );
+            mixed += 1;
+        }
+    }
+    assert_eq!(
+        (creates, errors, successes, spends, mixed),
+        (10, 17, 1, 1, 3)
+    );
+}
+
+fn check_oracle_call(
+    row: &J,
+    tx: &SignedTransaction<Transaction>,
+    call: &ae_state::calls::Call,
+    before: &Trees,
+    trees: &Trees,
+) {
+    use ae_state::calls::ReturnType;
+    let TransactionLeaf::Contract(op) = tx.transaction().leaf() else {
+        panic!("expected contract transaction")
+    };
+    assert_eq!(call.serialize().unwrap(), bytes(&row["receipt"]));
+    assert_eq!(call.gas_used, Unsigned::from(row["gas"].as_u64().unwrap()));
+    assert_eq!(call.gas_price, Unsigned::from(1));
+    assert_eq!(op.amount(), &Unsigned::from(1));
+    assert!(call.log.is_empty());
+    let caller = AccountPublicKey(call.caller.value);
+    let previous = before.accounts.lookup(caller).unwrap().unwrap();
+    let next = trees.accounts.lookup(caller).unwrap().unwrap();
+    let address = AccountPublicKey(call.contract);
+    let contract = trees.accounts.lookup(address).unwrap().unwrap();
+    assert_eq!(next.serialize().unwrap(), bytes(&row["caller"]));
+    assert_eq!(contract.serialize().unwrap(), bytes(&row["contract"]));
+    assert_eq!(next.nonce(), &previous.nonce().add(&1.into()));
+    let mut debit = op.fee().add(&call.gas_used);
+    if call.return_type == ReturnType::Error {
+        assert_eq!(call.return_value, b"out_of_gas");
+        assert_eq!(&call.gas_used, op.gas());
+        assert_eq!(call.gas_used, Unsigned::from(1_579_000));
+        assert_eq!(before.accounts.lookup(address).unwrap().unwrap(), contract);
+        // Rebuild the failure from just the caller debit, nonce and receipt.
+        // No other account, store, oracle or expiry entry may change.
+        let mut expected = before.clone();
+        let mut charged = previous.clone();
+        charged.spend(&debit, call.nonce.clone()).unwrap();
+        expected.accounts.enter(&charged).unwrap();
+        expected.calls.insert(call).unwrap();
+        assert_eq!(
+            historical_state::roots(trees),
+            historical_state::roots(&expected)
+        );
+    } else if tx.transaction().leaf().kind() == TransactionKind::ContractCreate {
+        assert!(call.return_value.is_empty());
+        assert!(before.accounts.lookup(address).unwrap().is_none());
+        assert_eq!(contract.nonce(), &Unsigned::from(1));
+        assert_eq!(contract.balance(), op.amount());
+        assert!(before.oracles.oracle(call.contract).unwrap().is_none());
+        let oracle = trees.oracles.oracle(call.contract).unwrap().unwrap();
+        assert_eq!(oracle.serialize().unwrap(), bytes(&row["oracle"]));
+        assert_eq!(oracle.expires_by, call.height.add(&200.into()));
+        assert_eq!(trees.oracles.root_hash().unwrap().0, key(&row["oracles"]));
+        assert_eq!(
+            trees.oracles.cache_root_hash().unwrap().0,
+            key(&row["expiry"])
+        );
+        // The owner also pays the one-unit amount and four-unit deposit.
+        debit = debit.add(&5.into());
+    } else {
+        assert_eq!(call.height, Unsigned::from(27_569));
+        assert_eq!(call.return_value, [0; 32]);
+        debit = debit.add(op.amount());
+    }
+    assert_eq!(next.balance().add(&debit), *previous.balance());
+}
+
 struct Expected {
     prior_fees: u64,
     fee: u64,
