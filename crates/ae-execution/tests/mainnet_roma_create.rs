@@ -26,7 +26,7 @@ fn key(v: &J) -> [u8; 32] {
     bytes(v).try_into().unwrap()
 }
 
-struct Creation {
+struct RomaCase {
     row: J,
     tx: SignedTransaction<Transaction>,
     network: NetworkProfile,
@@ -36,11 +36,11 @@ struct Creation {
     state_hash: [u8; 32],
 }
 
-fn creation() -> Creation {
-    decode_creation(include_str!("fixtures/mainnet_roma_create.json"), 22_885)
+fn creation() -> RomaCase {
+    decode_case(include_str!("fixtures/mainnet_roma_create.json"), 22_885)
 }
 
-fn decode_creation(fixture: &str, height: u64) -> Creation {
+fn decode_case(fixture: &str, height: u64) -> RomaCase {
     let row: J = serde_json::from_str(fixture).unwrap();
     let header =
         |field: &str| Header::decode(&bytes(&row[field]), HeaderMode::ProofOfWork).unwrap();
@@ -58,13 +58,14 @@ fn decode_creation(fixture: &str, height: u64) -> Creation {
         assert_eq!(h.common().height, height);
         assert_eq!(h.common().version, protocol as u32);
     }
-    let (Header::Key(leader), Header::Micro(parent), Header::Micro(micro)) =
-        (leader, parent, micro)
-    else {
-        panic!("expected a key block and two microblocks");
+    let (Header::Key(leader), Header::Micro(micro)) = (leader, micro) else {
+        panic!("expected a key block and a microblock");
     };
     assert_eq!(micro.common.previous_key_hash, key_hash);
-    assert_eq!(parent.common.previous_key_hash, key_hash);
+    match &parent {
+        Header::Micro(previous) => assert_eq!(previous.common.previous_key_hash, key_hash),
+        Header::Key(_) => assert_eq!(micro.common.previous_hash, key_hash),
+    }
     let raw = api::decode_as(ApiType::Transaction, row["signed"].as_str().unwrap()).unwrap();
     assert_eq!(
         ae_trie::transaction_root([raw.as_slice()]).unwrap().0,
@@ -90,8 +91,8 @@ fn decode_creation(fixture: &str, height: u64) -> Creation {
         float_profile: ae_vm_aevm::gas::FloatProfile::Otp26Word64,
         store_order: ae_vm_aevm::store::OrderProfile::Otp26Word64Crc32c,
     };
-    let parent = historical_state::open(&row, parent.common.state_hash);
-    Creation {
+    let parent = historical_state::open(&row, parent.common().state_hash);
+    RomaCase {
         row,
         tx,
         network,
@@ -104,25 +105,114 @@ fn decode_creation(fixture: &str, height: u64) -> Creation {
 
 #[test]
 fn signed_roma_create_commits_the_initializer_store_and_an_empty_return() {
-    check_creation(creation(), 2_148_140, 9_423, 578_483);
+    check_contract(
+        creation(),
+        Expected {
+            prior_fees: 20_000,
+            fee: 2_148_140,
+            gas_used: 9_423,
+            charged_gas: 578_483,
+            store_entries: 10,
+            kind: TransactionKind::ContractCreate,
+        },
+    );
 }
 
 #[test]
 fn signed_roma_second_creation_matches_the_receipt_store_and_refund() {
-    let case = decode_creation(
+    let case = decode_case(
         include_str!("fixtures/mainnet_roma_create_26093.json"),
         26_093,
     );
-    check_creation(case, 2_177_420, 9_608, 607_948);
+    check_contract(
+        case,
+        Expected {
+            prior_fees: 20_000,
+            fee: 2_177_420,
+            gas_used: 9_608,
+            charged_gas: 607_948,
+            store_entries: 10,
+            kind: TransactionKind::ContractCreate,
+        },
+    );
 }
 
-fn check_creation(case: Creation, fee: u64, gas_used: u64, charged_gas: u64) {
+#[test]
+fn signed_roma_creation_keeps_fees_from_the_preceding_microblock() {
+    let case = decode_case(
+        include_str!("fixtures/mainnet_roma_create_26800.json"),
+        26_800,
+    );
+    check_contract(
+        case,
+        Expected {
+            prior_fees: 17_870,
+            fee: 2_145_100,
+            gas_used: 3_234,
+            charged_gas: 569_254,
+            store_entries: 2,
+            kind: TransactionKind::ContractCreate,
+        },
+    );
+}
+
+#[test]
+fn signed_roma_call_extends_the_store_created_at_26093() {
+    use ae_state::contracts::{Nonce, contract_id};
+    let case = decode_case(
+        include_str!("fixtures/mainnet_roma_call_26801.json"),
+        26_801,
+    );
+    let TransactionLeaf::Contract(tx) = case.tx.transaction().leaf() else {
+        panic!("expected contract call");
+    };
+    // This call uses the owner's second deployment, despite a third at 26,800.
+    let prior = contract_id(tx.signer(), Nonce::Number(&2.into())).0;
+    let store = case
+        .parent
+        .contracts
+        .read_store(prior)
+        .unwrap()
+        .contents()
+        .unwrap();
+    assert_eq!(store.len(), 10);
+    check_contract(
+        case,
+        Expected {
+            prior_fees: 0,
+            fee: 2_033_380,
+            gas_used: 7_130,
+            charged_gas: 461_430,
+            store_entries: 14,
+            kind: TransactionKind::ContractCall,
+        },
+    );
+}
+
+struct Expected {
+    prior_fees: u64,
+    fee: u64,
+    gas_used: u64,
+    charged_gas: u64,
+    store_entries: usize,
+    kind: TransactionKind,
+}
+
+fn check_contract(case: RomaCase, expected: Expected) {
+    let Expected {
+        prior_fees,
+        fee,
+        gas_used,
+        charged_gas,
+        store_entries,
+        kind,
+    } = expected;
+    assert_eq!(case.tx.transaction().leaf().kind(), kind);
     let gas_limit = 1_579_000;
     let mut trees = case.parent;
     let (_, names, oracles) = historical_state::roots(&trees);
     let mut config = transactions::Config::primitives(&case.network);
     config.aevm = Some(&case.vm);
-    let prior_fees = 20_000_u64;
     let applied = batch::apply_micro(
         std::slice::from_ref(&case.tx),
         &mut trees,
@@ -140,7 +230,7 @@ fn check_creation(case: Creation, fee: u64, gas_used: u64, charged_gas: u64) {
     assert!(result.rejected.is_empty());
     assert_eq!(result.remaining_gas, Some((6_000_000 - charged_gas).into()));
     let [(0, receipt)] = result.accepted.as_slice() else {
-        panic!("expected one creation")
+        panic!("expected one contract transaction")
     };
     assert_eq!(receipt.transaction_hash, Some(case.tx.hash()));
     assert_eq!(receipt.gas, Unsigned::from(charged_gas));
@@ -148,14 +238,23 @@ fn check_creation(case: Creation, fee: u64, gas_used: u64, charged_gas: u64) {
     assert_eq!(call.id, key(&case.row["call_id"]));
     assert_eq!(call.serialize().unwrap(), bytes(&case.row["receipt"]));
     assert_eq!(call.gas_used, Unsigned::from(gas_used));
-    assert!(call.return_value.is_empty());
+    let deposit = match kind {
+        TransactionKind::ContractCreate => {
+            assert!(call.return_value.is_empty());
+            4
+        }
+        TransactionKind::ContractCall => {
+            assert_eq!(call.return_value, [0; 32]);
+            0
+        }
+        _ => unreachable!(),
+    };
     let saved = trees.calls.lookup(&call.contract, call.id).unwrap();
     assert_eq!(saved.as_ref(), Some(call));
     let contract = trees.contracts.record(call.contract).unwrap().unwrap();
     assert!(contract.active);
     assert_eq!(contract.deposit, Unsigned::from(4));
 
-    // The constructor state persists even though the public return is empty.
     let expected_store = case.row["store"]
         .as_object()
         .unwrap()
@@ -168,15 +267,15 @@ fn check_creation(case: Creation, fee: u64, gas_used: u64, charged_gas: u64) {
         .unwrap()
         .contents()
         .unwrap();
-    assert_eq!(store.len(), 10);
+    assert_eq!(store.len(), store_entries);
     assert_eq!(store, expected_store);
-    // Each creation has gas price 1, amount 1 and deposit 4.
+    // Gas price and amount are both one. Only creation pays a deposit.
     let expected_events = [
         (
             "Contract.amount",
             call.caller.value,
             true,
-            fee + gas_limit + 1 + 4,
+            fee + gas_limit + 1 + deposit,
         ),
         ("Contract.amount", call.contract, false, 1),
         (
@@ -189,7 +288,7 @@ fn check_creation(case: Creation, fee: u64, gas_used: u64, charged_gas: u64) {
     assert_eq!(result.events.len(), expected_events.len());
     for (event, (info, address, debit, amount)) in result.events.iter().zip(expected_events) {
         assert_eq!(event.transaction_hash, case.tx.hash());
-        assert_eq!(event.transaction_type, TransactionKind::ContractCreate);
+        assert_eq!(event.transaction_type, kind);
         assert_eq!(
             event.value,
             transactions::Event::Contract(Event::Delta {
