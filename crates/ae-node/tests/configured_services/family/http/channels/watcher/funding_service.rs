@@ -307,8 +307,12 @@ async fn leave_keep_running_responder_persists_latest_chain_change() {
     run(Case::Leave(leave::Case::KeepResponder)).await;
 }
 #[tokio::test]
-async fn leave_history_capacity_resumes_accepted_frame_before_ack() {
-    run(Case::Leave(leave::Case::HistoryCapacity)).await;
+async fn leave_keep_running_preserves_ack_report_and_cache_at_history_limit() {
+    // Fill the window completely, then leave room for only the received
+    // frame. The latter exercises the report's separate reservation.
+    for room in [0, 256 + 64 + 32] {
+        run(Case::Leave(leave::Case::HistoryCapacity(room))).await;
+    }
 }
 #[tokio::test]
 async fn leave_full_history_preserves_local_send_and_peer_ack() {
@@ -844,7 +848,7 @@ async fn run_inner(case: Case) {
         case,
         Case::Leave(
             leave::Case::KeepResponder
-                | leave::Case::HistoryCapacity
+                | leave::Case::HistoryCapacity(_)
                 | leave::Case::Pair(false)
                 | leave::Case::TerminalDelivery
         ) | Case::FundingTermination(funding_termination::Case::PeerAwaitingCreated)

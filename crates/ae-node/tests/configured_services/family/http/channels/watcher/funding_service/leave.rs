@@ -16,7 +16,7 @@ pub(super) enum Case {
     PostponeCommands,
     SoloClose,
     KeepResponder,
-    HistoryCapacity,
+    HistoryCapacity(usize),
     TerminalCapacity,
     TerminalDelivery,
     Timeout,
@@ -336,10 +336,12 @@ pub(super) async fn run(
         }
         return;
     }
-    if matches!(case, Case::KeepResponder | Case::HistoryCapacity) {
-        if matches!(case, Case::HistoryCapacity) {
-            fill_history(&mut b.reports, &mut bc).await;
-        }
+    if matches!(case, Case::KeepResponder | Case::HistoryCapacity(_)) {
+        let retained = if let Case::HistoryCapacity(room) = case {
+            Some(terminal_history(&mut b.reports, &mut bc, room).await)
+        } else {
+            None
+        };
         // A chain notice may update this option without changing the signed ledger.
         b.reports.last_change(Some([77; 32]));
         let mut a = a.updates(handle, Default::default()).unwrap();
@@ -372,28 +374,6 @@ pub(super) async fn run(
                 deadline(),
             )
             .unwrap();
-        if matches!(case, Case::HistoryCapacity) {
-            let mut handoff = b.finish(deadline()).await.unwrap().into_handoff().unwrap();
-            assert!(matches!(&handoff.reason, service::Reason::Operational {
-                error: ae_node::channels::update_session::Error::Client(e), event: None,
-            } if matches!(e.as_ref(), client::Error::Capacity)));
-            assert_eq!(handoff.session.phase(), Phase::LeaveWork);
-            let reports = handoff.session.reports();
-            assert!(
-                reports
-                    .history(1, None, Some(&["leave".into(), "leave_ack".into()]))
-                    .is_empty()
-            );
-            assert!(
-                tokio::time::timeout(Duration::from_millis(20), peer(&mut a))
-                    .await
-                    .is_err()
-            );
-            reports.change_log_keep(1).unwrap();
-            b = handle
-                .resume_channel_updates(handoff, Default::default())
-                .unwrap();
-        }
         assert!(
             matches!(peer(&mut a).await.message().unwrap(), codec::Message::LeaveAck { channel_id } if channel_id == channel)
         );
@@ -407,14 +387,23 @@ pub(super) async fn run(
             .unwrap();
         let mut recovered = b.finish(deadline()).await.unwrap().into_handoff().unwrap();
         assert_eq!(recovered.session.phase(), Phase::Open);
-        let log = recovered.session.reports().history(8, None, None);
+        let log = recovered.session.reports().history(64, None, None);
         assert_eq!(log[0].entry.operation, "rpt");
         assert_eq!(log[0].entry.tag, "leave");
         assert_eq!(log[1].entry.operation, "rcv");
         assert_eq!(log[1].entry.tag, "leave");
-        if matches!(case, Case::HistoryCapacity) {
-            // Both old lists, including the large filler entries, have rotated out.
-            assert_eq!(log.len(), 2);
+        if let Some(retained) = retained {
+            // The accepted leave and its report displaced only older
+            // diagnostics. The most recent fifteen remain unchanged.
+            assert!(log.len() >= 2 + retained.len());
+            assert!(
+                log[2..]
+                    .iter()
+                    .copied()
+                    .take(retained.len())
+                    .eq(retained.iter())
+            );
+            assert_eq!(log.iter().filter(|e| e.entry.tag == "leave").count(), 2);
         } else {
             for (row, id) in log[2..4].iter().zip([[255; 32], channel]) {
                 assert_eq!(row.entry.operation, "drop");

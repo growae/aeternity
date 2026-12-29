@@ -137,16 +137,13 @@ impl Session {
                             channel_id: &channel,
                         }
                     };
-                    if p.keep_open {
-                        // A continuing responder can hand off and retry the frame.
-                        self.log_peer(client::Direction::Received, &message)?;
-                    } else {
-                        let reports = &mut self.established.reports;
-                        let received = reports
-                            .prepare_leave_peer(client::Direction::Received, &message)
-                            .map_err(|e| Error::Client(Box::new(e)))?;
-                        reports.commit_history(received);
-                    }
+                    // Logging a valid leave must not strand the accepted
+                    // transition, including a responder that stays open.
+                    let reports = &mut self.established.reports;
+                    let received = reports
+                        .prepare_leave_peer(client::Direction::Received, &message)
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    reports.commit_history(received);
                     self.leave.as_mut().unwrap().stage = if acknowledge {
                         Stage::Ack { retain: awaiting }
                     } else {
@@ -180,7 +177,7 @@ impl Session {
                     }
                     self.established
                         .reports
-                        .report("leave", payload, notice, deadline)
+                        .report_transition_with_notice("leave", payload, notice, deadline)
                         .await
                         .map_err(|e| Error::Client(Box::new(e)))?;
                     self.leave.as_mut().unwrap().stage = Stage::Cache;
