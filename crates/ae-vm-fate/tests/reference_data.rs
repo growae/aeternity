@@ -323,3 +323,105 @@ fn budgets_remain_distinct_from_malformed_data() {
         Err(Error::ResourceLimit)
     );
 }
+
+#[test]
+fn remote_signature_limits_apply_to_every_copy_of_a_bound_argument_type() {
+    let argument = Value::Tuple((1..=32).map(|i| Value::Integer(i.into())).collect());
+    let expected = Type::Tuple(vec![Type::Tuple(vec![Type::Integer; 32]); 32]);
+    let signature = Type::Tuple(vec![Type::Variable(0); 32]);
+    let exact = Limits {
+        max_nodes: 1 + 32 * 33,
+        max_depth: 2,
+        max_bytes: 0,
+    };
+    for vm in [Version::One, Version::Two, Version::Three] {
+        let bindings = types::check_type(&Type::Variable(0), &argument, vm, Limits::default())
+            .unwrap()
+            .unwrap();
+        for short in [
+            Limits {
+                max_nodes: exact.max_nodes - 1,
+                ..exact
+            },
+            Limits {
+                max_depth: 1,
+                ..exact
+            },
+        ] {
+            assert_eq!(
+                types::instantiate(&bindings, &signature, short),
+                Err(Error::ResourceLimit)
+            );
+        }
+        assert_eq!(
+            types::instantiate(&bindings, &signature, exact).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn instantiation_preserves_partial_variants_and_bounds_their_numeric_payloads() {
+    let partial = Type::Variant(vec![
+        Type::Arity(3.into()),
+        Type::Tuple(vec![Type::Bytes(Some(256_u32.into())), Type::Variable(7)]),
+    ]);
+    let bindings = Bindings::from([(0, partial.clone()), (7, Type::Integer)]);
+    let signature = Type::Map(
+        Box::new(Type::Variable(0)),
+        Box::new(Type::List(Box::new(Type::Variable(0)))),
+    );
+    let exact = Limits {
+        max_nodes: 12,
+        max_depth: 4,
+        max_bytes: 6,
+    };
+    for short in [
+        Limits {
+            max_nodes: 11,
+            ..exact
+        },
+        Limits {
+            max_depth: 3,
+            ..exact
+        },
+        Limits {
+            max_bytes: 5,
+            ..exact
+        },
+    ] {
+        assert_eq!(
+            types::instantiate(&bindings, &signature, short),
+            Err(Error::ResourceLimit)
+        );
+    }
+    // A binding is substituted once. Its free variables and inferred arities remain intact.
+    let expected = Type::Map(
+        Box::new(partial.clone()),
+        Box::new(Type::List(Box::new(partial))),
+    );
+    assert_eq!(
+        types::instantiate(&bindings, &signature, exact).unwrap(),
+        expected
+    );
+    assert_eq!(
+        types::instantiate(&bindings, &Type::Variable(9), exact),
+        Ok(Type::Any)
+    );
+    assert_eq!(
+        types::instantiate(&bindings, &Type::Arity(3.into()), exact),
+        Err(Error::InvalidType)
+    );
+    let fixed = Type::Bytes(Some(256_u32.into()));
+    assert_eq!(
+        types::instantiate(
+            &bindings,
+            &fixed,
+            Limits {
+                max_bytes: 1,
+                ..exact
+            }
+        ),
+        Err(Error::ResourceLimit)
+    );
+}

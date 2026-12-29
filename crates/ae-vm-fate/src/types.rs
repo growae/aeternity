@@ -260,9 +260,32 @@ pub fn instantiate(bindings: &Bindings, ty: &Type, limits: Limits) -> Result<Typ
         budget: &mut Budget,
         depth: usize,
     ) -> Result<Type, Error> {
+        // A type variable can expand into an entire inferred type at each use.
+        // Check the substituted shape at its destination depth before cloning.
+        // As in aefa_fate:instantiate_type/2, do not substitute inside a binding.
+        let copy = match ty {
+            Type::Variable(id) => bindings.get(id),
+            Type::Bytes(Some(_)) => Some(ty),
+            _ => None,
+        };
+        if let Some(bound) = copy {
+            let available = Limits {
+                max_nodes: budget.limits.max_nodes - budget.nodes,
+                max_depth: budget
+                    .limits
+                    .max_depth
+                    .checked_sub(depth)
+                    .ok_or(Error::ResourceLimit)?,
+                ..budget.limits
+            };
+            let left = crate::value::check_type_limits(bound, available)?;
+            budget.nodes += available.max_nodes - left.max_nodes;
+            budget.limits.max_bytes = left.max_bytes;
+            return Ok(bound.clone());
+        }
         budget.visit(depth)?;
         Ok(match ty {
-            Type::Variable(id) => bindings.get(id).cloned().unwrap_or(Type::Any),
+            Type::Variable(_) => Type::Any,
             Type::List(t) => Type::List(Box::new(go(bindings, t, budget, depth + 1)?)),
             Type::Tuple(ts) => Type::Tuple(
                 ts.iter()
