@@ -65,7 +65,8 @@ impl Driver {
         exchange: Option<&mut Exchange>,
         command: ClientCommand,
     ) -> Result<(), Error> {
-        if command.deadline <= Instant::now() {
+        let deadline = command.limit.deadline();
+        if deadline <= Instant::now() {
             command.answer(Err(ClientError::Timeout));
             return Ok(());
         }
@@ -125,7 +126,7 @@ impl Driver {
                     &mut self.reports,
                     channel.as_ref(),
                     sender.as_ref(),
-                    command.deadline,
+                    deadline,
                 )
             })
             .map(|()| Reply::Done)
@@ -144,7 +145,7 @@ impl Driver {
                     None,
                     attachment.clone(),
                     token.clone(),
-                    command.deadline.min(self.deadline()),
+                    deadline.min(self.deadline()),
                 )
                 .await
                 .map(|()| Reply::Done)
@@ -216,7 +217,7 @@ impl Driver {
                     exchange.expect("funding signing operation"),
                     tag,
                     signed.as_ref().clone(),
-                    command.deadline,
+                    deadline,
                 )
                 .await?;
             let result = result.map(|()| Reply::Done).map_err(|error| match error {

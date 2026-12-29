@@ -94,8 +94,7 @@ impl Session {
                 Action::Error(error) => Outcome::Error(error),
                 Action::NoReply => Outcome::NoReply,
                 Action::Invoke(invocation) => {
-                    self.invoke(invocation, Instant::now() + config.operation_timeout)
-                        .await?
+                    self.invoke(invocation, config.operation_timeout).await?
                 }
             };
             budget.observe(request, &result, self.channel.as_deref(), self.maximum)?;
@@ -112,8 +111,9 @@ impl Session {
     async fn invoke(
         &mut self,
         invocation: Invocation,
-        deadline: Instant,
+        operation_timeout: Duration,
     ) -> Result<Outcome, Error> {
+        let deadline = Instant::now() + operation_timeout;
         let method = invocation.method;
         let args = invocation.arguments;
         let commands = self.actor.handle().commands();
@@ -210,16 +210,13 @@ impl Session {
                     .find(|tag| tag.name() == *name);
                 match signed {
                     A::Signed(tx) => {
-                        // Original signing_response casts signed transactions;
-                        // only explicit signing aborts wait for an FSM reply.
-                        // Once admitted, the actor owns the command and its
-                        // byte credit even after this receipt is dropped.
-                        return match commands.submit_signature(
+                        // Only explicit signing aborts wait for an FSM reply.
+                        return match commands.cast_signature(
                             tag.ok_or(Error::Unsupported(method))?,
                             *tx.clone(),
-                            deadline,
+                            operation_timeout,
                         ) {
-                            Ok(_) | Err(CommandError::Closed) => Ok(Outcome::NoReply),
+                            Ok(()) | Err(CommandError::Closed) => Ok(Outcome::NoReply),
                             Err(CommandError::Capacity) => Err(Error::Capacity),
                             Err(CommandError::Timeout) => Err(Error::Timeout),
                             Err(error) => Ok(command_error(error)),

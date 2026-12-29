@@ -1058,7 +1058,7 @@ impl Driver {
                     if let super::update_service::Kind::AssumeDepth(hash) = &command.kind {
                         use super::update_service::{CommandError as E, Reply};
                         use ae_channels::assume_depth::Action;
-                        if command.deadline <= Instant::now() {
+                        if command.limit.deadline() <= Instant::now() {
                             command.answer(Err(E::Timeout));
                         } else {
                             match funding

@@ -38,14 +38,15 @@ impl Session {
     pub(super) async fn finish_client_command(&mut self, deadline: Instant) -> Result<(), Error> {
         let name = self.waiting_state();
         let command = self.command.as_ref().expect("owned client callback");
-        if command.deadline <= Instant::now() {
+        let callback = command.limit.deadline();
+        if callback <= Instant::now() {
             self.command
                 .take()
                 .unwrap()
                 .answer(Err(CommandError::Timeout));
             return Ok(());
         }
-        let deadline = command.deadline.min(deadline);
+        let deadline = callback.min(deadline);
         if let Kind::Message { from, to, info } = &command.kind {
             let recovered = self.recovered.as_mut().unwrap();
             let (me, other) = if self.role == Role::Initiator {

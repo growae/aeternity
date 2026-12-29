@@ -329,6 +329,79 @@ fn native_cast_reply() -> J {
 }
 
 #[tokio::test]
+async fn postponed_signature_casts_survive_a_slow_update_acknowledgement() {
+    use crate::channels::update_service::{CommandError, Reply};
+    use ae_channels::signing::Tag;
+
+    async fn drops(owner: &registry::Resident) -> client::HistorySnapshot {
+        let query =
+            client::HistoryQuery::new(64, Some(vec!["drop".into()]), Some(vec!["signed".into()]))
+                .unwrap();
+        let Reply::History(history) = owner
+            .handle()
+            .commands()
+            .history(query, deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap()
+        else {
+            panic!("expected signing history");
+        };
+        history
+    }
+
+    let timeout = Duration::from_millis(500);
+    let mut world = Established::with_timeout(3, timeout).await;
+    let owner = world.owner(Role::Initiator);
+    let signed = world.begin().await;
+
+    // The first cast waits across both awaiting_signature and awaiting_update_ack.
+    signature(&mut world.world.a, "channels.update_ack", &signed).await;
+    signature(&mut world.world.a, "channels.update", &signed).await;
+    let report = event(&mut world.world.b, "channels.sign.update_ack").await;
+    let committed = Established::authorize(&world.world, &signed_report(&report), true);
+    signature(&mut world.world.a, "channels.update", &signed).await;
+    // A direct ticketed request still has an absolute deadline.
+    let mut ticket = owner
+        .handle()
+        .commands()
+        .submit_signature(
+            Tag::Update,
+            signed.clone(),
+            tokio::time::Instant::now() + timeout,
+        )
+        .unwrap();
+    assert!(drops(&owner).await.entries().is_empty());
+    tokio::time::sleep(timeout + Duration::from_millis(50)).await;
+    assert!(drops(&owner).await.entries().is_empty());
+
+    signature(&mut world.world.b, "channels.update_ack", &committed).await;
+    world.settled(&committed).await;
+    assert!(matches!(
+        ticket.wait(deadline()).await,
+        Err(CommandError::Timeout)
+    ));
+    // open/3 records each postponed cast once. History is newest first.
+    let history = drops(&owner).await;
+    assert_eq!(history.entries().len(), 2);
+    for (row, tag) in history.entries().iter().zip([Tag::Update, Tag::UpdateAck]) {
+        assert_eq!(
+            row.entry.value.as_ref(),
+            &client::HistoryValue::Signature {
+                tag,
+                transaction: signed.encode().into(),
+            }
+        );
+    }
+    assert_eq!(
+        world.state().await["signed_tx"],
+        api::encode(ApiType::Transaction, &committed.encode())
+    );
+    world.stop().await;
+}
+
+#[tokio::test]
 async fn funded_ga_channels_execute_native_programs_for_both_participants_and_commit_updates() {
     for abi in [1, 3] {
         let mut world = Established::new(abi).await;

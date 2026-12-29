@@ -1,6 +1,7 @@
 // Owned updates, unilateral commands and closing lifecycle. Other client protocols
 // leave with their exact live session and postponed inputs.
 use super::inbox::{Inbox, Input};
+use super::run_limit::RunLimit;
 use super::{
     client, execution, funding,
     funding_service::Established,
@@ -165,7 +166,7 @@ pub(super) enum Kind {
 }
 pub(super) struct Command {
     pub(super) kind: Kind,
-    pub(super) deadline: Instant,
+    pub(super) limit: RunLimit,
     reply: oneshot::Sender<Receipt>,
     bytes: OwnedSemaphorePermit,
 }
@@ -391,7 +392,10 @@ impl Commands {
         weight: usize,
         deadline: Instant,
     ) -> Result<Ticket, CommandError> {
-        if deadline <= Instant::now() {
+        self.enqueue(kind, weight, RunLimit::Until(deadline))
+    }
+    fn enqueue(&self, kind: Kind, weight: usize, limit: RunLimit) -> Result<Ticket, CommandError> {
+        if limit.deadline() <= Instant::now() {
             return Err(CommandError::Timeout);
         }
         let bytes = self
@@ -403,7 +407,7 @@ impl Commands {
         self.sender
             .try_send(Input::Command(Command {
                 kind,
-                deadline,
+                limit,
                 reply,
                 bytes,
             }))
@@ -475,15 +479,34 @@ impl Commands {
         signed: Signed,
         deadline: Instant,
     ) -> Result<Ticket, CommandError> {
+        self.signature(tag, signed, RunLimit::Until(deadline))
+    }
+    // aesc_fsm:signing_response/3 casts signed transactions. The FSM can
+    // postpone one across several states before starting the bounded callback.
+    pub(super) fn cast_signature(
+        &self,
+        tag: signing::Tag,
+        signed: Signed,
+        timeout: Duration,
+    ) -> Result<(), CommandError> {
+        self.signature(tag, signed, RunLimit::Service(timeout))
+            .map(drop)
+    }
+    fn signature(
+        &self,
+        tag: signing::Tag,
+        signed: Signed,
+        limit: RunLimit,
+    ) -> Result<Ticket, CommandError> {
         let weight =
             signing::transaction_weight(&signed).map_err(|_| CommandError::Capacity)? * 2 + 512;
-        self.command(
+        self.enqueue(
             Kind::Signature {
                 tag,
                 signed: Box::new(signed),
             },
             weight,
-            deadline,
+            limit,
         )
     }
     pub fn reject_signature(
@@ -1353,11 +1376,12 @@ impl Driver {
                     }
                 }
                 Input::Command(mut command) => {
-                    if command.deadline <= Instant::now() {
+                    let deadline = command.limit.deadline();
+                    if deadline <= Instant::now() {
                         Self::answer(command, Err(CommandError::Timeout));
                         continue;
                     }
-                    let deadline = command.deadline.min(self.deadline());
+                    let deadline = deadline.min(self.deadline());
                     #[cfg(test)]
                     if let Kind::Inspection(reply) = &mut command.kind {
                         let reply = reply.take().expect("inspection reply");
