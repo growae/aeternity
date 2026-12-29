@@ -312,14 +312,13 @@ impl Session {
         let Payload::Signed(transaction) = signed_payload(signed)? else {
             unreachable!()
         };
-        self.report(
+        self.report_transition(
             "on_chain_tx",
             Payload::OnChain {
                 transaction,
                 transaction_type: "channel_create_tx".into(),
                 info: info.into(),
             },
-            None,
             deadline,
         )
         .await?;

@@ -529,12 +529,7 @@ impl Driver {
     }
     async fn info(&mut self, info: &str) -> Result<(), Error> {
         self.reports
-            .report(
-                "info",
-                client::Payload::Info(info.into()),
-                None,
-                self.deadline(),
-            )
+            .report_transition("info", client::Payload::Info(info.into()), self.deadline())
             .await
             .map_err(|e| Error::Client(Box::new(e)))?;
         Ok(())

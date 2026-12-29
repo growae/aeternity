@@ -1580,6 +1580,313 @@ fn peer_adjustment_request_and_reply_keep_the_exact_frame_at_capacity() {
     check_peer_history(Direction::Sent, codec::Message::WithdrawSigned(signed));
 }
 
+#[test]
+fn opening_frames_keep_both_directions_when_early_messages_fill_history() {
+    let open = codec::Open {
+        chain_hash: &[1; 32],
+        temporary_channel_id: &[2; 32],
+        lock_period: 10.into(),
+        push_amount: 1.into(),
+        initiator_amount: 100.into(),
+        responder_amount: 50.into(),
+        channel_reserve: 7.into(),
+        initiator: &[3; 32],
+        responder: &[4; 32],
+    };
+    let accept = codec::Accept {
+        chain_hash: open.chain_hash,
+        temporary_channel_id: open.temporary_channel_id,
+        minimum_depth: 3.into(),
+        minimum_depth_strategy: None,
+        initiator_amount: open.initiator_amount.clone(),
+        responder_amount: open.responder_amount.clone(),
+        channel_reserve: open.channel_reserve.clone(),
+        initiator: open.initiator,
+        responder: open.responder,
+    };
+    for direction in [Direction::Sent, Direction::Received] {
+        check_peer_history(direction, codec::Message::ChannelOpen(open.clone()));
+        check_peer_history(direction, codec::Message::ChannelAccept(accept.clone()));
+    }
+}
+
+fn funding_pair(
+    protocol: u8,
+) -> (
+    SignedTransaction<Transaction>,
+    SignedTransaction<Transaction>,
+) {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../ae-channels/tests/fixtures/erlang_channel_funding.json"
+    ))
+    .unwrap();
+    let accepted = |field: &str| {
+        let row = fixture["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| {
+                r["protocol"] == protocol
+                    && r["account"] == "basic"
+                    && r["mode"]
+                        == if field == "created" {
+                            "initiator"
+                        } else {
+                            "plain"
+                        }
+                    && r["kind"] == "normal"
+                    && r["block"] == "valid"
+                    && r["same"] == false
+                    && r[field] == "ok"
+            })
+            .unwrap();
+        SignedTransaction::<Transaction>::decode(
+            &hex::decode(row["signed"].as_str().unwrap()).unwrap(),
+        )
+        .unwrap()
+    };
+    let half = accepted("created");
+    let both = accepted("ack");
+    assert_eq!(half.transaction(), both.transaction());
+    assert_eq!((half.signatures().len(), both.signatures().len()), (1, 2));
+    (half, both)
+}
+
+#[tokio::test]
+async fn funding_history_stages_create_and_cosignature_with_the_exact_peer_frame() {
+    let (half, both) = funding_pair(1);
+    let unsigned = SignedTransaction::new(half.transaction().clone(), vec![]);
+    let offer = half.encode();
+    let reply = both.encode();
+    let created = codec::Message::FundingCreated(codec::Created {
+        channel_id: &[1; 32],
+        block_hash: &[4; 32],
+        tx: &offer,
+        updates: vec![],
+    });
+    let signed = codec::Message::FundingSigned(codec::Signed {
+        channel_id: &[1; 32],
+        block_hash: &[4; 32],
+        tx: &reply,
+    });
+    let create = signing::Request::new(signing::Tag::Create, &unsigned, &[], [4; 32]).unwrap();
+    let cosign = signing::Request::new(signing::Tag::FundingCreated, &half, &[], [4; 32]).unwrap();
+    check_signed_frame(false, create, &half, &created).await;
+    check_signed_frame(true, cosign, &both, &signed).await;
+    check_peer_history(Direction::Received, created);
+    check_peer_history(Direction::Received, signed);
+}
+
+#[tokio::test]
+async fn funding_history_evicts_only_on_delivery_of_the_watched_transaction() {
+    let (_, both) = funding_pair(1);
+    for event in ["funding_signed", "funding_created"] {
+        for enabled in [true, false] {
+            let mut policy = Policy {
+                log_keep: 512,
+                ..Default::default()
+            };
+            policy.flags.set("on_chain_tx", enabled).unwrap();
+            let (mut reports, mut client) = Session::new(policy, None).unwrap();
+            reports.set_channel([7; 32]).unwrap();
+            let count = fill_error_history(&mut reports, [7; 32], 0);
+            let before = reports.log.clone();
+            if enabled {
+                let credit = reports
+                    .bytes
+                    .clone()
+                    .try_acquire_many_owned(BYTES as u32)
+                    .unwrap();
+                let deadline = Instant::now() + std::time::Duration::from_millis(10);
+                assert!(matches!(
+                    reports
+                        .report_funding_transaction(&both, event, deadline)
+                        .await,
+                    Err(Error::Timeout)
+                ));
+                assert!(reports.log.iter().eq(before.iter()));
+                drop(credit);
+            }
+            let deadline = Instant::now() + std::time::Duration::from_secs(2);
+            reports
+                .report_funding_transaction(&both, event, deadline)
+                .await
+                .unwrap();
+            if enabled {
+                let sent = client.recv(deadline).await.unwrap();
+                assert_eq!(
+                    sent.message.info,
+                    Payload::OnChain {
+                        transaction: both.encode().into(),
+                        transaction_type: "channel_create_tx".into(),
+                        info: event.into(),
+                    }
+                );
+                let mut rows = reports.log.iter();
+                assert_eq!(
+                    rows.next().unwrap().entry.value.as_report(),
+                    Some(&sent.message)
+                );
+                assert!(rows.eq(before.iter().take(count - 1)));
+            } else {
+                assert!(reports.log.iter().eq(before.iter()));
+            }
+            assert!(client.0.try_recv().is_err());
+            assert!(reports.log.iter().map(|row| row.bytes).sum::<usize>() <= BYTES);
+        }
+    }
+}
+
+// aesc_fsm:accepted, awaiting_signature and half_signed. Model the
+// accepted callbacks after validation, broadcast and watcher registration.
+#[tokio::test]
+async fn funding_history_keeps_the_native_callback_order_after_early_messages() {
+    let policy = Policy {
+        log_keep: 512,
+        ..Default::default()
+    };
+    let (mut prior, _rx) = Session::new(policy, None).unwrap();
+    // 256 distinct legal in-band sends fill the diagnostic byte limit
+    // without rotating the entry-count window.
+    let mut info = vec![7; 64_928];
+    for i in 1u16..=256 {
+        info[..2].copy_from_slice(&i.to_be_bytes());
+        let frame = codec::Message::Inband {
+            channel_id: &[3; 32],
+            from: &[1; 32],
+            to: &[2; 32],
+            info: &info,
+        };
+        prior.commit_history(prior.prepare_peer(Direction::Sent, &frame).unwrap());
+    }
+    assert_eq!(prior.log.iter().map(|r| r.bytes).sum::<usize>(), BYTES);
+    for protocol in 1..=8 {
+        let (half, both) = funding_pair(protocol);
+        let unsigned = SignedTransaction::new(half.transaction().clone(), vec![]);
+        let offer = half.encode();
+        let reply = both.encode();
+        let created = codec::Message::FundingCreated(codec::Created {
+            channel_id: &[3; 32],
+            block_hash: &[4; 32],
+            tx: &offer,
+            updates: vec![],
+        });
+        let signed = codec::Message::FundingSigned(codec::Signed {
+            channel_id: &[3; 32],
+            block_hash: &[4; 32],
+            tx: &reply,
+        });
+        for peer in [false, true] {
+            let (tag, source, input, output, sent, received) = if peer {
+                (
+                    signing::Tag::FundingCreated,
+                    signing::Source::Signed,
+                    &half,
+                    &both,
+                    &signed,
+                    &created,
+                )
+            } else {
+                (
+                    signing::Tag::Create,
+                    signing::Source::Unsigned,
+                    &unsigned,
+                    &half,
+                    &created,
+                    &signed,
+                )
+            };
+            let request = signing::Request::new(tag, input, &[], [4; 32]).unwrap();
+            for flags in 0..8 {
+                let (info, watch, full) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
+                let mut policy = Policy {
+                    log_keep: 512,
+                    ..Default::default()
+                };
+                policy.flags.set("info", info).unwrap();
+                policy.flags.set("on_chain_tx", watch).unwrap();
+                let (mut reports, mut client) = Session::new(policy, None).unwrap();
+                if full {
+                    reports.log = prior.log.clone();
+                }
+                let deadline = Instant::now() + std::time::Duration::from_secs(3);
+                let mut expected = vec![];
+                // The responder receives before requesting a signature.
+                // The initiator receives after posting the signed create.
+                for receive in [peer, !peer] {
+                    if receive {
+                        reports.set_channel([8; 32]).unwrap();
+                        reports.commit_history(
+                            reports.prepare_peer(Direction::Received, received).unwrap(),
+                        );
+                        expected.push(("rcv", received.name()));
+                        let notice = Payload::Info(received.name().into());
+                        assert_eq!(
+                            reports
+                                .report_transition("info", notice.clone(), deadline)
+                                .await
+                                .unwrap(),
+                            info
+                        );
+                        if info {
+                            expected.push(("rpt", "info"));
+                            assert_eq!(client.recv(deadline).await.unwrap().message.info, notice);
+                        }
+                    } else {
+                        reports
+                            .stage_signing(
+                                request.clone(),
+                                source,
+                                [1; 32],
+                                ae_types::AccountPublicKey([2; 32]),
+                                false,
+                            )
+                            .unwrap();
+                        assert!(reports.deliver_signature_request(deadline).await.unwrap());
+                        assert_eq!(
+                            client.recv(deadline).await.unwrap().message.info,
+                            Payload::Sign(request.clone())
+                        );
+                        let signature = reports.prepare_signature(tag, output).unwrap();
+                        reports.commit_history(
+                            reports
+                                .prepare_peer_after(Some(signature), Direction::Sent, sent)
+                                .unwrap(),
+                        );
+                        reports.finish_signing(&request).unwrap();
+                        expected.extend([("req", "sign"), ("rcv", "signed"), ("snd", sent.name())]);
+                    }
+                }
+                reports
+                    .report_funding_transaction(&both, received.name(), deadline)
+                    .await
+                    .unwrap();
+                if watch {
+                    expected.push(("rpt", "on_chain_tx"));
+                    assert_eq!(
+                        client.recv(deadline).await.unwrap().message.info,
+                        Payload::OnChain {
+                            transaction: reply.clone().into(),
+                            transaction_type: "channel_create_tx".into(),
+                            info: received.name().into(),
+                        }
+                    );
+                }
+                assert!(client.0.try_recv().is_err());
+                let mut rows = reports.log.iter();
+                for (op, tag) in expected.into_iter().rev() {
+                    let entry = &rows.next().unwrap().entry;
+                    assert_eq!((entry.operation.as_str(), entry.tag.as_str()), (op, tag));
+                }
+                // The original count window still contains all 256 prior
+                // messages. Rust additionally bounds retained bytes.
+                assert!(rows.eq(prior.log.iter().take(if full { 255 } else { 0 })));
+                assert!(reports.log.iter().map(|r| r.bytes).sum::<usize>() <= BYTES);
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn peer_adjustment_signing_preserves_the_request_when_a_reply_is_abandoned() {
     check_adjustment_signing(true).await;

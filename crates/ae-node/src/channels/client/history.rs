@@ -247,9 +247,15 @@ impl Session {
         // failed post discards both rows and their evictions.
         // Reestablishment may follow a full log of discarded messages.
         // Stage each frame independently of the optional info report.
+        // Early in-band traffic can fill the log before opening or funding
+        // completes. Stage these frames with the same commit as their send.
         let previous = if matches!(
             message,
-            codec::Message::Update(_)
+            codec::Message::ChannelOpen(_)
+                | codec::Message::ChannelAccept(_)
+                | codec::Message::FundingCreated(_)
+                | codec::Message::FundingSigned(_)
+                | codec::Message::Update(_)
                 | codec::Message::ChannelReestablish(_)
                 | codec::Message::ChannelReestablishAck(_)
                 | codec::Message::Inband { .. }
@@ -309,7 +315,9 @@ impl Session {
     pub(super) fn reserves_signing_history(tag: signing::Tag) -> bool {
         matches!(
             tag,
-            signing::Tag::Update
+            signing::Tag::Create
+                | signing::Tag::FundingCreated
+                | signing::Tag::Update
                 | signing::Tag::UpdateAck
                 | signing::Tag::Deposit
                 | signing::Tag::Withdraw
