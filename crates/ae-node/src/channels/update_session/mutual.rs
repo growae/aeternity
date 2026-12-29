@@ -274,6 +274,10 @@ impl Session {
                 return Err(Error::Client(Box::new(error)));
             }
         };
+        // Only an accepted co-signing request supersedes an update that
+        // was interrupted by a solo close. A disconnected client keeps it.
+        self.pending = None;
+        self.solo = None;
         self.adjustment = None;
         self.mutual.as_mut().unwrap().action = Some(action);
         Ok(Prepared {
@@ -432,8 +436,6 @@ impl Session {
             &codec::Message::Shutdown(message.clone()),
         )?;
         let after_adjustment_lock = self.phase() == Phase::AdjustmentLocked;
-        self.pending = None;
-        self.solo = None;
         // Suspend the lock across preparation retries. Only a staged
         // or automatic signing action replaces the unfinished adjustment.
         if let Some(locked) = self.adjustment.as_mut() {

@@ -40,6 +40,29 @@ impl Session {
     pub fn signing_request(&self) -> Option<&Arc<signing::Request>> {
         self.signing.as_ref().map(|pending| &pending.request)
     }
+    // A solo close can interrupt an update after its request reached the
+    // client. A validated peer shutdown in channel_closing may replace
+    // that operation. Leave it intact until the new request is staged.
+    fn replaces_closing_update(
+        &self,
+        tag: signing::Tag,
+        source: signing::Source,
+        genesis: [u8; 32],
+        account: AccountPublicKey,
+    ) -> bool {
+        self.reported_closing == Some(true)
+            && tag == signing::Tag::ShutdownAck
+            && source == signing::Source::Signed
+            && self.signing.as_ref().is_some_and(|old| {
+                old.dispatched
+                    && old.genesis == genesis
+                    && old.account == account
+                    && matches!(
+                        old.request.tag,
+                        signing::Tag::Update | signing::Tag::UpdateAck
+                    )
+            })
+    }
     #[allow(clippy::too_many_arguments)]
     pub async fn request_signature(
         &mut self,
@@ -55,7 +78,9 @@ impl Session {
         if deadline <= Instant::now() {
             return Err(Error::Timeout);
         }
-        if let Some(pending) = &self.signing {
+        if let Some(pending) = &self.signing
+            && !self.replaces_closing_update(request.tag, source, genesis, account)
+        {
             if pending.request != request
                 || pending.source != source
                 || pending.genesis != genesis
@@ -92,7 +117,9 @@ impl Session {
         present: bool,
     ) -> Result<(), Error> {
         self.check_owner()?;
-        if self.signing.is_some() {
+        if self.signing.is_some()
+            && !self.replaces_closing_update(request.tag, source, genesis, account)
+        {
             return Err(Error::Pending);
         }
         let action = signing::decide(source, self.connected, self.connected, || Ok(present))

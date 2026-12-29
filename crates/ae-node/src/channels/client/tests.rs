@@ -270,6 +270,130 @@ fn stage(session: &mut Session, source: Source, present: bool) -> Result<(), Err
     )
 }
 
+#[tokio::test(start_paused = true)]
+async fn closing_peer_shutdown_replaces_only_a_dispatched_update_after_successful_staging() {
+    let data: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../ae-channels/tests/fixtures/erlang_channel_mutual_prepare.json"
+    ))
+    .unwrap();
+    // Round-two off-chain request sent before the watcher's solo close.
+    let old = SignedTransaction::<Transaction>::decode(
+        &hex::decode(concat!(
+            "f84d0b01c0b848f8463902a10600000000000000000000000000000000000000",
+            "0000000000000000000000000902a00000000000000000000000000000000000",
+            "000000000000000000000000000007",
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let key = |n| {
+        let mut k = [0; 32];
+        k[31] = n;
+        k
+    };
+    let mut offers = 0;
+    for case in data["cases"].as_array().unwrap() {
+        if case["protocol"].as_u64().unwrap() < 4
+            || case["state"] != "normal"
+            || case["option"] != "default"
+        {
+            continue;
+        }
+        let raw = hex::decode(case["result"]["signed"].as_str().unwrap()).unwrap();
+        let tx = SignedTransaction::<Transaction>::decode(&raw).unwrap();
+        let reply = Request::new(Tag::ShutdownAck, &tx, &[], key(4)).unwrap();
+        let account = AccountPublicKey(key(if case["account"] == 1 { 2 } else { 1 }));
+        offers += 1;
+        for (tag, source) in [
+            (Tag::Update, Source::Unsigned),
+            (Tag::UpdateAck, Source::Signed),
+        ] {
+            let previous = Request::new(tag, &old, &[], key(4)).unwrap();
+            for (connected, info) in [(true, true), (true, false), (false, true), (false, false)] {
+                let mut policy = Policy::default();
+                policy.flags.set("info", info).unwrap();
+                let (mut session, mut receiver) = Session::new(policy, None).unwrap();
+                session.set_channel(key(9)).unwrap();
+                session
+                    .stage_signing(previous.clone(), source, key(0), account, false)
+                    .unwrap();
+                assert!(session.deliver_signature_request(deadline()).await.unwrap());
+                assert_eq!(
+                    receiver.recv(deadline()).await.unwrap().message.info,
+                    Payload::Sign(previous.clone())
+                );
+                let accept = |s: &mut Session| {
+                    s.stage_signing(reply.clone(), Source::Signed, key(0), account, false)
+                };
+                // A live update in open still excludes an unrelated offer.
+                assert!(matches!(accept(&mut session), Err(Error::Pending)));
+                session.enter_phase(true, deadline()).await.unwrap();
+                session
+                    .report_transition("info", Payload::Info("shutdown".into()), deadline())
+                    .await
+                    .unwrap();
+                if info {
+                    for name in ["closing", "shutdown"] {
+                        assert_eq!(
+                            receiver.recv(deadline()).await.unwrap().message.info,
+                            Payload::Info(name.into())
+                        );
+                    }
+                }
+                let before = session.log.clone();
+                assert!(matches!(
+                    session.stage_signing(reply.clone(), Source::Signed, key(5), account, false),
+                    Err(Error::Pending)
+                ));
+                if !connected {
+                    session.disconnect();
+                    assert!(matches!(
+                        accept(&mut session),
+                        Err(Error::Signing(signing::Error::ClientDisconnected))
+                    ));
+                    assert!(Arc::ptr_eq(session.signing_request().unwrap(), &previous));
+                    assert!(session.log.iter().eq(before.iter()));
+                    assert!(receiver.0.try_recv().is_err());
+                    continue;
+                }
+                accept(&mut session).unwrap();
+                assert!(matches!(
+                    session.finish_signing(&previous),
+                    Err(Error::Binding)
+                ));
+                assert!(Arc::ptr_eq(session.signing_request().unwrap(), &reply));
+                let held = session
+                    .bytes
+                    .clone()
+                    .try_acquire_many_owned(BYTES as u32)
+                    .unwrap();
+                assert!(matches!(
+                    session.deliver_signature_request(deadline()).await,
+                    Err(Error::Timeout)
+                ));
+                drop(held);
+                assert!(session.deliver_signature_request(deadline()).await.unwrap());
+                assert!(!session.deliver_signature_request(deadline()).await.unwrap());
+                assert_eq!(
+                    receiver.recv(deadline()).await.unwrap().message.info,
+                    Payload::Sign(reply.clone())
+                );
+                assert!(receiver.0.try_recv().is_err());
+                let requests = session.history(10, Some(&["req".into()]), Some(&["sign".into()]));
+                assert_eq!(requests.len(), 2);
+                for (row, request) in requests.iter().zip([&reply, &previous]) {
+                    assert_eq!(
+                        row.entry.value.as_report().unwrap().info,
+                        Payload::Sign(request.clone())
+                    );
+                }
+                session.finish_signing(&reply).unwrap();
+            }
+        }
+    }
+    assert_eq!(offers, 10);
+}
+
 #[tokio::test]
 async fn signing_bypasses_report_flags_and_defers_delivery_without_relogging() {
     let mut policy = Policy::default();
