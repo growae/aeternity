@@ -107,6 +107,8 @@ fn sorted_snapshot(row: &J) -> J {
     }
     row
 }
+#[path = "mainnet_fate_calls/ceres_remote_retry.rs"]
+mod ceres_remote_retry;
 #[path = "mainnet_fate_calls/checkpoints.rs"]
 mod checkpoints;
 #[path = "mainnet_fate_calls/consecutive.rs"]
