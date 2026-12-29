@@ -325,16 +325,125 @@ fn signed_roma_oracle_creations_survive_out_of_gas_calls() {
 
     let fixture: J =
         serde_json::from_str(include_str!("fixtures/mainnet_roma_oracles.json")).unwrap();
+    assert_eq!(fixture["blocks"].as_array().unwrap().len(), 25);
+    let (mut creates, mut errors, mut successes, mut spends) = (0, 0, 0, 0);
+    let mixed = replay_roma_blocks(&fixture, |height, row, tx, call, before, trees| {
+        if tx.transaction().leaf().kind() == TransactionKind::Spend {
+            assert_eq!(height, 27_534);
+            assert!(call.is_none());
+            spends += 1;
+            return;
+        }
+        let call = call.unwrap();
+        check_oracle_call(row, tx, call, before, trees);
+        match (tx.transaction().leaf().kind(), call.return_type) {
+            (TransactionKind::ContractCreate, ReturnType::Ok) => creates += 1,
+            (TransactionKind::ContractCall, ReturnType::Error) => errors += 1,
+            (TransactionKind::ContractCall, ReturnType::Ok) => successes += 1,
+            other => panic!("unexpected operation {other:?}"),
+        }
+    });
+    assert_eq!(
+        (creates, errors, successes, spends, mixed),
+        (10, 17, 1, 1, 3)
+    );
+}
+
+#[test]
+fn signed_roma_calls_forward_value_and_keep_the_contract_store_across_blocks() {
+    let fixture: J =
+        serde_json::from_str(include_str!("fixtures/roma_forwarded_amounts.json")).unwrap();
+    assert_eq!(fixture["blocks"].as_array().unwrap().len(), 40);
+    let mut paid = Unsigned::from(0);
+    let (mut transfers, mut zero, mut creates, mut spends, mut claims) = (0, 0, 0, 0, 0);
+    let mixed = replay_roma_blocks(&fixture, |_, row, tx, call, before, trees| {
+        let kind = tx.transaction().leaf().kind();
+        let Some(call) = call else {
+            match kind {
+                TransactionKind::NameClaim => claims += 1,
+                TransactionKind::Spend => spends += 1,
+                other => panic!("missing call for {other:?}"),
+            }
+            return;
+        };
+        let TransactionLeaf::Contract(op) = tx.transaction().leaf() else {
+            panic!("unexpected contract receipt");
+        };
+        assert_eq!(call.return_type, ae_state::calls::ReturnType::Ok);
+        assert_eq!(call.serialize().unwrap(), bytes(&row["receipt"]));
+        assert_eq!(call.gas_used, Unsigned::from(row["gas"].as_u64().unwrap()));
+        assert_eq!(call.gas_price, Unsigned::from(1));
+        let address = AccountPublicKey(call.contract);
+        let caller = AccountPublicKey(call.caller.value);
+        let account = trees.accounts.lookup(address).unwrap().unwrap();
+        let owner = trees.accounts.lookup(caller).unwrap().unwrap();
+        assert_eq!(owner.serialize().unwrap(), bytes(&row["caller"]));
+        assert_eq!(account.serialize().unwrap(), bytes(&row["contract"]));
+        let previous = before.accounts.lookup(caller).unwrap().unwrap();
+        let mut debit = op.fee().add(&call.gas_used).add(op.amount());
+        assert_eq!(owner.nonce(), &previous.nonce().add(&1.into()));
+        assert_ne!(before.contracts.root_hash(), trees.contracts.root_hash());
+        if kind == TransactionKind::ContractCreate {
+            assert_eq!(call.height, Unsigned::from(28_171));
+            assert!(before.accounts.lookup(address).unwrap().is_none());
+            assert_eq!(account.nonce(), &Unsigned::from(0));
+            assert_eq!(account.balance(), op.amount());
+            debit = debit.add(&4.into());
+            creates += 1;
+        } else {
+            assert_eq!(kind, TransactionKind::ContractCall);
+            let old = before.accounts.lookup(address).unwrap().unwrap();
+            if op.amount() == &Unsigned::from(0) {
+                assert_eq!(account, old);
+                zero += 1;
+            } else {
+                // The call forwards the entire amount through an internal spend.
+                // The contract's account advances its nonce and keeps its balance.
+                assert_eq!(account.balance(), old.balance());
+                assert_eq!(account.nonce(), &old.nonce().add(&1.into()));
+                let recipient = AccountPublicKey(key(&row["receiver"]));
+                let prior = before
+                    .accounts
+                    .lookup(recipient)
+                    .unwrap()
+                    .map_or_else(|| Unsigned::from(0), |a| a.balance().clone());
+                let credited = trees.accounts.lookup(recipient).unwrap().unwrap();
+                assert_eq!(credited.balance(), &prior.add(op.amount()));
+                assert_eq!(credited.serialize().unwrap(), bytes(&row["paid"]));
+                paid = paid.add(op.amount());
+                transfers += 1;
+            }
+        }
+        assert_eq!(owner.balance().add(&debit), *previous.balance());
+    });
+    assert_eq!(
+        (transfers, zero, creates, spends, claims, mixed),
+        (21, 21, 1, 13, 4, 5)
+    );
+    assert_eq!(paid, Unsigned::from(192).mul_u64(1_000_000_000_000_000_000));
+}
+
+fn replay_roma_blocks(
+    fixture: &J,
+    mut inspect: impl FnMut(
+        u64,
+        &J,
+        &SignedTransaction<Transaction>,
+        Option<&ae_state::calls::Call>,
+        &Trees,
+        &Trees,
+    ),
+) -> usize {
     let network = NetworkProfile::mainnet();
     let blocks = fixture["blocks"].as_array().unwrap();
-    assert_eq!(blocks.len(), 25);
-    // Each microblock starts from its own historical parent. Pool identical
-    // trie nodes across those parents, including the repeated calls.
-    let mut witness = serde_json::json!({"nodes":fixture["nodes"]});
-    let (mut creates, mut errors, mut successes, mut spends, mut mixed) = (0, 0, 0, 0, 0);
+    let mut mixed = 0;
+    // Earlier calls supply contract nodes needed by later ones. Each new
+    // microblock still selects its own committed parent, including any
+    // changes from intervening blocks outside this fixture.
+    let mut nodes = historical_state::nodes(fixture);
     for block in blocks {
-        witness["roots"] = block["roots"].clone();
-        let mut trees = historical_state::open(&witness, key(&block["parent"]));
+        let mut trees =
+            historical_state::open_with_nodes(&block["roots"], key(&block["parent"]), nodes);
         let number = |field: &str| block[field].as_u64().unwrap();
         let height = number("height");
         let vm = roma_vm(
@@ -386,23 +495,10 @@ fn signed_roma_oracle_creations_survive_out_of_gas_calls() {
             let observed: Vec<_> = result.events.iter().map(historical_event::event).collect();
             assert_eq!(&observed, row["events"].as_array().unwrap());
             events.extend(result.events);
-            if tx.transaction().leaf().kind() == TransactionKind::Spend {
-                assert_eq!(height, 27_534);
-                assert!(receipt.call.is_none());
-                spends += 1;
-                continue;
-            }
-            let call = receipt.call.as_ref().unwrap();
-            check_oracle_call(row, tx, call, &before, &trees);
-            match (tx.transaction().leaf().kind(), call.return_type) {
-                (TransactionKind::ContractCreate, ReturnType::Ok) => creates += 1,
-                (TransactionKind::ContractCall, ReturnType::Error) => errors += 1,
-                (TransactionKind::ContractCall, ReturnType::Ok) => successes += 1,
-                other => panic!("unexpected operation {other:?} at {height}"),
-            }
+            inspect(height, row, tx, receipt.call.as_ref(), &before, &trees);
         }
-        // A failed VM call is still an accepted transaction. In particular
-        // the preceding deployment and its oracle must remain published.
+        nodes = trees.contracts.tree().store().clone();
+        // Check the same transactions as a single batch with shared gas and fee totals.
         if txs.len() > 1 {
             let batch = batch::apply_micro(
                 &txs,
@@ -435,10 +531,7 @@ fn signed_roma_oracle_creations_survive_out_of_gas_calls() {
             mixed += 1;
         }
     }
-    assert_eq!(
-        (creates, errors, successes, spends, mixed),
-        (10, 17, 1, 1, 3)
-    );
+    mixed
 }
 
 fn check_oracle_call(
