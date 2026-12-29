@@ -37,7 +37,11 @@ struct Creation {
 }
 
 fn creation() -> Creation {
-    let row: J = serde_json::from_str(include_str!("fixtures/mainnet_roma_create.json")).unwrap();
+    decode_creation(include_str!("fixtures/mainnet_roma_create.json"), 22_885)
+}
+
+fn decode_creation(fixture: &str, height: u64) -> Creation {
+    let row: J = serde_json::from_str(fixture).unwrap();
     let header =
         |field: &str| Header::decode(&bytes(&row[field]), HeaderMode::ProofOfWork).unwrap();
     let (leader, parent, micro) = (header("leader"), header("parent"), header("micro"));
@@ -48,10 +52,10 @@ fn creation() -> Creation {
     assert_eq!(micro.common().previous_hash, parent.hash().unwrap().0);
     let key_hash = leader.hash().unwrap().0;
     let network = NetworkProfile::mainnet();
-    let protocol = network.scheduled_protocol_at(22_885);
+    let protocol = network.scheduled_protocol_at(height);
     assert_eq!(protocol, Protocol::Roma);
     for h in [&leader, &parent, &micro] {
-        assert_eq!(h.common().height, 22_885);
+        assert_eq!(h.common().height, height);
         assert_eq!(h.common().version, protocol as u32);
     }
     let (Header::Key(leader), Header::Micro(parent), Header::Micro(micro)) =
@@ -100,36 +104,50 @@ fn creation() -> Creation {
 
 #[test]
 fn signed_roma_create_commits_the_initializer_store_and_an_empty_return() {
-    let case = creation();
+    check_creation(creation(), 2_148_140, 9_423, 578_483);
+}
+
+#[test]
+fn signed_roma_second_creation_matches_the_receipt_store_and_refund() {
+    let case = decode_creation(
+        include_str!("fixtures/mainnet_roma_create_26093.json"),
+        26_093,
+    );
+    check_creation(case, 2_177_420, 9_608, 607_948);
+}
+
+fn check_creation(case: Creation, fee: u64, gas_used: u64, charged_gas: u64) {
+    let gas_limit = 1_579_000;
     let mut trees = case.parent;
     let (_, names, oracles) = historical_state::roots(&trees);
     let mut config = transactions::Config::primitives(&case.network);
     config.aevm = Some(&case.vm);
+    let prior_fees = 20_000_u64;
     let applied = batch::apply_micro(
         std::slice::from_ref(&case.tx),
         &mut trees,
         &case.context,
         &config,
         case.vm.environment.block_gas_limit.clone(),
-        20_000.into(),
+        prior_fees.into(),
     )
     .unwrap();
     assert_eq!(trees.roots().hash().0, case.state_hash);
     assert_eq!(trees.names.cache_root_hash(), names);
     assert_eq!(trees.oracles.cache_root_hash(), oracles);
-    assert_eq!(applied.fees, 2_168_140.into());
+    assert_eq!(applied.fees, (prior_fees + fee).into());
     let result = applied.transactions;
     assert!(result.rejected.is_empty());
-    assert_eq!(result.remaining_gas, Some(5_421_517.into()));
+    assert_eq!(result.remaining_gas, Some((6_000_000 - charged_gas).into()));
     let [(0, receipt)] = result.accepted.as_slice() else {
         panic!("expected one creation")
     };
     assert_eq!(receipt.transaction_hash, Some(case.tx.hash()));
-    assert_eq!(receipt.gas, Unsigned::from(578_483));
+    assert_eq!(receipt.gas, Unsigned::from(charged_gas));
     let call = receipt.call.as_ref().unwrap();
     assert_eq!(call.id, key(&case.row["call_id"]));
     assert_eq!(call.serialize().unwrap(), bytes(&case.row["receipt"]));
-    assert_eq!(call.gas_used, Unsigned::from(9_423));
+    assert_eq!(call.gas_used, Unsigned::from(gas_used));
     assert!(call.return_value.is_empty());
     let saved = trees.calls.lookup(&call.contract, call.id).unwrap();
     assert_eq!(saved.as_ref(), Some(call));
@@ -152,10 +170,21 @@ fn signed_roma_create_commits_the_initializer_store_and_an_empty_return() {
         .unwrap();
     assert_eq!(store.len(), 10);
     assert_eq!(store, expected_store);
+    // Each creation has gas price 1, amount 1 and deposit 4.
     let expected_events = [
-        ("Contract.amount", call.caller.value, true, 3_727_145),
+        (
+            "Contract.amount",
+            call.caller.value,
+            true,
+            fee + gas_limit + 1 + 4,
+        ),
         ("Contract.amount", call.contract, false, 1),
-        ("Chain.refund", call.caller.value, false, 1_569_577),
+        (
+            "Chain.refund",
+            call.caller.value,
+            false,
+            gas_limit - gas_used,
+        ),
     ];
     assert_eq!(result.events.len(), expected_events.len());
     for (event, (info, address, debit, amount)) in result.events.iter().zip(expected_events) {
