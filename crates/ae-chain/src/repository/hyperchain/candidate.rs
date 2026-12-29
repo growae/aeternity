@@ -99,6 +99,9 @@ pub fn micro<S: Read, O: MapOrder + Clone, H: consensus::Host>(
 }
 
 pub struct PreparedKey<S, O> {
+    // The conductor keeps this parent height across retries. It is separate
+    // from the nonce in the child key header, which stays zero.
+    pub sealing_nonce: BigInt,
     pub candidate: candidate::Key<Overlay<S>, Overlay<S>>,
     pub reader: Reader<S, O>,
     pub status: super::super::Status,
@@ -224,6 +227,18 @@ pub fn key<S: Read, O: MapOrder + Clone, H: consensus::Host>(
         fees: &record.fees,
         execution_history,
     };
+    // aec_consensus_hc:nonce_for_sealing/1 reads the previous canonical
+    // key's epoch, even when the parent is a micro at the candidate height.
+    // Resolve it on the candidate snapshot before mutating the staged state.
+    let previous = chain::RunEnv::Height(BigInt::from(height) - 1);
+    let ae_vm_fate::value::Value::Integer(epoch) = reader.epoch(&previous).map_err(Error::Query)?
+    else {
+        return Err(Error::Query(chain::Error::Native(chain::Native::Badarith)));
+    };
+    let consensus = &execution.rules.consensus;
+    let integer = ae_hyperchain::parent_cache::integer;
+    let sealing_nonce =
+        epoch * integer(&consensus.parent_epoch_length) + integer(&consensus.parent_start);
     let candidate = candidate::Key::prepare(
         &parent,
         &history,
@@ -235,6 +250,7 @@ pub fn key<S: Read, O: MapOrder + Clone, H: consensus::Host>(
     )
     .map_err(Error::Candidate)?;
     Ok(PreparedKey {
+        sealing_nonce,
         candidate,
         reader,
         status: view.status(),

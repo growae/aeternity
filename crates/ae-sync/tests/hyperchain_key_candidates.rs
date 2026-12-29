@@ -145,6 +145,10 @@ fn native_case(node: &Node, base: &ae_hyperchain::block::State, c: &J) -> Option
         return None;
     }
     let prepared = result.unwrap();
+    // The native three-key epochs move the parent scheduling height on
+    // the key after each boundary, including for holes and micro parents.
+    let epoch = (height - 1) / 3 + 1;
+    assert_eq!(prepared.sealing_nonce, BigInt::from(1 + 5 * epoch));
     let candidate = prepared.candidate;
     assert_eq!(prepared.status, before);
     assert_eq!(prepared.source_id, view.source().source_id());
@@ -444,6 +448,7 @@ fn captured_key_state_survives_top_advance_and_missing_seal_retry() {
         &mut Parent::default(),
     )
     .unwrap();
+    assert_eq!(prepared.sealing_nonce, BigInt::from(6));
     let candidate = prepared.candidate;
     let roots = candidate.trees().roots();
     let time = c["clocks"][1].as_u64().unwrap();
@@ -457,6 +462,8 @@ fn captured_key_state_survives_top_advance_and_missing_seal_retry() {
     assert_eq!(view.status(), before);
     assert_eq!(candidate.trees().roots(), roots);
     assert_eq!(candidate.finish::<()>(time).unwrap(), header);
+    assert_eq!(prepared.sealing_nonce, BigInt::from(6));
+    assert_eq!(header.nonce, 0);
     let Seal::Found(seal) = keys().seal(&header).unwrap() else {
         panic!()
     };
