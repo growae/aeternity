@@ -394,6 +394,9 @@ struct Driver {
 // already been consumed, and the enclosing driver still owns cancellation.
 enum FundingReport<'a> {
     Info(&'static str),
+    OnChain(client::Payload),
+    SnapshotDepth(ae_types::Hash256),
+    AssumedDepth(ae_types::Hash256, &'a str),
     Watched(&'a Signed, &'static str),
     Locked(client::Direction),
     Inband {
@@ -421,6 +424,14 @@ impl FundingReport<'_> {
                     .report_transition("info", client::Payload::Info((*info).into()), deadline)
                     .await
                     .map(|_| ()),
+                Self::OnChain(payload) => reports
+                    .report("on_chain_tx", payload.clone(), None, deadline)
+                    .await
+                    .map(|_| ()),
+                Self::SnapshotDepth(tx) => reports.report_snapshot_depth(*tx, deadline).await,
+                Self::AssumedDepth(tx, tag) => {
+                    reports.report_assumed_depth(*tx, tag, deadline).await
+                }
                 Self::Watched(signed, info) => {
                     reports
                         .report_funding_transaction(signed, info, deadline)
@@ -1133,10 +1144,9 @@ impl Driver {
                         .map_err(|e| Error::Client(Box::new(e)))?;
                     let payload = client::onchain_payload(&report.transaction, "channel_closed")
                         .map_err(|e| Error::Client(Box::new(e)))?;
-                    self.reports
-                        .report("on_chain_tx", payload, None, self.deadline())
-                        .await
-                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    FundingReport::OnChain(payload)
+                        .deliver(&mut self.reports, self.config.operation_timeout)
+                        .await?;
                     funding
                         .client_event()
                         .map_err(|e| Error::Funding(Box::new(e)))?;
@@ -1246,13 +1256,17 @@ impl Driver {
                             .await;
                         return Err(Error::UnexpectedChainChange);
                     }
-                    self.record_change(&change)?;
+                    // Reserve the receipt and report together. Only publication
+                    // may repeat while waiting for the client to catch up.
+                    self.reports
+                        .log_reported_change(&change, signed, "channel_changed", None)
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    self.reports.last_change(Some(change.transaction_hash().0));
                     let payload = client::onchain_payload(signed, "channel_changed")
                         .map_err(|e| Error::Client(Box::new(e)))?;
-                    self.reports
-                        .report("on_chain_tx", payload, None, self.deadline())
-                        .await
-                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    FundingReport::OnChain(payload)
+                        .deliver(&mut self.reports, self.config.operation_timeout)
+                        .await?;
                     if kind == TransactionKind::ChannelSnapshotSolo
                         && inner(signed).origin().is_ok_and(|origin| {
                             origin.0
@@ -1282,20 +1296,18 @@ impl Driver {
                     tag,
                     ..
                 })) if tag == "snapshot_solo" => {
-                    self.reports
-                        .report_snapshot_depth(transaction, self.deadline())
-                        .await
-                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    FundingReport::SnapshotDepth(transaction)
+                        .deliver(&mut self.reports, self.config.operation_timeout)
+                        .await?;
                 }
                 Input::Event(funding::Event::Chain(watcher::Notification::MinimumDepth {
                     transaction: Some(transaction),
                     tag,
                     ..
                 })) if funding.depth_state.was_assumed(transaction) => {
-                    self.reports
-                        .report_assumed_depth(transaction, &tag, self.deadline())
-                        .await
-                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    FundingReport::AssumedDepth(transaction, &tag)
+                        .deliver(&mut self.reports, self.config.operation_timeout)
+                        .await?;
                     funding.depth_state.take_assumed(transaction);
                 }
                 Input::Event(funding::Event::Chain(event)) => {

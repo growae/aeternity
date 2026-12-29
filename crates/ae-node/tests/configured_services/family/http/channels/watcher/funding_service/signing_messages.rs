@@ -15,10 +15,16 @@ const TEMP: [u8; 32] = [9; 32];
 const CONTACT: [u8; 32] = [41; 32];
 
 #[derive(Clone, Copy)]
+pub(super) enum Stall {
+    Signing,
+    Watcher,
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct Options {
     pub(super) report: bool,
     pub(super) forwarding: bool,
-    pub(super) slow_client: bool,
+    pub(super) slow_client: Option<Stall>,
     pub(super) stop: Option<(Role, bool)>,
 }
 
@@ -29,7 +35,18 @@ async fn funding_message_waits_for_client_space_and_hands_off_once() {
     super::run(Case::SigningMessages(Options {
         report: true,
         forwarding: false,
-        slow_client: true,
+        slow_client: Some(Stall::Signing),
+        stop: None,
+    }))
+    .await;
+}
+
+#[tokio::test]
+async fn funding_watcher_retains_creation_through_slow_delivery_and_open() {
+    super::run(Case::SigningMessages(Options {
+        report: true,
+        forwarding: false,
+        slow_client: Some(Stall::Watcher),
         stop: None,
     }))
     .await;
@@ -50,7 +67,7 @@ async fn scenarios(report: bool) {
         super::run(Case::SigningMessages(Options {
             report,
             forwarding,
-            slow_client: false,
+            slow_client: None,
             stop: None,
         }))
         .await;
@@ -64,7 +81,7 @@ async fn terminal_reports_acquire_the_id_at_the_first_signature() {
             super::run(Case::SigningMessages(Options {
                 report: true,
                 forwarding: false,
-                slow_client: false,
+                slow_client: None,
                 stop: Some((role, bound)),
             }))
             .await;
@@ -227,10 +244,11 @@ async fn slow_client(
     client: &mut Receiver,
     channel: &[u8; 32],
     before: HistorySnapshot,
+    watch: Option<(&node::Handle, &mut Receiver)>,
 ) -> HistorySnapshot {
     const QUEUE: u8 = 32;
     // Each accepted peer message records the receive and the client report.
-    // Wait for a full queue before sending the final frame on the same peer.
+    // Wait for a full queue before triggering the peer or watcher event.
     for n in 0..=QUEUE {
         if n == QUEUE {
             within(async {
@@ -240,6 +258,9 @@ async fn slow_client(
                 }
             })
             .await;
+            if watch.is_some() {
+                break;
+            }
         }
         initial_funding::send(
             sender,
@@ -252,10 +273,17 @@ async fn slow_client(
         )
         .await;
     }
+    let creation = if let Some((node, peer)) = watch {
+        mine(node, Kind::Micro).await;
+        Some(transaction_report(peer, "channel_changed").await)
+    } else {
+        None
+    };
     // Let at least two publication attempts expire before draining the queue.
     tokio::time::sleep(OPERATION_TIMEOUT * 3).await;
     let mut delivered = Vec::new();
-    for n in 0..=QUEUE {
+    let count = if creation.is_some() { QUEUE } else { QUEUE + 1 };
+    for n in 0..count {
         let report = client.recv(deadline()).await.unwrap().message;
         assert_eq!(report.tag, "message");
         assert_eq!(report.channel, Some(*channel));
@@ -269,6 +297,12 @@ async fn slow_client(
             }
         );
         delivered.push(report);
+    }
+    if let Some(expected) = creation {
+        let report = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(report.channel, Some(*channel));
+        assert!(matches!(&report.info,Payload::OnChain {info,transaction,..}
+            if info=="channel_changed" && transaction.as_ref()==expected.as_slice()));
     }
     let after = messages(right).await;
     let mut rows = after.entries();
@@ -495,8 +529,8 @@ pub(super) async fn run(
     let total = 1 + count * (2 + usize::from(options.report));
     assert_eq!(before_a.entries().len(), total);
     assert_eq!(before_b.entries().len(), total);
-    let before_b = if options.slow_client {
-        slow_client(&from_a, &left, &right, &mut bc, &channel, before_b).await
+    let before_b = if matches!(options.slow_client, Some(Stall::Signing)) {
+        slow_client(&from_a, &left, &right, &mut bc, &channel, before_b, None).await
     } else {
         before_b
     };
@@ -515,10 +549,37 @@ pub(super) async fn run(
         transaction_report(&mut bc, "funding_created").await,
         signed.encode()
     );
-    mine(node, Kind::Micro).await;
+    let before_b = if matches!(options.slow_client, Some(Stall::Watcher)) {
+        slow_client(
+            &from_a,
+            &left,
+            &right,
+            &mut bc,
+            &channel,
+            before_b,
+            Some((node, &mut ac)),
+        )
+        .await
+    } else {
+        mine(node, Kind::Micro).await;
+        before_b
+    };
     mine(node, Kind::Key).await;
     let (a, b) = tokio::join!(a.finish(deadline()), b.finish(deadline()));
     let (a, b) = (a.unwrap(), b.unwrap());
+    if matches!(options.slow_client, Some(Stall::Watcher)) {
+        let history = b.reports.history(128, None, None);
+        assert_eq!(
+            history
+                .iter()
+                .filter(|row| row.entry.tag == "channel_changed")
+                .count(),
+            1
+        );
+        assert_eq!(history.iter().filter(|row| matches!(
+            row.entry.value.as_report().map(|m| &m.info), Some(Payload::OnChain { info, .. }) if info == "channel_changed"
+        )).count(), 1);
+    }
     for (side, expected) in [(&a, 0), (&b, 1)] {
         assert_eq!(side.channel.id(), channel);
         assert_eq!(side.pending_inputs(), 0);

@@ -824,8 +824,12 @@ async fn run_inner(case: Case) {
             .set("debug", options.stop.is_some())
             .unwrap();
         config.message_forwarding = options.forwarding;
-        config.reports.log_keep = if options.slow_client { 128 } else { 64 };
-        if options.slow_client {
+        config.reports.log_keep = if options.slow_client.is_some() {
+            128
+        } else {
+            64
+        };
+        if options.slow_client.is_some() {
             config.operation_timeout = signing_messages::OPERATION_TIMEOUT;
         }
     }
