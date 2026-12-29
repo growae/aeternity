@@ -201,9 +201,7 @@ async fn session(
     terminal: &Terminal,
     resize: &mut tokio::signal::unix::Signal,
 ) -> io::Result<u8> {
-    let host = gethostname::gethostname().to_string_lossy().into_owned();
-    let hostname: String = host.chars().filter(|c| !c.is_control()).take(255).collect();
-    let prompt = format!("{hostname}> ");
+    let prompt = render::prompt(&gethostname::gethostname().to_string_lossy());
     let mut editor = Editor::default();
     let mut history = History::default();
     let mut decoder = Decoder::default();

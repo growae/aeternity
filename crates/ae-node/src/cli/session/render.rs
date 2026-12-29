@@ -1,20 +1,37 @@
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+// aecli:prompt/1 receives the first hostname label from inet:gethostname/0.
+pub(super) fn prompt(host: &str) -> String {
+    let mut name: String = host
+        .chars()
+        .take_while(|c| *c != '.')
+        .filter(|c| !c.is_control())
+        .take(255)
+        .collect();
+    name.push_str("> ");
+    name
+}
+
 // A single physical row avoids fragile terminal wrap state after resize or
 // wide/combining input. Leave the final cell unused to prevent autowrap.
 pub(super) fn line(prompt: &str, line: &str, cursor: usize, columns: u16) -> String {
     let columns = usize::from(columns).clamp(2, 4096);
     let mut out = String::from("\r\x1b[2K");
+    // Clip from the left so the mode marker and node number survive a resize.
+    let room = columns.saturating_sub(3);
+    let prompt = if room == 1 { prompt.trim_end() } else { prompt };
     let mut used = 0;
-    for g in prompt.graphemes(true) {
+    let mut first = prompt.len();
+    for (offset, g) in prompt.grapheme_indices(true).rev() {
         let width = g.width();
-        if used + width > columns.saturating_sub(3) {
+        if used + width > room {
             break;
         }
-        out.push_str(g);
+        first = offset;
         used += width;
     }
+    out.push_str(&prompt[first..]);
     let available = columns - used - 1;
     let before = &line[..cursor];
     // When scrolling, keep the character selected by forward delete visible.
@@ -53,6 +70,32 @@ pub(super) fn line(prompt: &str, line: &str, cursor: usize, columns: u16) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn operational_prompt_uses_the_short_hostname() {
+        for (host, expected) in [
+            ("node-2", "node-2> "),
+            ("node-2.example.test", "node-2> "),
+            ("node-2.", "node-2> "),
+            ("Test_1.local", "Test_1> "),
+            ("", "> "),
+            (".local", "> "),
+            ("n\to\nde.local", "node> "),
+        ] {
+            assert_eq!(prompt(host), expected);
+        }
+        assert_eq!(prompt(&"x".repeat(300)), format!("{}> ", "x".repeat(255)));
+    }
+
+    #[test]
+    fn narrow_prompt_keeps_the_marker_and_input_visible() {
+        let prompt = prompt("validator-02.example.test");
+        assert_eq!(line(&prompt, "sh", 1, 8), "\r\x1b[2K-02> sh\r\x1b[6C");
+        assert_eq!(line(&prompt, "sh", 1, 4), "\r\x1b[2K>sh\r\x1b[2C");
+        assert_eq!(line(&prompt, "sh", 1, 3), "\r\x1b[2Ksh\r\x1b[1C");
+        assert_eq!(line("ae界> ", "sh", 1, 6), "\r\x1b[2K> sh\r\x1b[3C");
+        assert_eq!(line("ae界> ", "sh", 1, 7), "\r\x1b[2K界> sh\r\x1b[5C");
+    }
+
     #[test]
     fn scrolled_input_shows_the_character_at_the_cursor() {
         // Moving left from the end must put the cursor on the last letter.
