@@ -386,8 +386,8 @@ impl Session {
             Err(CommandError::Closed) if self.actor.handle().stopping() => {
                 return Err(Error::OwnerClosed);
             }
-            Err(error @ CommandError::NativeException(_)) => {
-                return Err(Error::Reconnect(Box::new(error)));
+            Err(CommandError::NativeException(reason)) => {
+                return Err(Error::OwnerException(reason));
             }
             // sc_ws_api_jsonrpc ignores the leave result. The other three
             // clauses expect a list, ok, or {ok, State} respectively. Before

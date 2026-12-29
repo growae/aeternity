@@ -87,6 +87,7 @@ pub enum Error {
     Unsupported(jsonrpc::Method),
     ChannelChanged,
     OwnerClosed,
+    OwnerException(&'static str),
     Report,
 }
 impl From<tungstenite::Error> for Error {
@@ -291,15 +292,8 @@ where
                             Some(Ok(Message::Text(text))) => {
                                 registration.dispatched();
                                 let trace = observer.receive(text.as_str());
-                                let reply = match session.frame(text.as_bytes(), &config, trace.as_deref()).await {
-                                    // Cowboy sends 1011 when an owner exit escapes the request
-                                    // callback. Ordinary owner shutdown closes normally below.
-                                    Err(Error::OwnerClosed) => {
-                                        close(&mut socket, &config, Some(CloseCode::Error)).await;
-                                        return Err(Error::OwnerClosed);
-                                    }
-                                    result => result?,
-                                };
+                                let result = session.frame(text.as_bytes(), &config, trace.as_deref()).await;
+                                let reply = finish_request(&mut socket, &config, result).await?;
                                 if let Some(value) = reply { send(&mut socket, value, &config, observer).await?; }
                             }
                             Some(Ok(Message::Close(_))) => {
@@ -348,6 +342,20 @@ where
     observation.returned(&result);
     result
 }
+// An exit during a synchronous gen_statem call escapes sc_ws_api:try_seq.
+// Cowboy sends 1011 before terminating, even if earlier batch items replied.
+// Ordinary owner shutdown still uses the separate client-receive path.
+async fn finish_request(
+    socket: &mut Socket,
+    config: &Config,
+    result: Result<Option<Value>, Error>,
+) -> Result<Option<Value>, Error> {
+    if matches!(result, Err(Error::OwnerClosed | Error::OwnerException(_))) {
+        close(socket, config, Some(CloseCode::Error)).await;
+    }
+    result
+}
+
 async fn startup_error(
     socket: &mut Socket,
     error: jsonrpc::Error,

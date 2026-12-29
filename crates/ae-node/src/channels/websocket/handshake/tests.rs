@@ -215,3 +215,35 @@ async fn local_header_limit_still_precedes_channel_query_handling() {
     };
     assert!(matches!(*error,tungstenite::Error::Io(ref e) if e.kind()==io::ErrorKind::InvalidData));
 }
+
+#[tokio::test]
+async fn synchronous_owner_failure_sends_only_close_1011() {
+    let control = Control::new(None);
+    let observer = control.observer("websocket");
+    let config = Config::default();
+    for error in [
+        Error::OwnerClosed,
+        Error::OwnerException("bad_action_from_state_function"),
+        Error::Timeout,
+    ] {
+        let callback_exit = !matches!(error, Error::Timeout);
+        let (server, mut client) = pair("/channel").await;
+        let mut socket = accept(server, &config, &observer).await.unwrap().socket;
+        let result = super::super::finish_request(&mut socket, &config, Err(error)).await;
+        assert!(result.is_err());
+        drop(socket);
+
+        let mut wire = Vec::new();
+        timeout(Duration::from_secs(5), client.read_to_end(&mut wire))
+            .await
+            .unwrap()
+            .unwrap();
+        let end = wire.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        assert!(wire.starts_with(b"HTTP/1.1 101 "));
+        if callback_exit {
+            assert_eq!(&wire[end..], &[0x88, 0x02, 0x03, 0xf3]);
+        } else {
+            assert!(wire[end..].is_empty());
+        }
+    }
+}
