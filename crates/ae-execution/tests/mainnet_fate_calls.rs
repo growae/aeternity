@@ -115,6 +115,8 @@ mod consecutive;
 mod historical_event;
 #[path = "mainnet_fate_calls/map_update.rs"]
 mod map_update;
+#[path = "mainnet_fate_calls/resolution.rs"]
+mod resolution;
 #[path = "mainnet_fate_calls/sponsored.rs"]
 mod sponsored;
 

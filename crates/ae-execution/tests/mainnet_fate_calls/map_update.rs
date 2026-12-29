@@ -9,7 +9,7 @@ fn input() -> (J, SignedTransaction<Transaction>) {
     decode_input(row, 232_015)
 }
 
-fn decode_input(row: J, height: u64) -> (J, SignedTransaction<Transaction>) {
+pub(super) fn decode_input(row: J, height: u64) -> (J, SignedTransaction<Transaction>) {
     let raw = api::decode_as(ApiType::Transaction, row["signed"].as_str().unwrap()).unwrap();
     decode_block_call(row, height, &[raw], 0)
 }
