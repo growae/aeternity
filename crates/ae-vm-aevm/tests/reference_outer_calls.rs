@@ -1430,3 +1430,103 @@ fn repeated_spends_use_the_private_call_frame_and_preserve_native_gas() {
         assert!(optional(&chain, "spent").is_none());
     }
 }
+
+#[test]
+fn owned_completion_persists_each_call_on_the_shared_budget() {
+    use ae_vm_aevm::{
+        heap::{self, Value},
+        runtime_heap::Type,
+        store,
+    };
+    use std::sync::Arc;
+    let initial = heap::encode(
+        &Value::Tuple(vec![
+            Value::Type(heap::Type::Tuple(vec![heap::Type::Word, heap::Type::Word])),
+            Value::Tuple(vec![Value::Integer(1.into()), Value::Integer(2.into())]),
+        ]),
+        heap::Limits::default(),
+    )
+    .unwrap();
+    let w = Arc::new(Type::Word);
+    let pair = Arc::new(Type::Tuple(vec![w.clone(), w.clone()]));
+    let input = Arc::new(Type::Tuple(vec![w, pair.clone()]));
+    let order = OrderProfile::Otp26Word64Crc32c;
+    // Log the first field, save both fields and return the pair. Use the
+    // code size of the Fortuna contract whose getters publish their store.
+    let mut code = hex::decode("6020015180602090a0805980600052526000f3").unwrap();
+    code.resize(7216, 0);
+    for (vm, protocol, cost) in [
+        (Version::Sophia3, 3, 687u64),
+        (Version::Sophia3, 4, 1007),
+        (Version::Sophia4, 6, 1007),
+    ] {
+        let mut s = State::new(vm, code.clone(), cost.into(), FloatProfile::Otp26Word64);
+        s.context.address = 11.into();
+        s.protocol = protocol;
+        s.out_type = Some(pair.clone());
+        s.map_store = store::initialize(vm, order, &initial, Limits::default()).unwrap();
+        let host = Source {
+            mode: "local",
+            events: RefCell::new(vec![]),
+            fail: Cell::new(None),
+        };
+        let mut chain = map(vec![]);
+        let mut budget = Budget::new(Limits::default());
+        for i in 1..=96 {
+            s.data = [word(32), word(99), word(96), word(i), word(i + 1)].concat();
+            let before = s.clone();
+            let result = if i % 2 == 0 {
+                let outer_call::Progress::Complete(done) =
+                    outer_call::start(&s, Some(&input), &chain, &host, order, &mut budget).unwrap()
+                else {
+                    panic!()
+                };
+                done
+            } else {
+                outer_call::invoke_budgeted(&s, Some(&input), &chain, &host, order, &mut budget)
+                    .unwrap()
+            };
+            assert_eq!(s, before);
+            let Outcome::Complete { state, chain: next } = result else {
+                panic!("expected a published pair")
+            };
+            let expected = [word(32), word(i), word(i + 1)].concat();
+            assert_eq!(state.output, expected);
+            assert_eq!(state.gas, 0u8.into());
+            assert_eq!(state.logs.len(), 1);
+            assert_eq!(state.logs[0].data, word(i).as_ref());
+            assert_eq!(host.events.borrow().len(), i as usize);
+            chain = next;
+            s.map_store = support::store(field(&chain, "store"));
+            assert_eq!(s.map_store[&vec![0]], expected);
+        }
+        // Native publication precedes the final gas check. Failure must not
+        // replace the supplied store even after the callback was reached.
+        s.data = [word(32), word(99), word(96), word(97), word(98)].concat();
+        s.gas = (cost - 1).into();
+        let before = s.clone();
+        let limits = Limits {
+            max_work: 16_000,
+            ..Limits::default()
+        };
+        assert_eq!(
+            runtime::invoke(&s, Some(&input), &chain, &host, order, limits),
+            Ok(Outcome::Error {
+                reason: Failure::OutOfGas,
+                gas: 0u8.into()
+            })
+        );
+        assert_eq!(host.events.borrow().len(), 97);
+        assert_eq!(s, before);
+        assert_eq!(s.map_store, support::store(field(&chain, "store")));
+        let tiny = Limits {
+            max_work: s.code.len() - 1,
+            ..limits
+        };
+        assert_eq!(
+            runtime::finalize(&s, &chain, &host, order, tiny),
+            Err(runtime::Fault::Stop(Stop::ResourceLimit))
+        );
+        assert_eq!(host.events.borrow().len(), 97);
+    }
+}

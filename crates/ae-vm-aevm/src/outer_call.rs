@@ -580,7 +580,7 @@ pub fn invoke_budgeted<H: Host>(
     let state = runtime::initialize_inner(state, call_data_type, b)?;
     match evaluate_inner(&state, chain, host, b)? {
         Outcome::Complete { state, chain } => {
-            runtime::finalize_inner(&state, &chain, host, profile, b).map_err(Fault::Runtime)
+            runtime::finalize_owned(state, &chain, host, profile, b).map_err(Fault::Runtime)
         }
         other => Ok(other),
     }
@@ -652,7 +652,7 @@ fn poll<H: Host>(
         execution::Segment::Done(outcome) => {
             let result = match outcome {
                 execution::Outcome::Complete(state) => {
-                    runtime::finalize_inner(&state, &current, host, profile, b)
+                    runtime::finalize_owned(state, &current, host, profile, b)
                         .map_err(Fault::Runtime)?
                 }
                 execution::Outcome::Error { reason, gas } => Outcome::Error { reason, gas },

@@ -217,14 +217,19 @@ fn unsigned(n: &BigUint) -> Vec<u8> {
         n.to_bytes_be()
     }
 }
-pub(crate) fn finalize_inner<H: StoreHost>(
-    state: &State,
+// Evaluation already owns this frame. Reuse it through store publication,
+// including after a suspended call, without copying its code or loaded store.
+pub(crate) fn finalize_owned<H: StoreHost>(
+    mut s: Box<State>,
     chain: &H::Chain,
     host: &H,
     profile: OrderProfile,
     b: &mut Budget,
 ) -> Result<Outcome<H::Chain>, Fault<H::Error>> {
-    let mut s = execution::snapshot(state, b, true)?;
+    b.check()?;
+    if s.memory.words().len() > b.remaining().max_memory_words {
+        return Err(Stop::ResourceLimit.into());
+    }
     if s.version == Version::Solidity1 {
         let mut output = Store::new();
         for (key, value) in &s.solidity_storage {
@@ -238,16 +243,13 @@ pub(crate) fn finalize_inner<H: StoreHost>(
             }
         }
         let chain = host.set_store(output, chain)?;
-        return Ok(Outcome::Complete {
-            state: Box::new(s),
-            chain,
-        });
+        return Ok(Outcome::Complete { state: s, chain });
     }
     // Native load returns a new memory value, but save_store ignores it.
     let addr = s.memory.peek(&0u8.into()).unsigned();
     if addr.is_zero() {
         return Ok(Outcome::Complete {
-            state: Box::new(s),
+            state: s,
             chain: chain.clone(),
         });
     }
@@ -282,10 +284,7 @@ pub(crate) fn finalize_inner<H: StoreHost>(
         return Ok(out_of_gas());
     }
     s.gas -= total;
-    Ok(Outcome::Complete {
-        state: Box::new(s),
-        chain,
-    })
+    Ok(Outcome::Complete { state: s, chain })
 }
 pub fn finalize<H: StoreHost>(
     state: &State,
@@ -294,7 +293,9 @@ pub fn finalize<H: StoreHost>(
     profile: OrderProfile,
     limits: Limits,
 ) -> Result<Outcome<H::Chain>, Fault<H::Error>> {
-    finalize_inner(state, chain, host, profile, &mut Budget::new(limits))
+    let mut b = Budget::new(limits);
+    let private = execution::snapshot(state, &mut b, true)?;
+    finalize_owned(Box::new(private), chain, host, profile, &mut b)
 }
 fn evaluate_inner<H: StoreHost>(
     state: &State,
@@ -304,7 +305,7 @@ fn evaluate_inner<H: StoreHost>(
     b: &mut Budget,
 ) -> Result<Outcome<H::Chain>, Fault<H::Error>> {
     match execution::evaluate_inner(state, b)? {
-        execution::Outcome::Complete(s) => finalize_inner(&s, chain, host, profile, b),
+        execution::Outcome::Complete(s) => finalize_owned(s, chain, host, profile, b),
         execution::Outcome::Error { reason, gas } => Ok(Outcome::Error { reason, gas }),
         execution::Outcome::Revert { output, gas } => Ok(Outcome::Revert { output, gas }),
         execution::Outcome::Native(e) => Err(e.into()),
