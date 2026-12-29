@@ -259,9 +259,7 @@ fn execute_with_views_inner<A: NodeWriter + Clone, C: NodeWriter + Clone, O: Map
     environment.origin = tx.call_origin();
     environment.gas_price = big(tx.gas_price());
     environment.fee = big(tx.fee());
-    if context.ga_transaction.is_some() {
-        environment.auth_tx_hash = context.ga_transaction_hash.map(|h| h.0.to_vec());
-    }
+    environment.auth_tx_hash = super::auth_tx_hash(context, environment.auth_tx_hash);
     let host = Host {
         name_claim_bid_timeout: context.name_claim_bid_timeout.clone(),
         contract_cache: Default::default(),

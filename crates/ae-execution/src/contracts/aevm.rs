@@ -263,11 +263,7 @@ fn start<A: NodeWriter + Clone, C: NodeWriter + Clone>(
     state.abi_version = u32::from(contract.version.abi);
     state.data = call_data.to_vec();
     state.out_type = Some(output);
-    state.auth_tx_hash = if context.ga_transaction.is_some() {
-        context.ga_transaction_hash.map(|h| h.0.to_vec())
-    } else {
-        config.environment.auth_tx_hash.clone()
-    };
+    state.auth_tx_hash = super::auth_tx_hash(context, config.environment.auth_tx_hash.clone());
     state.genesis_height = config.environment.genesis_height.into();
     state.call_stack = if init {
         vec![]

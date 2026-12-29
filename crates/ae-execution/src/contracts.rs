@@ -31,6 +31,16 @@ pub mod aevm;
 pub mod fate;
 pub mod sophia_json;
 
+// aec_dry_run:prepare_env accepts tx_hash independently of tx. A new GA
+// transaction with a cleared hash must still suppress an enclosing hash.
+fn auth_tx_hash(context: &Context, fallback: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    match (context.ga_transaction_hash, &context.ga_transaction) {
+        (Some(hash), _) => Some(hash.0.to_vec()),
+        (None, Some(_)) => None,
+        (None, None) => fallback,
+    }
+}
+
 #[derive(Debug)]
 pub enum Error {
     Interrupted,

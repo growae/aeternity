@@ -12,6 +12,8 @@ use num_bigint::{BigInt, Sign};
 use serde_json::{Value as J, json};
 use std::sync::{Arc, LazyLock};
 
+#[path = "dry_run/auth_hash.rs"]
+mod auth_hash;
 #[path = "dry_run/interruption.rs"]
 mod interruption;
 #[path = "../../ae-vm-fate/tests/support/otp_order.rs"]

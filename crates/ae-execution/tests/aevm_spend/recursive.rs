@@ -406,3 +406,34 @@ mod depth;
 
 mod chain_instructions;
 mod entry;
+
+// aect_dispatch forwards ga_tx_hash even when ga_tx is absent. AEVM
+// reports out_of_gas for nested contract calls in that context.
+#[test]
+fn auth_hash_without_transaction_reaches_aevm() {
+    let row = VECTORS["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["case_name"] == "nested_store" && r["protocol"] == 4 && r["dry_run"] == true)
+        .unwrap();
+    let tx = ContractTransaction::decode(&bytes(&row["transaction"])).unwrap();
+    let hash = ae_types::Hash256([37; 32]);
+    let invoke = |supplied: bool, configured: bool| {
+        let mut s = state(row);
+        let mut context = transaction_context(row);
+        assert!(context.ga_transaction.is_none());
+        context.ga_transaction_hash = supplied.then_some(hash);
+        let mut cfg = expanded_config();
+        cfg.environment.auth_tx_hash = configured.then(|| hash.0.to_vec());
+        let receipt =
+            aevm::process_call(&tx, &mut s.trees, &context, &cfg, Limits::default()).unwrap();
+        (receipt.call, s.trees.roots())
+    };
+    let plain = invoke(false, false);
+    let configured = invoke(false, true);
+    assert_eq!(plain.0.return_type, ae_state::calls::ReturnType::Ok);
+    assert_eq!(configured.0.return_type, ae_state::calls::ReturnType::Error);
+    assert_eq!(configured.0.return_value, b"out_of_gas");
+    assert_eq!(invoke(true, false), configured);
+}

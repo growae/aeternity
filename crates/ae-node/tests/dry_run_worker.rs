@@ -203,6 +203,29 @@ async fn production_worker_preserves_native_pipeline_results_profiles_and_retain
     owner.shutdown().await;
 }
 
+#[tokio::test]
+async fn hash_only_context_survives_the_http_worker_and_stays_within_its_batch() {
+    // Native AUTH_TX_HASH calls omit the transaction itself. Stateless calls
+    // keep the previous hash until replaced, including an explicit zero hash.
+    // The next HTTP request must start with an empty context.
+    let fixture: J =
+        serde_json::from_str(include_str!("fixtures/erlang_dry_run_auth_hash.json")).unwrap();
+    let data = unpack(&fixture["root"], fixture["values"].as_array().unwrap());
+    let rows = data.as_array().unwrap();
+    assert_eq!(rows.len(), 16);
+    let p = process();
+    let (client, owner) = admission::create(admission::Config {
+        threads: 1,
+        requests: 1,
+        bytes: p.reservation(p.input_bytes).unwrap(),
+    })
+    .unwrap();
+    for row in rows {
+        assert_eq!(compare(row, &FIXTURE["profile"], &client).await, 1);
+    }
+    owner.shutdown().await;
+}
+
 #[path = "dry_run_worker/aevm.rs"]
 mod aevm;
 #[path = "dry_run_worker/build.rs"]
