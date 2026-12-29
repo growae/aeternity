@@ -1346,3 +1346,87 @@ fn map_updates_keep_prior_versions_and_reopen_with_historical_gas_and_size() {
         );
     }
 }
+
+#[test]
+fn repeated_spends_use_the_private_call_frame_and_preserve_native_gas() {
+    use ae_vm_aevm::runtime_heap::Type;
+    use std::sync::Arc;
+
+    // Clear the state pointer, store {spend, recipient} at 32, and transfer
+    // one unit per CALL. Log the recipient and return the word 42.
+    let mut code = hex::decode("50600060005260016020527f").unwrap();
+    code.extend(Word::from(9).0);
+    code.extend([0x60, 64, 0x52]);
+    let spend = hex::decode("6000600060006020600160005af150").unwrap();
+    code.extend(spend.repeat(96));
+    code.extend(hex::decode("60206040a0602a6000f3").unwrap());
+    // Unreached code still costs work to scan and copy at invocation.
+    code.resize(code.len() + 24 * 1024, 0);
+
+    let word_type = Arc::new(Type::Word);
+    let input = Arc::new(Type::Tuple(vec![word_type.clone(), word_type.clone()]));
+    let chain = map(vec![(atom("balance"), int(96))]);
+    for (vm, protocol) in [(Version::Sophia1, 1), (Version::Sophia3, 3)] {
+        let mut s = State::new(
+            vm,
+            code.clone(),
+            2_087_715u64.into(),
+            FloatProfile::Otp26Word64,
+        );
+        s.protocol = protocol;
+        s.context.address = 11.into();
+        s.data = [word(32), word(99), word(0)].concat();
+        s.out_type = Some(word_type.clone());
+        let before = s.clone();
+        let host = Source {
+            mode: "local",
+            events: RefCell::new(vec![]),
+            fail: Cell::new(None),
+        };
+        let invoke = |state: &State, limits| {
+            outer_call::invoke(
+                state,
+                Some(&input),
+                &chain,
+                &host,
+                OrderProfile::Otp26Word64Crc32c,
+                limits,
+            )
+        };
+        let small = Limits {
+            max_work: code.len() - 1,
+            ..Limits::default()
+        };
+        assert_eq!(
+            invoke(&s, small),
+            Err(Fault::Runtime(runtime::Fault::Stop(Stop::ResourceLimit)))
+        );
+        assert!(host.events.borrow().is_empty());
+        let Outcome::Complete {
+            state,
+            chain: after,
+        } = invoke(&s, Limits::default()).unwrap()
+        else {
+            panic!("expected all spends to complete")
+        };
+        assert_eq!(state.gas, 0u8.into());
+        assert_eq!(state.output, Word::from(42).0);
+        assert_eq!(state.logs.len(), 1);
+        assert_eq!(state.logs[0].data, Word::from(9).0);
+        assert_eq!(field(field(&after, "spent"), "amount"), &int(1));
+        assert_eq!(host.events.borrow().len(), 96 * 3);
+        assert_eq!(s, before);
+
+        host.events.borrow_mut().clear();
+        s.gas -= 1u8;
+        assert_eq!(
+            invoke(&s, Limits::default()),
+            Ok(Outcome::Error {
+                reason: Failure::OutOfGas,
+                gas: 0u8.into(),
+            })
+        );
+        assert_eq!(host.events.borrow().len(), 96 * 3);
+        assert!(optional(&chain, "spent").is_none());
+    }
+}

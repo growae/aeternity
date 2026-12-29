@@ -157,8 +157,8 @@ fn run<H: ChainHost>(
         Some(610) => 3000u16.into(),
         _ => return error(Error::IllegalCall),
     };
-    let state = Box::new(execution::snapshot(s, b, true)?);
-    if allowance < &base || s.auth_tx_hash.is_some() {
+    let state = frame.into_private(b)?;
+    if allowance < &base || state.auth_tx_hash.is_some() {
         return error(Error::BaseGas {
             op,
             required: base,
@@ -167,8 +167,8 @@ fn run<H: ChainHost>(
     }
     let id = id.expect("known chain primitive");
     if id != 1
-        && !(matches!(s.version, Version::Sophia3 | Version::Sophia4)
-            && (id != 610 || s.version == Version::Sophia4))
+        && !(matches!(state.version, Version::Sophia3 | Version::Sophia4)
+            && (id != 610 || state.version == Version::Sophia4))
     {
         return error(Error::OutOfGas);
     }
