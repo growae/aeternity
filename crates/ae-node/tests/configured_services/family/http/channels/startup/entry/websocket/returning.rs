@@ -256,6 +256,38 @@ impl World {
 }
 
 #[tokio::test]
+async fn large_log_keep_starts_a_channel_and_returns_event_history() {
+    // Both values exceed the local window bound, and the second also
+    // exceeds the machine integer range. Neither should prevent setup.
+    for keep in ["4097", "18446744073709551616"] {
+        let mut world = World::with_options(false, &format!("&log_keep={keep}")).await;
+        world.update().await;
+        for socket in [&mut world.a, &mut world.b] {
+            let reply = onchain::request(
+                socket,
+                "channels.history.fetch",
+                json!({"type":["rpt"],"tag":["info"],"n":64}),
+            )
+            .await;
+            assert_eq!(reply["channel_id"], world.channel);
+            let rows = reply["result"].as_array().unwrap();
+            assert!(rows.len() >= 2);
+            assert_eq!(
+                rows.last().unwrap()["info"]["event"],
+                api::encode(ApiType::Bytearray, b"fsm_up")
+            );
+            assert!(
+                rows.iter().any(|row| {
+                    row["info"]["event"] == api::encode(ApiType::Bytearray, b"open")
+                })
+            );
+            ping(socket).await;
+        }
+        world.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn configured_live_reconnect_authenticates_takeover_retains_jobs_and_preserves_actor() {
     let mut world = World::new(true).await;
     let h = world.running.handle();

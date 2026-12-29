@@ -331,7 +331,10 @@ impl Cached {
         };
         let keep = match input.get("log_keep") {
             Some(Value::Integer(n)) if n.sign() != Sign::Minus => {
-                Some(n.to_usize().ok_or(Error::Capacity)?)
+                // Native log_keep is a retention hint. Leave the requested
+                // integer in the startup terms and bound the operational
+                // window before constructing or caching the client policy.
+                Some(n.to_usize().unwrap_or(usize::MAX).min(client::MAXIMUM_KEEP))
             }
             _ => None,
         };
