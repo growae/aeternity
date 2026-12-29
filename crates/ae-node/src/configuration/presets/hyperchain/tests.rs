@@ -40,11 +40,25 @@ fn fields() -> Value {
 
 #[test]
 fn original_validator_and_contract_schema_at_zero_and_positive_height() {
-    let cases: Vec<Value> = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/erlang_hc_initial_validators.json"
-    ))
-    .unwrap();
-    assert_eq!(cases.len(), 120);
+    check_schedule_schema(
+        include_str!("../../../../tests/fixtures/erlang_hc_initial_validators.json"),
+        120,
+        52,
+    );
+}
+
+#[test]
+fn original_staker_and_pinner_schema_at_zero_and_positive_height() {
+    check_schedule_schema(
+        include_str!("../../../../tests/fixtures/erlang_hc_account_lists.json"),
+        98,
+        53,
+    );
+}
+
+fn check_schedule_schema(fixture: &str, expected_cases: usize, expected_failures: usize) {
+    let cases: Vec<Value> = serde_json::from_str(fixture).unwrap();
+    assert_eq!(cases.len(), expected_cases);
     let mut pairs = BTreeSet::new();
     let mut rejected = BTreeSet::new();
     let mut failures = 0;
@@ -75,7 +89,7 @@ fn original_validator_and_contract_schema_at_zero_and_positive_height() {
             );
         }
     }
-    assert_eq!(failures, 52);
+    assert_eq!(failures, expected_failures);
     assert_eq!(rejected.len(), 11);
     for field in rejected {
         assert!(pairs.contains(&(field, "missing")));
