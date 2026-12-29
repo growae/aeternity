@@ -147,3 +147,56 @@ async fn dual_ga_closing_force_progress_extends_deadline_and_settles_native_payo
 async fn mixed_ga_closing_force_progress_extends_deadline_and_settles_native_payouts() {
     sequences(true).await;
 }
+
+#[tokio::test]
+async fn closing_ga_reestablish_acks_the_forced_round_without_publishing_it() {
+    let native: J = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ae-execution/tests/fixtures/erlang_channel_ga_closing_force.json"
+    )))
+    .unwrap();
+    for row in native["cases"].as_array().unwrap() {
+        let mut world = start(row).await;
+        key(&world).await;
+        let step = &row["steps"][1];
+        force_progress::force(&mut world, step, true).await;
+        let responder = world.owner(Role::Responder).handle().updates().unwrap();
+        let before = responder.inspect_pending(deadline()).await.unwrap();
+        assert_eq!(json!(before.cached_state), row["create"]["state"]["client"]);
+        assert_ne!(json!(before.cached_state), step["state"]["client"]);
+
+        // Keep the responder running. Drive the original initiator transport
+        // directly to exercise reestablishment without restarting the channel.
+        let mut owner = world.owner(Role::Initiator);
+        let until = deadline();
+        owner
+            .handle()
+            .updates()
+            .unwrap()
+            .handoff(until)
+            .unwrap()
+            .wait(until)
+            .await
+            .unwrap();
+        while matches!(owner.status(), registry::Status::Running) {
+            owner.changed(until).await.unwrap();
+        }
+        let mut initiator = owner.take_handoff().unwrap().session;
+        for _ in 0..2 {
+            initiator.request_live_reestablish(deadline()).await;
+            let report = next(&mut world.world.b).await;
+            assert_eq!(report["method"], "channels.info");
+            assert_eq!(report["params"]["data"]["event"], "channel_reestablished");
+            // The ordered reply must follow immediately, with no channels.update.
+            assert_eq!(
+                request(&mut world.world.b, "channels.get.offchain_state", json!({})).await["result"],
+                step["state"]["client"]
+            );
+            let after = responder.inspect_pending(deadline()).await.unwrap();
+            assert_eq!(after.phase, crate::channels::update_session::Phase::Closing);
+            assert_eq!(after.cached_state, before.cached_state);
+        }
+        initiator.shutdown().await;
+        world.stop().await;
+    }
+}

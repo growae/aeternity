@@ -296,19 +296,21 @@ impl Session {
                         // The watcher survives, but the operation waiting for
                         // unlock must no longer submit its signed settlement.
                         self.solo = None;
+                        // channel_closing -> channel_closing skips OTP state entry.
+                        // A forced round can be ahead of the last published round;
+                        // the ACK alone must not publish it or advance the cache.
+                        p.stage = Stage::Complete;
                     } else {
                         self.established.reports.force_update_report();
+                        p.stage = Stage::Enter;
                     }
-                    p.stage = Stage::Enter;
                 }
                 Stage::Enter => {
-                    if !self.reconnect.as_ref().unwrap().closing {
-                        self.established
-                            .reports
-                            .reestablished_phase(false, deadline)
-                            .await
-                            .map_err(|e| Error::Client(Box::new(e)))?;
-                    }
+                    self.established
+                        .reports
+                        .reestablished_phase(false, deadline)
+                        .await
+                        .map_err(|e| Error::Client(Box::new(e)))?;
                     self.reconnect.as_mut().unwrap().stage = Stage::Publish;
                 }
                 Stage::Publish => {
@@ -328,8 +330,6 @@ impl Session {
                     self.reconnect.as_mut().unwrap().stage = Stage::Cache;
                 }
                 Stage::Cache => {
-                    // Closing can suppress a same-round report and cache write.
-                    // Retain the actual saved base, including a force-progress lag.
                     let fetched = self.cache().fetch(deadline).await.map_err(Error::Cache)?;
                     self.established.channel.cached_base = Some(fetched.state);
                     self.reconnect.as_mut().unwrap().stage = Stage::Complete;
@@ -453,5 +453,30 @@ mod tests {
         tokio::join!(client.shutdown(), peer.shutdown());
         manager.shutdown().await;
         assert_eq!(admission.admitted().unwrap(), 0);
+    }
+
+    impl Session {
+        pub(in crate::channels) async fn request_live_reestablish(&mut self, deadline: Instant) {
+            let channel = self.channel;
+            let genesis = self.genesis;
+            let raw = self.state().latest_signed().unwrap().1.encode();
+            let body = codec::Reestablish {
+                chain_hash: &genesis,
+                channel_id: &channel,
+                tx: &raw,
+            };
+            self.established
+                .channel
+                .post(&codec::Message::ChannelReestablish(body.clone()), deadline)
+                .unwrap();
+            let funding::Event::Peer(frame) = self.next_event(deadline).await.unwrap() else {
+                panic!("missing channel_reestablish_ack");
+            };
+            assert!(self.current_frame(&frame));
+            assert_eq!(
+                frame.message().unwrap(),
+                codec::Message::ChannelReestablishAck(body)
+            );
+        }
     }
 }
