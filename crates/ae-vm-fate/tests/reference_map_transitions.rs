@@ -1195,3 +1195,67 @@ fn string_length_keeps_the_native_byte_and_normalized_cell_charges() {
         }
     });
 }
+
+#[test]
+fn integer_strings_follow_the_native_gas_boundary_for_large_decimal_inputs() {
+    use ae_vm_fate::machine::{Error, Register};
+    use num_bigint::BigInt;
+
+    let ins = Instruction {
+        opcode: IntToStr,
+        operands: vec![Operand::Variable(integer(1)); 2],
+    };
+    let key = Register::Variable(integer(1));
+    let power = BigInt::from(10).pow(10_000);
+    let full: BigInt = (BigInt::from(1) << 32_768) - 1;
+    let cases = [full, power]
+        .into_iter()
+        .chain([6143usize, 6144, 6145].map(|len| (BigInt::from(1) << (len * 8usize)) - 1))
+        .flat_map(|n| [-&n, n])
+        .collect::<Vec<_>>();
+    each_profile(|executor, mut state| {
+        for number in &cases {
+            let input = Value::Integer(number.clone());
+            let text = number.to_str_radix(10).into_bytes();
+            let cells = text.len() / 8 + 1;
+            let gas = 100 + cells * 3;
+            state.memory.insert(key.clone(), input.clone());
+            state.meter.gas = gas.into();
+            for low in [
+                Limits {
+                    max_nodes: 100_000,
+                    ..Limits::default()
+                },
+                Limits {
+                    max_bytes: 12_000,
+                    ..Limits::default()
+                },
+            ] {
+                assert!(matches!(
+                    executor.step(&state, &ins, low),
+                    Err(Error::Data(ae_vm_fate::Error::ResourceLimit))
+                ));
+            }
+            let Outcome::Continue { state: done, .. } =
+                executor.step(&state, &ins, Limits::default()).unwrap()
+            else {
+                panic!("expected decimal conversion")
+            };
+            assert_eq!(done.memory.get(&key), Some(&Value::String(text)));
+            assert_eq!(done.meter.gas, 0.into());
+            assert_eq!(done.meter.created_cells, (980 + cells).into());
+            state.meter.gas -= 1;
+            let Outcome::Abort {
+                reason: Reason::OutOfGas,
+                state: short,
+                ..
+            } = executor.step(&state, &ins, Limits::default()).unwrap()
+            else {
+                panic!("expected out of gas")
+            };
+            assert_eq!(short.meter.gas, 0.into());
+            assert_eq!(short.memory.get(&key), Some(&input));
+            assert_eq!(state.memory.get(&key), Some(&input));
+        }
+    });
+}

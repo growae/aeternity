@@ -75,7 +75,33 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
     fn radix_work(&mut self, units: usize) -> Result<(), Fault<S::Error>> {
         // Radix conversion can be quadratic. Preflight a conservative work
         // bound separately from output bytes and consensus gas.
-        let work = units.checked_mul(units).ok_or(DataError::ResourceLimit)?;
+        self.charge_work(units.checked_mul(units).ok_or(DataError::ResourceLimit)?)
+    }
+    fn decimal_bound(&mut self, bits: usize) -> Result<(), Fault<S::Error>> {
+        // Three bits fit in one decimal digit. Allow for zero and a sign.
+        let output = bits.div_ceil(3) + 2;
+        let words = bits.div_ceil(32);
+        // Up to 512 bits the original square is cheaper. At 513 bits
+        // the grouped model charges 261 units, up from 256 at 512 bits.
+        if words <= 16 {
+            self.binary_bound(output)?;
+            return self.radix_work(words);
+        }
+        // Budget the output and a full-width temporary magnitude. Model
+        // decimal conversion in groups of 19 digits, independently of the
+        // library's host-dependent division strategy. Since 10^19 > 2^63,
+        // g = ceil(bits / 63) bounds both passes and initial 64-bit limbs.
+        // With j groups left, allow two work units per live limb and 19
+        // for the digits. Summing 2j + 19 over j = 1..g gives g(g + 20).
+        self.binary_bound(output + bits.div_ceil(64) * 8)?;
+        let groups = bits.div_ceil(63);
+        self.charge_work(
+            groups
+                .checked_mul(groups + 20)
+                .ok_or(DataError::ResourceLimit)?,
+        )
+    }
+    fn charge_work(&mut self, work: usize) -> Result<(), Fault<S::Error>> {
         self.remaining.max_nodes = self
             .remaining
             .max_nodes
@@ -434,13 +460,8 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                 if op == IntToAddr {
                     return Err(Fault::Abort(Reason::Disabled(IntToAddr)));
                 }
-                self.binary_bound(
-                    usize::try_from(n.magnitude().bits().div_ceil(3).saturating_add(2))
-                        .map_err(|_| DataError::ResourceLimit)?,
-                )?;
-                self.radix_work(
-                    usize::try_from(n.magnitude().bits().div_ceil(32))
-                        .map_err(|_| DataError::ResourceLimit)?,
+                self.decimal_bound(
+                    usize::try_from(n.magnitude().bits()).map_err(|_| DataError::ResourceLimit)?,
                 )?;
                 let result = n.to_str_radix(10).into_bytes();
                 self.cells((result.len() / 8 + 1).into())?;
