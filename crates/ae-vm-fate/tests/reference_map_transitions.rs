@@ -1413,3 +1413,61 @@ fn string_reversal_observes_the_little_endian_match_limit_only_in_vm1() {
         }
     });
 }
+
+#[test]
+fn multilingual_reversal_preserves_both_nfc_passes_in_the_default_budget() {
+    use ae_vm_fate::machine::{Error, Register};
+
+    let instruction = Instruction {
+        opcode: StrReverse,
+        operands: vec![Operand::Variable(integer(1)); 2],
+    };
+    let key = Register::Variable(integer(1));
+    let middle = "x".repeat(131_072);
+    // The final e + acute composes before reversal. The leading acute +
+    // e can only compose after reversal, when the e becomes its base.
+    let input = format!("\u{301}e{middle}e\u{301}東京가").into_bytes();
+    let expected = format!("가京東é{middle}é").into_bytes();
+    each_profile(|executor, mut state| {
+        let raw = executor.context.vm_version == Vm::One;
+        state
+            .memory
+            .insert(key.clone(), Value::String(input.clone()));
+        state.meter.gas = 278_662.into();
+        if !raw {
+            let low = Limits {
+                max_nodes: 500_000,
+                ..Limits::default()
+            };
+            assert!(matches!(
+                executor.step(&state, &instruction, low),
+                Err(Error::Data(ae_vm_fate::Error::ResourceLimit))
+            ));
+        }
+        let Outcome::Continue { state: done, .. } = executor
+            .step(&state, &instruction, Limits::default())
+            .unwrap()
+        else {
+            panic!("expected reversal")
+        };
+        let output = if raw {
+            input.iter().rev().copied().collect()
+        } else {
+            expected.clone()
+        };
+        assert_eq!(done.memory.get(&key), Some(&Value::String(output)));
+        assert_eq!(done.meter.gas, 0.into());
+        assert_eq!(done.meter.created_cells, 17_366.into());
+        state.meter.gas -= 1;
+        assert!(matches!(
+            executor
+                .step(&state, &instruction, Limits::default())
+                .unwrap(),
+            Outcome::Abort {
+                reason: Reason::OutOfGas,
+                ..
+            }
+        ));
+        assert_eq!(state.memory.get(&key), Some(&Value::String(input.clone())));
+    });
+}

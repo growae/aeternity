@@ -97,6 +97,15 @@ impl Profile {
     }
 }
 fn normalize_cluster(input: &[u32], points: &mut Vec<u32>, work: &mut Work) -> Result<(), Error> {
+    // OTP returns a single Latin-1 scalar unchanged. A singleton with
+    // no table decomposition is also stable, including a Hangul syllable
+    // that would decompose and immediately recompose. Only skip work after
+    // finding the cluster boundary so combining marks still reach the base.
+    if let [cp] = input
+        && (*cp < 256 || lookup(tables::DECOMPOSITION, *cp).is_none())
+    {
+        return work.push(points, *cp);
+    }
     let mut decomposed = Vec::new();
     for &cp in input {
         if (0xac00..=0xd7a3).contains(&cp) {
