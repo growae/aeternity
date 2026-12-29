@@ -67,6 +67,17 @@ impl Error {
                 ae_chain::repository::Error::IncompleteImport => Some(
                     "Archive import is incomplete. Resume with `import --archive <directory>` using the same archive, database and configuration.",
                 ),
+                // The RocksDB C binding passes Status::ToString through as text.
+                // Match the NoSpace subcode only, never a filename in its context.
+                ae_chain::repository::Error::Backend(message)
+                    if message
+                        .strip_prefix("IO error: No space left on device")
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with(": ")) =>
+                {
+                    Some(
+                        "Database storage is full. Free space on the database volume and restart the node.",
+                    )
+                }
                 ae_chain::repository::Error::Identity => Some(
                     "Database identity check failed. Check the database path, network, genesis and execution profile. Use a separate data directory for a different chain or profile.",
                 ),
@@ -502,6 +513,27 @@ fn database_startup_guidance_distinguishes_identity_and_incomplete_import() {
     assert!(incomplete.contains("Archive import is incomplete."));
     assert!(incomplete.contains("import --archive <directory>"));
     assert!(!incomplete.contains("identity"));
+    for detail in [
+        "IO error: No space left on device",
+        "IO error: No space left on device: While appending to file: /private/database",
+    ] {
+        let failure = startup(Cause::Backend(detail.into()));
+        assert!(failure.detail().contains(detail));
+        assert_eq!(
+            failure.to_string(),
+            "node startup failed during database. Database storage is full. Free space on the database volume and restart the node."
+        );
+    }
+    for detail in [
+        "IO error: While opening a file: /private/No space left on device",
+        "IO error: No space left on device suffix",
+        "Corruption: No space left on device",
+    ] {
+        assert_eq!(
+            startup(Cause::Backend(detail.into())).to_string(),
+            "node startup failed during database"
+        );
+    }
     let other = startup(Cause::Corrupt("private detail"));
     assert_eq!(other.to_string(), "node startup failed during database");
     assert!(other.detail().contains("private detail"));
