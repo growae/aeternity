@@ -78,16 +78,16 @@ fn admin_parser_rejects_ambiguous_unbounded_and_unsupported_requests_before_io()
         vec![],
         vec!["tx_pool"],
         vec!["tx_pool", "size", "--show", "other"],
-        vec!["tx_pool", "size", "--show", "all", "--show", "visited"],
-        vec!["tx_pool", "size", "-t", "1", "-t", "2"],
+        vec!["tx_pool", "size", "--show", "all", "--show", "other"],
+        vec!["tx_pool", "size", "-t", "1", "-t", "bad"],
         vec!["tx_pool", "size", "-t", "-1"],
-        vec!["tx_pool", "size", "-t", "60001"],
+        vec!["tx_pool", "size", "-t", "4294967296"],
         vec!["tx_pool", "size", "-t", "18446744073709551616"],
         vec!["tx_pool", "size", "--force"],
         vec!["tx_pool", "inspect", "th_invalid"],
         vec!["tx_pool", "miner_gas_price", "get", "--show", "all"],
         vec!["tx_pool", "miner_gas_price", "set", "999999"],
-        vec!["tx_pool", "push", "tx_invalid", "-f", "--force"],
+        vec!["tx_pool", "push", "tx_invalid", "-f", "--force=bad"],
         vec!["tx_pool", "push", "tx_invalid", "--force=other"],
         vec!["tx_pool", "push", "tx_invalid", "--show", "all"],
         vec!["peers", "list", "unsupported"],
@@ -142,4 +142,125 @@ fn admin_parser_rejects_ambiguous_unbounded_and_unsupported_requests_before_io()
         )
         .is_err()
     );
+}
+
+#[test]
+fn pool_and_peer_options_match_the_active_release_subcommand() {
+    let parse = |s: &str| Request::parse(s.split_whitespace().map(str::to_owned).collect());
+    for (line, expected_ms, expected) in [
+        (
+            "tx_pool size --show=all --show visited -t1 -t+002",
+            2,
+            Operation::Size(Selection::Visited),
+        ),
+        (
+            "tx_pool size --show=other -t-00 --show=not_visited",
+            0,
+            Operation::Size(Selection::NotVisited),
+        ),
+        (
+            "tx_pool push tx_A -ff",
+            10000,
+            Operation::Push {
+                encoded: "tx_A".into(),
+                force: true,
+            },
+        ),
+        (
+            "tx_pool push -f -ffalse tx_A",
+            10000,
+            Operation::Push {
+                encoded: "tx_A".into(),
+                force: false,
+            },
+        ),
+        (
+            "tx_pool push -fft 60001 tx_A",
+            60001,
+            Operation::Push {
+                encoded: "tx_A".into(),
+                force: true,
+            },
+        ),
+        (
+            "tx_pool push --force=tx_A -t0 -t 10",
+            10,
+            Operation::Push {
+                encoded: "tx_A".into(),
+                force: true,
+            },
+        ),
+        (
+            "tx_pool push tx_A -f--force=false",
+            10000,
+            Operation::Push {
+                encoded: "tx_A".into(),
+                force: false,
+            },
+        ),
+        (
+            "tx_pool miner_gas_price get -t4294967295",
+            u32::MAX as u64,
+            Operation::MinerGasPrice,
+        ),
+        (
+            "tx_pool miner_gas_price get -t4294967296 -t3",
+            3,
+            Operation::MinerGasPrice,
+        ),
+        (
+            "peers add -ct 60001 addr --trusted=false",
+            60001,
+            Operation::Peer(super::peers::Operation::Add {
+                address: "addr".into(),
+                trusted: false,
+            }),
+        ),
+        (
+            "peers list blocked -cc -t 0",
+            0,
+            Operation::Peer(super::peers::Operation::List {
+                selection: ae_p2p::registry::admin::Selection::Blocked,
+                count: true,
+            }),
+        ),
+        (
+            "peers list connected --count --show=all --show outbound -cfalse",
+            10000,
+            Operation::Peer(super::peers::Operation::List {
+                selection: ae_p2p::registry::admin::Selection::Connected(Some(
+                    ae_p2p::registry::Direction::Outbound,
+                )),
+                count: false,
+            }),
+        ),
+    ] {
+        let request = parse(line).unwrap();
+        assert_eq!(request.operation, expected, "{line}");
+        assert_eq!(
+            request.timeout,
+            Duration::from_millis(expected_ms),
+            "{line}"
+        );
+        let again = Request::parse(request.arguments).unwrap();
+        assert_eq!(again.operation, expected, "{line}");
+        assert_eq!(again.timeout, request.timeout, "{line}");
+    }
+    for line in [
+        "tx_pool -t1 size",
+        "tx_pool miner_gas_price -t3 get",
+        "tx_pool push tx_A -ft22",
+        "tx_pool push tx_A -fft",
+        "tx_pool size --show -t3 --show all",
+        "tx_pool size -t-1 -t1",
+        "tx_pool size -t2 -t4294967296",
+        "tx_pool size -t1_000",
+        "peers list --count connected",
+        "peers list connected -c=true",
+        "peers list unverified --show=all",
+        "peers add addr --count",
+        "peers block addr -c",
+    ] {
+        assert!(parse(line).is_err(), "{line}");
+    }
 }

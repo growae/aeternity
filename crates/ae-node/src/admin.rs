@@ -9,6 +9,7 @@ mod forks;
 mod interactive;
 mod logging;
 mod migrate;
+mod options;
 mod peers;
 mod plugins;
 mod recording;
@@ -48,7 +49,7 @@ pub const USAGE: &str = concat!(
     "ae-node admin --socket PATH cli LINE [-t MILLISECONDS]\nExecute one interactive command line. The timeout defaults to 10000 ms and is limited to 60000 ms. Input is limited to 8192 UTF-8 bytes and 128 tokens. Peer blocking by public key requires a known or already blocked peer; trusted peers remain protected.\n       ",
     "ae-node admin --socket PATH forks [--top UINT32] [--depth UINT32] [-t MILLISECONDS]\nFork analysis defaults to the current height and depth 100, excluding the lower boundary. It reports complete branches, including ancestors below that boundary, from one database snapshot. Limits: 4096 indexed heights, 16384 headers plus index rows, 131072 work steps, 1024 forks and 2 MiB response. Exceeding a limit fails the whole request.\n       ",
     "ae-node status --socket PATH [-t MILLISECONDS]\n       ae-node admin --socket PATH status [-t MILLISECONDS]\nStatus uses a 5000 ms default, a 60000 ms maximum and a 16 KiB response limit. Chain fields share one selected snapshot; other services are sampled independently. A changed owner makes the request unavailable.\n       ",
-    "ae-node admin --socket PATH tx_pool size [--show all|visited|not_visited] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool inspect HASH [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool miner_gas_price get [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool miner_gas_price set NUMBER [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool push TRANSACTION [-f|--force] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool delete HASH [-t MILLISECONDS]\nEnable the local Unix socket with --admin-socket PATH in an existing private directory (mode 0700). The timeout defaults to 10000 ms and is limited to 60000 ms. --force bypasses normal pool admission checks, including signature and fee checks, and permits deleted transactions to reenter. Block validation still applies. Gas-price updates require at least 1000000, accept up to 1024 binary bytes, survive worker replacement and reset when the database is closed. They do not rewrite pending transactions. A lost response or a timeout after submission does not cancel the command; do not automatically repeat it.",
+    "ae-node admin --socket PATH tx_pool size [--show all|visited|not_visited] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool inspect HASH [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool miner_gas_price get [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool miner_gas_price set NUMBER [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool push TRANSACTION [-f|--force] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool delete HASH [-t MILLISECONDS]\nEnable the local Unix socket with --admin-socket PATH in an existing private directory (mode 0700). Pool and peer commands accept -tMILLISECONDS or -t MILLISECONDS (0..4294967295, default 10000). Repeated options take the last value. --force bypasses normal pool admission checks, including signature and fee checks, and permits deleted transactions to reenter. Block validation still applies. Gas-price updates require at least 1000000, accept up to 1024 binary bytes, survive worker replacement and reset when the database is closed. They do not rewrite pending transactions. A lost response or a timeout after submission does not cancel the command; do not automatically repeat it.",
     "\n       ae-node admin --socket PATH peers list connected [--show all|inbound|outbound] [-c|--count] [-t MILLISECONDS]\n       ae-node admin --socket PATH peers list verified|unverified|blocked [-c|--count] [-t MILLISECONDS]\n       ae-node admin --socket PATH peers add ADDRESS [-c|--trusted] [-t MILLISECONDS]\n       ae-node admin --socket PATH peers remove PEER_ID | block ADDRESS | unblock PEER_ID [-t MILLISECONDS]\nPeer lists are complete or return an explicit limit error (1024 entries, 1 MiB retained addresses, 2 MiB response). Peer commands require active networking. Add accepts IPv4-compatible hosts and ports 1..65535. Block preserves raw address ports. Boolean flags accept explicit true/false. Unverified list output preserves native concatenation. Lost responses never authorize automatic retries."
 );
 const FRAME_BYTES: usize = 16 << 20;
@@ -232,70 +233,35 @@ impl Request {
         if arguments.first().map(String::as_str) == Some("peers") {
             return peers::parse(arguments);
         }
-        if arguments.len() > 8
+        if arguments.first().map(String::as_str) != Some("tx_pool")
             || serde_json::to_vec(&arguments)?.len() > FRAME_BYTES
-            || arguments.first().map(String::as_str) != Some("tx_pool")
         {
             return Err(invalid("invalid admin command"));
         }
-        let mut positional = Vec::new();
-        let mut show = None;
-        let mut timeout = None;
-        let mut force = None;
-        let mut args = arguments[1..].iter().peekable();
-        while let Some(arg) = args.next() {
-            match arg.as_str() {
-                "-f" | "--force" => {
-                    let value = match args.peek().map(|s| s.as_str()) {
-                        Some("true" | "false") => args.next().is_some_and(|s| s == "true"),
-                        _ => true,
-                    };
-                    if force.replace(value).is_some() {
-                        return Err(invalid("duplicate --force"));
-                    }
-                }
-                value if value.starts_with("--force=") => {
-                    let value = match &value[8..] {
-                        "true" => true,
-                        "false" => false,
-                        _ => return Err(invalid("invalid --force value")),
-                    };
-                    if force.replace(value).is_some() {
-                        return Err(invalid("duplicate --force"));
-                    }
-                }
-                value if value.starts_with("--show=") => {
-                    if show.replace(&value[7..]).is_some() {
-                        return Err(invalid("duplicate --show"));
-                    }
-                }
-                "--show" => {
-                    let value = args.next().ok_or_else(|| invalid("missing --show value"))?;
-                    if show.replace(value.as_str()).is_some() {
-                        return Err(invalid("duplicate --show"));
-                    }
-                }
-                "-t" => {
-                    let value = args.next().ok_or_else(|| invalid("missing timeout"))?;
-                    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
-                        return Err(invalid("invalid timeout"));
-                    }
-                    let value: u64 = value.parse().map_err(|_| invalid("invalid timeout"))?;
-                    if value > 60_000 || timeout.replace(value).is_some() {
-                        return Err(invalid("invalid or duplicate timeout"));
-                    }
-                }
-                value => positional.push(value),
+        let Some((command, tail)) = arguments[1..].split_first() else {
+            return Err(invalid("missing pool command"));
+        };
+        use options::Syntax;
+        let (action, opts) = match command.as_str() {
+            "miner_gas_price" => {
+                let Some((action, words)) = tail.split_first() else {
+                    return Err(invalid("missing gas price command"));
+                };
+                (Some(action.as_str()), Syntax::Plain.parse(words)?)
             }
-        }
-        let operation = match positional.as_slice() {
-            ["size"] if force.is_none() => Operation::Size(match show.unwrap_or("all") {
+            "size" => (None, Syntax::Size.parse(tail)?),
+            "push" => (None, Syntax::Push.parse(tail)?),
+            "inspect" | "delete" => (None, Syntax::Plain.parse(tail)?),
+            _ => return Err(invalid("unknown pool command")),
+        };
+        let operation = match (command.as_str(), action, opts.value) {
+            ("size", None, None) => Operation::Size(match opts.show.unwrap_or("all") {
                 "all" => Selection::All,
                 "visited" => Selection::Visited,
                 "not_visited" => Selection::NotVisited,
                 _ => return Err(invalid("unsupported pool selection")),
             }),
-            [command @ ("inspect" | "delete"), hash] if show.is_none() && force.is_none() => {
+            (command @ ("inspect" | "delete"), None, Some(hash)) => {
                 if hash.len() > 64 {
                     return Err(invalid("Decode error, the tx_hash is invalid"));
                 }
@@ -306,17 +272,16 @@ impl Request {
                         .try_into()
                         .map_err(|_| invalid("Decode error, the tx_hash is invalid"))?,
                 );
-                if *command == "delete" {
+                if command == "delete" {
                     Operation::Delete(hash)
                 } else {
                     Operation::Inspect(hash)
                 }
             }
-            ["miner_gas_price", "get"] if show.is_none() && force.is_none() => {
-                Operation::MinerGasPrice
-            }
-            ["miner_gas_price", "set", value] if show.is_none() && force.is_none() => {
+            ("miner_gas_price", Some("get"), None) => Operation::MinerGasPrice,
+            ("miner_gas_price", Some("set"), Some(value)) => {
                 let digits = value.strip_prefix('+').unwrap_or(value);
+                let digits = digits.trim_start_matches('0');
                 if digits.is_empty()
                     || digits.len() > 2467
                     || !digits.bytes().all(|b| b.is_ascii_digit())
@@ -325,7 +290,7 @@ impl Request {
                 }
                 let number = num_bigint::BigUint::parse_bytes(digits.as_bytes(), 10).unwrap();
                 if number < num_bigint::BigUint::from(1_000_000u64)
-                    || number.to_bytes_be().len() > ae_storage::pool::MAX_MINER_GAS_PRICE_BYTES
+                    || number.to_bytes_be().len() > 1024
                 {
                     return Err(invalid(
                         "miner gas price must be at least 1000000 and at most 1024 bytes",
@@ -335,15 +300,15 @@ impl Request {
                     Unsigned::from_field_bytes(&number.to_bytes_be()).unwrap(),
                 )
             }
-            ["push", encoded] if show.is_none() => Operation::Push {
-                encoded: (*encoded).to_owned(),
-                force: force.unwrap_or(false),
+            ("push", None, Some(encoded)) => Operation::Push {
+                encoded: encoded.to_owned(),
+                force: opts.flag,
             },
             _ => return Err(invalid("unsupported admin command or option")),
         };
         Ok(Self {
             operation,
-            timeout: Duration::from_millis(timeout.unwrap_or(10_000)),
+            timeout: opts.timeout,
             arguments,
         })
     }

@@ -26,81 +26,29 @@ impl Operation {
     }
 }
 pub(super) fn parse(arguments: Vec<String>) -> io::Result<Request> {
-    if arguments.len() > 12 || serde_json::to_vec(&arguments)?.len() > 32768 {
+    use options::Syntax;
+    if serde_json::to_vec(&arguments)?.len() > 32768 {
         return Err(invalid("peer admin request limit reached"));
     }
-    let mut positional = Vec::new();
-    let mut count = None;
-    let mut trusted = None;
-    let mut show = None;
-    let mut timeout = None;
-    let mut args = arguments[1..].iter().peekable();
-    let add = arguments.get(1).is_some_and(|s| s == "add");
-    while let Some(arg) = args.next() {
-        let (name, inline) = arg
-            .split_once('=')
-            .map_or((arg.as_str(), None), |(k, v)| (k, Some(v)));
-        match name {
-            "-c" | "--count" | "--trusted" => {
-                let explicit = if inline.is_some() {
-                    inline
-                } else if args
-                    .peek()
-                    .is_some_and(|s| matches!(s.as_str(), "true" | "false"))
-                {
-                    args.next().map(String::as_str)
-                } else {
-                    None
-                };
-                let value = match explicit {
-                    None | Some("true") => true,
-                    Some("false") => false,
-                    _ => return Err(invalid("invalid peer boolean option")),
-                };
-                let target = if name == "--trusted" || (name == "-c" && add) {
-                    &mut trusted
-                } else {
-                    &mut count
-                };
-                if target.replace(value).is_some() {
-                    return Err(invalid("duplicate peer boolean option"));
-                }
+    let Some((command, tail)) = arguments[1..].split_first() else {
+        return Err(invalid("missing peer command"));
+    };
+    let (operation, timeout) = match command.as_str() {
+        "list" => {
+            let Some((kind, words)) = tail.split_first() else {
+                return Err(invalid("missing peer selection"));
+            };
+            let syntax = if kind == "connected" {
+                Syntax::Connected
+            } else {
+                Syntax::Count
+            };
+            let opts = syntax.parse(words)?;
+            if opts.value.is_some() {
+                return Err(invalid("unexpected peer list argument"));
             }
-            "--show" => {
-                let value = inline
-                    .or_else(|| args.next().map(String::as_str))
-                    .ok_or_else(|| invalid("missing --show value"))?;
-                if show.replace(value).is_some() {
-                    return Err(invalid("duplicate --show"));
-                }
-            }
-            s if s == "-t" || (s.starts_with("-t") && s.len() > 2) => {
-                if inline.is_some() {
-                    return Err(invalid("invalid timeout"));
-                }
-                let value = if s == "-t" {
-                    args.next()
-                        .map(String::as_str)
-                        .ok_or_else(|| invalid("missing timeout"))?
-                } else {
-                    &s[2..]
-                };
-                let value = value.strip_prefix('+').unwrap_or(value);
-                if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
-                    return Err(invalid("invalid timeout"));
-                }
-                let value: u64 = value.parse().map_err(|_| invalid("invalid timeout"))?;
-                if value > 60000 || timeout.replace(value).is_some() {
-                    return Err(invalid("invalid or duplicate timeout"));
-                }
-            }
-            _ => positional.push(arg.as_str()),
-        }
-    }
-    let operation = match positional.as_slice() {
-        ["list", kind] if trusted.is_none() => {
-            let selection = match *kind {
-                "connected" => Selection::Connected(match show.unwrap_or("all") {
+            let selection = match kind.as_str() {
+                "connected" => Selection::Connected(match opts.show.unwrap_or("all") {
                     "all" => None,
                     "inbound" => Some(Direction::Inbound),
                     "outbound" => Some(Direction::Outbound),
@@ -110,33 +58,45 @@ pub(super) fn parse(arguments: Vec<String>) -> io::Result<Request> {
                         ));
                     }
                 }),
-                "verified" if show.is_none() => Selection::Available(Target::Verified),
-                "unverified" if show.is_none() => Selection::Available(Target::Unverified),
-                "blocked" if show.is_none() => Selection::Blocked,
+                "verified" => Selection::Available(Target::Verified),
+                "unverified" => Selection::Available(Target::Unverified),
+                "blocked" => Selection::Blocked,
                 _ => return Err(invalid("unsupported peer selection or option")),
             };
-            Operation::List {
-                selection,
-                count: count.unwrap_or(false),
-            }
+            (
+                Operation::List {
+                    selection,
+                    count: opts.flag,
+                },
+                opts.timeout,
+            )
         }
-        ["add", address] if show.is_none() && count.is_none() => Operation::Add {
-            address: (*address).into(),
-            trusted: trusted.unwrap_or(false),
-        },
-        [command, value] if show.is_none() && count.is_none() && trusted.is_none() => {
-            match *command {
-                "remove" => Operation::Remove((*value).into()),
-                "block" => Operation::Block((*value).into()),
-                "unblock" => Operation::Unblock((*value).into()),
-                _ => return Err(invalid("unsupported peer command")),
-            }
+        "add" => {
+            let opts = Syntax::Add.parse(tail)?;
+            let address = opts.value.ok_or_else(|| invalid("missing peer address"))?;
+            (
+                Operation::Add {
+                    address: address.into(),
+                    trusted: opts.flag,
+                },
+                opts.timeout,
+            )
         }
-        _ => return Err(invalid("unsupported peer command or option")),
+        cmd @ ("remove" | "block" | "unblock") => {
+            let opts = Syntax::Plain.parse(tail)?;
+            let value = opts.value.ok_or_else(|| invalid("missing peer argument"))?;
+            let operation = match cmd {
+                "remove" => Operation::Remove(value.into()),
+                "block" => Operation::Block(value.into()),
+                _ => Operation::Unblock(value.into()),
+            };
+            (operation, opts.timeout)
+        }
+        _ => return Err(invalid("unsupported peer command")),
     };
     Ok(Request {
         operation: super::Operation::Peer(operation),
-        timeout: Duration::from_millis(timeout.unwrap_or(10000)),
+        timeout,
         arguments,
     })
 }

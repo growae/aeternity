@@ -87,7 +87,47 @@ fn foreground_admin_push_force_delete_and_reopen_preserve_native_cli_results() {
             1,
             "Decode error, the transaction is invalid\n",
         );
-        output(&path, &["tx_pool", "push", "-f", &encoded], 0, pushed);
+        // The last duplicate wins before the owner sees the request. A
+        // zero final timeout must leave the deletion marker untouched.
+        output(
+            &path,
+            &["tx_pool", "push", "-ft", "+1", &encoded, "-t-0"],
+            1,
+            "Admin request timed out before submission\n",
+        );
+        output(
+            &path,
+            &[
+                "tx_pool",
+                "push",
+                &encoded,
+                "-ff",
+                "--force=false",
+                "-t60001",
+            ],
+            1,
+            "Transaction push failed: already_known\n",
+        );
+        output(
+            &path,
+            &[
+                "tx_pool",
+                "size",
+                "--show=visited",
+                "--show",
+                "all",
+                "-t0",
+                "-t+60001",
+            ],
+            0,
+            "0",
+        );
+        output(
+            &path,
+            &["tx_pool", "push", "-fft", "60001", &encoded],
+            0,
+            pushed,
+        );
         let result = command(&path, &["tx_pool", "inspect", &hash]);
         assert!(result.status.success());
         inspection = Some(result.stdout);

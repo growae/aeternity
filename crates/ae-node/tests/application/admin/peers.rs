@@ -23,6 +23,23 @@ fn peer_cli_round_trips_raw_blocks_and_restores_saved_peers_after_process_restar
         let mut process = Process::spawn(&lab, cmd, "admin-peers");
         process.event("ready");
         peer(&path, &["list", "blocked", "-c"], "0\n");
+        peer(
+            &path,
+            &["list", "blocked", "-c", "--count=false", "-t+60001"],
+            "\n",
+        );
+        peer(
+            &path,
+            &[
+                "list",
+                "connected",
+                "-cct",
+                "60001",
+                "--show=all",
+                "--show=inbound",
+            ],
+            "0\n",
+        );
         peer(&path, &["list", "connected", "--show=inbound"], "\n");
         peer(&path, &["block", &raw], "Ok.\n");
         peer(

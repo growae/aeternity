@@ -150,10 +150,10 @@ fn native_peer_parser_dispatch_addresses_and_list_output_match() {
 fn peer_arguments_and_output_have_explicit_resource_and_representation_limits() {
     use ae_p2p::registry::admin::Selection;
     for args in [
-        vec!["peers", "list", "connected", "--count", "--count"],
+        vec!["peers", "list", "connected", "--count", "--count=invalid"],
         vec!["peers", "add", "ADDR", "--count"],
         vec!["peers", "block", "ADDR", "-c"],
-        vec!["peers", "list", "blocked", "-t", "60001"],
+        vec!["peers", "list", "blocked", "-t", "4294967296"],
         vec!["peers", "list", "blocked", "-t", "18446744073709551616"],
     ] {
         assert!(Request::parse(args.into_iter().map(str::to_owned).collect()).is_err());
