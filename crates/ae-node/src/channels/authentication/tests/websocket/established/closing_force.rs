@@ -110,7 +110,7 @@ async fn sequence(row: &J) {
     let steps = row["steps"].as_array().unwrap();
     for step in &steps[1..3] {
         key(&world).await;
-        force_progress::force(&mut world, step, true).await;
+        force_progress::force(&mut world, step, force_progress::Phase::Closing).await;
     }
     let settle = sign(&mut world, &steps[3]).await;
     finish(&mut world, row, &settle).await;
@@ -159,7 +159,7 @@ async fn closing_ga_reestablish_acks_the_forced_round_without_publishing_it() {
         let mut world = start(row).await;
         key(&world).await;
         let step = &row["steps"][1];
-        force_progress::force(&mut world, step, true).await;
+        force_progress::force(&mut world, step, force_progress::Phase::Closing).await;
         let responder = world.owner(Role::Responder).handle().updates().unwrap();
         let before = responder.inspect_pending(deadline()).await.unwrap();
         assert_eq!(json!(before.cached_state), row["create"]["state"]["client"]);

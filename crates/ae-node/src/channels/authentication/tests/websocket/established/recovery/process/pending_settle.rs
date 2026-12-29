@@ -383,7 +383,7 @@ async fn pending_settle_stage() {
         let mut world = lifecycle::start_with_depth(&native, ("txfee", 0)).await;
         for step in &native["steps"].as_array().unwrap()[1..3] {
             unilateral::key(&world).await;
-            force_progress::force(&mut world, step, true).await;
+            force_progress::force(&mut world, step, force_progress::Phase::Closing).await;
         }
         contracts::state_matches(&mut world, &native["steps"][2]["state"]).await;
         channel(&world, 4, &native);

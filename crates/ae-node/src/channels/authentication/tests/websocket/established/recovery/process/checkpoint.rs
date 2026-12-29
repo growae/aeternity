@@ -226,25 +226,22 @@ async fn restore_checked(
         assert_ne!(a_token, saved["a_token"].as_str().unwrap());
         (a, a_token, b, b_token)
     };
-    // An offline force advances the channel beyond the saved client state.
-    // Check for duplicates between the new FSM token and the signed update.
-    let (update_a, update_b) = if let Some(client) = checks.open_client {
-        use super::super::super::force_progress::same_height::reconnect::restored_update;
-        (
-            restored_update(&mut a, client).await,
-            restored_update(&mut b, client).await,
-        )
-    } else {
-        (
-            event(&mut a, "channels.update").await,
-            event(&mut b, "channels.update").await,
-        )
-    };
+    use super::super::super::force_progress::same_height::reconnect::restored_update_in_phase;
+    // A forced transaction while offline supersedes the saved client state.
+    let client = checks.open_client.unwrap_or(&saved["state"]);
+    // The closing fixtures persist the on-chain lock or an in-flight wait
+    // for unlock. Both roles can settle, but only the initiator announces
+    // closing on restart. Check each frame before querying the live state.
+    let closing = saved["lock"].as_u64().is_some_and(|height| height > 0)
+        || saved["waiting_unlock_before_restart"] == true;
+    let phase = if closing { "closing" } else { "open" };
+    let update_a = restored_update_in_phase(&mut a, client, phase).await;
+    let update_b = restored_update_in_phase(&mut b, client, "open").await;
     assert_eq!(update_a["params"]["data"], update_b["params"]["data"]);
     for socket in [&mut a, &mut b] {
         assert_eq!(
             request(socket, "channels.get.offchain_state", json!({})).await["result"],
-            *checks.open_client.unwrap_or(&saved["state"])
+            *client
         );
     }
     assert!(

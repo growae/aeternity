@@ -212,7 +212,21 @@ pub(super) async fn included(world: &Established, signed: &Signed) {
     world.world.fixture.mine(Kind::Micro).await;
 }
 
-pub(super) async fn force(world: &mut Established, step: &J, closing: bool) {
+pub(super) enum Phase {
+    Open,
+    Closing,
+    RestoredClosing,
+}
+
+async fn responder_enters_closing(world: &mut Established) {
+    let report = next(&mut world.world.b).await;
+    assert_eq!(report["method"], "channels.info", "{report}");
+    assert_eq!(report["params"]["data"]["event"], "closing", "{report}");
+}
+
+pub(super) async fn force(world: &mut Established, step: &J, phase: Phase) {
+    let closing = !matches!(phase, Phase::Open);
+    let restored = matches!(phase, Phase::RestoredClosing);
     let owner = step["owner"].as_u64().unwrap();
     eprintln!("GA force progress: owner {owner}, round {}", step["round"]);
     let actor = if owner == 1 {
@@ -263,6 +277,11 @@ pub(super) async fn force(world: &mut Established, step: &J, closing: bool) {
     assert_eq!(signed.encode(), bytes(&step["signed"]));
     assert_eq!(signed.transaction().layers().len(), 1);
     signature(socket(world, owner), "channels.force_progress_tx", &signed).await;
+    // A restarted responder reported open. When signing the next force it
+    // enters closing on submission, before the transaction is included.
+    if restored && owner == 2 {
+        responder_enters_closing(world).await;
+    }
     assert_eq!(world.state().await, state);
     let previous = world.world.fixture.top();
     included(world, &signed).await;
@@ -298,6 +317,9 @@ pub(super) async fn force(world: &mut Established, step: &J, closing: bool) {
                 step["round"], report["method"], report["params"]["data"]["info"]
             );
             assert_ne!(report["method"], "channels.error", "{report}");
+            if restored {
+                assert_eq!(report["method"], "channels.on_chain_tx", "{report}");
+            }
             if report["method"] == "channels.on_chain_tx" {
                 assert_eq!(
                     report["params"]["data"]["info"], "consumed_forced_progress",
@@ -310,6 +332,11 @@ pub(super) async fn force(world: &mut Established, step: &J, closing: bool) {
                 break;
             }
         }
+    }
+    // When the initiator signed, the responder learns the new phase
+    // immediately after reporting consumed_forced_progress instead.
+    if restored && owner == 1 {
+        responder_enters_closing(world).await;
     }
     contracts::state_matches(world, &step["state"]).await;
     // Native get_contract_call is admitted only while open. The state query
@@ -383,7 +410,7 @@ async fn sequences(mixed: bool) {
         contracts::update(&mut world, &row["create"]).await;
         let anchor = world.world.fixture.database().view().unwrap().status();
         for step in row["steps"].as_array().unwrap() {
-            force(&mut world, step, false).await;
+            force(&mut world, step, Phase::Open).await;
         }
         same_height::check_replay(&world, row, anchor);
         let record = world.world.fixture.record();

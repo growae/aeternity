@@ -364,7 +364,12 @@ async fn closing_stage() {
     }
     let state = if stage < 2 {
         unilateral::key(&world).await;
-        force_progress::force(&mut world, &native["steps"][stage as usize + 1], true).await;
+        let phase = if stage == 0 {
+            force_progress::Phase::Closing
+        } else {
+            force_progress::Phase::RestoredClosing
+        };
+        force_progress::force(&mut world, &native["steps"][stage as usize + 1], phase).await;
         world.state().await
     } else {
         let state = world.state().await;

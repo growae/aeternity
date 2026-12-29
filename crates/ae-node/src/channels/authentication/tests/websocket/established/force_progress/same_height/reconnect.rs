@@ -96,22 +96,23 @@ async fn reconnect(world: &mut Established, row: &J, replay: &[Signed], state: &
 }
 
 pub(in super::super::super) async fn restored_update(socket: &mut Socket, client: &J) -> J {
-    let mut reestablished = false;
-    loop {
+    restored_update_in_phase(socket, client, "open").await
+}
+
+pub(in super::super::super) async fn restored_update_in_phase(
+    socket: &mut Socket,
+    client: &J,
+    phase: &str,
+) -> J {
+    for expected in ["channel_reestablished", phase] {
         let report = next(socket).await;
-        let data = &report["params"]["data"];
-        match report["method"].as_str() {
-            Some("channels.info") => {
-                reestablished |= data["event"] == "channel_reestablished";
-            }
-            Some("channels.update") => {
-                assert!(reestablished);
-                assert_eq!(data["state"], client["signed_tx"]);
-                return report;
-            }
-            _ => panic!("unexpected reconnect report {report}"),
-        }
+        assert_eq!(report["method"], "channels.info", "{report}");
+        assert_eq!(report["params"]["data"]["event"], expected, "{report}");
     }
+    let report = next(socket).await;
+    assert_eq!(report["method"], "channels.update", "{report}");
+    assert_eq!(report["params"]["data"]["state"], client["signed_tx"]);
+    report
 }
 
 pub(in super::super::super) async fn state_and_receipts(
