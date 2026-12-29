@@ -329,19 +329,37 @@ fn contract_queries_bound_reads_proofs_and_decode_before_copy_without_partial_re
 }
 #[test]
 fn contract_proof_fits_the_point_read_budget_with_hundreds_of_store_entries() {
+    check_store_proof(534, Limits::default());
+}
+#[test]
+fn contract_proof_visits_large_stores_without_relaxing_point_or_byte_limits() {
+    let proof = Limits::for_kind(Kind::Proof);
+    for kind in [Kind::Code, Kind::Metadata] {
+        let point = Limits::for_kind(kind);
+        assert_eq!(point.reads.reads, point::Limits::default().reads);
+        assert_eq!(proof.reads.read_bytes, point.reads.read_bytes);
+        assert_eq!(proof.proof.max_work_bytes, point.proof.max_work_bytes);
+    }
+    check_store_proof(12_000, proof);
+}
+fn check_store_proof(count: u32, mut limits: Limits) {
     let mut row = fixture()["dispatcher"][0].take();
     let prefix = ae_state::contracts::store_id(key());
     let mut expected = BTreeMap::new();
-    for i in 0..534u32 {
-        let suffix = i.to_be_bytes();
+    let large = count as usize > point::Limits::default().reads;
+    for i in 0..count {
+        let mut suffix = i.to_be_bytes().to_vec();
         let bytes = suffix.repeat(10);
+        if i == 0 && large {
+            suffix.resize(734, 1);
+        }
         let mut full = prefix.to_vec();
-        full.extend(suffix);
+        full.extend_from_slice(&suffix);
         row["contracts"]
             .as_array_mut()
             .unwrap()
             .push(serde_json::json!([hex::encode(full), hex::encode(&bytes)]));
-        expected.insert(suffix.to_vec(), bytes);
+        expected.insert(suffix, bytes);
     }
     let mut db = Memory::default();
     let roots = StateRoots {
@@ -353,14 +371,31 @@ fn contract_proof_fits_the_point_read_budget_with_hundreds_of_store_entries() {
     let (db, _) = bound_database(db, roots, "present");
     let view = View::load(db.clone()).unwrap();
     let query = |limits| Reader::new(&view, limits)?.query(key(), Kind::Proof);
-    let mut limits = Limits::default();
+    if large {
+        assert_eq!(query(Limits::default()), Err(Error::ResourceLimit));
+    }
+    db.copied.set(0);
     db.trace.borrow_mut().clear();
     let Reply::Proof(bytes) = query(limits).unwrap() else {
         panic!("expected a contract proof");
     };
     let reads = db.trace.borrow().len();
+    let copied = db.copied.get();
+    assert!(reads <= limits.reads.reads && copied <= limits.reads.read_bytes);
+    if large {
+        assert!(reads > point::Limits::default().reads);
+    }
     let proof = Proofs::deserialize(&bytes, limits.proof).unwrap();
     assert_eq!(proof.hash(), state);
+    if large {
+        let mut short = limits.proof;
+        short.max_key_bytes = 733;
+        assert_eq!(
+            proof.lookup_contract(key(), short),
+            Err(transport::Error::ResourceLimit)
+        );
+        limits.proof.max_key_bytes = 734;
+    }
     let (contract, contents) = proof.lookup_contract(key(), limits.proof).unwrap().unwrap();
     assert_eq!(contents.len(), expected.len() + 3);
     for (k, v) in expected {
@@ -379,6 +414,9 @@ fn contract_proof_fits_the_point_read_budget_with_hundreds_of_store_entries() {
     limits.reads.reads = reads - 1;
     assert_eq!(query(limits), Err(Error::ResourceLimit));
     limits.reads.reads = reads;
+    limits.reads.read_bytes = copied - 1;
+    assert_eq!(query(limits), Err(Error::ResourceLimit));
+    limits.reads.read_bytes = copied;
     assert_eq!(query(limits), Ok(Reply::Proof(bytes)));
 }
 #[test]

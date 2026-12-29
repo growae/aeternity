@@ -89,6 +89,23 @@ impl Default for Limits {
         }
     }
 }
+impl Limits {
+    pub fn for_kind(kind: Kind) -> Self {
+        let mut limits = Self::default();
+        if kind == Kind::Proof {
+            // A contract proof visits every populated store path. The node
+            // count can exceed the point lookup budget even for a proof
+            // smaller than 1 MiB. Keep the byte and work caps independent.
+            limits.reads.reads = limits.proof.max_entries;
+            // Each proof node contains several RLP items.
+            limits.proof.max_items = transport::Limits::default().max_items;
+            // FATE store suffixes include serialized map keys. A mainnet
+            // proof at 322935 contains a 734-byte suffix.
+            limits.proof.max_key_bytes = 4 << 10;
+        }
+        limits
+    }
+}
 pub struct Reader<S> {
     view: View<point::Meter<S>>,
     limits: Limits,

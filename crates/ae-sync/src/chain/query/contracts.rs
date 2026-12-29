@@ -4,12 +4,12 @@ use ae_chain::contract::{self, Kind, Reader, Reply};
 pub struct Permit<'a, O> {
     importer: &'a Importer<O>,
     reservation: blocking::Reservation,
-    limits: contract::Limits,
 }
 impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
     pub fn contract_query(&self, rendering_bytes: usize) -> Result<Permit<'_, O>, Error> {
         self.check_open()?;
-        let limits = contract::Limits::default();
+        // Reserve for the largest supported query before the caller selects a kind.
+        let limits = contract::Limits::for_kind(Kind::Proof);
         let weight = limits
             .reads
             .read_bytes
@@ -21,7 +21,6 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         Ok(Permit {
             importer: self,
             reservation: self.reserve_snapshot(weight)?,
-            limits,
         })
     }
 }
@@ -34,7 +33,7 @@ impl<O: MapOrder + Send + Sync + 'static> Permit<'_, O> {
     ) -> Result<Ticket<T>, Error> {
         self.importer.check_open()?;
         let context = self.importer.context.clone();
-        let limits = self.limits;
+        let limits = contract::Limits::for_kind(kind);
         let pending = self.reservation.submit(move |cancel| {
             context.check(&cancel, None)?;
             let view = context.db.view()?;
