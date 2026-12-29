@@ -123,3 +123,50 @@ async fn contract_call_round_guard_precedes_lookup_and_follows_parameter_decodin
     assert_eq!(state(&mut world.a).await, before);
     world.stop().await;
 }
+
+#[tokio::test]
+async fn peer_acknowledged_leave_interrupts_a_postponed_call_without_a_partial_batch() {
+    let mut world = World::new(false).await;
+    let h = world.running.handle();
+    // The first leave goes to the peer. The second call cannot complete
+    // before the owner exits from awaiting_leave_ack. Even the earlier
+    // pong must be discarded when the synchronous call loses its owner.
+    send(
+        &mut world.a,
+        json!([
+            {"jsonrpc":"2.0","id":7,"method":"channels.system","params":{"action":"ping"}},
+            {"jsonrpc":"2.0","id":8,"method":"channels.leave"},
+            {"jsonrpc":"2.0","id":9,"method":"channels.leave"}
+        ]),
+    )
+    .await;
+    expect_close(&mut world.a, 1011).await;
+    let left = event(&mut world.b, "channels.leave").await;
+    assert_eq!(left["params"]["channel_id"], world.channel);
+    closed(&mut world.b).await;
+    until(|| {
+        let s = h.channels().unwrap();
+        s.admitted == 0 && s.websockets == 0 && s.jobs.active == 0
+    })
+    .await;
+
+    // The peer handshake finished and both sides can resume their state.
+    world.b = connect(
+        world.address,
+        &returning(&world.channel, "responder", &world.b_token),
+    )
+    .await;
+    token(&next(&mut world.b).await);
+    world.a = connect(
+        world.address,
+        &returning(&world.channel, "initiator", &world.a_token),
+    )
+    .await;
+    token(&next(&mut world.a).await);
+    for socket in [&mut world.a, &mut world.b] {
+        let update = event(socket, "channels.update").await;
+        assert_eq!(update["params"]["data"], left["params"]["data"]);
+    }
+    world.update().await;
+    world.stop().await;
+}
