@@ -551,7 +551,7 @@ impl Session {
                                 c,
                                 signed,
                                 info,
-                                lifecycle::entry_report(self.channel_closing, true),
+                                reports.entry_report(true),
                             ),
                             _ => reports.log_channel_change(c),
                         }
@@ -819,14 +819,12 @@ impl Session {
         closing: bool,
         deadline: Instant,
     ) -> Result<(), Error> {
-        if let Some(info) = lifecycle::entry_report(self.channel_closing, closing) {
-            self.established
-                .reports
-                .report_transition("info", client::Payload::Info(info.into()), deadline)
-                .await
-                .map_err(|e| Error::Client(Box::new(e)))?;
-            self.channel_closing = closing;
-        }
+        self.established
+            .reports
+            .enter_phase(closing, deadline)
+            .await
+            .map_err(|e| Error::Client(Box::new(e)))?;
+        self.channel_closing = closing;
         self.rejected_transfer = false;
         self.leave = None;
         self.lifecycle = if closing {

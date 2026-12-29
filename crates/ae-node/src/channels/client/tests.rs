@@ -74,6 +74,73 @@ async fn opening_close_history_matches_original_peer_protocol_and_timeout_callba
     assert_eq!(checked, 23);
 }
 
+#[tokio::test]
+async fn restart_reports_the_role_phase_and_tracks_the_next_closing_entry() {
+    use ae_channels::noise::Role;
+    // aesc_fsm awaiting_reestablish and reestablish_init after force progress.
+    // Both participants may settle a restored channel, but their initial
+    // client notifications differ while the on-chain channel is closing.
+    for (role, closing, phase) in [
+        (Role::Initiator, false, "open"),
+        (Role::Initiator, true, "closing"),
+        (Role::Responder, true, "open"),
+        (Role::Responder, false, "open"),
+    ] {
+        for enabled in [true, false] {
+            let mut policy = Policy::default();
+            policy.flags.set("info", enabled).unwrap();
+            let (mut session, mut rx) = Session::new(policy, None).unwrap();
+            // A lost delivery opportunity must keep both the old round
+            // and the initial phase pending for the retry.
+            session.force_progress_reported(3.into()).unwrap();
+            assert!(matches!(
+                session.restart_phase(role, closing, Instant::now()).await,
+                Err(Error::Timeout)
+            ));
+            assert_eq!(session.reported_closing, None);
+            assert_eq!(session.last_round, Some(3.into()));
+            session
+                .restart_phase(role, closing, deadline())
+                .await
+                .unwrap();
+            if enabled {
+                assert_eq!(
+                    rx.recv(deadline()).await.unwrap().message.info,
+                    Payload::Info(phase.into())
+                );
+            }
+            assert_eq!(
+                session.last_round,
+                (role == Role::Initiator).then(|| 3.into())
+            );
+            assert!(rx.0.try_recv().is_err());
+
+            // Disabled info still changes the marker. Enabling it later
+            // must not duplicate a phase that the FSM already entered.
+            session.policy.flags.set("info", true).unwrap();
+            assert_eq!(
+                session.entry_report(true),
+                (phase == "open").then_some("closing")
+            );
+            session.enter_phase(true, deadline()).await.unwrap();
+            session.enter_phase(true, deadline()).await.unwrap();
+            if phase == "open" {
+                assert_eq!(
+                    rx.recv(deadline()).await.unwrap().message.info,
+                    Payload::Info("closing".into())
+                );
+            }
+            assert!(rx.0.try_recv().is_err());
+            session.enter_phase(false, deadline()).await.unwrap();
+            assert_eq!(
+                rx.recv(deadline()).await.unwrap().message.info,
+                Payload::Info("open".into())
+            );
+            assert!(rx.0.try_recv().is_err());
+        }
+    }
+}
+
 fn signing_request() -> Arc<Request> {
     let native: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../ae-channels/tests/fixtures/erlang_channel_client_signing.json"

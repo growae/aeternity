@@ -251,7 +251,9 @@ pub struct Session {
     update: Option<Update>,
     last_round: Option<Unsigned>,
     last_change: Option<[u8; 32]>,
-    open_reported: bool,
+    // The restored responder enters open even if settlement is already
+    // available. Track the client phase separately from the chain status.
+    reported_closing: Option<bool>,
     funding_ids: Option<([u8; 32], [u8; 32])>,
     signing: Option<Signing>,
 }
@@ -388,7 +390,7 @@ impl Session {
         self.signing = None;
         self.token = None;
         self.last_round = None;
-        self.open_reported = false;
+        self.reported_closing = None;
         self.funding_ids = None;
         Ok(())
     }
@@ -418,7 +420,7 @@ impl Session {
                 update: None,
                 last_round: None,
                 last_change: None,
-                open_reported: false,
+                reported_closing: None,
                 funding_ids: None,
                 signing: None,
             },
@@ -721,28 +723,61 @@ impl Session {
         }
         self.bind(owner)?;
         self.token = None; // initialize_cache clears the initial FSM token.
-        if !self.open_reported {
-            self.report_transition("info", Payload::Info("open".into()), deadline)
-                .await?;
-            self.open_reported = true;
+        if self.reported_closing.is_none() {
+            self.report_phase(false, deadline).await?;
         }
         self.report_update(owner, deadline).await
     }
-    pub(super) async fn reestablished_phase(
+    pub(super) fn entry_report(&self, closing: bool) -> Option<&'static str> {
+        ae_channels::lifecycle::entry_report(self.reported_closing.unwrap_or(false), closing)
+    }
+
+    pub(super) async fn enter_phase(
         &mut self,
         closing: bool,
         deadline: Instant,
     ) -> Result<(), Error> {
+        if self.entry_report(closing).is_some() {
+            self.report_phase(closing, deadline).await?;
+        }
+        Ok(())
+    }
+
+    async fn report_phase(&mut self, closing: bool, deadline: Instant) -> Result<(), Error> {
         self.report_transition(
             "info",
             Payload::Info(if closing { "closing" } else { "open" }.into()),
             deadline,
         )
         .await?;
-        // Initial lifecycle delivery is complete, including when restored into
-        // Closing. Later updates must not repeat the funding/open notification.
-        self.open_reported = true;
+        self.reported_closing = Some(closing);
+        Ok(())
+    }
+
+    pub(super) async fn reestablished_phase(
+        &mut self,
+        closing: bool,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        self.report_phase(closing, deadline).await?;
         self.token = None;
+        Ok(())
+    }
+
+    pub(super) async fn restart_phase(
+        &mut self,
+        role: ae_channels::noise::Role,
+        closing: bool,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        use ae_channels::noise::Role;
+        // awaiting_reestablish always enters open. Only reestablish_init
+        // consults the on-chain solo-closing flag when choosing its report.
+        self.reestablished_phase(role == Role::Initiator && closing, deadline)
+            .await?;
+        if role == Role::Responder {
+            self.force_update_report();
+        }
         Ok(())
     }
     pub async fn report_update(

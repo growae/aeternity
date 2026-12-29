@@ -864,12 +864,9 @@ impl Session {
                 Stage::Enter => {
                     let reports = &mut self.recovered.as_mut().unwrap().restored.reports;
                     reports
-                        .reestablished_phase(self.closing, deadline)
+                        .restart_phase(self.role, self.closing, deadline)
                         .await
                         .map_err(|e| Error::Client(Box::new(e)))?;
-                    if self.role == Role::Responder {
-                        reports.force_update_report();
-                    }
                     self.stage = Stage::Publish;
                 }
                 Stage::Publish => {
