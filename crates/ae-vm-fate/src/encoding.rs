@@ -371,19 +371,14 @@ impl<'a> Decoder<'a> {
                 }
             }
             0x5f => Value::String(vec![]),
-            0x3f => Value::Tuple(vec![]),
             0x7f => Value::Boolean(false),
             0xff => Value::Boolean(true),
             0x9f => self.object_value(depth)?,
-            0x0b | 0x1f => {
+            t if is_tuple_tag(t) => Value::Tuple(self.tuple_fields(t, depth + 1)?),
+            0x1f => {
                 let n = self.rlp_integer(depth + 1)? + 16u8;
                 let n = self.count(&n);
-                let values = self.elements(n, depth + 1)?;
-                if tag == 0x0b {
-                    Value::Tuple(values)
-                } else {
-                    Value::List(values)
-                }
+                Value::List(self.elements(n, depth + 1)?)
             }
             0x2f => self.map_value(depth)?,
             0xbf => Value::StoreMap {
@@ -396,7 +391,6 @@ impl<'a> Decoder<'a> {
                 Value::String(self.string(&n.into())?)
             }
             t if t & 15 == 3 => Value::List(self.elements(usize::from(t >> 4), depth + 1)?),
-            t if t & 15 == 11 => Value::Tuple(self.elements(usize::from(t >> 4), depth + 1)?),
             t if is_type_tag(t) => {
                 self.pos -= 1;
                 Value::TypeRep(self.ty(depth + 1)?)
@@ -480,6 +474,18 @@ impl<'a> Decoder<'a> {
             Value::Map(map)
         })
     }
+    fn tuple_fields(&mut self, tag: u8, field_depth: usize) -> Result<Vec<Value>, Error> {
+        let count = match tag {
+            0x3f => 0,
+            0x0b => {
+                let size = self.rlp_integer(field_depth)? + 16u8;
+                self.count(&size)
+            }
+            _ => usize::from(tag >> 4),
+        };
+        self.elements(count, field_depth)
+    }
+
     fn variant_value(&mut self, depth: usize) -> Result<Value, Error> {
         Ok({
             let arities = self.rlp(depth + 1)?;
@@ -506,8 +512,14 @@ impl<'a> Decoder<'a> {
                     vec![NativeTerm::number(tag), NativeTerm::number(arities.len())],
                 ));
             }
-            let decoded = self.value(depth + 1)?;
-            let Value::Tuple(values) = decoded else {
+            // The wire tuple packages the fields of the variant. Charge its
+            // node, but give the fields the same depth as in the encoder.
+            let values = if let Some(&t) = self.bytes.get(self.pos).filter(|&&t| is_tuple_tag(t)) {
+                self.budget.visit(depth + 1)?;
+                self.pos += 1;
+                self.tuple_fields(t, depth + 1)?
+            } else {
+                let decoded = self.value(depth + 1)?;
                 return self.payload(
                     Error::InvalidEncoding,
                     NativeTerm::tagged(
@@ -647,6 +659,10 @@ fn own_payload(rlp: Rlp<'_>, budget: &mut Budget, depth: usize) -> Result<Object
         ),
     })
 }
+fn is_tuple_tag(tag: u8) -> bool {
+    tag == 0x3f || tag & 15 == 11
+}
+
 fn is_type_tag(tag: u8) -> bool {
     matches!(
         tag,

@@ -425,3 +425,67 @@ fn instantiation_preserves_partial_variants_and_bounds_their_numeric_payloads() 
         Err(Error::ResourceLimit)
     );
 }
+
+#[test]
+fn variant_fields_round_trip_at_their_logical_depth() {
+    // aeb_fate_encoding serializes the fields of a variant as one tuple.
+    // Only the nested variants and their fields occur in the decoded value.
+    let mut value = Value::Integer(42.into());
+    let mut wire = vec![];
+    for _ in 0..129 {
+        value = Value::Variant {
+            arities: vec![0.into(), 1.into()],
+            tag: 1,
+            values: vec![value],
+        };
+        wire.extend_from_slice(&[0xaf, 0x82, 0, 1, 1, 0x1b]);
+    }
+    wire.push(84);
+    let limits = Limits::default();
+    assert_eq!(encoding::encode(&value, limits).unwrap(), wire);
+    assert_eq!(encoding::decode(&wire, limits).unwrap(), value);
+    let exact = Limits {
+        max_depth: 129,
+        ..limits
+    };
+    assert_eq!(encoding::decode_for_vm(&wire, exact).unwrap(), value);
+    let short = Limits {
+        max_depth: 128,
+        ..exact
+    };
+    assert_eq!(encoding::decode(&wire, short), Err(Error::ResourceLimit));
+    assert_eq!(encoding::encode(&value, short), Err(Error::ResourceLimit));
+}
+
+#[test]
+fn variant_payload_only_elides_the_outer_tuple_depth() {
+    let one = Limits {
+        max_depth: 1,
+        ..Limits::default()
+    };
+    for count in [0, 1, 15, 16, 255] {
+        let value = Value::Variant {
+            arities: vec![count.into()],
+            tag: 0,
+            values: vec![Value::Boolean(true); count],
+        };
+        let mut bytes = encoding::encode(&value, one).unwrap();
+        bytes.push(0x7f);
+        let (decoded, rest) = encoding::decode_one(&bytes, one).unwrap();
+        assert_eq!(decoded, value);
+        assert_eq!(rest, [0x7f]);
+    }
+    // An explicit tuple stored in the variant is a separate value.
+    let nested = [0xaf, 0x82, 0, 1, 1, 0x1b, 0x1b, 84];
+    assert_eq!(encoding::decode(&nested, one), Err(Error::ResourceLimit));
+    let two = Limits {
+        max_depth: 2,
+        ..one
+    };
+    let v = encoding::decode(&nested, two).unwrap();
+    assert_eq!(encoding::encode(&v, two).unwrap(), nested);
+    // A non-tuple payload still consumes depth before the VM reports badmatch.
+    let wrong = [0xaf, 0x01, 0, 0x13, 84];
+    assert_eq!(encoding::decode(&wrong, one), Err(Error::ResourceLimit));
+    assert_eq!(encoding::decode(&wrong, two), Err(Error::InvalidEncoding));
+}
