@@ -40,10 +40,10 @@ impl Session {
     pub fn signing_request(&self) -> Option<&Arc<signing::Request>> {
         self.signing.as_ref().map(|pending| &pending.request)
     }
-    // A solo close can interrupt an update after its request reached the
-    // client. A validated peer shutdown in channel_closing may replace
-    // that operation. Leave it intact until the new request is staged.
-    fn replaces_closing_update(
+    // A solo close can interrupt a local adjustment, shutdown or update
+    // while the client is signing. Only a validated shutdown reply can
+    // replace that operation, and only once staging succeeds.
+    fn replaces_interrupted_signing(
         &self,
         tag: signing::Tag,
         source: signing::Source,
@@ -59,7 +59,11 @@ impl Session {
                     && old.account == account
                     && matches!(
                         old.request.tag,
-                        signing::Tag::Update | signing::Tag::UpdateAck
+                        signing::Tag::Update
+                            | signing::Tag::UpdateAck
+                            | signing::Tag::Deposit
+                            | signing::Tag::Withdraw
+                            | signing::Tag::Shutdown
                     )
             })
     }
@@ -79,7 +83,7 @@ impl Session {
             return Err(Error::Timeout);
         }
         if let Some(pending) = &self.signing
-            && !self.replaces_closing_update(request.tag, source, genesis, account)
+            && !self.replaces_interrupted_signing(request.tag, source, genesis, account)
         {
             if pending.request != request
                 || pending.source != source
@@ -118,7 +122,7 @@ impl Session {
     ) -> Result<(), Error> {
         self.check_owner()?;
         if self.signing.is_some()
-            && !self.replaces_closing_update(request.tag, source, genesis, account)
+            && !self.replaces_interrupted_signing(request.tag, source, genesis, account)
         {
             return Err(Error::Pending);
         }

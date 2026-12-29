@@ -375,6 +375,99 @@ async fn run(abi: u64, responder_abi: u64) {
 }
 
 #[tokio::test]
+async fn solo_close_interrupts_ga_signing_before_a_peer_mutual_close() {
+    for (method, tag) in [
+        ("deposit", "deposit_tx"),
+        ("withdraw", "withdraw_tx"),
+        ("shutdown", "shutdown_sign"),
+        ("update.new", "update"),
+    ] {
+        let row = Established::row_for_pair(3, 3, true);
+        let mut world =
+            Established::with_amounts(row, Duration::from_secs(10), false, AMOUNTS).await;
+        // The closing path checks the protocol four key blocks behind
+        // the tip. The isolated chain switches from Roma at height one.
+        for _ in 0..3 {
+            mine(&world, Kind::Key).await;
+        }
+        let parameters = match method {
+            "shutdown" => json!({"fee":FEE}),
+            "update.new" => json!({
+                "from":api::encode(ApiType::AccountPubkey, &world.responder.0),
+                "to":api::encode(ApiType::AccountPubkey, &world.initiator.0),
+                "amount":17,
+            }),
+            _ => json!({"amount":17,"fee":FEE}),
+        };
+        assert_eq!(
+            request(
+                &mut world.world.b,
+                &format!("channels.{method}"),
+                parameters
+            )
+            .await["result"],
+            "ok"
+        );
+        // Deliberately leave this request unanswered while the other
+        // participant submits a solo close through the ordinary pool.
+        let old = event(&mut world.world.b, &format!("channels.sign.{tag}")).await;
+        assert_eq!(old["params"]["channel_id"], world.channel);
+        assert_eq!(
+            request(&mut world.world.a, "channels.close_solo", json!({})).await["result"],
+            "ok"
+        );
+        let report = event(&mut world.world.a, "channels.sign.close_solo_sign").await;
+        let solo = dual::signed(
+            &world.world,
+            &signed_report(&report),
+            world.initiator,
+            false,
+        );
+        signature(&mut world.world.a, "channels.close_solo_sign", &solo).await;
+        force_progress::included(&world, &solo).await;
+        unilateral::reports(&mut world, "solo_closing", &solo).await;
+        for client in [&mut world.world.a, &mut world.world.b] {
+            notice(client, "closing").await;
+        }
+        let closing = ledger(&world, None).channel.unwrap();
+        assert!(closing.is_solo_closing());
+        assert_eq!(closing.round, 1.into());
+        mine(&world, Kind::Key).await;
+
+        assert_eq!(
+            request(&mut world.world.a, "channels.shutdown", json!({"fee":FEE})).await["result"],
+            "ok"
+        );
+        let signed = sign(&mut world, true, "shutdown").await;
+        let TransactionLeaf::Channel(tx) = signed.transaction().leaf() else {
+            panic!("channel close")
+        };
+        let Operation::CloseMutual {
+            initiator_amount,
+            responder_amount,
+            ..
+        } = tx.operation()
+        else {
+            panic!("mutual close")
+        };
+        assert_eq!(
+            [amount(initiator_amount), amount(responder_amount)],
+            AMOUNTS.map(|balance| u128::from(balance - FEE / 2))
+        );
+        operation_reports(&mut world, true, "shutdown", &signed, false).await;
+        mine(&world, Kind::Micro).await;
+        operation_reports(&mut world, true, "shutdown", &signed, true).await;
+        assert!(ledger(&world, Some(&signed)).channel.is_none());
+        mine(&world, Kind::Key).await;
+        for client in [&mut world.world.a, &mut world.world.b] {
+            notice(client, "closed_confirmed").await;
+            closed(client).await;
+        }
+        world.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn dual_ga_channels_deposit_withdraw_from_both_roles_and_close_with_exact_payouts() {
     for abi in [1, 3] {
         run(abi, abi).await;
