@@ -1,0 +1,37 @@
+use super::*;
+
+fn restored(error: restore::Error) -> Error {
+    Error::Returning(Box::new(startup::returning::Error::Use(
+        startup::UseError::Restore(error),
+    )))
+}
+
+#[test]
+fn missing_state_trees_and_unsigned_state_stop_without_a_json_response() {
+    let absent = restore::Error::Cache(cache::Error::Cache(Box::new(
+        ae_channels::cache::Error::MissingStateTrees,
+    )));
+    for error in [absent, restore::Error::MissingSignedState] {
+        assert_eq!(rejection(&restored(error)), Rejection::Stop);
+    }
+}
+
+#[test]
+fn final_existing_client_refusal_selects_normal_stop() {
+    let (attachment, _receiver) = client::Attachment::new().unwrap();
+    let error = Error::Reconnect(Box::new(CommandError::Client(Box::new(
+        client::Error::ExistingClient(attachment.id()),
+    ))));
+    assert_eq!(rejection(&error), Rejection::Stop);
+}
+
+#[test]
+fn local_runtime_failures_do_not_masquerade_as_ordinary_stops() {
+    for error in [
+        Error::Timeout,
+        Error::Reconnect(Box::new(CommandError::Closed)),
+        restored(restore::Error::Cache(cache::Error::Capacity)),
+    ] {
+        assert_eq!(rejection(&error), Rejection::Abort);
+    }
+}

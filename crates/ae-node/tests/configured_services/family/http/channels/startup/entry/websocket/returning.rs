@@ -294,7 +294,18 @@ async fn configured_live_reconnect_authenticates_takeover_retains_jobs_and_prese
         &returning(&world.channel, "initiator", &world.a_token),
     )
     .await;
-    closed(&mut untouched).await;
+    // The original handler stops this second reconnect without a JSON
+    // reply. The competing socket still receives a normal closing frame.
+    let frame = timeout_at(deadline(), untouched.next())
+        .await
+        .expect("reconnect refusal timed out")
+        .expect("missing WebSocket close frame")
+        .expect("reconnect closed without a handshake");
+    let Message::Close(Some(close)) = frame else {
+        panic!("expected a close frame before any application data, got {frame:?}");
+    };
+    assert_eq!(u16::from(close.code), 1000);
+    assert!(close.reason.is_empty());
     // Cowboy dispatches control frames too. A ping alone makes the old
     // frontend eligible for authenticated takeover.
     replacement

@@ -76,23 +76,49 @@ pub(super) async fn start<L: Send + 'static>(
         }
     }
 }
-pub(super) fn startup_error(error: &startup::returning::Error) -> Option<jsonrpc::Error> {
+
+// sc_ws_handler:handler_init_error/2 returns {stop, undefined} for native
+// reconnect refusals without a JSON error. Cowboy still sends close 1000.
+// Keep local runtime failures distinct from that ordinary stop.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Rejection {
+    Reply(jsonrpc::Error),
+    Stop,
+    Abort,
+}
+
+pub(super) fn rejection(error: &Error) -> Rejection {
+    use startup::{UseError, returning::Error as Returning};
+    let invalid_id = || Rejection::Reply(jsonrpc::Error::atom("invalid_fsm_id"));
     match error {
-        startup::returning::Error::Startup(error) => commands::startup_error(error),
-        startup::returning::Error::Use(startup::UseError::Restore(restore::Error::Cache(
-            cache::Error::Cache(error),
-        ))) if matches!(error.as_ref(), ae_channels::cache::Error::InvalidFsmId) => {
-            Some(jsonrpc::Error::atom("invalid_fsm_id"))
-        }
-        _ => None,
+        Error::Returning(error) => match error.as_ref() {
+            Returning::Startup(error) => {
+                commands::startup_error(error).map_or(Rejection::Abort, Rejection::Reply)
+            }
+            Returning::Use(UseError::Restore(restore::Error::MissingSignedState)) => {
+                Rejection::Stop
+            }
+            Returning::Use(UseError::Restore(restore::Error::Cache(cache::Error::Cache(
+                error,
+            )))) => match error.as_ref() {
+                ae_channels::cache::Error::MissingStateTrees => Rejection::Stop,
+                ae_channels::cache::Error::InvalidFsmId => invalid_id(),
+                _ => Rejection::Abort,
+            },
+            _ => Rejection::Abort,
+        },
+        Error::Reconnect(error) => match error.as_ref() {
+            CommandError::Client(error) => match error.as_ref() {
+                client::Error::Authentication => invalid_id(),
+                // check_existing_client retries once. This is the final refusal.
+                client::Error::ExistingClient(_) => Rejection::Stop,
+                _ => Rejection::Abort,
+            },
+            _ => Rejection::Abort,
+        },
+        _ => Rejection::Abort,
     }
 }
-pub(super) fn response(error: &Error) -> Option<jsonrpc::Error> {
-    match error {
-        Error::Returning(error) => startup_error(error),
-        Error::Reconnect(error) if matches!(error.as_ref(), CommandError::Client(error) if matches!(error.as_ref(), client::Error::Authentication)) => {
-            Some(jsonrpc::Error::atom("invalid_fsm_id"))
-        }
-        _ => None,
-    }
-}
+
+#[cfg(test)]
+mod tests;

@@ -232,8 +232,14 @@ where
             match returning::start(prepared, &settings, &clients, deadline).await {
                 Ok(started) => started,
                 Err(error) => {
-                    if let Some(response) = returning::response(&error) {
-                        startup_error(&mut socket, response, &config, observer, idle).await?;
+                    match returning::rejection(&error) {
+                        returning::Rejection::Reply(response) => {
+                            startup_error(&mut socket, response, &config, observer, idle).await?;
+                        }
+                        returning::Rejection::Stop => {
+                            close(&mut socket, &config, Some(CloseCode::Normal)).await;
+                        }
+                        returning::Rejection::Abort => (),
                     }
                     return Err(error);
                 }
