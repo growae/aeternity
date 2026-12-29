@@ -17,6 +17,45 @@ mod value;
 pub(super) use listener::{application_maximum as registry_maximum, maximum as listener_maximum};
 pub(super) use registry::{key as registry_key, scalar as registry_scalar};
 
+// The conductor reads autostart with application:get_env. Its timeout and
+// the consensus beneficiary go through aeu_env, which runs setup expansion.
+pub(super) fn production(context: &Context, key: &str) -> Result<Option<Value>, Error> {
+    if key == "autostart" {
+        let Some(flag) = context
+            .operator_environment()
+            .and_then(|env| env.get("aecore", key))
+        else {
+            return Ok(None);
+        };
+        return match flag.atom() {
+            Some("true") => Ok(Some(Value::Bool(true))),
+            Some("false") => Ok(Some(Value::Bool(false))),
+            _ => Err(Error::Field("autostart")),
+        };
+    }
+    let Some(term) = application_term(context, "aecore", &[key])? else {
+        return Ok(None);
+    };
+    match key {
+        "mining_attempt_timeout" if term.atom() == Some("infinity") => {
+            Ok(Some(Value::from("infinity")))
+        }
+        "mining_attempt_timeout" => term
+            .integer()
+            .and_then(ToPrimitive::to_u64)
+            .map(|n| Some(Value::from(n)))
+            .ok_or(Error::Field("mining_attempt_timeout")),
+        // A malformed address is present. Let the existing automatic and
+        // manual consumers distinguish decode failure from no beneficiary.
+        "beneficiary" => Ok(Some(
+            term.binary()
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .map_or(Value::Null, Value::from),
+        )),
+        _ => Err(Error::Lookup),
+    }
+}
+
 // setup:get_env expands the entire application term. Preserve the original
 // tuple and list distinction until aec_mining selects the fields it needs.
 pub(super) fn mining_pair(context: &Context) -> Result<Option<[Term; 2]>, Error> {

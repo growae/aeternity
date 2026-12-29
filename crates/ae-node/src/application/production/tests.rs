@@ -273,3 +273,156 @@ fn stratum_keeps_native_manual_beneficiary_resolution_separate_from_pool_work() 
     }
     assert_eq!(compared, 32);
 }
+
+mod operator_production {
+    use super::*;
+    use configuration::application_input::{AecoreArguments, Snapshot};
+
+    fn address(byte: u8) -> String {
+        ae_codec::api::encode(ae_codec::api::ApiType::AccountPubkey, &[byte; 32])
+    }
+
+    fn capture(pairs: &[(&str, &str)]) -> (Context, Snapshot) {
+        let mut args = AecoreArguments::default();
+        for &(key, value) in pairs {
+            args.push(&[key.into(), value.into()]).unwrap();
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let snapshot =
+            Snapshot::capture_with_aecore(&[], root, root, &Default::default(), &args).unwrap();
+        let mut ctx = context();
+        snapshot.apply(&mut ctx).unwrap();
+        (ctx, snapshot)
+    }
+
+    #[test]
+    fn operator_startup_uses_raw_flags_and_expanded_beneficiary_and_timeout() {
+        let (ctx, snapshot) = capture(&[
+            ("autostart", "true"),
+            ("destination", &format!("<<\"{}\">>", address(7))),
+            ("beneficiary", r#"{'$value',"$env(destination)"}"#),
+            ("delay", "250"),
+            ("mining_attempt_timeout", r#"{'$value',"$env(delay)"}"#),
+        ]);
+        let cfg = Configuration::empty();
+        let resolved = cfg.resolve(&ctx).unwrap();
+        for family in [runtime::Family::Cuckoo, runtime::Family::OnDemand] {
+            let plan = Plan::resolve(&resolved, family, false).unwrap();
+            assert!(plan.autostart);
+            assert_eq!(plan.beneficiary, Some(AccountPublicKey([7; 32])));
+        }
+        assert_eq!(
+            Plan::command_beneficiary(&resolved).unwrap(),
+            Ok(Some(AccountPublicKey([7; 32])))
+        );
+        assert_eq!(
+            Plan::timeout(&resolved).unwrap(),
+            Some(Duration::from_millis(250))
+        );
+        assert_eq!(
+            snapshot.retained_only(),
+            vec![("aecore", "delay"), ("aecore", "destination")]
+        );
+    }
+
+    #[test]
+    fn operator_timeout_distinguishes_infinity_from_text_and_integers() {
+        let cfg = Configuration::empty();
+        for (term, expected) in [
+            ("infinity", None),
+            ("1", Some(Duration::from_millis(1))),
+            ("37000", Some(Duration::from_millis(37000))),
+        ] {
+            let (ctx, _) = capture(&[("mining_attempt_timeout", term)]);
+            assert_eq!(
+                Plan::timeout(&cfg.resolve(&ctx).unwrap()).unwrap(),
+                expected
+            );
+        }
+        for term in [
+            "0",
+            "-1",
+            "1.0",
+            "undefined",
+            "<<\"infinity\">>",
+            "\"infinity\"",
+            "18446744073709551616",
+        ] {
+            let (ctx, _) = capture(&[("mining_attempt_timeout", term)]);
+            assert!(
+                Plan::timeout(&cfg.resolve(&ctx).unwrap()).is_err(),
+                "{term}"
+            );
+        }
+    }
+
+    #[test]
+    fn operator_beneficiary_rejects_lists_and_preserves_manual_decode_errors() {
+        let cfg = Configuration::empty();
+        for term in [
+            format!("\"{}\"", address(3)),
+            "<<\"bad\">>".to_owned(),
+            "undefined".to_owned(),
+            "<<255>>".to_owned(),
+        ] {
+            let (ctx, _) = capture(&[("beneficiary", &term)]);
+            let resolved = cfg.resolve(&ctx).unwrap();
+            assert!(
+                Plan::resolve(&resolved, runtime::Family::Cuckoo, false).is_err(),
+                "{term}"
+            );
+            assert!(Plan::command_beneficiary(&resolved).unwrap().is_err());
+            assert!(
+                Plan::resolve(&resolved, runtime::Family::Hyperchain, false)
+                    .unwrap()
+                    .beneficiary
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn operator_autostart_is_not_expanded_and_overrides_are_lazy() {
+        let empty = Configuration::empty();
+        let (mut ctx, _) = capture(&[
+            ("enabled", "true"),
+            ("autostart", r#"{'$value',"$env(enabled)"}"#),
+            ("beneficiary", "false"),
+            ("mining_attempt_timeout", "false"),
+        ]);
+        assert!(
+            Plan::resolve(
+                &empty.resolve(&ctx).unwrap(),
+                runtime::Family::Hyperchain,
+                false
+            )
+            .is_err()
+        );
+        ctx.set("aecore".into(), "autostart".into(), json!(true))
+            .unwrap();
+        ctx.set("aecore".into(), "beneficiary".into(), json!(address(8)))
+            .unwrap();
+        ctx.set("aecore".into(), "mining_attempt_timeout".into(), json!(33))
+            .unwrap();
+        let embedded = empty.resolve(&ctx).unwrap();
+        let plan = Plan::resolve(&embedded, runtime::Family::Cuckoo, false).unwrap();
+        assert!(plan.autostart);
+        assert_eq!(plan.beneficiary, Some(AccountPublicKey([8; 32])));
+        assert_eq!(
+            Plan::timeout(&embedded).unwrap(),
+            Some(Duration::from_millis(33))
+        );
+        let cfg = Configuration::from_value(
+            json!({"mining":{"autostart":false,"beneficiary":address(9),"attempt_timeout":12}}),
+        )
+        .unwrap();
+        let user = cfg.resolve(&ctx).unwrap();
+        let plan = Plan::resolve(&user, runtime::Family::Cuckoo, false).unwrap();
+        assert!(!plan.autostart);
+        assert_eq!(plan.beneficiary, Some(AccountPublicKey([9; 32])));
+        assert_eq!(
+            Plan::timeout(&user).unwrap(),
+            Some(Duration::from_millis(12))
+        );
+    }
+}

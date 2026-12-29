@@ -314,6 +314,10 @@ impl Context {
                 typed::connection_application(self, key)
             } else if typed::registry_key(app, key) {
                 typed::registry_scalar(self, app, key)
+            } else if app == "aecore"
+                && matches!(key, "autostart" | "beneficiary" | "mining_attempt_timeout")
+            {
+                typed::production(self, key)
             } else if typed::pool_policy_key(app, key) {
                 typed::pool_policy(self, app, key)
             } else if (app, key) == ("aecore", "name_claim_bid_timeout") {
