@@ -3,6 +3,7 @@
 use super::Error;
 use ae_state::oracles::{Oracle, Oracles, Query};
 use ae_trie::{Nibbles, NodeReader, NodeWriter};
+use ae_types::Hash256;
 use ae_vm_fate::{
     Limits, encoding,
     machine::{
@@ -16,14 +17,69 @@ use ae_vm_fate::{
     value::Value,
 };
 use num_bigint::{BigInt, Sign};
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    ops::{Deref, DerefMut},
+    sync::Arc,
+};
 
 #[derive(Debug, Clone, Default)]
-pub struct Cache {
+pub struct Records {
     pub oracles: BTreeMap<[u8; 32], Oracle>,
     pub queries: BTreeMap<([u8; 32], [u8; 32]), Query>,
 }
+
+// A projection belongs to both the invocation's original tree and its
+// working copy. The expiry index can change independently of the records.
+#[derive(Debug, PartialEq, Eq)]
+struct Projection {
+    base: (Option<Hash256>, Option<Hash256>),
+    working: (Option<Hash256>, Option<Hash256>),
+}
+impl Projection {
+    fn new<S: NodeReader, C: NodeReader>(base: &Oracles<S, C>, working: &Oracles<S, C>) -> Self {
+        Self {
+            base: (base.root_hash(), base.cache_root_hash()),
+            working: (working.root_hash(), working.cache_root_hash()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Cache {
+    records: Records,
+    projected: Option<Arc<Projection>>,
+}
+impl Deref for Cache {
+    type Target = Records;
+    fn deref(&self) -> &Records {
+        &self.records
+    }
+}
+impl DerefMut for Cache {
+    fn deref_mut(&mut self) -> &mut Records {
+        // A read miss can add a normalized legacy record. Invalidate on
+        // mutable access, including edits that leave the map sizes unchanged.
+        self.projected = None;
+        &mut self.records
+    }
+}
 impl Cache {
+    pub(super) fn matches<S: NodeReader, C: NodeReader>(
+        &self,
+        base: &Oracles<S, C>,
+        working: &Oracles<S, C>,
+    ) -> bool {
+        self.projected.as_deref() == Some(&Projection::new(base, working))
+    }
+    pub(super) fn mark_projected<S: NodeReader, C: NodeReader>(
+        &mut self,
+        base: &Oracles<S, C>,
+        working: &Oracles<S, C>,
+    ) {
+        self.projected = Some(Arc::new(Projection::new(base, working)));
+    }
+
     pub(super) fn flush<S: NodeWriter, C: NodeWriter>(
         &self,
         tree: &mut Oracles<S, C>,

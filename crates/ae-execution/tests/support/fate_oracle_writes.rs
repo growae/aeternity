@@ -719,9 +719,9 @@ fn subsequent_query_retries_every_write_without_replaying_the_entire_cache() {
             Ok(_) => {
                 faults.writes_left.set(None);
                 assert!(allowed > 1);
-                // A full second projection takes 39 writes for this fixture.
+                // Replaying the previous projection first takes 21 writes.
                 assert!(
-                    allowed < 39,
+                    allowed < 21,
                     "unexpected extra projection ({allowed} writes)"
                 );
                 success = true;
@@ -741,4 +741,97 @@ fn subsequent_query_retries_every_write_without_replaying_the_entire_cache() {
         }
     }
     assert!(success);
+}
+
+#[test]
+fn cached_queries_refresh_after_legacy_reads_and_in_place_cache_edits() {
+    let mut input = selected(29);
+    let mut legacy = input["oracles"][0].clone();
+    legacy["key"] = J::String(hex::encode(small(2)));
+    legacy["encoded"] = J::String("ca14010777078203e88103".into());
+    input["oracles"].as_array_mut().unwrap().push(legacy);
+    let mut host = context_tests::chain_base(&input);
+    host.oracle_write(&request(29), 6, Limits::default())
+        .unwrap();
+    let snapshot = host.clone();
+    let old = host.oracles.root_hash();
+    let old_index = host.oracles.cache_root_hash();
+    let other =
+        ae_execution::fate_chain::oracle::lookup(&host.oracles, &mut host.oracle_reads, &small(2))
+            .unwrap()
+            .unwrap();
+    assert_eq!(other.public_key, small(2));
+    assert_eq!(host.oracles.root_hash(), old);
+    assert_eq!(host.oracles.cache_root_hash(), old_index);
+    host.oracle_write(&request(29), 6, Limits::default())
+        .unwrap();
+    assert_oracle_projection(&host);
+    assert!(!snapshot.oracle_reads.oracles.contains_key(&small(2)));
+    let mut untouched = snapshot;
+    untouched
+        .oracle_write(&request(29), 6, Limits::default())
+        .unwrap();
+    assert_oracle_projection(&untouched);
+    assert_ne!(host.oracles.root_hash(), untouched.oracles.root_hash());
+    assert_ne!(
+        host.oracles.cache_root_hash(),
+        untouched.oracles.cache_root_hash()
+    );
+
+    // The map sizes stay the same, but both the stored record and its
+    // canonical deadline have changed.
+    host.oracle_reads
+        .queries
+        .values_mut()
+        .next()
+        .unwrap()
+        .expires_by = 312.into();
+    let saved = format!("{host:?}");
+    assert!(matches!(
+        host.oracle_write(
+            &request(29),
+            6,
+            Limits {
+                max_nodes: 1,
+                ..Limits::default()
+            }
+        ),
+        Err(HostFailure::ResourceLimit)
+    ));
+    assert_eq!(saved, format!("{host:?}"));
+    host.oracle_write(&request(29), 6, Limits::default())
+        .unwrap();
+    assert_oracle_projection(&host);
+}
+
+#[test]
+fn cached_queries_check_both_expiry_indexes_when_restoring_snapshots() {
+    use ae_state::oracles::Oracles;
+    let mut host = context_tests::chain_base(&selected(29));
+    host.oracle_write(&request(29), 6, Limits::default())
+        .unwrap();
+    for restore_base in [false, true] {
+        let mut restored = host.clone();
+        let tree = if restore_base {
+            restored.oracle_base.as_mut().unwrap()
+        } else {
+            &mut restored.oracles
+        };
+        let mut changed = tree.clone();
+        let mut extra = changed.oracle(small(1)).unwrap().unwrap();
+        extra.expires_by = 2000.into();
+        changed.enter_oracle(&extra).unwrap();
+        assert_ne!(tree.cache_root_hash(), changed.cache_root_hash());
+        *tree = Oracles::from_roots(
+            tree.root_hash(),
+            changed.cache_root_hash(),
+            tree.tree().store().clone(),
+            changed.cache().store().clone(),
+        )
+        .unwrap();
+        restored
+            .oracle_write(&request(29), 6, Limits::default())
+            .unwrap();
+        assert_oracle_projection(&restored);
+    }
 }

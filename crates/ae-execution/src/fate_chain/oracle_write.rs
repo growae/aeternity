@@ -174,12 +174,16 @@ pub(super) fn execute<A: NodeWriter + Clone, C: NodeWriter + Clone>(
     }
     state.oracle_reads.budget(limits)?;
     let mut next = state.clone();
-    let base = state.oracle_base.as_ref().unwrap_or(&state.oracles).clone();
-    next.oracle_base = Some(base.clone());
-    next.oracles = base.clone();
-    // Read overlays may contain canonicalized legacy objects. The same values
-    // must be visible to primitives and retained by final publication.
-    next.oracle_reads.flush(&mut next.oracles)?;
+    let base = state.oracle_base.as_ref().unwrap_or(&state.oracles);
+    if state.oracle_base.is_none() {
+        next.oracle_base = Some(base.clone());
+    }
+    // Successful primitives leave a complete working tree. Rebuild it
+    // when a read added records or a different snapshot was restored.
+    if !state.oracle_reads.matches(base, &state.oracles) {
+        next.oracles = base.clone();
+        next.oracle_reads.flush(&mut next.oracles)?;
+    }
     let context = Context {
         name_claim_bid_timeout: next.name_claim_bid_timeout.clone(),
         height: next.height,
@@ -478,9 +482,10 @@ pub(super) fn execute<A: NodeWriter + Clone, C: NodeWriter + Clone>(
     // from earlier host calls do not leak into the expiry cache.
     next.oracle_reads.budget(limits)?;
     if !query_fully_applied {
-        next.oracles = base;
+        next.oracles = base.clone();
         next.oracle_reads.flush(&mut next.oracles)?;
     }
+    next.oracle_reads.mark_projected(base, &next.oracles);
     *state = next;
     Ok(result)
 }
