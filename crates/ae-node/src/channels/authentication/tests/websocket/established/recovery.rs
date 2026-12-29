@@ -138,6 +138,80 @@ async fn ga_cached_channels_restore_exact_signed_state_and_continue_across_repea
     }
 }
 
+#[tokio::test]
+async fn cached_responder_replays_a_postponed_signature_once_after_a_slow_reestablishment() {
+    use ae_channels::signing::Tag;
+    let timeout = Duration::from_millis(500);
+    for abi in [1, 3] {
+        let mut world = Established::with_timeout(abi, timeout).await;
+        let proposal = world.begin().await;
+        signature(&mut world.world.a, "channels.update", &proposal).await;
+        let signed = world.complete().await;
+        let stable = world.state().await;
+        let record = world.world.fixture.record();
+        leave(&mut world).await;
+
+        world.world.b = returning(&world, true).await;
+        world.world.b_token = token(&next(&mut world.world.b).await);
+        // The role is registered only after the initiator returns.
+        let active: Vec<_> = world
+            .world
+            .fixture
+            .node
+            .handle
+            .information
+            .channel_registry
+            .retained_residents()
+            .unwrap()
+            .into_iter()
+            .filter(|r| matches!(r.status(), registry::Status::Running))
+            .collect();
+        let [responder] = active.as_slice() else {
+            panic!("expected only the returning responder");
+        };
+        // During reestablishment, the actor postpones this cast. An ordered
+        // history read confirms the actor saw it before the delay.
+        signature(&mut world.world.b, "channels.update_ack", &signed).await;
+        assert!(
+            signing_history(responder, Some("drop"))
+                .await
+                .entries()
+                .is_empty()
+        );
+        tokio::time::sleep(timeout + Duration::from_millis(50)).await;
+        assert!(
+            signing_history(responder, Some("drop"))
+                .await
+                .entries()
+                .is_empty()
+        );
+
+        world.world.a = returning(&world, false).await;
+        world.world.a_token = token(&next(&mut world.world.a).await);
+        world.settled(&signed).await;
+        assert_eq!(world.owner(Role::Responder).id(), responder.id());
+        assert_eq!(world.state().await, stable);
+        assert_eq!(
+            request(&mut world.world.b, "channels.get.offchain_state", json!({})).await["result"],
+            stable
+        );
+        let history = signing_history(responder, Some("drop")).await;
+        let [row] = history.entries() else {
+            panic!("expected exactly one postponed signing reply");
+        };
+        assert_eq!(
+            row.entry.value.as_ref(),
+            &client::HistoryValue::Signature {
+                tag: Tag::UpdateAck,
+                transaction: signed.encode().into(),
+            }
+        );
+        transfer(&mut world, 3).await;
+        assert_eq!(world.world.fixture.record(), record);
+        world.stop().await;
+    }
+}
+
 // Keep real WebSocket reads and their deadlines unchanged. A phase wrapper only
 // adds live ownership diagnostics before resuming the exact original failure.
 struct RecoveryTrace<'a> {

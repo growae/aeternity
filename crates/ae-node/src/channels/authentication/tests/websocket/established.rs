@@ -170,6 +170,30 @@ impl Established {
         amounts: [u64; 2],
         depth: (&str, u64),
     ) -> Self {
+        let (mut world, channel) = Self::prepare_funding(
+            row,
+            fixture,
+            operation_timeout,
+            keep_responder,
+            amounts,
+            depth,
+        )
+        .await;
+        world.submit().await;
+        world.ack(&native_cast_reply()).await;
+        let report = report(&mut world, true, "channels.sign.responder_sign").await;
+        let signed = Self::authorize(&world, &signed_report(&report), true);
+        signature(&mut world.b, "channels.responder_sign", &signed).await;
+        Self::confirm_funding(world, channel, &signed).await
+    }
+    async fn prepare_funding(
+        row: J,
+        fixture: Fixture,
+        operation_timeout: Duration,
+        keep_responder: bool,
+        amounts: [u64; 2],
+        depth: (&str, u64),
+    ) -> (World, ae_state::channels::Channel) {
         let channel = ae_state::channels::Channel::deserialize(
             bytes(&row["channel_key"]).try_into().unwrap(),
             &bytes(&row["channel"]),
@@ -195,11 +219,13 @@ impl Established {
         meta.fee = 100_000_000_000_000u64.into();
         meta.gas = 50_000u64.into();
         world.pending = Signed::new(inner.wrap(Wrapper::GaMeta(meta), vec![]), vec![]);
-        world.submit().await;
-        world.ack(&native_cast_reply()).await;
-        let report = report(&mut world, true, "channels.sign.responder_sign").await;
-        let signed = Self::authorize(&world, &signed_report(&report), true);
-        signature(&mut world.b, "channels.responder_sign", &signed).await;
+        (world, channel)
+    }
+    async fn confirm_funding(
+        mut world: World,
+        channel: ae_state::channels::Channel,
+        signed: &Signed,
+    ) -> Self {
         let report = self::report(&mut world, false, "channels.on_chain_tx").await;
         let committed = api::decode_as(
             ApiType::Transaction,
@@ -328,28 +354,96 @@ fn native_cast_reply() -> J {
     native()["cases"][0]["reply"].clone()
 }
 
+async fn signing_history(
+    owner: &registry::Resident,
+    operation: Option<&str>,
+) -> client::HistorySnapshot {
+    use crate::channels::update_service::Reply;
+    let query = client::HistoryQuery::new(
+        64,
+        operation.map(|op| vec![op.to_owned()]),
+        Some(vec!["signed".into()]),
+    )
+    .unwrap();
+    let Reply::History(history) = owner
+        .handle()
+        .commands()
+        .history(query, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("expected signing history");
+    };
+    history
+}
+
 #[tokio::test]
-async fn postponed_signature_casts_survive_a_slow_update_acknowledgement() {
-    use crate::channels::update_service::{CommandError, Reply};
+async fn funding_replays_an_early_responder_signature_once_after_a_slow_initiator() {
     use ae_channels::signing::Tag;
 
-    async fn drops(owner: &registry::Resident) -> client::HistorySnapshot {
-        let query =
-            client::HistoryQuery::new(64, Some(vec!["drop".into()]), Some(vec!["signed".into()]))
-                .unwrap();
-        let Reply::History(history) = owner
-            .handle()
-            .commands()
-            .history(query, deadline())
+    let timeout = Duration::from_millis(500);
+    for abi in [1, 3] {
+        let row = Established::native_row(abi);
+        let fixture = Fixture::from_row(&row, false).await;
+        let (mut world, channel) =
+            Established::prepare_funding(row, fixture, timeout, false, [1000, 2000], ("plain", 1))
+                .await;
+        let responder = world
+            .fixture
+            .node
+            .handle
+            .information
+            .channel_registry
+            .retained_residents()
             .unwrap()
-            .wait(deadline())
-            .await
-            .unwrap()
-        else {
-            panic!("expected signing history");
+            .into_iter()
+            .find(|r| r.id() != world.owner.id())
+            .unwrap();
+
+        // Both clients know the proposed create transaction. The responder's
+        // only reply reaches accepted before the peer sends funding_created.
+        let signed = Established::authorize(&world, &world.pending, true);
+        signature(&mut world.b, "channels.responder_sign", &signed).await;
+        assert!(signing_history(&responder, None).await.entries().is_empty());
+        tokio::time::sleep(timeout + Duration::from_millis(50)).await;
+        assert!(signing_history(&responder, None).await.entries().is_empty());
+        assert_eq!(responder.handle().phase(), service::Phase::Funding);
+
+        world.submit().await;
+        world.ack(&native_cast_reply()).await;
+        let request = report(&mut world, true, "channels.sign.responder_sign").await;
+        assert_eq!(
+            Established::authorize(&world, &signed_report(&request), true).encode(),
+            signed.encode()
+        );
+        // No second response is sent. Both participants must still settle.
+        let mut live = Established::confirm_funding(world, channel, &signed).await;
+        assert_eq!(live.owner(Role::Responder).id(), responder.id());
+        let history = signing_history(&responder, None).await;
+        let [entry] = history.entries() else {
+            panic!("expected exactly one accepted funding signature");
         };
-        history
+        assert_eq!(entry.entry.operation, "rcv");
+        assert_eq!(
+            entry.entry.value.as_ref(),
+            &client::HistoryValue::Signature {
+                tag: Tag::FundingCreated,
+                transaction: signed.encode().into(),
+            }
+        );
+        let update = live.begin().await;
+        signature(&mut live.world.a, "channels.update", &update).await;
+        live.complete().await;
+        live.stop().await;
     }
+}
+
+#[tokio::test]
+async fn postponed_signature_casts_survive_a_slow_update_acknowledgement() {
+    use crate::channels::update_service::CommandError;
+    use ae_channels::signing::Tag;
 
     let timeout = Duration::from_millis(500);
     let mut world = Established::with_timeout(3, timeout).await;
@@ -372,9 +466,19 @@ async fn postponed_signature_casts_survive_a_slow_update_acknowledgement() {
             tokio::time::Instant::now() + timeout,
         )
         .unwrap();
-    assert!(drops(&owner).await.entries().is_empty());
+    assert!(
+        signing_history(&owner, Some("drop"))
+            .await
+            .entries()
+            .is_empty()
+    );
     tokio::time::sleep(timeout + Duration::from_millis(50)).await;
-    assert!(drops(&owner).await.entries().is_empty());
+    assert!(
+        signing_history(&owner, Some("drop"))
+            .await
+            .entries()
+            .is_empty()
+    );
 
     signature(&mut world.world.b, "channels.update_ack", &committed).await;
     world.settled(&committed).await;
@@ -383,7 +487,7 @@ async fn postponed_signature_casts_survive_a_slow_update_acknowledgement() {
         Err(CommandError::Timeout)
     ));
     // open/3 records each postponed cast once. History is newest first.
-    let history = drops(&owner).await;
+    let history = signing_history(&owner, Some("drop")).await;
     assert_eq!(history.entries().len(), 2);
     for (row, tag) in history.entries().iter().zip([Tag::Update, Tag::UpdateAck]) {
         assert_eq!(
