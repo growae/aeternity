@@ -51,7 +51,9 @@ pub(super) fn supported(op: Opcode) -> bool {
                 | Exit
         )
 }
-impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_, S, O, H> {
+impl<'entry, S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>>
+    Step<'entry, '_, S, O, H>
+{
     pub(super) fn eval(&mut self, instruction: &Instruction) -> Result<Control, Fault<S::Error>> {
         use Opcode::*;
         let a = &instruction.operands;
@@ -500,16 +502,42 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
         }
         Ok(Control::Next)
     }
+
+    // Map queries read all arguments before writing the destination.
+    // Borrow locals from that immutable entry even when a later argument
+    // pops the stack, reads storage, or aliases the destination.
+    fn map_input<'v>(
+        &mut self,
+        operand: &'v Operand,
+    ) -> Result<std::borrow::Cow<'v, Value>, Fault<S::Error>>
+    where
+        'entry: 'v,
+    {
+        use std::borrow::Cow;
+        if let Some(register) = Memory::local_key(operand) {
+            let value = self
+                .entry
+                .memory
+                .read(&register, &mut self.remaining)?
+                .ok_or_else(|| Fault::Abort(Reason::Undefined(register)))?;
+            Ok(Cow::Borrowed(value))
+        } else if let Operand::Immediate(value) = operand {
+            self.check(value)?;
+            Ok(Cow::Borrowed(value))
+        } else {
+            self.read(operand).map(Cow::Owned)
+        }
+    }
     fn map_instruction(&mut self, op: Opcode, a: &[Operand]) -> Result<(), Fault<S::Error>> {
         use Opcode::*;
-        let map = self.read(&a[1])?;
+        let map = self.map_input(&a[1])?;
         let key = if matches!(op, MapLookup | MapLookupd | MapMember) {
-            Some(self.read(&a[2])?)
+            Some(self.map_input(&a[2])?)
         } else {
             None
         };
         let default = if op == MapLookupd {
-            Some(self.read(&a[3])?)
+            Some(self.map_input(&a[3])?)
         } else {
             None
         };
@@ -520,31 +548,37 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
             MapSize => "map_size",
             _ => "map_to_list",
         };
-        if !matches!(map, Value::Map(_) | Value::StoreMap { .. }) && self.state.meter.protocol >= 5
+        if !matches!(map.as_ref(), Value::Map(_) | Value::StoreMap { .. })
+            && self.state.meter.protocol >= 5
         {
             return Err(self.entry_abort(Reason::BadMap {
                 operation: name,
-                value: map,
+                value: map.into_owned(),
             }));
         }
         let mut cells = None;
-        let result = match (op, map) {
+        let result = match (op, map.as_ref()) {
             (MapLookup | MapLookupd, Value::Map(map)) => map
-                .get(key.as_ref().unwrap())
+                .get(key.as_deref().unwrap())
                 .filter(|v| **v != Value::Void)
                 .cloned()
-                .or(default)
+                .or_else(|| default.map(std::borrow::Cow::into_owned))
                 .ok_or(Fault::Abort(Reason::MissingMapKey))?,
-            (MapMember, Value::Map(map)) => Value::Boolean(map.contains_key(key.as_ref().unwrap())),
+            (MapMember, Value::Map(map)) => {
+                Value::Boolean(map.contains_key(key.as_deref().unwrap()))
+            }
             (MapSize, Value::Map(map)) => Value::Integer(map.len().into()),
-            (MapToList, Value::Map(map)) => {
+            (MapToList, Value::Map(_)) => {
+                let Value::Map(map) = map.into_owned() else {
+                    unreachable!()
+                };
                 cells = Some(Some(map.len()));
                 self.list(map)?
             }
             (_, Value::StoreMap { id, cache }) => {
                 let needs_store = match op {
                     MapLookup | MapLookupd | MapMember => {
-                        matches!(cache.get(key.as_ref().unwrap()), None | Some(Value::Void))
+                        matches!(cache.get(key.as_deref().unwrap()), None | Some(Value::Void))
                     }
                     _ => true,
                 };
@@ -560,30 +594,30 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                 match op {
                     MapLookup | MapLookupd => {
                         let out = scope
-                            .map_lookup(&cache, &id, key.as_ref().unwrap(), gas, self.remaining)
+                            .map_lookup(cache, id, key.as_deref().unwrap(), gas, self.remaining)
                             .map_err(|e| self.store_fault(e))?;
                         self.state.meter.gas = out.gas;
                         out.value
-                            .or(default)
+                            .or_else(|| default.map(std::borrow::Cow::into_owned))
                             .ok_or(Fault::Abort(Reason::MissingMapKey))?
                     }
                     MapMember => {
                         let out = scope
-                            .map_member(&cache, &id, key.as_ref().unwrap(), gas, self.remaining)
+                            .map_member(cache, id, key.as_deref().unwrap(), gas, self.remaining)
                             .map_err(|e| self.store_fault(e))?;
                         self.state.meter.gas = out.gas;
                         Value::Boolean(out.value)
                     }
                     MapSize => {
                         let out = scope
-                            .map_size(&cache, &id, gas, self.executor.order, self.remaining)
+                            .map_size(cache, id, gas, self.executor.order, self.remaining)
                             .map_err(|e| self.store_fault(e))?;
                         self.state.meter.gas = out.gas;
                         out.value
                     }
                     MapToList => {
                         let out = scope
-                            .map_get_clean(&cache, &id, gas, self.executor.order, self.remaining)
+                            .map_get_clean(cache, id, gas, self.executor.order, self.remaining)
                             .map_err(|e| self.store_fault(e))?;
                         self.state.meter.gas = out.gas;
                         let list = self.list(out.value)?;

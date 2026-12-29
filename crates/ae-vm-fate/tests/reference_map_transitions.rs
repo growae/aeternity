@@ -570,3 +570,115 @@ fn cons_aliasing_the_tail_charges_both_lists_and_preserves_entry_on_failure() {
         assert_eq!(next.meter.gas, 0.into());
     });
 }
+
+#[test]
+fn map_queries_preserve_aliases_and_charge_every_operand_before_the_write() {
+    use ae_vm_fate::machine::{Error, Register};
+    each_profile(|executor, mut state| {
+        let slot = Register::Argument(integer(2));
+        let src = Operand::Argument(integer(2));
+        let map = Value::Map((1..=33).map(|n| (integer(n), pair(1, n))).collect());
+        state.memory.insert(slot.clone(), map.clone());
+        let fallback = Value::String(vec![42; 256]);
+        let lookup = Instruction {
+            opcode: MapLookupd,
+            operands: vec![src.clone(), src.clone(), Stack, Imm(fallback.clone())],
+        };
+        state.accumulator.top = integer(33);
+        let result = pair(1, 33);
+        let limits = Limits::default();
+        let two = integer(2);
+        // The default is evaluated even on a hit. The map and default
+        // each count at instruction entry and again when read.
+        let left = [
+            &state.accumulator.top,
+            &two,
+            &map,
+            &two,
+            &two,
+            &fallback,
+            &map,
+            &fallback,
+            &result,
+        ]
+        .into_iter()
+        .try_fold(limits, |l, v| ae_vm_fate::value::check_limits(v, l))
+        .unwrap();
+        let exact = Limits {
+            max_nodes: limits.max_nodes - left.max_nodes,
+            max_bytes: limits.max_bytes - left.max_bytes,
+            ..limits
+        };
+        for low in [
+            Limits {
+                max_bytes: exact.max_bytes - 1,
+                ..exact
+            },
+            Limits {
+                max_nodes: exact.max_nodes - 1,
+                ..exact
+            },
+        ] {
+            assert!(matches!(
+                executor.step(&state, &lookup, low),
+                Err(Error::Data(ae_vm_fate::Error::ResourceLimit))
+            ));
+        }
+        state.meter.gas = 10.into();
+        let Outcome::Continue {
+            state: next,
+            remaining_limits,
+            ..
+        } = executor.step(&state, &lookup, exact).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (remaining_limits.max_nodes, remaining_limits.max_bytes),
+            (0, 0)
+        );
+        assert_eq!(next.memory.get(&slot), Some(&result));
+        assert_eq!(next.meter.gas, 0.into());
+        assert_eq!(next.meter.created_cells, 979.into());
+        assert_eq!(next.accumulator.top, Value::Void);
+        assert_eq!(state.memory.get(&slot), Some(&map));
+        assert_eq!(state.accumulator.top, integer(33));
+
+        let mut missing = state.clone();
+        missing.accumulator.top = integer(0);
+        let Outcome::Continue { state: next, .. } =
+            executor.step(&missing, &lookup, limits).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(next.memory.get(&slot), Some(&fallback));
+
+        // Successful cached reads and deletions never access the backend.
+        let cached = Value::StoreMap {
+            id: 7.into(),
+            cache: BTreeMap::from([
+                (integer(33), result.clone()),
+                (integer(0), Value::Tombstone),
+            ]),
+        };
+        state.memory.insert(slot.clone(), cached.clone());
+        for (opcode, key, expected) in [
+            (MapLookup, 33, result),
+            (MapMember, 33, Value::Boolean(true)),
+            (MapMember, 0, Value::Boolean(false)),
+        ] {
+            let instruction = Instruction {
+                opcode,
+                operands: vec![src.clone(), src.clone(), Imm(integer(key))],
+            };
+            let Outcome::Continue { state: next, .. } =
+                executor.step(&state, &instruction, limits).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(next.memory.get(&slot), Some(&expected));
+            assert_eq!(next.meter.gas, 0.into());
+            assert_eq!(state.memory.get(&slot), Some(&cached));
+        }
+    });
+}
