@@ -94,6 +94,9 @@ async fn scan_reports_native_order_and_tree_counts() {
     report(scan(&path, &["--tree", "all"]).await, &order);
     report(scan(&path, &["-t", "accounts"]).await, &order[..1]);
     report(scan(&path, &["--tree", "ns"]).await, &order[5..]);
+    report(scan(&path, &["--tree=all", "-tns"]).await, &order[5..]);
+    report(scan(&path, &["-tcalls", "-taccounts"]).await, &order[..1]);
+    report(scan(&path, &["-tns", "--tree=all"]).await, &order);
     assert_eq!(db.view().unwrap().status(), initial);
     stop(running, server).await;
 }
