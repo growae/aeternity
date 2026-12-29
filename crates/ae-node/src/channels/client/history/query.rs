@@ -72,9 +72,6 @@ impl Query {
                     return Ok(None);
                 };
                 let values = value.as_array().ok_or(QueryError::Invalid(key))?;
-                if values.len() > 64 {
-                    return Err(QueryError::Capacity);
-                }
                 // aesc_fsm:match_filter uses membership. Check every element,
                 // but retain at most one string per allowed atom.
                 let mut selected: Vec<String> = Vec::new();

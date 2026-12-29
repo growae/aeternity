@@ -294,10 +294,24 @@ fn original_history_parameter_types_enums_and_integer_coercions() {
         Query::from_params(&serde_json::json!({"n":"1".repeat(4097)})),
         Err(QueryError::Capacity)
     ));
+    let repeated = Query::from_params(&serde_json::json!({"type":vec!["rpt";65]})).unwrap();
+    assert_eq!(repeated.operations, Some(vec!["rpt".to_owned()]));
     assert!(matches!(
-        Query::from_params(&serde_json::json!({"type":vec!["rpt";65]})),
+        Query::new(10, Some(vec!["rpt".to_owned(); 65]), None),
         Err(QueryError::Capacity)
     ));
+    for (key, valid, invalid) in [
+        ("type", "rpt", serde_json::json!("info")),
+        ("tag", "info", serde_json::json!("rpt")),
+        ("tag", "info", serde_json::json!(0)),
+    ] {
+        let mut values = vec![serde_json::json!(valid); 65];
+        values.push(invalid);
+        assert_eq!(
+            Query::from_params(&serde_json::json!({(key):values})).unwrap_err(),
+            QueryError::Invalid(key)
+        );
+    }
 }
 #[tokio::test]
 async fn history_snapshots_retain_byte_credits_and_filter_before_formatting() {

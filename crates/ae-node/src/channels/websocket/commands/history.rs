@@ -38,6 +38,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn history_selectors_match_native_membership_across_both_generations() {
+        let policy = Policy {
+            log_keep: 2,
+            ..Default::default()
+        };
+        let (mut session, mut receiver) = client::Session::new(policy, None).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for event in ["open", "channel_reestablished", "open"] {
+            session
+                .report("info", client::Payload::Info(event.into()), None, deadline)
+                .await
+                .unwrap();
+            drop(receiver.recv(deadline).await.unwrap());
+        }
+        let all = session.history_snapshot(&Default::default()).unwrap();
+        assert_eq!(all.entries().len(), 3);
+        let mut types = vec!["snd"; 65];
+        types.push("rpt");
+        let mut tags = vec!["debug"; 65];
+        tags.push("info");
+        for (params, count) in [
+            (json!({}), 3),
+            (json!({"type":[]}), 0),
+            (json!({"tag":[]}), 0),
+            (json!({"type":vec!["rpt";65]}), 3),
+            (json!({"tag":vec!["info";65]}), 3),
+            (json!({"n":"+0002","type":types,"tag":tags}), 2),
+            (
+                json!({"n":"999999999999999999999999","tag":vec!["info";1024]}),
+                3,
+            ),
+            (json!({"n":0,"tag":vec!["info";65]}), 1),
+            (json!({"n":-2,"type":vec!["rpt";65]}), 1),
+        ] {
+            let direct = client::HistoryQuery::from_params(&params).unwrap();
+            let request =
+                json!({"jsonrpc":"2.0","method":"channels.history.fetch","params":params,"id":9});
+            let jsonrpc::Action::Invoke(invocation) = jsonrpc::decode(request.as_object().unwrap())
+            else {
+                panic!("history request was rejected");
+            };
+            let [jsonrpc::Argument::Options(options)] = invocation.arguments.as_slice() else {
+                panic!("missing history options");
+            };
+            let socket = super::super::history_query(options).unwrap();
+            for query in [&direct, &socket] {
+                let snapshot = session.history_snapshot(query).unwrap();
+                assert_eq!(snapshot.entries(), &all.entries()[..count]);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn oversized_history_is_never_acknowledged_as_a_successful_command() {
         let (mut session, mut receiver) = client::Session::new(Policy::default(), None).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);

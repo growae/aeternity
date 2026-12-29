@@ -281,7 +281,9 @@ pub fn history_by<'a, T, U>(
     entry: impl Fn(&T) -> &Entry<U>,
 ) -> Vec<&'a T> {
     use std::ops::ControlFlow;
-    let maximum = usize::try_from(n).unwrap_or(1).max(1);
+    // Nonpositive counts return one match. A large positive count still
+    // covers the whole window when usize is narrower than i64.
+    let maximum = usize::try_from(n.max(1)).unwrap_or(usize::MAX);
     log.fold_until(Vec::new(), |mut found, item| {
         let e = entry(item);
         if operations.is_none_or(|v| v.contains(&e.operation))
