@@ -272,6 +272,19 @@ impl Session {
         self.last_round = Some(round);
         Ok(())
     }
+    pub(super) async fn report_consumed_force(
+        &mut self,
+        signed: &SignedTransaction<Transaction>,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        // Execution succeeded and the ledger already advanced. Only now
+        // can this report displace older diagnostics. A rejected execution
+        // or a blocked mailbox must leave the watcher's receipt intact.
+        let payload = onchain_payload(signed, "consumed_forced_progress")?;
+        self.report_transition("on_chain_tx", payload, deadline)
+            .await?;
+        Ok(())
+    }
     pub(super) async fn transient_report(
         &mut self,
         tag: &str,

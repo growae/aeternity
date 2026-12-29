@@ -693,8 +693,11 @@ impl Session {
                         self.chain_pending.as_mut().unwrap().step = 2;
                     }
                     if self.chain_pending.as_ref().unwrap().step == 2 {
-                        self.chain_report(&signed, "consumed_forced_progress", false, deadline)
-                            .await?;
+                        self.established
+                            .reports
+                            .report_consumed_force(&signed, deadline)
+                            .await
+                            .map_err(|e| Error::Client(Box::new(e)))?;
                         self.chain_pending.as_mut().unwrap().step = 3;
                     }
                     self.enter_lifecycle(closing, deadline).await?;

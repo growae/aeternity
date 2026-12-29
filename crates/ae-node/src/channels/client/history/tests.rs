@@ -590,6 +590,150 @@ fn fill_error_history(reports: &mut Session, channel: [u8; 32], room: usize) -> 
     BYTES / weight
 }
 
+fn forced_watch_change(raw: &[u8], closing: bool) -> ae_chain::channel::report::Change {
+    use ae_chain::channel::{
+        Channel,
+        report::{Change, ChangeKind, Latest},
+    };
+    let signed = SignedTransaction::<Transaction>::decode(raw).unwrap();
+    let ae_tx::TransactionLeaf::Channel(tx) = signed.transaction().leaf() else {
+        panic!("expected channel force progress")
+    };
+    let channel_id = tx.operation().channel().unwrap();
+    // Original watcher channel at round 3, with a first solo round of 3.
+    let bytes = hex::decode(concat!(
+        "f8743a03a1010000000000000000000000000000000000000000000000000000",
+        "000000000001a101000000000000000000000000000000000000000000000000",
+        "00000000000000028196643207c0c0a000000000000000000000000000000000",
+        "0000000000000000000000000000000003030a008080",
+    ))
+    .unwrap();
+    let mut channel = Channel::deserialize(channel_id, &bytes).unwrap();
+    let kind = if closing {
+        channel.locked_until = 10.into();
+        ChangeKind::Closing
+    } else {
+        ChangeKind::Changed
+    };
+    let mut block = [0; 32];
+    block[31] = 4;
+    Change {
+        kind,
+        channel_id,
+        channel: Arc::new(channel),
+        latest: Latest {
+            block: ae_types::Hash256(block),
+            transaction: Arc::new(signed),
+        },
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn consumed_force_at_history_capacity_preserves_receipt_and_retries_only_delivery() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ae-channels/tests/fixtures/erlang_channel_chain_events.json"
+    )))
+    .unwrap();
+    let cases = fixture["vms"].as_array().unwrap();
+    assert_eq!(cases.len(), 7);
+    let deadline = || Instant::now() + std::time::Duration::from_secs(1);
+    for case in cases {
+        let raw = hex::decode(case["signed"].as_str().unwrap()).unwrap();
+        let native = &case["result"]["messages"][0]["report"]["info"];
+        assert_eq!(native["tx"], case["signed"]);
+        let payload = Payload::OnChain {
+            transaction: raw.clone().into(),
+            transaction_type: native["type"].as_str().unwrap().into(),
+            info: native["info"].as_str().unwrap().into(),
+        };
+        let weight = 256 + "on_chain_tx".len() + payload.bytes();
+        for (previous, closing) in [(false, false), (false, true), (true, true)] {
+            let change = forced_watch_change(&raw, closing);
+            let signed = &change.latest.transaction;
+            let hash = change.transaction_hash().0;
+            let (expected, receipt) = Session::watcher_change(&change).unwrap();
+            for (enabled, info) in [(true, true), (true, false), (false, true), (false, false)] {
+                // Leave space for only the receipt, one byte less than the
+                // subsequent report needs, or the exact weight of both.
+                for spare in [0, weight - 1, weight] {
+                    let mut policy = Policy {
+                        log_keep: 300,
+                        ..Default::default()
+                    };
+                    policy.flags.set("on_chain_tx", enabled).unwrap();
+                    policy.flags.set("info", info).unwrap();
+                    let (mut session, mut receiver) = Session::new(policy, None).unwrap();
+                    session.set_channel(change.channel_id).unwrap();
+                    session.last_round = Some(2.into());
+                    session.reported_closing = Some(previous);
+                    let count =
+                        fill_error_history(&mut session, change.channel_id, receipt + spare);
+                    session.log_channel_change(&change).unwrap();
+                    session.last_change(Some(hash));
+                    let received = session.log.clone();
+                    assert_eq!(received.len(), count + 1);
+                    assert_eq!(
+                        received.iter().next().unwrap().entry.value.as_ref(),
+                        &expected
+                    );
+
+                    // The execution stage has applied the new signed state.
+                    session.force_progress_reported(3.into()).unwrap();
+                    if enabled {
+                        let held = session
+                            .bytes
+                            .clone()
+                            .try_acquire_many_owned(BYTES as u32)
+                            .unwrap();
+                        assert!(matches!(
+                            session.report_consumed_force(signed, deadline()).await,
+                            Err(Error::Timeout)
+                        ));
+                        assert!(session.log.iter().eq(received.iter()));
+                        assert!(receiver.0.try_recv().is_err());
+                        drop(held);
+                    }
+                    session
+                        .report_consumed_force(signed, deadline())
+                        .await
+                        .unwrap();
+                    let mut reports = vec![];
+                    if enabled {
+                        let sent = receiver.recv(deadline()).await.unwrap().message;
+                        assert_eq!(sent.tag, "on_chain_tx");
+                        assert_eq!(sent.info, payload);
+                        reports.push(sent);
+                    } else {
+                        assert!(session.log.iter().eq(received.iter()));
+                    }
+                    session.enter_phase(closing, deadline()).await.unwrap();
+                    let phase = info && previous != closing;
+                    if phase {
+                        let sent = receiver.recv(deadline()).await.unwrap().message;
+                        assert_eq!(sent.info, Payload::Info("closing".into()));
+                        reports.push(sent);
+                    }
+                    assert!(receiver.0.try_recv().is_err());
+                    assert_eq!(session.last_round, Some(3.into()));
+                    assert_eq!(session.recovery_marker(), Some(hash));
+                    assert_eq!(session.reported_closing, Some(closing));
+                    let mut rows = session.log.iter();
+                    for report in reports.iter().rev() {
+                        let row = rows.next().unwrap();
+                        assert!(Arc::ptr_eq(row.entry.value.as_report().unwrap(), report));
+                    }
+                    let needed = usize::from(enabled) * weight
+                        + usize::from(phase) * (256 + "info".len() + "closing".len());
+                    let kept = received.len() - usize::from(needed > spare);
+                    assert!(rows.eq(received.iter().take(kept)));
+                    assert!(session.log.iter().map(|row| row.bytes).sum::<usize>() <= BYTES);
+                }
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn terminal_peer_close_at_history_capacity_retains_error_and_single_reply() {
     use ae_channels::noise::{Role, connection::Connection, session};
