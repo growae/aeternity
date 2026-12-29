@@ -219,9 +219,13 @@ pub(super) enum Phase {
 }
 
 async fn responder_enters_closing(world: &mut Established) {
-    let report = next(&mut world.world.b).await;
-    assert_eq!(report["method"], "channels.info", "{report}");
-    assert_eq!(report["params"]["data"]["event"], "closing", "{report}");
+    assert_eq!(
+        next(&mut world.world.b).await,
+        json!({
+            "jsonrpc":"2.0", "version":1, "method":"channels.info",
+            "params":{"channel_id":world.channel, "data":{"event":"closing"}}
+        })
+    );
 }
 
 pub(super) async fn force(world: &mut Established, step: &J, phase: Phase) {

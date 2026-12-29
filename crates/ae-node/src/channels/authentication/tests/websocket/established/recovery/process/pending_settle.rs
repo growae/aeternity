@@ -3,6 +3,7 @@ use super::*;
 use crate::channels::{
     cache::{Id, Token},
     update_service::inspection::Snapshot,
+    update_session::Phase,
 };
 use ae_chain::repository::Status;
 use ae_channels::{
@@ -14,7 +15,7 @@ const FIRST_ENV: &str = "AE_GA_PENDING_SETTLE_FIRST";
 const RETRY_HEIGHT_ENV: &str = "AE_GA_PENDING_SETTLE_RETRY_HEIGHT";
 
 #[test]
-fn mixed_aevm_fate_pending_settle_is_lost_on_process_restart_and_can_be_requested_again() {
+fn mixed_aevm_fate_cold_responder_cannot_settle_after_unlock() {
     run(1, 3, 1, 10);
 }
 
@@ -29,7 +30,7 @@ fn mixed_aevm_initiator_retries_settle_at_lock_height_after_process_restart() {
 }
 
 #[test]
-fn dual_aevm_responder_retries_settle_at_lock_height_after_process_restart() {
+fn dual_aevm_cold_responder_cannot_settle_at_lock_height() {
     run(1, 1, 1, 9);
 }
 
@@ -174,6 +175,7 @@ async fn owners(
     world: &Established,
     expected: Status,
     waiting: Option<(u64, &Signed)>,
+    responder: Phase,
     until: Instant,
 ) -> [Snapshot; 2] {
     let mut last = String::new();
@@ -191,7 +193,8 @@ async fn owners(
                 assert_eq!(snapshot.observed, expected);
                 assert_eq!(snapshot.depth, Some(depth()));
                 cache_depth(&snapshot.cached_options, role);
-                if snapshot.phase != crate::channels::update_session::Phase::Closing || !snapshot.drained() {
+                let phase = if role == Role::Initiator { Phase::Closing } else { responder };
+                if snapshot.phase != phase || !snapshot.drained() {
                     last = format!(
                         "actor {actor}, phase {:?}, watcher {}, chain {}, frames {}/{}, established {}, driver {}/{}, rejection {}, operations {:?}",
                         snapshot.phase, snapshot.watcher_inputs, snapshot.retained_chain,
@@ -221,11 +224,16 @@ async fn owners(
     result.unwrap_or_else(|_| panic!("pending-settlement owner fence timed out: {last}"))
 }
 
-async fn fence(world: &Established, settle: &Signed, waiting_actor: Option<u64>) -> [Snapshot; 2] {
+async fn fence(
+    world: &Established,
+    settle: &Signed,
+    waiting_actor: Option<u64>,
+    responder: Phase,
+) -> [Snapshot; 2] {
     let expected = source(world);
     let until = deadline();
     let waiting = waiting_actor.map(|actor| (actor, settle));
-    drop(owners(world, expected, waiting, until).await);
+    drop(owners(world, expected, waiting, responder, until).await);
     let client = world
         .world
         .fixture
@@ -260,7 +268,7 @@ async fn fence(world: &Established, settle: &Signed, waiting_actor: Option<u64>)
         Err(error) => panic!("unexpected settlement absence disposition: {error:?}"),
         Ok(_) => panic!("old settlement entered the pool"),
     }
-    let snapshots = owners(world, expected, waiting, until).await;
+    let snapshots = owners(world, expected, waiting, responder, until).await;
     assert_eq!(source(world), expected);
     snapshots
 }
@@ -389,7 +397,7 @@ async fn pending_settle_stage() {
         channel(&world, 4, &native);
         let signed = unilateral::sign(&mut world, &native["steps"][3]).await;
         assert_eq!(signed.encode(), expected.encode());
-        let snapshots = fence(&world, &signed, Some(actor)).await;
+        let snapshots = fence(&world, &signed, Some(actor), Phase::Closing).await;
         let cached = json!(snapshots.iter().map(cache_value).collect::<Vec<_>>());
         for entry in cached.as_array().unwrap() {
             assert_eq!(entry["state"], native["create"]["state"]["client"]);
@@ -425,7 +433,8 @@ async fn pending_settle_stage() {
         .await;
         contracts::state_matches(&mut world, &native["steps"][2]["state"]).await;
         channel(&world, 4, &native);
-        let snapshots = fence(&world, &expected, None).await;
+        closing::reject_cold_settlement(&mut world).await;
+        let snapshots = fence(&world, &expected, None, Phase::Open).await;
         for snapshot in snapshots {
             assert_eq!(
                 json!(snapshot.cached_state),
@@ -436,7 +445,8 @@ async fn pending_settle_stage() {
             unilateral::key(&world).await;
             if height >= 8 {
                 channel(&world, height, &native);
-                drop(fence(&world, &expected, None).await);
+                closing::reject_cold_settlement(&mut world).await;
+                drop(fence(&world, &expected, None, Phase::Open).await);
                 contracts::state_matches(&mut world, &native["steps"][2]["state"]).await;
             }
         }
@@ -444,26 +454,17 @@ async fn pending_settle_stage() {
         assert_eq!(state, native["steps"][2]["state"]["client"]);
         let before = unilateral::accounts(&world);
         let locked_before = lifecycle::locked_balance(&world);
-        // A new WebSocket request/signing response is essential: never inject
-        // the old signed transaction directly into the admission worker.
-        let fresh = unilateral::sign(&mut world, &native["steps"][3]).await;
-        assert_eq!(fresh.encode(), expected.encode());
-        // Only the responder announced open on restart. Its fresh settle
-        // enters closing after the signing reply, even while still locked.
-        if actor == 2 {
-            assert_eq!(
-                next(&mut world.world.b).await,
-                json!({
-                    "jsonrpc": "2.0", "version": 1, "method": "channels.info",
-                    "params": {"channel_id": world.channel, "data": {"event": "closing"}}
-                })
-            );
-        }
+        // Only the restarted initiator may settle without a new channel event.
+        // Match its native transaction, including when the lost signature was
+        // supplied by the responder before restart.
+        let retry = closing::initiator_settlement(abi, responder_abi, first);
+        let fresh = unilateral::sign(&mut world, &retry["steps"][3]).await;
+        assert_eq!(fresh.encode() == expected.encode(), actor == 1);
         if retry_height == 9 {
             // Equality is still locked. The restored owner must watch this
             // new request without admitting the settlement until key 10.
             contracts::state_matches(&mut world, &native["steps"][2]["state"]).await;
-            let snapshots = fence(&world, &fresh, Some(actor)).await;
+            let snapshots = fence(&world, &fresh, Some(1), Phase::Open).await;
             for snapshot in snapshots {
                 assert_eq!(json!(snapshot.cached_state), state);
             }
@@ -473,7 +474,7 @@ async fn pending_settle_stage() {
             unilateral::key(&world).await;
             channel(&world, 10, &native);
         }
-        lifecycle::finish_unlocked(&mut world, &native, &fresh, &before, locked_before).await;
+        lifecycle::finish_unlocked(&mut world, &retry, &fresh, &before, locked_before).await;
         timeout_at(deadline(), async {
             loop {
                 let status = world.world.fixture.node.handle.channels().unwrap();

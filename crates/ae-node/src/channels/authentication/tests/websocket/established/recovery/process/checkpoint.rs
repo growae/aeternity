@@ -229,9 +229,8 @@ async fn restore_checked(
     use super::super::super::force_progress::same_height::reconnect::restored_update_in_phase;
     // A forced transaction while offline supersedes the saved client state.
     let client = checks.open_client.unwrap_or(&saved["state"]);
-    // The closing fixtures persist the on-chain lock or an in-flight wait
-    // for unlock. Both roles can settle, but only the initiator announces
-    // closing on restart. Check each frame before querying the live state.
+    // Restart loses any pending signature. The initiator sees the lock,
+    // while the responder enters open even after replaying forced updates.
     let closing = saved["lock"].as_u64().is_some_and(|height| height > 0)
         || saved["waiting_unlock_before_restart"] == true;
     let phase = if closing { "closing" } else { "open" };

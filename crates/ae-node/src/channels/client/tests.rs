@@ -78,8 +78,7 @@ async fn opening_close_history_matches_original_peer_protocol_and_timeout_callba
 async fn restart_reports_the_role_phase_and_tracks_the_next_closing_entry() {
     use ae_channels::noise::Role;
     // aesc_fsm awaiting_reestablish and reestablish_init after force progress.
-    // Both participants may settle a restored channel, but their initial
-    // client notifications differ while the on-chain channel is closing.
+    // A cold responder enters open until a new channel event changes its phase.
     for (role, closing, phase) in [
         (Role::Initiator, false, "open"),
         (Role::Initiator, true, "closing"),

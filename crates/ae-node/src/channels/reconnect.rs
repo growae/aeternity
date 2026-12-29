@@ -121,6 +121,12 @@ impl Default for Config {
         }
     }
 }
+// awaiting_reestablish enters open. Only reestablish_init uses the
+// current on-chain lock to choose the initial state after restart.
+pub(super) fn restart_closing(role: Role, chain_closing: bool) -> bool {
+    role == Role::Initiator && chain_closing
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Initial,
@@ -179,7 +185,7 @@ pub struct Session {
     cursor: Option<history::Cursor>,
     entries: VecDeque<history::Entry>,
     pages: usize,
-    closing: bool,
+    chain_closing: bool,
     index: Index,
     notifications: VecDeque<watcher::Notification>,
     handling_chain: bool,
@@ -365,7 +371,7 @@ impl runtime::Handle {
             cursor: None,
             entries: VecDeque::new(),
             pages: 0,
-            closing: false,
+            chain_closing: false,
             index: Index::default(),
             notifications: VecDeque::new(),
             handling_chain: false,
@@ -841,10 +847,8 @@ impl Session {
                     };
                 }
                 Stage::Select => {
-                    // Both participants resume the actual on-chain lifecycle.
-                    // A responder must be able to settle a restored closing
-                    // channel without waiting for another channel transaction.
-                    self.closing = self
+                    // Keep the observed lock separate from the local FSM phase.
+                    self.chain_closing = self
                         .parent
                         .channel_closing_observation(
                             self.binding.channel,
@@ -865,7 +869,7 @@ impl Session {
                 Stage::Enter => {
                     let reports = &mut self.recovered.as_mut().unwrap().restored.reports;
                     reports
-                        .restart_phase(self.role, self.closing, deadline)
+                        .restart_phase(self.role, self.chain_closing, deadline)
                         .await
                         .map_err(|e| Error::Client(Box::new(e)))?;
                     self.stage = Stage::Publish;
@@ -1234,11 +1238,11 @@ impl Session {
             // A restored open channel never went through funding here.
             // Keep the closing recovery owner's pending settlement alive
             // while its old frontend retires during client replacement.
-            client_may_disconnect: self.closing,
+            client_may_disconnect: self.chain_closing,
         }
         .updates(&self.parent, self.config.updates.clone())
         .map_err(|e| Error::Live(Box::new(e)))?;
-        live.restored_phase(self.closing);
+        live.restored_phase(restart_closing(self.role, self.chain_closing));
         self.live = Some(live);
         Ok(())
     }

@@ -25,6 +25,57 @@ pub(super) fn row(abi: u64, responder_abi: u64, first: u64) -> J {
         .clone()
 }
 
+// A cold responder has only replayed reports and has yet to receive a
+// closing event. Preserve the original forced history and use the native
+// initiator settlement captured against those exact accounts.
+pub(super) fn initiator_settlement(abi: u64, responder_abi: u64, first: u64) -> J {
+    let mut native = row(abi, responder_abi, first);
+    if first == 1 {
+        let alternatives: Vec<J> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../ae-execution/tests/fixtures/erlang_channel_ga_initiator_settle.json"
+        )))
+        .unwrap();
+        let mut alternative = alternatives
+            .into_iter()
+            .find(|r| r["initiator_abi"] == abi && r["responder_abi"] == responder_abi)
+            .unwrap();
+        assert_eq!(native["channel_key"], alternative["channel_key"]);
+        assert_eq!(
+            native["steps"][2]["state"]["hash"],
+            alternative["forced_hash"]
+        );
+        assert_eq!(native["steps"][3]["owner"], 2);
+        native["steps"][3] = alternative["settlement"].take();
+    }
+    assert_eq!(native["steps"][3]["owner"], 1);
+    native
+}
+
+pub(super) async fn reject_cold_settlement(world: &mut Established) {
+    for (id, method) in [(7, "channels.settle"), (8, "channels.slash")] {
+        let query = json!({"jsonrpc": "2.0", "method": method, "id": id, "params": {}});
+        send(&mut world.world.b, query.clone()).await;
+        assert_eq!(
+            next(&mut world.world.b).await,
+            json!({
+                "jsonrpc": "2.0", "version": 1, "channel_id": world.channel, "id": id,
+                "error": {"code": -32603, "message": "Internal error", "request": query}
+            })
+        );
+        let snapshot = world
+            .owner(Role::Responder)
+            .handle()
+            .updates()
+            .unwrap()
+            .inspect_pending(deadline())
+            .await
+            .unwrap();
+        assert_eq!(snapshot.phase, crate::channels::update_session::Phase::Open);
+        assert!(snapshot.solo.is_none());
+    }
+}
+
 fn run(abi: u64, responder_abi: u64, first: u64) {
     run_with_linger(abi, responder_abi, first, None);
 }
@@ -92,9 +143,16 @@ pub(super) fn run_with_linger(abi: u64, responder_abi: u64, first: u64, linger: 
             log.contains("test result: ok. 1 passed; 0 failed;"),
             "{log}"
         );
+        let waiting = stage == 2 || (stage == 1 && first == 1);
         assert_eq!(
-            log.contains("GA closing resumed with pending settlement after parked client loss:"),
-            stage == 2
+            log.matches("GA closing resumed with pending settlement after parked client loss:")
+                .count(),
+            usize::from(waiting)
+        );
+        assert_eq!(
+            log.matches("GA closing pending-settle client replaced:")
+                .count(),
+            2 * usize::from(waiting)
         );
         print!("{log}");
         let saved: J =
@@ -160,7 +218,8 @@ pub(super) fn run_with_linger(abi: u64, responder_abi: u64, first: u64, linger: 
         previous = Some(saved);
     }
     println!(
-        "GA closing recovery: 3 joined processes, 2 disk restorations, 2 pending-settle client replacements, ABI {abi}/{responder_abi}, first {first}"
+        "GA closing recovery: 3 joined processes, 2 disk restorations, {} pending-settle client replacements, ABI {abi}/{responder_abi}, first {first}",
+        if first == 1 { 4 } else { 2 }
     );
 }
 
@@ -184,7 +243,8 @@ async fn replace_clients(world: &mut Established, settle: &Signed) {
         } else {
             &mut world.world.a
         };
-        closed(old).await;
+        let trailing = closed(old).await;
+        assert!(trailing.is_empty(), "{trailing:?}");
         *old = replacement;
         let current = if responder {
             world.owner(Role::Responder)
@@ -306,7 +366,11 @@ async fn closing_stage() {
             && [1, 3].contains(&responder_abi)
             && [1, 2].contains(&first)
     );
-    let native = row(abi, responder_abi, first);
+    let native = if stage == 2 {
+        initiator_settlement(abi, responder_abi, first)
+    } else {
+        row(abi, responder_abi, first)
+    };
     let mut connections = J::Null;
     let mut world = if stage == 0 {
         // Cached options retain the factor, but omit the depth strategy. Use
@@ -353,14 +417,25 @@ async fn closing_stage() {
         enabled_linger::ready(&mut world).await;
     }
     if stage > 0 {
-        operations::state_matches(&mut world, &native["steps"][stage as usize]["state"]).await;
-        for owner in [world.world.owner.clone(), world.owner(Role::Responder)] {
-            assert_eq!(
-                owner.handle().updates().unwrap().status().phase,
-                crate::channels::update_session::Phase::Closing
-            );
+        use crate::channels::update_session::Phase;
+        for (role, phase) in [
+            (Role::Initiator, Phase::Closing),
+            (Role::Responder, Phase::Open),
+        ] {
+            let owner = world.owner(role);
+            let updates = owner.handle().updates().unwrap();
+            assert_eq!(updates.status().phase, phase);
+            let snapshot = updates.inspect_pending(deadline()).await.unwrap();
+            assert_eq!(snapshot.phase, phase);
+            assert!(snapshot.solo.is_none());
         }
-        println!("GA closing recovery lifecycle: both participants closing, stage {stage}");
+        reject_cold_settlement(&mut world).await;
+        operations::state_matches(&mut world, &native["steps"][stage as usize]["state"]).await;
+        if stage == 2 && first == 1 {
+            let prior = row(abi, responder_abi, first);
+            let forgotten = Signed::decode(&bytes(&prior["steps"][3]["signed"])).unwrap();
+            assert!(!unilateral::pooled(&world, &forgotten).await);
+        }
     }
     let state = if stage < 2 {
         unilateral::key(&world).await;
@@ -370,10 +445,28 @@ async fn closing_stage() {
             force_progress::Phase::RestoredClosing
         };
         force_progress::force(&mut world, &native["steps"][stage as usize + 1], phase).await;
+        if stage == 1 {
+            // The new forced round, unlike the replayed history, moves the
+            // responder into closing. Test its live wait before retiring it.
+            for role in [Role::Initiator, Role::Responder] {
+                assert_eq!(
+                    world.owner(role).handle().updates().unwrap().status().phase,
+                    crate::channels::update_session::Phase::Closing
+                );
+            }
+            if first == 1 {
+                assert_eq!(native["steps"][3]["owner"], 2);
+                let settle = unilateral::sign(&mut world, &native["steps"][3]).await;
+                operations::state_matches(&mut world, &native["steps"][2]["state"]).await;
+                replace_clients(&mut world, &settle).await;
+                Box::pin(resume_waiting_settlement(&mut world, 2, &settle)).await;
+            }
+        }
         world.state().await
     } else {
         let state = world.state().await;
         let settle = unilateral::sign(&mut world, &native["steps"][3]).await;
+        operations::state_matches(&mut world, &native["steps"][2]["state"]).await;
         replace_clients(&mut world, &settle).await;
         let actor = native["steps"][3]["owner"].as_u64().unwrap();
         Box::pin(resume_waiting_settlement(&mut world, actor, &settle)).await;

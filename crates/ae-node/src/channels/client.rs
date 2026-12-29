@@ -811,9 +811,7 @@ impl Session {
         deadline: Instant,
     ) -> Result<(), Error> {
         use ae_channels::noise::Role;
-        // awaiting_reestablish always enters open. Only reestablish_init
-        // consults the on-chain solo-closing flag when choosing its report.
-        self.reestablished_phase(role == Role::Initiator && closing, deadline)
+        self.reestablished_phase(super::reconnect::restart_closing(role, closing), deadline)
             .await?;
         if role == Role::Responder {
             self.force_update_report();
