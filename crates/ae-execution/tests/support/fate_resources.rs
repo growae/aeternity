@@ -16,15 +16,14 @@ use ae_tx::{CanonicalTransaction, ContractOperation, ContractTransaction, Signed
 use ae_types::{Id, IdTag};
 use ae_vm_fate::maps::order::Otp26;
 
-fn unpack(text: &str) -> J {
-    let packed: J = serde_json::from_str(text).unwrap();
+fn unpack(packed: J) -> J {
     let pool = rows(&packed["values"]);
     name_tests::expand(&packed["root"], pool, pool.len())
 }
 static CREATES: LazyLock<J> =
-    LazyLock::new(|| unpack(include_str!("../fixtures/erlang_contract_create.json")));
+    LazyLock::new(|| unpack(super::load_fate_fixture("erlang_contract_create.json")));
 static CALLS: LazyLock<J> =
-    LazyLock::new(|| unpack(include_str!("../fixtures/erlang_contract_call.json")));
+    LazyLock::new(|| unpack(super::load_fate_fixture("erlang_contract_call.json")));
 
 struct Case {
     row: &'static J,

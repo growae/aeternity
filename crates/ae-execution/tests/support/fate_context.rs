@@ -10,9 +10,8 @@ use ae_vm_fate::machine::program::remote::{
 };
 use remote_tests::{key, small};
 use std::sync::Arc;
-static CONTEXT: LazyLock<J> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../fixtures/erlang_fate_context.json")).unwrap()
-});
+static CONTEXT: LazyLock<J> =
+    LazyLock::new(|| super::load_fate_fixture("erlang_fate_context.json"));
 pub(super) fn chain_base(row: &J) -> Chain {
     let mut c = remote_tests::chain(row);
     let t = remote_tests::tree(&row["oracles"]);

@@ -2,8 +2,7 @@ use super::*;
 use remote_tests::small;
 
 static HOSTS: LazyLock<J> = LazyLock::new(|| {
-    let packed: J =
-        serde_json::from_str(include_str!("../fixtures/erlang_fate_names.json")).unwrap();
+    let packed: J = super::load_fate_fixture("erlang_fate_names.json");
     assert_eq!(packed["format"], "interned-json-v1");
     let pool = rows(&packed["values"]);
     expand(&packed["root"], pool, pool.len())
@@ -95,8 +94,7 @@ fn names_reads_writes_delegations_and_rollback_match_original_instruction_and_wh
 
 #[test]
 fn auction_overrides_match_original_fate_traces_under_both_observed_atom_profiles() {
-    let packed: J =
-        serde_json::from_str(include_str!("../fixtures/erlang_auction_vm_override.json")).unwrap();
+    let packed: J = super::load_fate_fixture("erlang_auction_vm_override.json");
     let pool = rows(&packed["values"]);
     let data = expand(&packed["root"], pool, pool.len());
     let cases = rows(&data["fate"]["cases"]);

@@ -5,16 +5,12 @@ use contract_call_tests::{chain, check, failure, transaction, trees, tx_context,
 
 #[test]
 fn contract_error_records_match_original_release_and_test_builds() {
-    let packed: J =
-        serde_json::from_str(include_str!("../fixtures/erlang_contract_diagnostics.json")).unwrap();
+    let packed: J = super::load_fate_fixture("erlang_contract_diagnostics.json");
     check_profiles(packed, 648);
 }
 #[test]
 fn name_error_records_match_original_release_and_test_builds() {
-    let packed: J = serde_json::from_str(include_str!(
-        "../fixtures/erlang_idna_contract_diagnostics.json"
-    ))
-    .unwrap();
+    let packed: J = super::load_fate_fixture("erlang_idna_contract_diagnostics.json");
     check_profiles(packed, 1536);
 }
 pub(super) fn check_profiles(packed: J, expected_cases: usize) {

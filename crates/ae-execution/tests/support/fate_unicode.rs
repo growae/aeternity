@@ -1,9 +1,6 @@
 use super::*;
 static CLUSTERS: LazyLock<J> = LazyLock::new(|| {
-    let packed: J = serde_json::from_str(include_str!(
-        "../fixtures/erlang_fate_unicode_clusters.json"
-    ))
-    .unwrap();
+    let packed: J = super::load_fate_fixture("erlang_fate_unicode_clusters.json");
     let pool = rows(&packed["values"]);
     name_tests::expand(&packed["root"], pool, pool.len())
 });
@@ -22,10 +19,7 @@ fn native_unicode_cluster_instructions_match_original_results_gas_and_storage() 
 
 #[test]
 fn unicode_cluster_contract_results_gas_and_roots_match_original() {
-    let packed: J = serde_json::from_str(include_str!(
-        "../fixtures/erlang_fate_unicode_contracts.json"
-    ))
-    .unwrap();
+    let packed: J = super::load_fate_fixture("erlang_fate_unicode_contracts.json");
     contract_diagnostic_tests::check_profiles(packed, 576);
 }
 #[test]

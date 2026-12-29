@@ -17,8 +17,7 @@ fn sources(row: &J) -> BTreeMap<[u8; 32], RemoteStore> {
     (1..=3).map(|n| (small(n), source.clone())).collect()
 }
 pub(super) static COMPLETION: LazyLock<J> = LazyLock::new(|| {
-    let packed: J =
-        serde_json::from_str(include_str!("../fixtures/erlang_fate_completion.json")).unwrap();
+    let packed: J = super::load_fate_fixture("erlang_fate_completion.json");
     assert_eq!(packed["format"], "interned-json-v1");
     let pool = rows(&packed["values"]);
     name_tests::expand(&packed["root"], pool, pool.len())

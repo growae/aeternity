@@ -64,51 +64,37 @@ mod remote_tests;
 mod resource_observation_tests;
 #[path = "support/fate_unicode.rs"]
 mod unicode_tests;
-static FIXTURE: LazyLock<J> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("fixtures/erlang_fate_instructions.json")).unwrap()
-});
-static NUMBERS: LazyLock<J> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("fixtures/erlang_fate_numbers.json")).unwrap()
-});
-static NATIVE_LIMITS: LazyLock<J> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("fixtures/erlang_fate_integer_limits.json")).unwrap()
-});
-static COMPARISONS: LazyLock<J> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("fixtures/erlang_fate_comparisons.json")).unwrap()
-});
-static BINARY: LazyLock<J> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("fixtures/erlang_fate_binary.json")).unwrap()
-});
-static BINARY_LIMITS: LazyLock<J> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("fixtures/erlang_fate_binary_limits.json")).unwrap()
-});
-static CRYPTO: LazyLock<J> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("fixtures/erlang_fate_crypto.json")).unwrap()
-});
-static POSEIDON: LazyLock<J> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("fixtures/erlang_fate_poseidon.json")).unwrap()
-});
-static BLS_FIELDS: LazyLock<J> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("fixtures/erlang_fate_bls_fields.json")).unwrap()
-});
-static BLS_POINTS: LazyLock<J> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("fixtures/erlang_fate_bls_points.json")).unwrap()
-});
-static BLS_SCALARS: LazyLock<J> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("fixtures/erlang_fate_bls_scalars.json")).unwrap()
-});
-static BLS_GT: LazyLock<J> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("fixtures/erlang_fate_bls_gt.json")).unwrap()
-});
-static BLS_PAIRING: LazyLock<J> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("fixtures/erlang_fate_bls_pairing.json")).unwrap()
-});
-static BLS_REVERSE: LazyLock<J> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("fixtures/erlang_fate_bls_reverse.json")).unwrap()
-});
-static PROGRAMS: LazyLock<J> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("fixtures/erlang_fate_programs.json")).unwrap()
-});
+// Keep the large reference corpora out of the test executable and its
+// intermediate object files. Read only the suites used by the selected tests.
+fn load_fate_fixture(name: &str) -> J {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    let data = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::from_slice(&data).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+static FIXTURE: LazyLock<J> = LazyLock::new(|| load_fate_fixture("erlang_fate_instructions.json"));
+static NUMBERS: LazyLock<J> = LazyLock::new(|| load_fate_fixture("erlang_fate_numbers.json"));
+static NATIVE_LIMITS: LazyLock<J> =
+    LazyLock::new(|| load_fate_fixture("erlang_fate_integer_limits.json"));
+static COMPARISONS: LazyLock<J> =
+    LazyLock::new(|| load_fate_fixture("erlang_fate_comparisons.json"));
+static BINARY: LazyLock<J> = LazyLock::new(|| load_fate_fixture("erlang_fate_binary.json"));
+static BINARY_LIMITS: LazyLock<J> =
+    LazyLock::new(|| load_fate_fixture("erlang_fate_binary_limits.json"));
+static CRYPTO: LazyLock<J> = LazyLock::new(|| load_fate_fixture("erlang_fate_crypto.json"));
+static POSEIDON: LazyLock<J> = LazyLock::new(|| load_fate_fixture("erlang_fate_poseidon.json"));
+static BLS_FIELDS: LazyLock<J> = LazyLock::new(|| load_fate_fixture("erlang_fate_bls_fields.json"));
+static BLS_POINTS: LazyLock<J> = LazyLock::new(|| load_fate_fixture("erlang_fate_bls_points.json"));
+static BLS_SCALARS: LazyLock<J> =
+    LazyLock::new(|| load_fate_fixture("erlang_fate_bls_scalars.json"));
+static BLS_GT: LazyLock<J> = LazyLock::new(|| load_fate_fixture("erlang_fate_bls_gt.json"));
+static BLS_PAIRING: LazyLock<J> =
+    LazyLock::new(|| load_fate_fixture("erlang_fate_bls_pairing.json"));
+static BLS_REVERSE: LazyLock<J> =
+    LazyLock::new(|| load_fate_fixture("erlang_fate_bls_reverse.json"));
+static PROGRAMS: LazyLock<J> = LazyLock::new(|| load_fate_fixture("erlang_fate_programs.json"));
 const KEY: [u8; 32] = [1; 32];
 fn number(j: &J) -> BigInt {
     string(j).parse().unwrap()

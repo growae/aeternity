@@ -5,8 +5,7 @@ use ae_vm_fate::value::ObjectKind;
 use remote_tests::small;
 
 static INVOCATION: LazyLock<J> = LazyLock::new(|| {
-    let packed: J =
-        serde_json::from_str(include_str!("../fixtures/erlang_fate_invocation.json")).unwrap();
+    let packed: J = super::load_fate_fixture("erlang_fate_invocation.json");
     assert_eq!(packed["format"], "interned-json-v1");
     let pool = rows(&packed["values"]);
     name_tests::expand(&packed["root"], pool, pool.len())

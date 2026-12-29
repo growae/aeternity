@@ -1,9 +1,8 @@
 use super::*;
 use remote_tests::small;
 
-static HOSTS: LazyLock<J> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../fixtures/erlang_fate_oracle_writes.json")).unwrap()
-});
+static HOSTS: LazyLock<J> =
+    LazyLock::new(|| super::load_fate_fixture("erlang_fate_oracle_writes.json"));
 fn unpack(row: &J) -> J {
     let mut row = row.clone();
     for field in rows(&HOSTS["input_fields"]) {

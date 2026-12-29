@@ -9,8 +9,7 @@ use ae_vm_fate::{
 use serde_json::json;
 
 static CASES: LazyLock<J> = LazyLock::new(|| {
-    let packed: J =
-        serde_json::from_str(include_str!("../fixtures/erlang_fate_code_contracts.json")).unwrap();
+    let packed: J = super::load_fate_fixture("erlang_fate_code_contracts.json");
     let pool = rows(&packed["values"]);
     name_tests::expand(&packed["root"], pool, pool.len())
 });

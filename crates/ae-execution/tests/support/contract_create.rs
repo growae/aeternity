@@ -8,8 +8,7 @@ use ae_types::AccountPublicKey;
 use contract_call_tests::{chain, check, failure, trees, vm_context};
 
 static CREATES: LazyLock<J> = LazyLock::new(|| {
-    let packed: J =
-        serde_json::from_str(include_str!("../fixtures/erlang_contract_create.json")).unwrap();
+    let packed: J = super::load_fate_fixture("erlang_contract_create.json");
     let pool = rows(&packed["values"]);
     name_tests::expand(&packed["root"], pool, pool.len())
 });

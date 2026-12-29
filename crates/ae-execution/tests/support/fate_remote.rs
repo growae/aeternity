@@ -13,9 +13,7 @@ use ae_vm_fate::{
 use serde_json::json;
 use std::sync::Arc;
 type ChainState<A, C> = remote::State<RemoteStore, Chain<A, C>>;
-static REMOTE: LazyLock<J> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../fixtures/erlang_fate_remote.json")).unwrap()
-});
+static REMOTE: LazyLock<J> = LazyLock::new(|| super::load_fate_fixture("erlang_fate_remote.json"));
 
 pub(super) fn start<H: Host<ae_execution::fate_chain::Error>, O: ae_vm_fate::maps::MapOrder>(
     executor: &Executor<'_, RemoteStore, O>,

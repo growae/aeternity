@@ -4,8 +4,7 @@ use oracle_write_tests::{Faults, fault_host};
 use remote_tests::small;
 
 static HOSTS: LazyLock<J> = LazyLock::new(|| {
-    let packed: J =
-        serde_json::from_str(include_str!("../fixtures/erlang_fate_auth.json")).unwrap();
+    let packed: J = super::load_fate_fixture("erlang_fate_auth.json");
     assert_eq!(packed["format"], "interned-json-v1");
     let pool = rows(&packed["values"]);
     name_tests::expand(&packed["root"], pool, pool.len())

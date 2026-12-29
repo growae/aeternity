@@ -11,8 +11,7 @@ use remote_tests::{event_json, key, small, tree, tree_entries};
 use serde_json::json;
 
 static DEPLOY: LazyLock<J> = LazyLock::new(|| {
-    let p: J =
-        serde_json::from_str(include_str!("../fixtures/erlang_fate_deployment.json")).unwrap();
+    let p: J = super::load_fate_fixture("erlang_fate_deployment.json");
     assert_eq!(p["format"], "interned-json-v1");
     let pool = rows(&p["values"]);
     name_tests::expand(&p["root"], pool, pool.len())

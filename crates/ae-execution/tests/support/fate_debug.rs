@@ -10,8 +10,7 @@ type DebugState = remote::State<RemoteStore, Chain>;
 // Keep the shared pool packed. Expanding the whole root duplicates every
 // expected snapshot before either corpus filters its cases.
 static DEBUG: LazyLock<J> = LazyLock::new(|| {
-    let packed: J =
-        serde_json::from_str(include_str!("../fixtures/erlang_fate_debug.json")).unwrap();
+    let packed: J = super::load_fate_fixture("erlang_fate_debug.json");
     let pool = rows(&packed["values"]);
     let mut checked = vec![false; pool.len()];
     validate_refs(&packed["root"], pool, pool.len(), &mut checked);
