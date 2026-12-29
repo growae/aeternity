@@ -373,3 +373,63 @@ fn fortuna_settles_authorization_gas_without_the_failed_inner_spend_fee() {
         ]
     );
 }
+
+#[test]
+fn roma_contract_gas_and_fee_remainders_survive_the_subsidy_change() {
+    // The first 180 generations earn the fees paid in the next 180.
+    // Omitting just the gas at 27167 must fail at 27347, before any
+    // beneficiary balance changes. Replay then retries the same key.
+    let mut settled = 0;
+    let mut rounded = 0;
+    let mut total = 0u64;
+    let counts = replay(
+        include_bytes!("../fixtures/roma_27108.rlp"),
+        27_108,
+        27_468,
+        FeeProbe {
+            source: 27_167,
+            original: 7_222_958,
+            replacement: 7_222_958 - 24_388,
+        },
+        |height, award, history| {
+            if height <= 27_288 {
+                return;
+            }
+            let source = &history[&award.second];
+            let fee = u64::try_from(magnitude(source.fees.as_ref().unwrap())).unwrap();
+            let first = fee * 2 / 5;
+            let remainder = fee - first;
+            let ae = |amount: u64| Unsigned::from(amount).mul_u64(1_000_000_000_000_000_000);
+            let subsidy = ae(444);
+            // At 27323 the new schedule drops to 443 AE. Every payment
+            // here still uses the closing key's 444 AE rate.
+            assert_eq!(
+                ae_protocol::coinbase::mining_reward(&source.header.common.height.into()),
+                subsidy
+            );
+            assert_eq!(
+                ae_protocol::coinbase::mining_reward(&height.into()),
+                ae(if height < 27_323 { 444 } else { 443 })
+            );
+            assert_eq!(award.distribution.first, first.into());
+            assert_eq!(
+                magnitude(&award.distribution.second),
+                magnitude(&subsidy) + remainder
+            );
+            assert_eq!(award.beneficiaries.len(), 2);
+            if height == 27_347 {
+                assert_eq!((first, remainder), (2_889_183, 4_333_775));
+                assert_ne!(award.beneficiaries[0].0, award.beneficiaries[1].0);
+            }
+            if height == 27_354 {
+                assert_eq!((first, remainder), (3_031_767, 4_547_651));
+                assert_eq!(award.beneficiaries[0].0, award.beneficiaries[1].0);
+            }
+            settled += 1;
+            rounded += usize::from(fee % 5 != 0);
+            total += fee;
+        },
+    );
+    assert_eq!((settled, rounded, total), (180, 12, 64_474_792));
+    assert_eq!(counts, (778, 1_438, 2_545));
+}
