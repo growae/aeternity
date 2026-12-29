@@ -35,3 +35,21 @@ fn local_runtime_failures_do_not_masquerade_as_ordinary_stops() {
         assert_eq!(rejection(&error), Rejection::Abort);
     }
 }
+
+#[test]
+fn restored_responder_out_of_range_listen_port_stops_without_json() {
+    use startup::fresh::StartError;
+    let restored = |error| Error::Returning(Box::new(startup::returning::Error::Startup(error)));
+    assert_eq!(
+        rejection(&restored(StartError::Malformed("listen_port"))),
+        Rejection::Stop
+    );
+    for error in [
+        StartError::Malformed("port"),
+        StartError::Malformed("host"),
+        StartError::Unavailable,
+        StartError::Timeout,
+    ] {
+        assert_eq!(rejection(&restored(error)), Rejection::Abort);
+    }
+}

@@ -92,6 +92,7 @@ pub(super) fn rejection(error: &Error) -> Rejection {
     let invalid_id = || Rejection::Reply(jsonrpc::Error::atom("invalid_fsm_id"));
     match error {
         Error::Returning(error) => match error.as_ref() {
+            Returning::Startup(error) if startup_stops_without_reply(error) => Rejection::Stop,
             Returning::Startup(error) => {
                 commands::startup_error(error).map_or(Rejection::Abort, Rejection::Reply)
             }

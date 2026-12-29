@@ -1,12 +1,5 @@
 use super::*;
 
-async fn no_more_frames(socket: &mut Client) {
-    match timeout_at(deadline(), socket.next()).await.unwrap() {
-        None | Some(Err(_)) | Some(Ok(Message::Close(_))) => (),
-        other => panic!("unexpected startup frame {other:?}"),
-    }
-}
-
 #[tokio::test]
 async fn original_listener_failure_envelope_and_invalid_port_silence_precede_cleanup_and_retry() {
     let rows: Value = serde_json::from_str(include_str!(concat!(
@@ -49,9 +42,19 @@ async fn original_listener_failure_envelope_and_invalid_port_silence_precede_cle
         if !row["response"].is_null() {
             assert_eq!(next(&mut socket).await, row["response"]);
         }
-        no_more_frames(&mut socket).await;
+        // The registered listener reports an occupied port as a JSON error.
+        // Invalid listen ports have no JSON reply. All three end in a normal close.
+        expect_close(&mut socket, 1000).await;
         let result = timeout_at(deadline(), task).await.unwrap().unwrap();
-        assert!(matches!(result, Err(ws::Error::Fresh(_))), "{result:?}");
+        let Err(ws::Error::Fresh(error)) = &result else {
+            panic!("unexpected startup result {result:?}");
+        };
+        if name != "occupied" {
+            assert!(matches!(
+                error.as_ref(),
+                StartError::Malformed("listen_port")
+            ));
+        }
         assert_eq!(count.load(Ordering::SeqCst), 0);
         assert_eq!(settings.admission.admitted().unwrap(), 0);
         assert_eq!(manager.snapshot().unwrap().owned_leases, 0);

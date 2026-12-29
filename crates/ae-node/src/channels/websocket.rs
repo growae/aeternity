@@ -249,15 +249,9 @@ where
             let started = match prepared.start_fresh(&settings, deadline).await {
                 Ok(started) => started,
                 Err(error) => {
-                    use startup::fresh::{AdmissionError, StartError};
                     if let Some(error) = commands::startup_error(&error) {
                         startup_error(&mut socket, error, &config, observer, idle).await?;
-                    } else if matches!(
-                        &error,
-                        StartError::Admission(AdmissionError::Normalization(core::init::Error::Invalid { .. }))
-                    ) {
-                        // aesc_fsm:init returns {stop, {invalid, Detail}}. The
-                        // handler stops without a JSON reply and Cowboy closes.
+                    } else if startup_stops_without_reply(&error) {
                         close(&mut socket, &config, Some(CloseCode::Normal)).await;
                     }
                     return Err(Error::Fresh(Box::new(error)));
@@ -361,6 +355,19 @@ async fn finish_request(
         close(socket, config, Some(CloseCode::Error)).await;
     }
     result
+}
+
+// sc_ws_handler:handler_init_error stops without JSON for an invalid
+// FSM option or a responder listen port outside the TCP range. The
+// supervisor returns an error to the handler in both cases.
+fn startup_stops_without_reply(error: &startup::fresh::StartError) -> bool {
+    use startup::fresh::{AdmissionError, StartError};
+    matches!(
+        error,
+        StartError::Admission(AdmissionError::Normalization(
+            core::init::Error::Invalid { .. }
+        )) | StartError::Malformed("listen_port")
+    )
 }
 
 async fn startup_error(
