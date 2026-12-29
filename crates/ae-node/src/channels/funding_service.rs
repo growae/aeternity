@@ -395,6 +395,7 @@ struct Driver {
 enum FundingReport<'a> {
     Info(&'static str),
     PeerDisconnected,
+    PeerError(&'a mut client::PeerClose),
     SignatureError(&'static str),
     OnChain(client::Payload),
     SnapshotDepth(ae_types::Hash256),
@@ -426,6 +427,7 @@ impl FundingReport<'_> {
                     .report_transition("info", client::Payload::Info((*info).into()), deadline)
                     .await
                     .map(|_| ()),
+                Self::PeerError(close) => close.publish(reports, deadline).await,
                 Self::PeerDisconnected => reports
                     .transient_report(
                         "info",
@@ -560,6 +562,21 @@ impl Driver {
         reports.observe_peer_down(action);
         Ok(())
     }
+    async fn report_closed_watch(
+        reports: &mut client::Session,
+        reason: ae_channels::lifecycle::Stop,
+        timeout: Duration,
+    ) -> Result<(), Error> {
+        // Confirmation records close before the notice. A rollback only
+        // reserves space here and records the change and close afterwards.
+        reports
+            .begin_closed_stop(reason)
+            .map_err(|e| Error::Client(Box::new(e)))?;
+        FundingReport::Info(reason.report())
+            .deliver(reports, timeout)
+            .await
+    }
+
     async fn funding_timeout(&mut self, phase: Phase, state: &str) -> Result<(), Error> {
         // Sending funding_signed marks the responder's update ongoing. OTP
         // tries the same unavailable fallback before checking keep_running.
@@ -1178,10 +1195,12 @@ impl Driver {
                             hash,
                             funding.exchange().channel() == Some(change.channel_id),
                         ) {
-                            self.reports
-                                .begin_closed_stop(reason)
-                                .map_err(|e| Error::Client(Box::new(e)))?;
-                            self.info(reason.report()).await?;
+                            Self::report_closed_watch(
+                                &mut self.reports,
+                                reason,
+                                self.config.operation_timeout,
+                            )
+                            .await?;
                             self.reports
                                 .log_zombie_channel(&change)
                                 .map_err(|e| Error::Client(Box::new(e)))?;
@@ -1259,11 +1278,11 @@ impl Driver {
                         let exchange = funding.exchange();
                         let channel = exchange.channel().ok_or(Error::Configuration)?;
                         let sender = exchange.opening().sender();
-                        let deadline = self.deadline();
                         let mut close = client::PeerClose::new(stop.report());
-                        close
-                            .begin(&mut self.reports)
-                            .map_err(|e| Error::Client(Box::new(e)))?;
+                        FundingReport::PeerError(&mut close)
+                            .deliver(&mut self.reports, self.config.operation_timeout)
+                            .await?;
+                        let deadline = self.deadline();
                         let _ = close
                             .resume(&mut self.reports, &sender, &channel, deadline)
                             .await;
@@ -1298,10 +1317,12 @@ impl Driver {
                     tag,
                 })) if funding.confirms_close(channel, transaction, &tag) => {
                     let reason = ae_channels::lifecycle::Stop::ClosedConfirmed;
-                    self.reports
-                        .begin_closed_stop(reason)
-                        .map_err(|e| Error::Client(Box::new(e)))?;
-                    self.info(reason.report()).await?;
+                    Self::report_closed_watch(
+                        &mut self.reports,
+                        reason,
+                        self.config.operation_timeout,
+                    )
+                    .await?;
                     return Err(Error::ClosedConfirmed);
                 }
                 Input::Event(funding::Event::Chain(watcher::Notification::MinimumDepth {

@@ -335,3 +335,133 @@ async fn funding_peer_loss_retries_only_the_notice_before_fallback_fails() {
         Err(client::Error::Closed)
     ));
 }
+
+#[tokio::test]
+async fn funding_closed_watch_notices_survive_client_backpressure() {
+    use ae_channels::lifecycle::Stop;
+    for reason in [Stop::ClosedConfirmed, Stop::ZombieChannel] {
+        funding_stop_with_full_mailbox(reason).await;
+    }
+}
+
+#[tokio::test]
+async fn funding_unexpected_change_notifies_before_the_peer_send() {
+    funding_stop_with_full_mailbox(ae_channels::lifecycle::Stop::UnexpectedTransaction).await;
+}
+
+async fn funding_stop_with_full_mailbox(reason: ae_channels::lifecycle::Stop) {
+    use ae_channels::lifecycle::Stop;
+    use client::{ExitReason, Payload};
+    let mut policy = ae_channels::client::Policy::default();
+    policy.flags.set("debug", true).unwrap();
+    let (mut reports, mut receiver) = client::Session::new(policy, None).unwrap();
+    let mut channel = [0; 32];
+    channel[31] = 1;
+    reports.set_channel(channel).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    for n in 0..32 {
+        reports
+            .transient_report("info", Payload::Info(n.to_string()), deadline)
+            .await
+            .unwrap();
+    }
+    let timeout = Duration::from_millis(5);
+    let mut close = client::PeerClose::new(reason.report());
+    {
+        let publish = async {
+            if reason == Stop::UnexpectedTransaction {
+                FundingReport::PeerError(&mut close)
+                    .deliver(&mut reports, timeout)
+                    .await
+            } else {
+                Driver::report_closed_watch(&mut reports, reason, timeout).await
+            }
+        };
+        tokio::pin!(publish);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), &mut publish)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            receiver.recv(deadline).await.unwrap().message.info,
+            Payload::Info("0".into())
+        );
+        timeout_at(deadline, publish).await.unwrap().unwrap();
+    }
+    for n in 1..32 {
+        assert_eq!(
+            receiver.recv(deadline).await.unwrap().message.info,
+            Payload::Info(n.to_string())
+        );
+    }
+    let (exit, tag, expected) = match reason {
+        Stop::ClosedConfirmed => (
+            ExitReason::Atom("normal".into()),
+            "info",
+            vec!["info", "close"],
+        ),
+        Stop::UnexpectedTransaction => {
+            // Resuming a published close must advance directly to the peer.
+            close.publish(&mut reports, deadline).await.unwrap();
+            (
+                ExitReason::Error(reason.report().into()),
+                "error",
+                vec!["error", "close"],
+            )
+        }
+        Stop::ZombieChannel => {
+            use ae_chain::channel::{
+                Channel,
+                report::{Change, ChangeKind, Latest},
+            };
+            let fixture: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../../ae-chain/tests/fixtures/erlang_http_channels.json"
+            ))
+            .unwrap();
+            let raw =
+                hex::decode(fixture["dispatcher"][0]["channels"][0][1].as_str().unwrap()).unwrap();
+            reports
+                .log_zombie_channel(&Change {
+                    kind: ChangeKind::Changed,
+                    channel_id: channel,
+                    channel: Arc::new(Channel::deserialize(channel, &raw).unwrap()),
+                    latest: Latest {
+                        block: ae_types::Hash256([4; 32]),
+                        transaction: Arc::new(signed()),
+                    },
+                })
+                .unwrap();
+            (
+                ExitReason::Atom(reason.report().into()),
+                "info",
+                vec!["close", "channel_changed", "info"],
+            )
+        }
+        _ => unreachable!(),
+    };
+    reports.terminate(exit.clone(), deadline).await.unwrap();
+    let notice = receiver.recv(deadline).await.unwrap();
+    assert_eq!(notice.message.channel, Some(channel));
+    assert_eq!(notice.message.tag, tag);
+    assert_eq!(notice.message.info, Payload::Info(reason.report().into()));
+    assert_eq!(
+        receiver.recv(deadline).await.unwrap().message.info,
+        Payload::Died(exit)
+    );
+    let debug = receiver.recv(deadline).await.unwrap();
+    let Payload::Log(entries) = &debug.message.info else {
+        panic!("missing final log")
+    };
+    assert_eq!(
+        entries
+            .iter()
+            .map(|row| row.entry.tag.as_str())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert!(matches!(
+        receiver.recv(deadline).await,
+        Err(client::Error::Closed)
+    ));
+}

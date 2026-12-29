@@ -35,6 +35,22 @@ impl PeerClose {
         }
         Ok(())
     }
+    // Funding retries the local notification independently before making
+    // the bounded best-effort peer send. Preserve both stages across waits.
+    pub(in crate::channels) async fn publish(
+        &mut self,
+        reports: &mut Session,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        self.begin(reports)?;
+        if matches!(self.stage, Stage::Report) {
+            reports
+                .report("error", Payload::Info(self.reason.into()), None, deadline)
+                .await?;
+            self.stage = Stage::Send;
+        }
+        Ok(())
+    }
     pub(in crate::channels) async fn resume(
         &mut self,
         reports: &mut Session,
@@ -47,13 +63,7 @@ impl PeerClose {
                 return Err(Error::Timeout);
             }
             match self.stage {
-                Stage::Log => self.begin(reports)?,
-                Stage::Report => {
-                    reports
-                        .report("error", Payload::Info(self.reason.into()), None, deadline)
-                        .await?;
-                    self.stage = Stage::Send;
-                }
+                Stage::Log | Stage::Report => self.publish(reports, deadline).await?,
                 Stage::Send => {
                     // The native generic-error send is best effort and does not
                     // add snd/error history. Retain an accepted ticket until it
