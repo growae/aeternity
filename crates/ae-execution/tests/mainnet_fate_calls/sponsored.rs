@@ -439,6 +439,51 @@ fn sponsored_ga_remote_calls_preserve_transaction_boundaries() {
     }
 }
 
+#[test]
+fn self_sponsored_remote_call_then_retry_of_a_deferred_authorization() {
+    let mut fixture: J =
+        serde_json::from_str(include_str!("../fixtures/ceres_ga_remote.json")).unwrap();
+    let groups: Vec<J> =
+        serde_json::from_str(include_str!("../fixtures/ceres_self_sponsored_remote.json")).unwrap();
+
+    // The same GA pays and calls at counters 11 and 12. Its two receipts
+    // share an account key but have distinct authorization IDs.
+    let decode = |i: usize, j: usize| {
+        SignedTransaction::<Transaction>::decode(&bytes(&groups[i]["signed"][j])).unwrap()
+    };
+    let first = decode(0, 0);
+    let outer = first.transaction().view();
+    let payment = outer.inner().unwrap();
+    let actor = payment.inner().unwrap().origin().unwrap();
+    assert_eq!(payment.kind(), ae_tx::TransactionKind::PayingFor);
+    assert_eq!(outer.origin().unwrap(), actor);
+    assert_eq!(payment.origin().unwrap(), actor);
+
+    // A different sponsor tries counter 14 early. Only its outer GA fee
+    // is charged. At 13 the caller catches a protected child abort, then
+    // the identical paying-for envelope succeeds under a fresh outer GA.
+    let early = decode(0, 1);
+    let retry = decode(1, 1);
+    let rejected = early.transaction().view();
+    let accepted = retry.transaction().view();
+    assert_ne!(rejected.origin().unwrap(), actor);
+    assert_eq!(rejected.origin().unwrap(), accepted.origin().unwrap());
+    assert_ne!(early.hash(), retry.hash());
+    assert_eq!(
+        rejected.inner().unwrap().encode(),
+        accepted.inner().unwrap().encode()
+    );
+    assert_eq!(groups[0]["fees"], 5_000_000_000_000_000_u64);
+    assert_eq!(groups[1]["fees"], 8_000_000_000_000_000_u64);
+    assert_eq!(groups[0]["changes"]["calls"].as_array().unwrap().len(), 4);
+    assert_eq!(groups[1]["changes"]["calls"].as_array().unwrap().len(), 6);
+
+    let history = fixture["history"].as_array_mut().unwrap();
+    history.truncate(6);
+    history.extend(groups);
+    check_history(&fixture, None);
+}
+
 fn check_history(fixture: &J, activation: Option<(u64, Protocol)>) {
     let history = fixture["history"].as_array().unwrap();
     for profile in DATA["profiles"].as_array().unwrap() {
