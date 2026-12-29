@@ -143,12 +143,11 @@ fn run<H: ChainHost>(
     if matches!(id, Some(100..=103)) {
         return oracle_write::call(frame, allowance, value, data, chain, host, b);
     }
-    let s = frame.state();
     if id == Some(200) {
-        return name::resolve(s, allowance, data, chain, host, b);
+        return name::resolve(frame, allowance, data, chain, host, b);
     }
     if matches!(id, Some(201..=205)) {
-        return name_write::call(s, allowance, data, chain, host, b);
+        return name_write::call(frame, allowance, data, chain, host, b);
     }
     let error = |e| Ok((Outcome::Error(e), chain.clone()));
     let base: BigUint = match id {

@@ -4,7 +4,7 @@ use super::*;
 use crate::heap::{self, Type, Value};
 
 pub(super) fn resolve<H: ChainHost>(
-    s: &State,
+    frame: Frame<'_>,
     allowance: &BigUint,
     data: &[u8],
     chain: &H::Chain,
@@ -13,9 +13,9 @@ pub(super) fn resolve<H: ChainHost>(
 ) -> Result<(Outcome, H::Chain), Fault<H::Error>> {
     let op = Word::from(200);
     let base = BigUint::from(12000u16);
-    let state = Box::new(execution::snapshot(s, b, true)?);
+    let state = frame.into_private(b)?;
     let error = |e| Ok((Outcome::Error(e), chain.clone()));
-    if allowance < &base || s.auth_tx_hash.is_some() {
+    if allowance < &base || state.auth_tx_hash.is_some() {
         return error(Error::BaseGas {
             op,
             required: base,

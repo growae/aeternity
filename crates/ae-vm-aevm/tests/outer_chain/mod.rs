@@ -1,7 +1,7 @@
 use super::*;
 use ae_types::{Id, IdTag};
 use ae_vm_aevm::{
-    calls,
+    calls, heap,
     primops::{self, AddressKind, ChainHost, HostResult},
 };
 
@@ -17,6 +17,57 @@ impl ChainHost for Source<'_> {
         self.event(atom("store"));
         self.check("store").map_err(runtime::Fault::Host)?;
         Ok(Store::new())
+    }
+    fn resolve_name(
+        &self,
+        name: &[u8],
+        key: &[u8],
+        ty: &heap::Type,
+        _: &J,
+        _: &mut Budget,
+    ) -> HostResult<heap::Value, Self::Error> {
+        assert_eq!(name, b"demo.test");
+        assert_eq!(key, b"account_pubkey");
+        assert_eq!(*ty, heap::Type::Word);
+        self.event(atom("resolve"));
+        Ok(Ok(heap::Value::Option(Some(Box::new(
+            heap::Value::Integer(9.into()),
+        )))))
+    }
+    fn prepare_name(
+        &self,
+        request: primops::NameWrite<'_>,
+        chain: &J,
+        _: &mut Budget,
+    ) -> HostResult<((), usize), Self::Error> {
+        let primops::NameWrite::Preclaim {
+            account,
+            commitment,
+        } = request
+        else {
+            panic!("expected a preclaim")
+        };
+        assert_eq!(account, Word::from(11));
+        assert_eq!(commitment.unsigned(), uint(field(chain, "count")) + 1u8);
+        self.event(atom("prepare"));
+        // The 96 native preclaims use one-byte nonces and 75-byte transactions.
+        Ok(Ok(((), 75)))
+    }
+    fn apply_name(
+        &self,
+        op: Word,
+        _: (),
+        _: [u8; 64],
+        chain: &J,
+        _: &mut Budget,
+    ) -> HostResult<J, Self::Error> {
+        assert_eq!(op, Word::from(201));
+        self.event(atom("apply"));
+        Ok(Ok(put(
+            chain,
+            "count",
+            int(uint(field(chain, "count")) + 1u8),
+        )))
     }
     fn prepare_spend(
         &self,
@@ -447,4 +498,118 @@ fn full_chain_invocations_retry_after_limits_and_each_host_failure() {
         assert_eq!(chain, original);
     }
     assert_eq!(count, 4);
+}
+
+#[test]
+fn name_resolution_reuses_the_private_frame_at_exact_gas() {
+    repeated_name_calls(false);
+}
+#[test]
+fn name_preclaims_reuse_the_private_frame_at_exact_gas() {
+    repeated_name_calls(true);
+}
+fn repeated_name_calls(preclaim: bool) {
+    use ae_vm_aevm::{heap::Value as V, runtime_heap::Type};
+    use std::sync::Arc;
+    let w = Arc::new(Type::Word);
+    let input = Arc::new(Type::Tuple(vec![w.clone(), w.clone()]));
+    let op = if preclaim { 201 } else { 200 };
+    let (args, hash, output, expected, cost) = if preclaim {
+        (
+            vec![
+                V::Integer(201.into()),
+                V::Integer(11.into()),
+                V::Integer(0.into()),
+                V::Tuple(vec![V::Integer(0.into()); 2]),
+            ],
+            vec![0; 32],
+            w.clone(),
+            V::Integer(42.into()),
+            1_370_931u64,
+        )
+    } else {
+        (
+            vec![
+                V::Integer(200.into()),
+                V::String(b"demo.test".to_vec()),
+                V::String(b"account_pubkey".to_vec()),
+                V::Type(heap::Type::Word),
+            ],
+            hex::decode("8894d30457d3fd2c3a7d831c23f9c1251f271e71895783bd9031863cd312b609")
+                .unwrap(),
+            Arc::new(Type::Variant(vec![vec![], vec![w]])),
+            V::Option(Some(Box::new(V::Integer(9.into())))),
+            1_228_487,
+        )
+    };
+    let encode = |value| heap::encode(&value, heap::Limits::default()).unwrap();
+    // Place the argument tuple at offset 32. Only the commitment changes.
+    let args = encode(V::Tuple(args));
+    let mut code = hex::decode("506000600052").unwrap();
+    for (index, chunk) in args[32..].chunks_exact(32).enumerate() {
+        code.push(0x7f);
+        code.extend_from_slice(chunk);
+        code.push(0x61);
+        code.extend((32 * (index as u16 + 1)).to_be_bytes());
+        code.push(0x52);
+    }
+    for i in 1..=96 {
+        if preclaim {
+            code.extend([0x60, i, 0x60, 96, 0x52]);
+        }
+        code.extend([0x60, 0, 0x60, 0, 0x7f]);
+        code.extend_from_slice(&hash);
+        code.extend([0x60, 32, 0x60, 0, 0x60, 0, 0x5a, 0xf1]);
+        if preclaim || i < 96 {
+            code.push(0x50);
+        }
+    }
+    if preclaim {
+        code.extend([0x60, 42]);
+    }
+    // Return the last result and log the operation. The final 24 KiB are unreachable.
+    code.extend(hex::decode("60206020a06000f3").unwrap());
+    code.resize(code.len() + 24 * 1024, 0);
+    let mut s = State::new(
+        Version::Sophia1,
+        code,
+        cost.into(),
+        FloatProfile::Otp26Word64,
+    );
+    s.protocol = 1;
+    s.context.address = 11.into();
+    s.out_type = Some(output);
+    s.data = [word(32), word(99), word(0)].concat();
+    let before = s.clone();
+    let c = map(vec![(atom("balance"), int(2)), (atom("count"), int(0))]);
+    let h = host(&J::Null);
+    let run = |s: &State| {
+        outer_call::invoke(
+            s,
+            Some(&input),
+            &c,
+            &h,
+            OrderProfile::Otp26Word64Crc32c,
+            Limits::default(),
+        )
+    };
+    let Outcome::Complete { state, chain } = run(&s).unwrap() else {
+        panic!("expected successful name calls")
+    };
+    assert_eq!(state.gas, 0u8.into());
+    assert_eq!(state.output, encode(expected));
+    assert_eq!(state.logs.len(), 1);
+    assert_eq!(state.logs[0].data, Word::from(op).0);
+    assert_eq!(h.events.borrow().len(), if preclaim { 288 } else { 192 });
+    assert_eq!(field(&chain, "count"), &int(if preclaim { 96 } else { 0 }));
+    assert_eq!(s, before);
+    s.gas -= 1u8;
+    assert_eq!(
+        run(&s),
+        Ok(Outcome::Error {
+            reason: Failure::OutOfGas,
+            gas: 0u8.into()
+        })
+    );
+    assert_eq!(field(&c, "count"), &int(0));
 }
