@@ -206,10 +206,11 @@ fn height_zero_requires_typed_contract_and_validator_ids_at_use() {
 fn selected_plugin_cannot_supply_or_override_user_contract_ids() {
     let mut cfg = fields();
     cfg["initial_validators"] = json!([{"owner":account(5)}]);
+    cfg["parent_chain"] = json!({"parent_epoch_length":37});
     for election in [None, Some(json!(contract(33))), Some(json!(false))] {
         let mut ctx = context();
         let mut application = json!({
-            "parent_chain":{"parent_epoch_length":37},
+            "parent_chain":{"parent_epoch_length":11},
             "contract_owner":account(11),"staking_contract":contract(12),
             "rewards_contract":contract(13),"initial_validators":[{}]
         });
@@ -299,4 +300,69 @@ fn configured_pinning_uses_user_defaults_and_explicit_values_with_same_election(
             ))
         );
     }
+}
+
+#[test]
+fn parent_consensus_and_cache_inputs_have_independent_owners() {
+    use crate::configuration::consensus::Error::Hyperchain;
+    use ae_sync::chain::hyperchain::configuration::Error::Field;
+    let bind = |parent: Value, selected: Value| {
+        let mut ctx = context();
+        ctx.set(
+            "aecore".into(),
+            "consensus".into(),
+            json!({"0":{"type":"hyperchain","config":{"parent_chain":selected}}}),
+        )
+        .unwrap();
+        let mut cfg = fields();
+        cfg["parent_chain"] = parent;
+        let chain = Chain::resolve(&user(cfg).resolve(&ctx).unwrap(), Some(b"ae_hc_test")).unwrap();
+        let plugin = chain.configured_hyperchain([2; 32]);
+        (chain, plugin)
+    };
+    let selected = json!({"start_height":17,"finality":7,"parent_epoch_length":"ignored"});
+    let input = json!({"parent_epoch_length":0});
+    let (bound, result) = bind(input.clone(), selected.clone());
+    let plugin = result.unwrap();
+    assert_eq!(plugin.parent_start(), &0.into());
+    assert_eq!(plugin.parent_finality(), &5.into());
+    assert_eq!(plugin.parent_epoch_length, Some(0.into()));
+    assert_eq!(plugin.cache.child_start_height, 17.into());
+    assert_eq!(plugin.cache.finality, 7.into());
+    for name in ["parent_epoch_length", "start_height", "finality"] {
+        let mut changed = input.clone();
+        changed[name] = json!(11);
+        let (other, plugin) = bind(changed.clone(), selected.clone());
+        assert!(plugin.is_ok());
+        assert_eq!(bound.consensus(), other.consensus());
+        assert_ne!(bound, other);
+        changed[name] = json!("invalid");
+        assert_eq!(
+            bind(changed, selected.clone()).1.err(),
+            Some(Hyperchain(Field(name)))
+        );
+    }
+    for name in ["start_height", "finality"] {
+        let mut bad = selected.clone();
+        bad[name] = json!("invalid");
+        assert_eq!(
+            bind(input.clone(), bad).1.err(),
+            Some(Hyperchain(Field(name)))
+        );
+    }
+    assert_eq!(
+        bind(input, json!(false)).1.err(),
+        Some(Hyperchain(Field("parent_chain")))
+    );
+    let absent = bind(json!({}), json!({"parent_epoch_length":37}))
+        .1
+        .unwrap();
+    assert!(absent.parent_epoch_length.is_none());
+    let wide: Value = serde_json::from_str("18446744073709551616").unwrap();
+    let parent = json!({"parent_epoch_length":wide,"start_height":wide,"finality":wide});
+    let plugin = bind(parent, json!({})).1.unwrap();
+    let value = Unsigned::from_field_bytes(&[1, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    assert_eq!(plugin.parent_start(), &value);
+    assert_eq!(plugin.parent_finality(), &value);
+    assert_eq!(plugin.parent_epoch_length, Some(value));
 }

@@ -654,7 +654,7 @@ fn configured_hyperchain_genesis_matches_original_contract_roots_and_reopens() {
         // intact, including their defaults and values above u64::MAX.
         let config = &mut user["chain"]["consensus"]["0"]["config"];
         let parent = json!({"start_height":8, "parent_epoch_length":37, "finality":5});
-        config["parent_chain"] = parent.clone();
+        config["parent_chain"] = parent;
         let margin = if protocol == 6 { 0u64 } else { protocol };
         if protocol != 6 {
             config["default_pinning_behavior"] = json!(protocol == 7);
@@ -679,7 +679,7 @@ fn configured_hyperchain_genesis_matches_original_contract_roots_and_reopens() {
                 "consensus".into(),
                 json!({"0":{
                     "type":"hyperchain","config":{
-                        "parent_chain":parent,
+                        "parent_chain":{"start_height":17,"finality":7,"parent_epoch_length":29},
                         "default_pinning_behavior":protocol != 7,
                         "parent_pin_sync_margin":17,
                         "fixed_coinbase":900, "fee_distribution":[10, 70, 20],
@@ -728,10 +728,57 @@ fn configured_hyperchain_genesis_matches_original_contract_roots_and_reopens() {
         assert_eq!(execution.rules.fixed_coinbase, subsidy);
         assert_eq!(execution.rules.fee_distribution, shares);
         assert_eq!(execution.rules.consensus.parent_epoch_length, 37u64.into());
+        assert_eq!(execution.rules.consensus.parent_start, 8u64.into());
+        assert_eq!(execution.rules.consensus.parent_finality, 5u64.into());
         assert_eq!(
             ae_hyperchain::block::pin_interval(&execution.rules.consensus, &2.into()),
             ((87 - margin).into(), (123 + margin).into())
         );
+        // Repair must bind the effective epoch inputs and the distinct cache heights.
+        let target = ae_node::application::repair::Target::parse(&api::encode(
+            ApiType::KeyBlockHash,
+            &[9; 32],
+        ))
+        .unwrap();
+        let check_facts = |binding: Value| {
+            let facts = json!([
+                1,
+                hex::encode(mixed.identity().unwrap().encode()),
+                target.encoded(),
+                binding,
+                [],
+                []
+            ]);
+            let path = tmp.write("parent-facts.json", serde_json::to_vec(&facts).unwrap());
+            ae_node::application::repair::Prepared::from_configured(
+                mixed.clone(),
+                tmp.0.join("configured-db"),
+                Default::default(),
+                target,
+                Some(path),
+                Default::default(),
+            )
+        };
+        let binding = json!([
+            "AE2AE",
+            hex::encode(b"ae_mainnet"),
+            "8",
+            "37",
+            "5",
+            "200",
+            "1000",
+            "17",
+            "7"
+        ]);
+        check_facts(binding.clone()).unwrap();
+        for index in [2, 3, 4, 7, 8] {
+            let mut wrong = binding.clone();
+            wrong[index] = json!("99");
+            assert!(check_facts(wrong).is_err());
+        }
+        let mut incomplete = binding;
+        incomplete.as_array_mut().unwrap().truncate(7);
+        assert!(check_facts(incomplete).is_err());
         let open = mixed
             .open(tmp.0.join("configured-db"), Default::default())
             .unwrap();
@@ -748,6 +795,11 @@ fn configured_hyperchain_genesis_matches_original_contract_roots_and_reopens() {
             prepared.runtime().eoe.eoe.host.election_contract,
             ids.election
         );
+        let runtime = prepared.runtime();
+        assert_eq!(runtime.parent.cache.child_start_height, 17u64.into());
+        assert_eq!(runtime.parent.cache.finality, 7u64.into());
+        assert_eq!(runtime.eoe.eoe.host.parent_start_height, 8u64.into());
+        assert_eq!(runtime.eoe.eoe.host.parent_epoch_length, 37u64.into());
         drop(prepared);
         assert_eq!(
             hex::encode(initial.roots().hash().0),

@@ -195,15 +195,8 @@ impl Prepared {
         }
         read.mode = identity.header_mode();
         let recipe = if identity.consensus == ae_protocol::ConsensusType::Pos {
-            let config = configured
-                .hyperchain_config(limits.hyperchain.clone())
-                .map_err(preflight)?;
-            let parent = configured
-                .genesis()
-                .settings()
-                .consensus()
-                .genesis()
-                .hyperchain()
+            let (config, parent) = configured
+                .hyperchain_plan(limits.hyperchain.clone())
                 .map_err(preflight)?;
             let path = parent_facts.ok_or_else(|| preflight("HC parent facts required"))?;
             let facts = facts::Facts::load(&path, &identity, target, &parent, limits.facts)?;

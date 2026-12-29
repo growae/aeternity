@@ -32,6 +32,7 @@ pub struct Services {
 // No Debug/serialization: the parser owns secret signing material, and accepts
 // borrowed bytes so the caller retains responsibility for its config buffer.
 pub struct Configuration {
+    consensus_parent: Option<ParentHeights>,
     pub child_block_time: Unsigned,
     pub production_time: Unsigned,
     pub election: [u8; 32],
@@ -46,6 +47,22 @@ pub struct Configuration {
     pub default_pinning: bool,
     child_keys: BTreeMap<AccountPublicKey, Ed25519SecretKey>,
     keys: Keys,
+}
+struct ParentHeights {
+    start: Unsigned,
+    finality: Unsigned,
+}
+fn parent_height(
+    m: &Map<String, Value>,
+    name: &'static str,
+    default: u64,
+) -> Result<Unsigned, Error> {
+    let Some(value) = m.get(name) else {
+        return Ok(default.into());
+    };
+    let digits = value.as_number().ok_or(Error::Field(name))?.to_string();
+    let n = num_bigint::BigUint::parse_bytes(digits.as_bytes(), 10).ok_or(Error::Field(name))?;
+    Unsigned::from_field_bytes(&n.to_bytes_be()).map_err(|_| Error::Field(name))
 }
 fn object<'a>(v: &'a Value, name: &'static str) -> Result<&'a Map<String, Value>, Error> {
     v.as_object().ok_or(Error::Field(name))
@@ -103,11 +120,19 @@ fn key_pair(m: &Map<String, Value>) -> Result<(Ed25519SecretKey, Ed25519SecretKe
 }
 impl Configuration {
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
+        Self::parse_inner(bytes, false)
+    }
+    // A selected plugin provides the connection and cache options only.
+    // Require a separate consensus epoch before it can configure a runtime.
+    pub fn parse_selected(bytes: &[u8]) -> Result<Self, Error> {
+        Self::parse_inner(bytes, true)
+    }
+    fn parse_inner(bytes: &[u8], selected: bool) -> Result<Self, Error> {
         if bytes.len() > 16 << 20 {
             return Err(Error::Limit);
         }
         let mut value: Value = serde_json::from_slice(bytes).map_err(|_| Error::Json)?;
-        let result = Self::from_value(&value);
+        let result = Self::from_value(&value, selected);
         // serde_json owns copies of input strings. Scrub all of them, including
         // malformed account fields, before the temporary tree is released.
         fn scrub(v: &mut Value) {
@@ -122,7 +147,7 @@ impl Configuration {
         scrub(&mut value);
         result
     }
-    fn from_value(value: &Value) -> Result<Self, Error> {
+    fn from_value(value: &Value, selected: bool) -> Result<Self, Error> {
         let root = object(value, "config")?;
         let pc = object(
             root.get("parent_chain")
@@ -196,18 +221,22 @@ impl Configuration {
             }
         }
         Ok(Self {
+            consensus_parent: None,
             child_block_time: child_block_time.into(),
             production_time: production_time.into(),
             election: public(root, "election_contract", ApiType::ContractPubkey)?,
-            parent_epoch_length: pc
-                .get("parent_epoch_length")
-                .map(|v| {
-                    v.as_u64()
-                        .filter(|n| *n > 0)
-                        .map(Unsigned::from)
-                        .ok_or(Error::Field("parent_epoch_length"))
-                })
-                .transpose()?,
+            parent_epoch_length: if selected {
+                None
+            } else {
+                pc.get("parent_epoch_length")
+                    .map(|v| {
+                        v.as_u64()
+                            .filter(|n| *n > 0)
+                            .map(Unsigned::from)
+                            .ok_or(Error::Field("parent_epoch_length"))
+                    })
+                    .transpose()?
+            },
             pin_sync_margin: number(root, "parent_pin_sync_margin", 0)?.into(),
             chain,
             network: network.as_bytes().to_vec(),
@@ -219,8 +248,8 @@ impl Configuration {
                     v.as_bool().ok_or(Error::Field("default_pinning_behavior"))
                 })?,
             cache: parent_cache::Config {
-                child_start_height: number(pc, "start_height", 0)?.into(),
-                finality: number(pc, "finality", 5)?.into(),
+                child_start_height: parent_height(pc, "start_height", 0)?,
+                finality: parent_height(pc, "finality", 5)?,
                 retry_interval: number(polling, "retry_interval", 1000)?.into(),
                 max_size: number(polling, "cache_size", 200)?.into(),
             },
@@ -228,6 +257,28 @@ impl Configuration {
             child_keys,
             keys: Keys::new(parent_keys.into_values()),
         })
+    }
+    // aec_consensus_hc starts the parent cache with the selected plugin's
+    // settings. Its consensus callbacks read the user's height-zero settings.
+    pub fn with_consensus_parent(
+        mut self,
+        start: Unsigned,
+        epoch_length: Unsigned,
+        finality: Unsigned,
+    ) -> Self {
+        self.consensus_parent = Some(ParentHeights { start, finality });
+        self.parent_epoch_length = Some(epoch_length);
+        self
+    }
+    pub fn parent_start(&self) -> &Unsigned {
+        self.consensus_parent
+            .as_ref()
+            .map_or(&self.cache.child_start_height, |p| &p.start)
+    }
+    pub fn parent_finality(&self) -> &Unsigned {
+        self.consensus_parent
+            .as_ref()
+            .map_or(&self.cache.finality, |p| &p.finality)
     }
     pub fn keys(&self) -> &Keys {
         &self.keys
@@ -247,8 +298,8 @@ impl Configuration {
         let rules = &execution.rules.consensus;
         if self.child_block_time != rules.child_block_time
             || self.parent_epoch_length.as_ref() != Some(&rules.parent_epoch_length)
-            || self.cache.child_start_height != rules.parent_start
-            || self.cache.finality != rules.parent_finality
+            || self.parent_start() != &rules.parent_start
+            || self.parent_finality() != &rules.parent_finality
             || self.pin_sync_margin != rules.pin_sync_margin
             || self.election != execution.profile.contracts.election
         {

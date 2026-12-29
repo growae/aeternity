@@ -5,6 +5,7 @@ use super::{
 };
 use ae_protocol::ConsensusType;
 use ae_sync::chain::hyperchain;
+use ae_types::Unsigned;
 use ae_vm_fate::{
     Limits,
     maps::{Traversal, order::binary_indices},
@@ -59,17 +60,52 @@ impl Kind {
 }
 // The pinning agent and epoch checks read the user map at literal height
 // zero even when aecore supplies the selected parent connection settings.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Pinning {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct HyperchainInputs {
     enabled: Option<bool>,
-    margin: Option<ae_types::Unsigned>,
+    margin: Option<Unsigned>,
+    parent: Result<Option<Parent>, &'static str>,
 }
-impl Pinning {
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Parent {
+    start: Unsigned,
+    length: Unsigned,
+    finality: Unsigned,
+}
+
+impl Parent {
+    fn resolve(value: Option<&Value>) -> Result<Option<Self>, &'static str> {
+        let Some(value) = value else {
+            return Ok(None);
+        };
+        let parent = value.as_object().ok_or("parent_chain")?;
+        // The native getter requires a user epoch at the point of use.
+        // An application epoch cannot supply it. Zero is an explicit value.
+        let Some(length) = parent.get("parent_epoch_length") else {
+            return Ok(None);
+        };
+        let number = |field: &'static str, default: u64| {
+            parent.get(field).map_or_else(
+                || Ok(default.into()),
+                |v| super::presets::balance(v).map_err(|_| field),
+            )
+        };
+        Ok(Some(Self {
+            start: number("start_height", 0)?,
+            length: super::presets::balance(length).map_err(|_| "parent_epoch_length")?,
+            finality: number("finality", 5)?,
+        }))
+    }
+}
+
+impl HyperchainInputs {
     pub(super) fn resolve(resolved: &Resolved<'_>) -> Result<Self, super::resolution::Error> {
         let config = resolved.get(&["chain", "consensus", "0", "config"])?;
         let field = |key: &str| config.and_then(|c| c.get(key));
         // Preserve missing-key defaults and defer malformed inputs to plugin startup.
         Ok(Self {
+            parent: Parent::resolve(field("parent_chain")),
             enabled: field("default_pinning_behavior").map_or(Some(false), Value::as_bool),
             margin: field("parent_pin_sync_margin")
                 .map_or_else(|| Some(0.into()), |v| super::presets::balance(v).ok()),
@@ -106,7 +142,7 @@ impl Specification {
     pub(super) fn configured_hyperchain(
         &self,
         election: [u8; 32],
-        pinning: &Pinning,
+        inputs: &HyperchainInputs,
     ) -> Result<hyperchain::configuration::Configuration, Error> {
         use ae_codec::api::{self, ApiType};
         use hyperchain::configuration::{Configuration, Error::Field};
@@ -124,14 +160,25 @@ impl Specification {
         fields.remove("default_pinning_behavior");
         fields.remove("parent_pin_sync_margin");
         let bytes = Zeroizing::new(serde_json::to_vec(&fields).map_err(|_| Error::Shape)?);
-        let mut plugin = Configuration::parse(&bytes).map_err(Error::Hyperchain)?;
-        plugin.pin_sync_margin = pinning
+        let mut plugin = Configuration::parse_selected(&bytes).map_err(Error::Hyperchain)?;
+        plugin.pin_sync_margin = inputs
             .margin
             .clone()
             .ok_or(Error::Hyperchain(Field("parent_pin_sync_margin")))?;
-        plugin.default_pinning = pinning
+        plugin.default_pinning = inputs
             .enabled
             .ok_or(Error::Hyperchain(Field("default_pinning_behavior")))?;
+        if let Some(parent) = inputs
+            .parent
+            .as_ref()
+            .map_err(|name| Error::Hyperchain(Field(name)))?
+        {
+            plugin = plugin.with_consensus_parent(
+                parent.start.clone(),
+                parent.length.clone(),
+                parent.finality.clone(),
+            );
+        }
         Ok(plugin)
     }
 }

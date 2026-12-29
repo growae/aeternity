@@ -85,8 +85,8 @@ fn build(
                 .parent_epoch_length
                 .clone()
                 .ok_or(Error::Field("parent_epoch_length"))?,
-            parent_start: plugin.cache.child_start_height.clone(),
-            parent_finality: plugin.cache.finality.clone(),
+            parent_start: plugin.parent_start().clone(),
+            parent_finality: plugin.parent_finality().clone(),
             pin_sync_margin: plugin.pin_sync_margin.clone(),
             child_block_time: plugin.child_block_time.clone(),
             cache_limits: limits.leader,
@@ -148,7 +148,13 @@ impl super::Prepared {
         &self,
         limits: Limits,
     ) -> Result<repo::HyperchainConfig<Otp26>, Error> {
-        build(self.recipe().map_err(|_| Error::Binding)?, &limits).map(|(config, _)| config)
+        self.hyperchain_plan(limits).map(|(config, _)| config)
+    }
+    pub(crate) fn hyperchain_plan(
+        &self,
+        limits: Limits,
+    ) -> Result<(repo::HyperchainConfig<Otp26>, configuration::Configuration), Error> {
+        build(self.recipe().map_err(|_| Error::Binding)?, &limits)
     }
 }
 impl Prepared {

@@ -24,10 +24,13 @@ impl Default for Limits {
 // silently alter bindings. All integers and binary fields are explicit strings.
 // [1, child_identity_hex, kh_or_mh, parent_binding, entropy_rows, pin_rows]
 // parent_binding = [chain, network_hex, start, epoch_length, finality, cache_size, retry_ms]
+// Heights bind consensus inputs. When the selected cache starts at another
+// height or uses different finality, append both cache_start and cache_finality.
 // entropy_rows = [[height, null | [hash_hex,height,previous_hex_or_null,time]], ...]
 // pin_rows = [[tx_hash_hex, null | [epoch,child_height,child_hash_hex,parent_height]], ...]
 pub(super) struct Facts {
     cache: parent_cache::Config,
+    start: Unsigned,
     length: Unsigned,
     entropy: BTreeMap<BigInt, Option<ParentBlock>>,
     pins: Arc<inputs::Pins>,
@@ -115,7 +118,9 @@ impl Facts {
         {
             return Err(preflight("parent facts child binding"));
         }
-        let binding = fields(&row[3], 7)?;
+        let split = parent.parent_start() != &parent.cache.child_start_height
+            || parent.parent_finality() != &parent.cache.finality;
+        let binding = fields(&row[3], if split { 9 } else { 7 })?;
         let chain = match parent.chain {
             Chain::Aeternity => "AE2AE",
             Chain::Bitcoin => "AE2BTC",
@@ -127,11 +132,14 @@ impl Facts {
             .ok_or_else(|| preflight("parent epoch length required"))?;
         if text(&binding[0])? != chain
             || bytes(&binding[1], parent.network.len())? != parent.network
-            || unsigned(&binding[2], limits)? != parent.cache.child_start_height
+            || &unsigned(&binding[2], limits)? != parent.parent_start()
             || unsigned(&binding[3], limits)? != length
-            || unsigned(&binding[4], limits)? != parent.cache.finality
+            || &unsigned(&binding[4], limits)? != parent.parent_finality()
             || unsigned(&binding[5], limits)? != parent.cache.max_size
             || unsigned(&binding[6], limits)? != parent.cache.retry_interval
+            || (split
+                && (unsigned(&binding[7], limits)? != parent.cache.child_start_height
+                    || unsigned(&binding[8], limits)? != parent.cache.finality))
         {
             return Err(preflight("parent facts configuration binding"));
         }
@@ -211,6 +219,7 @@ impl Facts {
         }
         Ok(Self {
             cache: parent.cache.clone(),
+            start: parent.parent_start().clone(),
             length,
             entropy,
             pins: Arc::new(pins),
@@ -239,7 +248,7 @@ impl Facts {
             view.clone(),
             cache,
             self.pins.clone(),
-            self.cache.child_start_height.clone(),
+            self.start.clone(),
             self.length.clone(),
             Default::default(),
             self.limits,

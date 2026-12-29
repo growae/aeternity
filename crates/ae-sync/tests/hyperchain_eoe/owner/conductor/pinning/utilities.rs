@@ -143,6 +143,81 @@ fn configuration_rejects_each_consensus_binding_mismatch_before_starting_childre
     assert!(c.pinning().is_some());
     shutdown(c);
 }
+#[test]
+fn selected_parent_cache_keeps_its_own_settings_while_consensus_uses_genesis() {
+    let node = Node::new(0);
+    let rules = &node.config.rules.consensus;
+    let mut source = configuration(&node, "AE2AE", false);
+    let parent = &mut source["parent_chain"];
+    parent["start_height"] = json!(number(&rules.parent_start) + 23);
+    parent["finality"] = json!(number(&rules.parent_finality) + 7);
+    parent["parent_epoch_length"] = json!("ignored");
+    let bytes = serde_json::to_vec(&source).unwrap();
+    assert!(matches!(
+        startup::Configuration::parse(&bytes),
+        Err(startup::Error::Field("parent_epoch_length"))
+    ));
+    let selected = || startup::Configuration::parse_selected(&bytes).unwrap();
+    assert_eq!(selected().parent_epoch_length, None);
+    let prepare = |plugin: startup::Configuration| {
+        plugin.configure(
+            node.config.clone(),
+            config(&node, false),
+            Default::default(),
+        )
+    };
+    assert!(matches!(prepare(selected()), Err(startup::Error::Binding)));
+    for i in 0..3 {
+        let mut fields = [
+            rules.parent_start.clone(),
+            rules.parent_epoch_length.clone(),
+            rules.parent_finality.clone(),
+        ];
+        fields[i] = (number(&fields[i]) + 1).into();
+        let [start, epoch, finality] = fields;
+        assert!(matches!(
+            prepare(selected().with_consensus_parent(start, epoch, finality)),
+            Err(startup::Error::Binding)
+        ));
+    }
+    let plugin = selected().with_consensus_parent(
+        rules.parent_start.clone(),
+        rules.parent_epoch_length.clone(),
+        rules.parent_finality.clone(),
+    );
+    assert_eq!(plugin.parent_finality(), &rules.parent_finality);
+    let configured = prepare(plugin).unwrap();
+    let runtime = configured.runtime();
+    let host = &runtime.eoe.eoe.host;
+    assert_eq!(host.parent_start_height, rules.parent_start);
+    assert_eq!(host.parent_epoch_length, rules.parent_epoch_length);
+    let cache = &runtime.parent.cache;
+    assert_eq!(
+        number(&cache.child_start_height),
+        number(&rules.parent_start) + 23
+    );
+    assert_eq!(number(&cache.finality), number(&rules.parent_finality) + 7);
+
+    let wide: serde_json::Value = serde_json::from_str("18446744073709551616").unwrap();
+    source["parent_chain"]["start_height"] = wide.clone();
+    source["parent_chain"]["finality"] = wide;
+    let parse_selected = |src: &serde_json::Value| {
+        startup::Configuration::parse_selected(&serde_json::to_vec(src).unwrap())
+    };
+    let big = parse_selected(&source).unwrap();
+    let n = Unsigned::from_decimal("18446744073709551616").unwrap();
+    assert_eq!(big.cache.child_start_height, n);
+    assert_eq!(big.cache.finality, n);
+    for field in ["start_height", "finality"] {
+        for value in [json!(-1), json!("7"), json!(0.5), json!(true)] {
+            let mut invalid = source.clone();
+            invalid["parent_chain"][field] = value;
+            assert!(
+                matches!(parse_selected(&invalid), Err(startup::Error::Field(key)) if key==field)
+            );
+        }
+    }
+}
 #[tokio::test]
 async fn parent_utility_queries_selected_epoch_posts_mapped_account_and_retains_receipt() {
     let node = Node::new(0);
