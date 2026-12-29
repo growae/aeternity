@@ -592,6 +592,8 @@ async fn websocket_frames_preserve_silent_decode_batches_ping_and_owned_cancella
         count.clone(),
         Config {
             idle_timeout: Duration::from_millis(250),
+            output_bytes: 1024,
+            query_bytes: 1024,
             ..Default::default()
         },
     )
@@ -602,6 +604,17 @@ async fn websocket_frames_preserve_silent_decode_batches_ping_and_owned_cancella
     )
     .await;
     next(&mut socket).await;
+    let pings: Vec<_> = (1..=4)
+        .map(|id| json!({"jsonrpc":"2.0","id":id,"method":"channels.system","params":{"action":"ping"}}))
+        .collect();
+    send(&mut socket, json!(pings)).await;
+    let batch = next(&mut socket).await;
+    let batch = batch.as_array().unwrap();
+    assert_eq!(batch.len(), 4);
+    for (index, reply) in batch.iter().enumerate() {
+        assert_eq!(reply["id"], index + 1);
+        assert_eq!(reply["result"]["tag"], "pong");
+    }
     socket.send(Message::text("{")).await.unwrap();
     socket
         .send(Message::binary(b"ignored".to_vec()))

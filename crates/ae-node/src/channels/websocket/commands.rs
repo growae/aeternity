@@ -15,6 +15,8 @@ use ae_types::{AccountPublicKey, Hash256, Unsigned};
 use num_bigint::Sign;
 use serde_json::json;
 
+mod budget;
+
 pub(super) struct Session {
     actor: registry::Resident,
     pub client: client::Receiver,
@@ -66,7 +68,7 @@ impl Session {
             return Ok(None);
         };
         let mut results = Vec::with_capacity(requests.len());
-        let mut used = 0usize;
+        let mut budget = budget::Budget::default();
         for (index, request) in requests.iter().enumerate() {
             // sc_ws_api_jsonrpc:process_request/2 runs once per unpacked item,
             // including errors and no_reply. Record entry before method dispatch.
@@ -95,20 +97,10 @@ impl Session {
                         .await?
                 }
             };
-            // Bound retained batch output before accumulating another query.
-            if let Outcome::Reply(message) = &result {
-                used = used.saturating_add(
-                    serde_json::to_vec(&jsonrpc::notify(message, self.channel.as_deref()))
-                        .map_err(|_| Error::Report)?
-                        .len(),
-                );
-            }
-            used = used.saturating_add(256);
-            if used > self.maximum {
-                return Err(Error::Capacity);
-            }
+            budget.observe(request, &result, self.channel.as_deref(), self.maximum)?;
             results.push(result);
         }
+        budget.check(self.maximum)?;
         Ok(jsonrpc::finish_observed(
             &requests,
             &results,
@@ -437,22 +429,11 @@ impl Session {
                     serde_json::from_slice(&bytes).map_err(|_| Error::Report)?,
                 )
             }
-            Reply::Query(query::Reply::Balances(values)) => {
-                // Original frontend joins requested keys against the returned
-                // balance list, retaining its multiplicity and ordering.
-                let mut output = Vec::new();
-                for key in keys.unwrap_or_default() {
-                    for (account, balance) in &values {
-                        if key == *account {
-                            if output.len() >= self.maximum / 256 {
-                                return Err(Error::Capacity);
-                            }
-                            output.push(json!({"account":api::encode(ApiType::AccountPubkey,&key.0),"balance":reports::number(balance)}));
-                        }
-                    }
-                }
-                response("get", "balances", json!(output))
-            }
+            Reply::Query(query::Reply::Balances(values)) => response(
+                "get",
+                "balances",
+                budget::balances(&keys.unwrap_or_default(), &values, self.maximum)?,
+            ),
             Reply::Query(reply) => {
                 let (tag, value) = reports::query(reply)?;
                 response("get", tag, value)
