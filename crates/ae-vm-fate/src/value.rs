@@ -119,7 +119,9 @@ fn elements(
     for (a, b) in a.iter().zip(b) {
         budget.visit(depth)?;
         if a != b {
-            return cmp(a, b, budget, depth + 1);
+            // The caller has already advanced to the field's depth. Charge
+            // the comparison separately from the scan at that same depth.
+            return cmp(a, b, budget, depth);
         }
     }
     Ok(a.len().cmp(&b.len()))

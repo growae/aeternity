@@ -1471,3 +1471,80 @@ fn multilingual_reversal_preserves_both_nfc_passes_in_the_default_budget() {
         assert_eq!(state.memory.get(&key), Some(&Value::String(input.clone())));
     });
 }
+
+#[test]
+fn nested_record_comparisons_count_each_field_depth_once() {
+    use ae_vm_fate::machine::{Error, Register};
+
+    // OTP 26 compares the two strings lexically in Lima and by size from
+    // Iris on. Each record adds a tuple, a list and a variant on this path.
+    let nested = |s: &[u8]| (0..43).fold(Value::String(s.to_vec()), |v, _| record(v));
+    let left = nested(b"z");
+    let right = nested(b"aa");
+    each_profile(|executor, mut initial| {
+        let iris = initial.meter.protocol >= 5;
+        let gas = if iris { 700 } else { 10 };
+        let dst = Register::Variable(integer(1));
+        for (opcode, expected) in [
+            (Lt, iris),
+            (Gt, !iris),
+            (Elt, iris),
+            (Egt, !iris),
+            (Eq, false),
+            (Neq, true),
+        ] {
+            let ins = Instruction {
+                opcode,
+                operands: vec![
+                    Operand::Variable(integer(1)),
+                    Imm(left.clone()),
+                    Imm(right.clone()),
+                ],
+            };
+            let limits = Limits {
+                max_depth: if iris { 129 } else { 256 },
+                ..Limits::default()
+            };
+            initial.meter.gas = gas.into();
+            assert!(matches!(
+                executor.step(
+                    &initial,
+                    &ins,
+                    Limits {
+                        max_depth: 128,
+                        ..limits
+                    }
+                ),
+                Err(Error::Data(ae_vm_fate::Error::ResourceLimit))
+            ));
+            let Outcome::Continue {
+                state,
+                control: Control::Next,
+                remaining_limits,
+            } = executor.step(&initial, &ins, limits).unwrap()
+            else {
+                panic!("expected comparison")
+            };
+            assert_eq!(state.memory.get(&dst), Some(&Value::Boolean(expected)));
+            assert_eq!(state.meter.gas, 0.into());
+            assert_eq!(state.meter.created_cells, 980.into());
+            let low = Limits {
+                max_nodes: limits.max_nodes - remaining_limits.max_nodes - 1,
+                ..limits
+            };
+            assert!(matches!(
+                executor.step(&initial, &ins, low),
+                Err(Error::Data(ae_vm_fate::Error::ResourceLimit))
+            ));
+            initial.meter.gas = (gas - 1).into();
+            assert!(matches!(
+                executor.step(&initial, &ins, limits),
+                Ok(Outcome::Abort {
+                    reason: Reason::OutOfGas,
+                    state,
+                    ..
+                }) if state.memory.get(&dst).is_none()
+            ));
+        }
+    });
+}
