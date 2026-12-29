@@ -450,3 +450,56 @@ mod batches {
         }
     }
 }
+
+// Three signed Roma spends between the same two accounts. Start from the
+// incoming credit at 24,580 and compare the original account encodings.
+#[test]
+fn roma_drained_account_keeps_its_nonce_after_reopen_and_credit() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/mainnet_roma_zero_balance.json")).unwrap();
+    let decode = |v: &serde_json::Value| hex::decode(v.as_str().unwrap()).unwrap();
+    let steps = fixture["steps"].as_array().unwrap();
+    let signed: Vec<_> = steps
+        .iter()
+        .map(|step| SignedTransaction::<Spend>::decode(&decode(&step["signed"])).unwrap())
+        .collect();
+    assert_eq!(signed.len(), 3);
+    let a = signed[0].transaction().sender();
+    let b = signed[1].transaction().sender();
+    let mut accounts = Accounts::default();
+    accounts
+        .enter(&Account::deserialize(a, &decode(&fixture["initial"])).unwrap())
+        .unwrap();
+    assert!(accounts.lookup(b).unwrap().is_none());
+
+    let network = NetworkProfile::mainnet();
+    let names = Trie::default();
+    for (i, height) in [24_584, 24_585, 24_594].into_iter().enumerate() {
+        assert_eq!(steps[i]["height"], height);
+        let context = Context::transaction(height, network.scheduled_protocol_at(height));
+        execute_signed_spend(&signed[i], &mut accounts, &names, &network, &context).unwrap();
+        accounts =
+            Accounts::from_root(accounts.root_hash(), accounts.tree().store().clone()).unwrap();
+        for (side, key) in [a, b].into_iter().enumerate() {
+            let stored = accounts.lookup(key).unwrap().unwrap();
+            assert_eq!(
+                stored.serialize().unwrap(),
+                decode(&steps[i]["after"][side])
+            );
+        }
+        if i == 1 {
+            let drained = accounts.lookup(b).unwrap().unwrap();
+            assert_eq!(drained.balance(), &0.into());
+            assert_eq!(drained.nonce(), &1.into());
+        }
+    }
+
+    // After the credit the old debit is affordable again, but its nonce is spent.
+    let root = accounts.root_hash();
+    let context = Context::transaction(24_594, Protocol::Roma);
+    assert!(matches!(
+        execute_signed_spend(&signed[1], &mut accounts, &names, &network, &context),
+        Err(Error::NonceAlreadyUsed)
+    ));
+    assert_eq!(accounts.root_hash(), root);
+}
