@@ -325,6 +325,14 @@ async fn closing_peer_shutdown_replaces_only_a_dispatched_update_after_successfu
                     receiver.recv(deadline()).await.unwrap().message.info,
                     Payload::Sign(previous.clone())
                 );
+                // Model an earlier request. With info reports off, two identical
+                // shutdown acknowledgments in one microsecond are adjacent and
+                // aesc_window:add_new would keep only the first history entry.
+                if tag == Tag::ShutdownAck && !info {
+                    let mut earlier = session.log.pop().unwrap();
+                    earlier.entry.timestamp = (0, 0, 0);
+                    session.log.add(earlier);
+                }
                 let accept = |s: &mut Session| {
                     s.stage_signing(reply.clone(), Source::Signed, key(0), account, false)
                 };
