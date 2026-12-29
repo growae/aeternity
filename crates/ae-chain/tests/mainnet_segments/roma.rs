@@ -12,6 +12,9 @@ use ae_trie::MemoryStore;
 use ae_tx::TransactionKind;
 use ae_types::AccountPublicKey;
 
+#[path = "roma/payment.rs"]
+mod payment;
+
 const FIRST: u64 = 18_560;
 const GRANTS: usize = 32;
 
