@@ -1259,3 +1259,92 @@ fn integer_strings_follow_the_native_gas_boundary_for_large_decimal_inputs() {
         }
     });
 }
+
+#[test]
+fn tuple_and_variant_underflow_consume_available_cells_before_reporting_the_failed_pop() {
+    use ae_vm_fate::machine::Error;
+    use ae_vm_fate::value::Value::Void;
+
+    each_profile(|executor, mut state| {
+        for (top, rest, popped) in [
+            (Void, vec![], 0),
+            (integer(7), vec![], 1),
+            (integer(13), vec![integer(11), integer(7)], 3),
+            (integer(13), vec![Void, integer(7)], 3),
+            (integer(13), vec![integer(7), Void], 2),
+            (Void, vec![integer(7), Void], 2),
+        ] {
+            state.accumulator.top = top;
+            state.accumulator.rest = rest.into_iter().collect();
+            let before = state.accumulator.clone();
+            for (opcode, operands, extra) in [
+                (Tuple, vec![Stack, Imm(integer(128))], 2),
+                (
+                    Variant,
+                    vec![
+                        Stack,
+                        Imm(Value::List(vec![integer(128)])),
+                        Imm(integer(0)),
+                        Imm(integer(128)),
+                    ],
+                    6,
+                ),
+            ] {
+                let instruction = Instruction { opcode, operands };
+                for max_nodes in [32, 1024] {
+                    let result = executor.step(
+                        &state,
+                        &instruction,
+                        Limits {
+                            max_nodes,
+                            ..Limits::default()
+                        },
+                    );
+                    if state.meter.protocol >= 5 {
+                        let Outcome::Abort {
+                            state: out,
+                            reason: Reason::EmptyStack(1),
+                            ..
+                        } = result.unwrap()
+                        else {
+                            panic!()
+                        };
+                        assert_eq!(out.accumulator, Default::default());
+                        assert_eq!(out.meter.created_cells, (980 - popped).into());
+                        assert_eq!(out.meter.gas, 0.into());
+                    } else if max_nodes < 128 {
+                        assert!(matches!(
+                            result,
+                            Err(Error::Data(ae_vm_fate::Error::ResourceLimit))
+                        ));
+                    } else {
+                        let Outcome::Continue { state: out, .. } = result.unwrap() else {
+                            panic!()
+                        };
+                        let mut items: Vec<_> = std::iter::once(&before.top)
+                            .chain(before.rest.iter())
+                            .cloned()
+                            .collect();
+                        items.resize(128, Void);
+                        items.reverse();
+                        let expected = if opcode == Tuple {
+                            Value::Tuple(items)
+                        } else {
+                            Value::Variant {
+                                arities: vec![128.into()],
+                                tag: 0,
+                                values: items,
+                            }
+                        };
+                        assert_eq!(out.accumulator.top, expected);
+                        assert!(out.accumulator.rest.is_empty());
+                        assert_eq!(out.meter.created_cells, (981 + extra).into());
+                        assert_eq!(out.meter.gas, (1_000_000 - 10 - 128 - extra - 1).into());
+                    }
+                    assert_eq!(state.accumulator, before);
+                    assert_eq!(state.meter.created_cells, 980.into());
+                }
+            }
+        }
+    });
+}

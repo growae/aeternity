@@ -143,6 +143,22 @@ impl Accumulator {
         meter: &mut Meter,
         limits: Limits,
     ) -> Result<Vec<Value>, Error> {
+        // From Iris only a terminal Void signals an empty stack. If a
+        // pop will fail, preserve the preceding pops in the abort state
+        // without reserving a tuple or variant that cannot exist.
+        if meter.protocol >= 5 && n > self.rest.len() {
+            let last_void = self
+                .rest
+                .cells()
+                .next_back()
+                .map_or(self.top == Value::Void, value::CachedValue::is_void);
+            let available = self.rest.len() + usize::from(!last_void);
+            if n > available {
+                *self = Self::default();
+                meter.created_cells -= BigInt::from(available);
+                return Err(Error::EmptyStack);
+            }
+        }
         if n > limits.max_nodes {
             return Err(DataError::ResourceLimit.into());
         }
