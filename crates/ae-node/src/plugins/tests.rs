@@ -279,6 +279,123 @@ fn unavailable_plugin_names_do_not_hide_installed_packages_or_missing_dependenci
 }
 
 #[test]
+fn deferred_plugin_edges_preserve_the_manifest_and_exclude_blocked_suggestions() {
+    let temp = Temp::new();
+    temp.package(
+        "healthy",
+        "1",
+        json!({"suggestions":[{"path":["logging","level"],"value":"info"}]}),
+    );
+    temp.package("blocked", "1", json!({"dependencies":[{"name":"missing_fixture"}],"suggestions":[{"path":["logging","level"],"value":"warning"}]}));
+    temp.package("outer","1",json!({"dependencies":[{"name":"blocked"}],"suggestions":[{"path":["logging","level"],"value":"debug"}]}));
+    let prepare = |names: &[&str]| {
+        let entries: Vec<_> = names.iter().map(|n| json!({"name":n})).collect();
+        let input = Configuration::from_value(json!({"system":{"plugins":entries}})).unwrap();
+        let (output, plan) = Plan::prepare(
+            &input,
+            temp.context(),
+            temp.0.clone(),
+            BTreeMap::new(),
+            Limits::default(),
+        )?;
+        assert_eq!(
+            output.get(&["system", "plugins"]),
+            input.get(&["system", "plugins"])
+        );
+        assert_eq!(output.get(&["logging", "level"]), Some(&json!("info")));
+        Ok::<_, Error>(plan)
+    };
+    for names in [
+        &["blocked", "missing_fixture", "outer", "healthy"][..],
+        &["outer", "missing_fixture", "blocked", "healthy"][..],
+        &["outer", "healthy"][..],
+    ] {
+        let plan = prepare(names).unwrap();
+        assert_eq!(
+            plan.packages().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["blocked", "outer", "healthy"]
+        );
+        assert_eq!(
+            plan.packages().next().unwrap().dependencies,
+            [("missing_fixture".to_owned(), None)]
+        );
+    }
+    assert!(
+        matches!(prepare(&["outer","blocked","healthy"]),Err(Error::Missing(name)) if name=="missing_fixture")
+    );
+    assert!(
+        matches!(prepare(&["blocked","healthy"]),Err(Error::Missing(name)) if name=="missing_fixture")
+    );
+    let limits = Limits::default();
+    let catalog = Catalog::discover(&temp.0.join("plugins"), &limits).unwrap();
+    assert!(
+        matches!(catalog.resolve(&["outer".into(),"missing_fixture".into()],&limits),Err(Error::Missing(name)) if name=="missing_fixture")
+    );
+}
+
+#[test]
+fn deferred_plugin_edges_still_count_toward_limits_and_do_not_mask_other_errors() {
+    let temp = Temp::new();
+    temp.package(
+        "blocked",
+        "1",
+        json!({"dependencies":[{"name":"missing_fixture"},{"name":"missing_implicit"}]}),
+    );
+    let prepare = |names: &[&str], limits| {
+        let entries: Vec<_> = names.iter().map(|n| json!({"name":n})).collect();
+        let config = Configuration::from_value(json!({"system":{"plugins":entries}})).unwrap();
+        Plan::prepare(
+            &config,
+            temp.context(),
+            temp.0.clone(),
+            BTreeMap::new(),
+            limits,
+        )
+    };
+    assert!(
+        matches!(prepare(&["blocked","missing_fixture"],Limits::default()),Err(Error::Missing(name)) if name=="missing_implicit")
+    );
+    let all = ["blocked", "missing_fixture", "missing_implicit"];
+    assert!(matches!(
+        prepare(
+            &all,
+            Limits {
+                dependency_edges: 1,
+                ..Default::default()
+            }
+        ),
+        Err(Error::Limit("dependency edges"))
+    ));
+    assert!(matches!(
+        prepare(
+            &all,
+            Limits {
+                active_packages: 2,
+                ..Default::default()
+            }
+        ),
+        Err(Error::Limit("selected packages"))
+    ));
+    temp.package(
+        "missing_implicit",
+        "1",
+        json!({"dependencies":[{"name":"blocked"}]}),
+    );
+    assert!(
+        matches!(prepare(&all,Limits::default()),Err(Error::DependencyCycle(name)) if name=="blocked")
+    );
+    temp.package("missing_fixture", "1", json!({}));
+    temp.package(
+        "pinned",
+        "1",
+        json!({"dependencies":[{"name":"missing_fixture","version":"2"}]}),
+    );
+    assert!(
+        matches!(prepare(&["pinned","missing_fixture"],Limits::default()),Err(Error::VersionConflict(name)) if name=="missing_fixture")
+    );
+}
+
+#[test]
 fn empty_plugin_selection_expands_the_path_without_scanning_the_catalog() {
     let temp = Temp::new();
     temp.package("main", "1", json!({}));

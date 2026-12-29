@@ -73,7 +73,7 @@ pub struct Catalog {
     packages: BTreeMap<String, BTreeMap<Version, Arc<Package>>>,
 }
 impl Catalog {
-    pub(super) fn contains(&self, name: &str) -> bool {
+    fn contains(&self, name: &str) -> bool {
         self.packages.contains_key(name)
     }
     pub fn discover(root: &Path, limits: &Limits) -> Result<Self, Error> {
@@ -264,11 +264,30 @@ impl Catalog {
         Ok(Self { packages })
     }
     pub fn resolve(&self, names: &[String], limits: &Limits) -> Result<Vec<Arc<Package>>, Error> {
+        self.resolve_roots(names, limits, None)
+    }
+    pub(super) fn resolve_configured(
+        &self,
+        names: &[String],
+        limits: &Limits,
+    ) -> Result<Vec<Arc<Package>>, Error> {
+        let configured = names.iter().map(String::as_str).collect();
+        self.resolve_roots(names, limits, Some(&configured))
+    }
+    fn resolve_roots(
+        &self,
+        names: &[String],
+        limits: &Limits,
+        configured: Option<&BTreeSet<&str>>,
+    ) -> Result<Vec<Arc<Package>>, Error> {
         let mut selected = BTreeMap::new();
         let mut visiting = BTreeSet::new();
         let mut output = Vec::new();
         let mut edges = 0;
         for name in names {
+            if configured.is_some() && !self.contains(name) {
+                continue;
+            }
             self.visit(
                 name,
                 None,
@@ -277,6 +296,7 @@ impl Catalog {
                 &mut visiting,
                 &mut output,
                 &mut edges,
+                configured,
             )?;
         }
         Ok(output)
@@ -291,6 +311,7 @@ impl Catalog {
         visiting: &mut BTreeSet<String>,
         output: &mut Vec<Arc<Package>>,
         edges: &mut usize,
+        configured: Option<&BTreeSet<&str>>,
     ) -> Result<(), Error> {
         if visiting.contains(name) {
             return Err(Error::DependencyCycle(name.into()));
@@ -325,6 +346,15 @@ impl Catalog {
                 .checked_add(1)
                 .filter(|n| *n <= limits.dependency_edges)
                 .ok_or(Error::Limit("dependency edges"))?;
+            // aeu_plugins:select_dirs/2 checks only the direct, unlisted
+            // dependencies of requested roots. The application starter sees
+            // the other missing edges. Retain them in the package manifest.
+            if let Some(roots) = configured
+                && !self.contains(name)
+                && (roots.contains(name.as_str()) || !roots.contains(package.name.as_str()))
+            {
+                continue;
+            }
             self.visit(
                 name,
                 version.as_ref(),
@@ -333,6 +363,7 @@ impl Catalog {
                 visiting,
                 output,
                 edges,
+                configured,
             )?;
         }
         visiting.remove(name);

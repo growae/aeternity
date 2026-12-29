@@ -131,6 +131,7 @@ impl From<crate::configuration::Error> for Error {
 #[derive(Clone)]
 pub struct Plan {
     pub(crate) packages: Vec<Arc<Package>>,
+    unavailable_dependencies: Arc<BTreeMap<String, String>>,
     pub(crate) context: Arc<crate::configuration::resolution::Context>,
     pub(crate) environment: Arc<BTreeMap<String, String>>,
     pub(crate) limits: Limits,
@@ -161,7 +162,7 @@ impl Plan {
             .map_err(|_| Error::Resolution)?
             .ok_or(Error::Manifest("plugin path"))?;
         let path = path.as_str().ok_or(Error::Manifest("plugin path"))?;
-        let mut names = if path.is_empty() {
+        let names = if path.is_empty() {
             Vec::new()
         } else {
             configuration::selected(&configuration, &context, &limits)?
@@ -193,12 +194,7 @@ impl Plan {
             if names.is_empty() {
                 Vec::new()
             } else {
-                // aeu_plugins:select_dirs/2 starts from the installed subset
-                // of configured names. Keep the full user map for later reads.
-                // Dependencies of each installed root still have to resolve.
-                let catalog = Catalog::discover(&root, &limits)?;
-                names.retain(|name| catalog.contains(name));
-                catalog.resolve(&names, &limits)?
+                Catalog::discover(&root, &limits)?.resolve_configured(&names, &limits)?
             }
         };
         let environment = if packages.is_empty() {
@@ -213,7 +209,22 @@ impl Plan {
                 .ok_or(Error::Limit("plugin environment"))
         })?;
         let _ = environment_bytes;
+        // Dependencies precede their consumers. Preserve the first missing
+        // application's name through data-only and executable packages.
+        // A blocked plugin cannot contribute startup settings.
+        let installed: std::collections::BTreeSet<_> =
+            packages.iter().map(|p| p.name.as_str()).collect();
+        let mut unavailable_dependencies = BTreeMap::<String, String>::new();
         for package in &packages {
+            if let Some(missing) = package.dependencies.iter().find_map(|(name, _)| {
+                unavailable_dependencies
+                    .get(name)
+                    .cloned()
+                    .or_else(|| (!installed.contains(name.as_str())).then(|| name.clone()))
+            }) {
+                unavailable_dependencies.insert(package.name.clone(), missing);
+                continue;
+            }
             for (path, value) in &package.suggestions {
                 if configuration
                     .get(&path.iter().map(String::as_str).collect::<Vec<_>>())
@@ -231,6 +242,7 @@ impl Plan {
             configuration,
             Self {
                 packages,
+                unavailable_dependencies: Arc::new(unavailable_dependencies),
                 context,
                 environment: Arc::new(environment),
                 limits,

@@ -404,7 +404,11 @@ async fn supervise(
         if !shared.usable() {
             break;
         }
-        let dependency = {
+        let dependency = if let Some(name) = plan.unavailable_dependencies.get(&package.name) {
+            // OTP loads data-only applications without attempting a start.
+            // A runnable consumer still needs the entire dependency chain.
+            package.executable.as_ref().map(|_| name.clone())
+        } else {
             let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             package
                 .dependencies

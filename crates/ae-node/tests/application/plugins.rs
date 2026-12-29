@@ -470,6 +470,155 @@ async fn failed_plugin_start_is_visible_and_dependencies_do_not_start() {
 }
 
 #[tokio::test]
+async fn deferred_plugin_failures_keep_independent_workers_available_until_shutdown() {
+    let lab = lab();
+    package(
+        &lab,
+        "blocked",
+        "1",
+        true,
+        json!([{"name":"missing_fixture"}]),
+    );
+    package(&lab, "outer", "1", true, json!([{"name":"blocked"}]));
+    package(&lab, "healthy", "1", true, json!([]));
+    select(&lab, &["outer", "blocked", "missing_fixture", "healthy"]);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let parent = running.handle();
+    let handle = running.plugins();
+    active(&handle, "healthy").await;
+    let snapshot = handle.status();
+    assert_eq!(snapshot.packages.len(), 3);
+    for name in ["blocked", "outer"] {
+        let p = snapshot.packages.iter().find(|p| p.name == name).unwrap();
+        assert_eq!(p.phase, Phase::Failed);
+        assert_eq!(
+            p.failure,
+            Some(plugins::Error::DependencyFailed("missing_fixture".into()))
+        );
+        assert!(p.joined && p.process_id.is_none());
+        assert_eq!((p.accepted, p.completed), (0, 0));
+        assert!(matches!(
+            handle.call(name, "state", json!({})),
+            Err(plugins::Error::Unavailable)
+        ));
+    }
+    assert!(
+        matches!(handle.call("missing_fixture","state",json!({})),Err(plugins::Error::Missing(name)) if name=="missing_fixture")
+    );
+    assert!(parent.status().ready);
+    assert_eq!(
+        call(&handle, "healthy", "increment", json!({})).await["counter"],
+        1
+    );
+    assert!(within(running.shutdown()).await.is_err());
+    let status = handle.status();
+    assert!(status.joined && parent.status().joined && status.packages.iter().all(|p| p.joined));
+    assert_eq!(
+        status.failure,
+        Some(plugins::Error::DependencyFailed("missing_fixture".into()))
+    );
+    let pid = snapshot
+        .packages
+        .iter()
+        .find(|p| p.name == "healthy")
+        .unwrap()
+        .process_id
+        .unwrap();
+    assert_eq!(
+        events(&lab),
+        ["start", "call", "stop"].map(|event| format!("{event}:healthy:{pid}"))
+    );
+}
+
+#[tokio::test]
+async fn deferred_plugin_data_load_does_not_make_a_blocked_consumer_runnable() {
+    let lab = lab();
+    package(
+        &lab,
+        "data_only",
+        "1",
+        false,
+        json!([{"name":"missing_fixture"}]),
+    );
+    package(&lab, "outer", "1", true, json!([{"name":"data_only"}]));
+    select(&lab, &["data_only", "missing_fixture", "outer"]);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    until(|| {
+        handle
+            .status()
+            .packages
+            .iter()
+            .any(|p| p.name == "outer" && p.phase == Phase::Failed)
+    })
+    .await;
+    let status = handle.status();
+    let data = status
+        .packages
+        .iter()
+        .find(|p| p.name == "data_only")
+        .unwrap();
+    assert_eq!(data.phase, Phase::Data);
+    assert!(data.process_id.is_none() && data.failure.is_none());
+    let outer = status.packages.iter().find(|p| p.name == "outer").unwrap();
+    assert_eq!(
+        outer.failure,
+        Some(plugins::Error::DependencyFailed("missing_fixture".into()))
+    );
+    assert!(outer.joined && outer.process_id.is_none() && running.handle().status().ready);
+    assert!(within(running.shutdown()).await.is_err());
+    assert!(events(&lab).is_empty());
+    assert!(handle.status().packages.iter().all(|p| p.joined));
+}
+
+#[tokio::test]
+async fn deferred_plugin_replanning_after_installation_starts_in_dependency_order() {
+    let lab = lab();
+    package(
+        &lab,
+        "blocked",
+        "1",
+        true,
+        json!([{"name":"missing_fixture"}]),
+    );
+    select(&lab, &["blocked", "missing_fixture"]);
+    let pending = plan(&lab, Default::default());
+    package(&lab, "missing_fixture", "1", true, json!([]));
+    let running = launch(pending.open().unwrap()).await;
+    let handle = running.plugins();
+    until(|| {
+        handle
+            .status()
+            .packages
+            .iter()
+            .any(|p| p.name == "blocked" && p.phase == Phase::Failed)
+    })
+    .await;
+    assert!(within(running.shutdown()).await.is_err());
+    assert!(events(&lab).is_empty());
+    drop(handle);
+
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    active(&handle, "blocked").await;
+    assert_eq!(
+        call(&handle, "missing_fixture", "state", json!({})).await["name"],
+        "missing_fixture"
+    );
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+    let journal = events(&lab);
+    assert_eq!(journal.len(), 4);
+    for (line, prefix) in journal.iter().zip([
+        "start:missing_fixture:",
+        "start:blocked:",
+        "stop:blocked:",
+        "stop:missing_fixture:",
+    ]) {
+        assert!(line.starts_with(prefix), "{line}");
+    }
+}
+
+#[tokio::test]
 async fn candidate_plugin_commit_discard_recovery_and_disable_keep_distinct_lifetimes() {
     let lab = lab();
     package(&lab, "main", "1", true, json!([]));
