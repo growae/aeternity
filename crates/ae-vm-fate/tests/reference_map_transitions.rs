@@ -1348,3 +1348,68 @@ fn tuple_and_variant_underflow_consume_available_cells_before_reporting_the_fail
         }
     });
 }
+
+#[test]
+fn string_reversal_observes_the_little_endian_match_limit_only_in_vm1() {
+    use ae_vm_fate::machine::{Exception, Register};
+
+    let key = Register::Variable(integer(1));
+    let instruction = Instruction {
+        opcode: StrReverse,
+        operands: vec![Operand::Variable(integer(1)); 2],
+    };
+    each_profile(|executor, mut state| {
+        // OTP 26 on a 64-bit target can match at most 65,535 significant words.
+        let mut exact = vec![b'a'; 65_535 * 8];
+        *exact.last_mut().unwrap() = b'b';
+        for (suffix, overflow, gas, cells) in [
+            (&b""[..], false, 4_259_940, 66_516),
+            (&b"c"[..], true, 4_259_940, 66_516),
+            (&b"\0"[..], false, 4_259_940, 66_516),
+            (&b"\0\x01\0"[..], true, 4_259_940, 66_516),
+            (&[0; 8][..], false, 4_260_005, 66_517),
+        ] {
+            let mut bytes = exact.clone();
+            bytes.extend_from_slice(suffix);
+            let input = Value::String(bytes.clone());
+            state.memory.insert(key.clone(), input.clone());
+            let mut run = |gas: u64| {
+                state.meter.gas = gas.into();
+                executor
+                    .step(&state, &instruction, Limits::default())
+                    .unwrap()
+            };
+            assert!(matches!(
+                run(99),
+                Outcome::Abort {
+                    reason: Reason::OutOfGas,
+                    ..
+                }
+            ));
+            if overflow && executor.context.vm_version == Vm::One {
+                for budget in [100, gas] {
+                    assert!(matches!(
+                        run(budget),
+                        Outcome::Exception(Exception::Native("badmatch"))
+                    ));
+                }
+            } else {
+                assert!(matches!(
+                    run(gas - 1),
+                    Outcome::Abort {
+                        reason: Reason::OutOfGas,
+                        ..
+                    }
+                ));
+                let Outcome::Continue { state: done, .. } = run(gas) else {
+                    panic!("expected reversal")
+                };
+                bytes.reverse();
+                assert_eq!(done.memory.get(&key), Some(&Value::String(bytes)));
+                assert_eq!(done.meter.gas, 0.into());
+                assert_eq!(done.meter.created_cells, cells.into());
+            }
+            assert_eq!(state.memory.get(&key), Some(&input));
+        }
+    });
+}

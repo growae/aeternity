@@ -256,6 +256,17 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                 }
                 return self.write(&a[0], Value::Integer(bytes.len().into()));
             }
+            // VM1 binary_reverse first matches a little-endian integer.
+            // Only nonzero bytes above the native capacity fail that match.
+            // Trailing zeros still participate in the result and its gas cost.
+            if self.context.vm_version == VmVersion::One
+                && bytes
+                    .iter()
+                    .skip((self.native_capacity() / 8) as usize)
+                    .any(|&b| b != 0)
+            {
+                return Err(self.native("badmatch"));
+            }
             bytes.reverse();
             self.cells((bytes.len() / 8 + 1).into())?;
             return self.write(&a[0], x);
