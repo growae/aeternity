@@ -163,6 +163,18 @@ impl CachedValue {
             }
         }
     }
+    // Inspect a local list without flattening a pending CONS prefix.
+    pub(crate) fn list_front(&self) -> (Option<&Value>, usize) {
+        if let Contents::Cons { prefix, tail, .. } = &self.value {
+            (
+                Some(&prefix.head),
+                usize::from(prefix.len) + tail.owned_list().unwrap().len(),
+            )
+        } else {
+            let items = self.list().expect("list operand");
+            (items.first(), items.len())
+        }
+    }
     pub(crate) fn list(&self) -> Option<&[Value]> {
         match &self.value {
             Contents::Owned(_) => self.owned_list(),

@@ -664,19 +664,25 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
             Operand::Argument(v) | Operand::Variable(v) => {
                 // Retain the cost of the write for subsequent instruction-entry
                 // checks on this immutable register.
-                let cell = value::CachedValue::new(value);
-                self.remaining = cell
-                    .check(self.remaining)
-                    .map_err(|_| DataError::ResourceLimit)?;
                 let register = if matches!(to, Operand::Argument(_)) {
                     Register::Argument(v.clone())
                 } else {
                     Register::Variable(v.clone())
                 };
-                self.state.memory.insert_cell(register, cell);
-                Ok(())
+                self.write_local(register, value::CachedValue::new(value))
             }
         }
+    }
+    fn write_local(
+        &mut self,
+        register: Register,
+        cell: value::CachedValue,
+    ) -> Result<(), Fault<S::Error>> {
+        self.remaining = cell
+            .check(self.remaining)
+            .map_err(|_| DataError::ResourceLimit)?;
+        self.state.memory.insert_cell(register, cell);
+        Ok(())
     }
     fn type_error(&self, operation: &'static str, arguments: Vec<Value>) -> Fault<S::Error> {
         Fault::Abort(Reason::Type {

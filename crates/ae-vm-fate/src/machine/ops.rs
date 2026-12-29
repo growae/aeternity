@@ -59,7 +59,7 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
         match op {
             Nop => {}
             Push => {
-                if let Some((_, cell)) = self.state.memory.list_operand(&a[0]) {
+                if let Some(cell) = self.state.memory.list_operand(&a[0]) {
                     // Keep both the operand read and destination write charges.
                     // The stack independently checks that the push fits.
                     for _ in 0..2 {
@@ -288,18 +288,27 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                 }
                 use std::borrow::Cow;
                 let local = self.state.memory.list_operand(&a[1]);
-                let vs = if let Some((key, cell)) = &local {
+                let vs = if let Some(cell) = &local {
                     self.remaining = cell
                         .check(self.remaining)
                         .map_err(|_| DataError::ResourceLimit)?;
-                    if op == Tl && a[0] == a[1] {
-                        // Preserve both the operand read and destination write
-                        // charges before replacing the register in this step.
+                    if op == Tl
+                        && let Some(dst) = Memory::local_key(&a[0])
+                    {
+                        // The source and any saved frames keep their original view.
                         let tail = cell.tail().ok_or(Fault::Abort(Reason::TailEmpty))?;
-                        self.remaining = tail
-                            .check(self.remaining)
-                            .map_err(|_| DataError::ResourceLimit)?;
-                        self.state.memory.insert_cell(key.clone(), tail);
+                        self.write_local(dst, tail)?;
+                        return Ok(Control::Next);
+                    }
+                    if op != Tl {
+                        let (head, len) = cell.list_front();
+                        let result = match op {
+                            IsNil => Value::Boolean(len == 0),
+                            Length => Value::Integer(len.into()),
+                            Hd => head.ok_or(Fault::Abort(Reason::HeadEmpty))?.clone(),
+                            _ => unreachable!(),
+                        };
+                        self.write(&a[0], result)?;
                         return Ok(Control::Next);
                     }
                     Cow::Borrowed(cell.list().unwrap())
@@ -358,15 +367,25 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                         self.state.meter.created_cells -= 1;
                         self.native_meter()?;
                     }
-                    let cell = value::CachedValue::cons(head, tail);
-                    self.remaining = cell
-                        .check(self.remaining)
-                        .map_err(|_| DataError::ResourceLimit)?;
-                    self.state.memory.insert_cell(key, cell);
+                    self.write_local(key, value::CachedValue::cons(head, tail))?;
                     self.cells(2.into())?;
                     return Ok(Control::Next);
                 }
                 let x = self.read(&a[1])?;
+                if op == Cons
+                    && let Some(key) = Memory::local_key(&a[0])
+                    && let Some(tail) = self.state.memory.list_operand(&a[2])
+                    && tail.can_prepend()
+                {
+                    // Read the head first, including any stack or store effects.
+                    // Charge the tail even when the destination aliases it.
+                    self.remaining = tail
+                        .check(self.remaining)
+                        .map_err(|_| DataError::ResourceLimit)?;
+                    self.write_local(key, value::CachedValue::cons(x, tail))?;
+                    self.cells(2.into())?;
+                    return Ok(Control::Next);
+                }
                 let y = self.read(&a[2])?;
                 let result = match (op, x, y) {
                     (Cons, x, Value::List(mut ys)) => {

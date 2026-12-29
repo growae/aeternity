@@ -105,6 +105,9 @@ fn each_profile(
         (7, Vm::One),
         (7, Vm::Two),
         (7, Vm::Three),
+        (8, Vm::One),
+        (8, Vm::Two),
+        (8, Vm::Three),
     ] {
         let context = Context {
             current_contract: [1; 32],
@@ -293,8 +296,8 @@ fn walking_map_pairs_in_place_matches_separate_registers_at_each_limit() {
                 Register::Variable(integer(1)),
             ),
         ] {
-            // Both indices have the same walk cost. A separate destination
-            // produces the old, fully materialized TL result on every step.
+            // Both indices have the same walk cost. Compute the expected
+            // budget separately over the fully materialized values.
             let separate = Register::Argument(integer(2));
             let tl = |dst| Instruction {
                 opcode: Tl,
@@ -327,6 +330,27 @@ fn walking_map_pairs_in_place_matches_separate_registers_at_each_limit() {
                 else {
                     panic!()
                 };
+                let list = Value::List(pairs[i..].to_vec());
+                let tail = Value::List(pairs[i + 1..].to_vec());
+                let expected = [
+                    &Value::Void,
+                    &integer(1),
+                    &list,
+                    &integer(2),
+                    &integer(1),
+                    &list,
+                    &tail,
+                ]
+                .into_iter()
+                .try_fold(limits, |remaining, value| {
+                    ae_vm_fate::value::check_limits(value, remaining)
+                })
+                .unwrap();
+                assert_eq!(
+                    (rest.max_nodes, rest.max_bytes),
+                    (expected.max_nodes, expected.max_bytes)
+                );
+                assert_eq!(plain.memory.get(&key), Some(&list));
                 let exact = Limits {
                     max_nodes: limits.max_nodes - rest.max_nodes,
                     max_bytes: limits.max_bytes - rest.max_bytes,
@@ -386,5 +410,163 @@ fn walking_map_pairs_in_place_matches_separate_registers_at_each_limit() {
             ));
             assert_eq!(snapshot.memory.get(&key), Some(&Value::List(pairs.clone())));
         }
+    });
+}
+
+// aefa_fate_eval with 980 existing cells. Cross the gas step at 1,024
+// and both sides of the bounded CONS prefix twice, alternating registers.
+#[test]
+fn list_registers_keep_the_native_meter_and_prior_versions() {
+    use ae_vm_fate::machine::Register;
+    each_profile(|executor, mut state| {
+        let key = |i: usize| {
+            if i % 2 == 0 {
+                Register::Variable(integer(1))
+            } else {
+                Register::Argument(integer(2))
+            }
+        };
+        let reg = |i: usize| {
+            if i % 2 == 0 {
+                Operand::Variable(integer(1))
+            } else {
+                Operand::Argument(integer(2))
+            }
+        };
+        let item = |i: u8| Value::Tuple(vec![integer(i.into()), Value::String(vec![i; 64])]);
+        let step = |s: &State<NoStore>, opcode, operands| {
+            let ins = Instruction { opcode, operands };
+            let Outcome::Continue {
+                state,
+                control: Control::Next,
+                ..
+            } = executor.step(s, &ins, Limits::default()).unwrap()
+            else {
+                panic!("{ins:?}")
+            };
+            state
+        };
+        state.memory.insert(key(0), Value::List(vec![]));
+        let mut saved = vec![state.clone()];
+        let has_length = executor.context.vm_version == Vm::One;
+        for i in 0..65 {
+            let head = item(65 - i as u8);
+            state = step(&state, Cons, vec![reg(i + 1), Imm(head.clone()), reg(i)]);
+            for (op, dst, expected) in [
+                (Hd, 3, head),
+                (IsNil, 4, Value::Boolean(false)),
+                (Length, 5, integer(i as u64 + 1)),
+            ] {
+                if op == Length && !has_length {
+                    continue;
+                }
+                state = step(
+                    &state,
+                    op,
+                    vec![Operand::Variable(integer(dst)), reg(i + 1)],
+                );
+                assert_eq!(
+                    state.memory.get(&Register::Variable(integer(dst))),
+                    Some(&expected)
+                );
+            }
+            saved.push(state.clone());
+        }
+        let full_gas = if has_length { 997_184 } else { 997_834 };
+        assert_eq!(state.meter.gas, full_gas.into());
+        assert_eq!(state.meter.created_cells, 1110.into());
+        for i in (1..=65).rev() {
+            state = step(&state, Tl, vec![reg(i - 1), reg(i)]);
+            assert_eq!(state.memory.get(&key(i)), saved[i].memory.get(&key(i)));
+            assert_eq!(
+                state.memory.get(&key(i - 1)),
+                saved[i - 1].memory.get(&key(i - 1))
+            );
+        }
+        assert_eq!(state.meter.gas, (full_gas - 650).into());
+        assert_eq!(state.meter.created_cells, 1110.into());
+        for (i, snapshot) in saved.iter().enumerate() {
+            let expected = Value::List((66 - i as u8..=65).map(item).collect());
+            assert_eq!(snapshot.memory.get(&key(i)), Some(&expected));
+        }
+    });
+}
+
+#[test]
+fn cons_aliasing_the_tail_charges_both_lists_and_preserves_entry_on_failure() {
+    use ae_vm_fate::machine::{Error, Register};
+    each_profile(|executor, mut state| {
+        let dst = Operand::Argument(integer(1));
+        let key = Register::Argument(integer(1));
+        let head = pair(1, 2);
+        let tail = Value::List(vec![pair(3, 4)]);
+        let full = Value::List(vec![head.clone(), pair(3, 4)]);
+        state.memory.insert(key.clone(), tail.clone());
+        let ins = Instruction {
+            opcode: Cons,
+            operands: vec![dst.clone(), Imm(head.clone()), dst],
+        };
+        let limits = Limits::default();
+        let one = integer(1);
+        let left = [
+            &Value::Void,
+            &one,
+            &tail,
+            &one,
+            &head,
+            &one,
+            &head,
+            &tail,
+            &full,
+        ]
+        .into_iter()
+        .try_fold(limits, |l, v| ae_vm_fate::value::check_limits(v, l))
+        .unwrap();
+        let exact = Limits {
+            max_nodes: limits.max_nodes - left.max_nodes,
+            max_bytes: limits.max_bytes - left.max_bytes,
+            max_depth: 2,
+        };
+        for low in [
+            Limits {
+                max_nodes: exact.max_nodes - 1,
+                ..exact
+            },
+            Limits {
+                max_bytes: exact.max_bytes - 1,
+                ..exact
+            },
+            Limits {
+                max_depth: 1,
+                ..exact
+            },
+        ] {
+            assert!(matches!(
+                executor.step(&state, &ins, low),
+                Err(Error::Data(ae_vm_fate::Error::ResourceLimit))
+            ));
+        }
+        state.meter.gas = 11.into();
+        assert!(matches!(
+            executor.step(&state, &ins, exact),
+            Ok(Outcome::Abort {
+                reason: Reason::OutOfGas,
+                ..
+            })
+        ));
+        assert_eq!(state.memory.get(&key), Some(&tail));
+        state.meter.gas = 12.into();
+        let Outcome::Continue {
+            state: next,
+            remaining_limits: rest,
+            ..
+        } = executor.step(&state, &ins, exact).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((rest.max_nodes, rest.max_bytes), (0, 0));
+        assert_eq!(next.memory.get(&key), Some(&full));
+        assert_eq!(state.memory.get(&key), Some(&tail));
+        assert_eq!(next.meter.gas, 0.into());
     });
 }

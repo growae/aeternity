@@ -42,10 +42,10 @@ impl Memory {
 
     // Only local lists have an immutable view. Leave stack pops, persistent
     // variables and all unsuccessful lookups to the ordinary operand reader.
-    pub(super) fn list_operand(&self, operand: &Operand) -> Option<(Register, Arc<CachedValue>)> {
+    pub(super) fn list_operand(&self, operand: &Operand) -> Option<Arc<CachedValue>> {
         let key = Self::local_key(operand)?;
         let cell = self.0.get(&key)?;
-        cell.is_list().then(|| (key, Arc::clone(cell)))
+        cell.is_list().then(|| Arc::clone(cell))
     }
 
     pub(super) fn budget(&self, mut limits: Limits) -> Result<Limits, DataError> {
