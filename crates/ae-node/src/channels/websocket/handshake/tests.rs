@@ -247,3 +247,55 @@ async fn synchronous_owner_failure_sends_only_close_1011() {
         }
     }
 }
+
+#[tokio::test]
+async fn client_closes_keep_the_status_code_and_drop_the_reason() {
+    let control = Control::new(None);
+    let observer = control.observer("websocket");
+    let config = Config::default();
+    for input in [
+        None,
+        Some((1000u16, "")),
+        Some((1000, "done")),
+        Some((1001, "à bientôt")),
+        Some((4001, "closing channel")),
+    ] {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        let (upgrade, client) = tokio::join!(
+            accept(server, &config, &observer),
+            tokio_tungstenite::client_async("ws://localhost/channel", client),
+        );
+        let mut server = upgrade.unwrap().socket;
+        let (mut client, _) = client.unwrap();
+        client
+            .close(input.map(|(code, reason)| CloseFrame {
+                code: code.into(),
+                reason: reason.into(),
+            }))
+            .await
+            .unwrap();
+        let Some(Ok(Message::Close(frame))) = server.next().await else {
+            panic!("expected client close");
+        };
+        super::super::acknowledge_close(server, frame, &config)
+            .await
+            .unwrap();
+        let Some(Ok(Message::Close(reply))) = timeout(Duration::from_secs(5), client.next())
+            .await
+            .unwrap()
+        else {
+            panic!("missing close acknowledgement");
+        };
+        assert_eq!(
+            reply,
+            input.map(|(code, _)| CloseFrame {
+                code: code.into(),
+                reason: Default::default(),
+            })
+        );
+    }
+}

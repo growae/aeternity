@@ -296,9 +296,8 @@ where
                                 let reply = finish_request(&mut socket, &config, result).await?;
                                 if let Some(value) = reply { send(&mut socket, value, &config, observer).await?; }
                             }
-                            Some(Ok(Message::Close(_))) => {
-                                flush(&mut socket, &config).await?;
-                                return Ok(());
+                            Some(Ok(Message::Close(frame))) => {
+                                return acknowledge_close(socket, frame, &config).await;
                             }
                             Some(Ok(Message::Ping(_))) => {
                                 registration.dispatched();
@@ -379,6 +378,36 @@ async fn startup_error(
     }
     Ok(())
 }
+async fn acknowledge_close(
+    mut socket: Socket,
+    frame: Option<CloseFrame>,
+    config: &Config,
+) -> Result<(), Error> {
+    use tokio::io::AsyncWriteExt;
+    use tungstenite::protocol::frame::Frame;
+
+    let Some(mut frame) = frame.filter(|f| !f.reason.is_empty()) else {
+        return flush(&mut socket, config).await;
+    };
+
+    // Cowboy acknowledges a remote close with the code alone. Tungstenite
+    // has queued an echo including the reason and cannot replace it after
+    // receiving Close. Earlier replies and pongs were flushed individually.
+    // Consume the socket so the queued echo can never be sent afterwards.
+    frame.reason = Default::default();
+    let mut bytes = Vec::with_capacity(4);
+    Frame::close(Some(frame)).format(&mut bytes)?;
+    let mut stream = socket.into_inner();
+    timeout_at(Instant::now() + config.operation_timeout, async {
+        stream.write_all(&bytes).await?;
+        stream.flush().await
+    })
+    .await
+    .map_err(|_| Error::Timeout)?
+    .map_err(tungstenite::Error::Io)?;
+    Ok(())
+}
+
 async fn close(socket: &mut Socket, config: &Config, code: Option<CloseCode>) {
     let frame = code.map(|code| CloseFrame {
         code,
