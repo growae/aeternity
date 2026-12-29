@@ -531,6 +531,17 @@ impl Session {
         self.report_inner(tag, info, None, deadline, ReportHistory::Transition)
             .await
     }
+    // A rejected signing reply keeps funding pending or starts update
+    // recovery. Neither callback may fail solely because history is full.
+    pub(in crate::channels) async fn report_signature_rejection(
+        &mut self,
+        reason: &str,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        self.report_transition("error", Payload::Info(reason.into()), deadline)
+            .await
+            .map(|_| ())
+    }
     pub(in crate::channels) async fn report_transition_with_notice(
         &mut self,
         tag: &str,

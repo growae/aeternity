@@ -675,6 +675,59 @@ fn fill_error_history(reports: &mut Session, channel: [u8; 32], room: usize) -> 
     BYTES / weight
 }
 
+#[tokio::test]
+async fn signature_rejection_evicts_history_only_after_enabled_delivery() {
+    use std::time::Duration;
+    for enabled in [true, false] {
+        let mut policy = Policy {
+            log_keep: 300,
+            ..Default::default()
+        };
+        policy.flags.set("error", enabled).unwrap();
+        let (mut session, mut receiver) = Session::new(policy, None).unwrap();
+        let count = fill_error_history(&mut session, [1; 32], 0);
+        let before = session.log.clone();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let reason = "not_create_tx";
+        let info = Payload::Info(reason.into());
+        if enabled {
+            assert!(matches!(
+                session.report("error", info.clone(), None, deadline).await,
+                Err(Error::Capacity)
+            ));
+            let blocked = session
+                .bytes
+                .clone()
+                .try_acquire_many_owned(BYTES as u32)
+                .unwrap();
+            assert!(matches!(
+                session
+                    .report_signature_rejection(reason, Instant::now() + Duration::from_millis(10))
+                    .await,
+                Err(Error::Timeout)
+            ));
+            assert!(session.log.iter().eq(before.iter()));
+            drop(blocked);
+        }
+        session
+            .report_signature_rejection(reason, deadline)
+            .await
+            .unwrap();
+        if enabled {
+            let sent = receiver.recv(deadline).await.unwrap().message;
+            assert_eq!(sent.tag, "error");
+            assert_eq!(sent.info, info);
+            let mut rows = session.log.iter();
+            assert_eq!(rows.next().unwrap().entry.value.as_report(), Some(&sent));
+            assert!(rows.eq(before.iter().take(count - 1)));
+        } else {
+            assert!(session.log.iter().eq(before.iter()));
+        }
+        drop(session);
+        assert!(matches!(receiver.recv(deadline).await, Err(Error::Closed)));
+    }
+}
+
 fn forced_watch_change(raw: &[u8], closing: bool) -> ae_chain::channel::report::Change {
     use ae_chain::channel::{
         Channel,

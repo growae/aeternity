@@ -394,6 +394,7 @@ struct Driver {
 // already been consumed, and the enclosing driver still owns cancellation.
 enum FundingReport<'a> {
     Info(&'static str),
+    SignatureError(&'static str),
     OnChain(client::Payload),
     SnapshotDepth(ae_types::Hash256),
     AssumedDepth(ae_types::Hash256, &'a str),
@@ -424,6 +425,9 @@ impl FundingReport<'_> {
                     .report_transition("info", client::Payload::Info((*info).into()), deadline)
                     .await
                     .map(|_| ()),
+                Self::SignatureError(reason) => {
+                    reports.report_signature_rejection(reason, deadline).await
+                }
                 Self::OnChain(payload) => reports
                     .report("on_chain_tx", payload.clone(), None, deadline)
                     .await
@@ -727,15 +731,11 @@ impl Driver {
         if let Err(CommandError::Signature(error)) = &result
             && let Some(reason) = signature_rejection(error)
         {
-            self.reports
-                .report(
-                    "error",
-                    client::Payload::Info(reason.into()),
-                    None,
-                    self.deadline(),
-                )
-                .await
-                .map_err(|e| Error::Client(Box::new(e)))?;
+            // Native keep_state preserves the pending request. Retry only its
+            // error notice while the client is slow to drain earlier reports.
+            FundingReport::SignatureError(reason)
+                .deliver(&mut self.reports, self.config.operation_timeout)
+                .await?;
         }
         Ok(result)
     }

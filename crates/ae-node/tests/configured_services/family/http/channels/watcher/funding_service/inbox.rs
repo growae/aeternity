@@ -12,6 +12,7 @@ use ae_node::channels::{funding_service as funding, update_service as service, u
 pub(super) enum Case {
     Mixed,
     Busy,
+    RejectionCapacity,
     Timer,
     RetainedInvalid,
     RetainedCapacity,
@@ -34,6 +35,10 @@ async fn handoff_retains_original_handles_status_and_cross_api_command_order() {
 #[tokio::test]
 async fn signing_handoff_retains_postponed_commands_and_replays_after_state_change() {
     super::run(super::Case::Inbox(Case::Busy)).await;
+}
+#[tokio::test]
+async fn update_signature_rejection_at_full_history_recovers_before_retry() {
+    super::run(super::Case::Inbox(Case::RejectionCapacity)).await;
 }
 #[tokio::test]
 async fn same_state_handoff_does_not_extend_absolute_idle_deadline() {
@@ -145,6 +150,75 @@ pub(super) async fn transfer(
     update_service::open(a, 2).await;
     update_service::open(b, 2).await;
 }
+async fn reject_at_capacity(
+    node: &ae_node::runtime::Handle,
+    a: service::Running,
+    ac: &mut Receiver,
+    create: ae_execution::channels::state::Signed,
+) -> service::Running {
+    let channel = ae_execution::channels::channel_key(&create).unwrap();
+    a.handle
+        .update(
+            update_service::transfer(),
+            Block::Hash(ae_types::Hash256::ZERO),
+            deadline(),
+        )
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    signing(ac, Tag::Update).await;
+    let mut paused = chain_events::take(a).await;
+    assert_eq!(paused.session.phase(), Phase::AwaitingSignature);
+    let prior = leave::terminal_history(paused.session.reports(), ac, 0).await;
+    let mut a = node
+        .resume_channel_updates(paused, Default::default())
+        .unwrap();
+
+    // The original create belongs to this channel and records round one.
+    let reply = a
+        .handle
+        .submit_signature(Tag::Update, create, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await;
+    assert!(matches!(reply, Err(service::CommandError::Round(_))));
+    let error = tokio::select! {
+        report = ac.recv(deadline()) => report.unwrap().message,
+        outcome = a.finish(deadline()) => {
+            let stopped = outcome.unwrap().into_handoff().unwrap();
+            if let service::Reason::Operational {error, ..} = stopped.reason {
+                panic!("owner stopped before reporting wrong_round: {error:?}");
+            }
+            panic!("update owner stopped");
+        }
+    };
+    assert_eq!(error.tag, "error");
+    assert_eq!(error.info, Payload::Info("wrong_round".into()));
+    let conflict = ac.recv(deadline()).await.unwrap().message;
+    assert_eq!(conflict.tag, "conflict");
+    assert_eq!(
+        conflict.info,
+        Payload::Conflict {
+            channel,
+            round: 1.into(),
+            code: 1
+        }
+    );
+    update_service::open(&a.handle, 1).await;
+
+    let mut recovered = chain_events::take(a).await;
+    assert!(recovered.session.request().is_none());
+    let rows = recovered.session.reports().history(64, None, None);
+    assert_eq!(rows[0].entry.operation, "snd");
+    assert_eq!(rows[0].entry.tag, "update_error");
+    assert_eq!(rows[1].entry.value.as_report(), Some(&conflict));
+    assert_eq!(rows[2].entry.value.as_report(), Some(&error));
+    assert!(rows[3..].iter().copied().eq(prior.iter()));
+    node.resume_channel_updates(recovered, Default::default())
+        .unwrap()
+}
+
 pub(super) async fn run(
     case: Case,
     node: &ae_node::runtime::Handle,
@@ -257,6 +331,9 @@ pub(super) async fn run(
         assert_eq!(original.status(), a.handle.status());
         update_service::finish(a, b, 2).await;
     } else {
+        if matches!(case, Case::RejectionCapacity) {
+            a = reject_at_capacity(node, a, &mut ac, signed.clone()).await;
+        }
         original
             .update(
                 update_service::transfer(),

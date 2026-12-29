@@ -1047,12 +1047,7 @@ impl Driver {
                     if let Err(e) = self
                         .session
                         .reports()
-                        .report(
-                            "error",
-                            client::Payload::Info(reason.into()),
-                            None,
-                            deadline,
-                        )
+                        .report_signature_rejection(reason, deadline)
                         .await
                     {
                         let e = round::Error::Client(Box::new(e));
