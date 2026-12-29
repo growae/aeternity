@@ -199,6 +199,86 @@ fn relative_plugin_expansion_keeps_native_absname_and_is_fixed_once() {
 }
 
 #[test]
+fn unavailable_plugin_roots_keep_config_without_requiring_an_installed_package() {
+    let temp = Temp::new();
+    std::fs::create_dir(temp.0.join("empty")).unwrap();
+    std::fs::write(temp.0.join("ordinary"), "fixture").unwrap();
+    for root in ["missing", "ordinary", "empty"] {
+        let config = Configuration::from_value(json!({
+            "system": {"plugin_path": root, "plugins": [{"name":"absent", "config":{"value":1}}]}
+        }))
+        .unwrap();
+        let (prepared, plan) = Plan::prepare(
+            &config,
+            temp.context(),
+            temp.0.clone(),
+            BTreeMap::new(),
+            Limits::default(),
+        )
+        .unwrap();
+        assert_eq!(plan.packages().count(), 0, "{root}");
+        assert_eq!(
+            prepared.get(&["system", "plugins"]),
+            config.get(&["system", "plugins"])
+        );
+        assert_eq!(
+            prepared.get(&["system", "plugin_path"]),
+            Some(&json!(temp.0.join(root)))
+        );
+    }
+}
+
+#[test]
+fn unavailable_plugin_names_do_not_hide_installed_packages_or_missing_dependencies() {
+    let temp = Temp::new();
+    temp.package("plugin_data", "1", json!({}));
+    temp.package(
+        "main",
+        "1",
+        json!({"dependencies":[{"name":"plugin_data"}]}),
+    );
+    temp.package(
+        "broken",
+        "1",
+        json!({"dependencies":[{"name":"absent_dep"}]}),
+    );
+    let prepare = |names: &[&str]| {
+        let plugins = names
+            .iter()
+            .map(|name| json!({"name":name}))
+            .collect::<Vec<_>>();
+        let config = Configuration::from_value(json!({"system":{"plugins":plugins}})).unwrap();
+        Plan::prepare(
+            &config,
+            temp.context(),
+            temp.0.clone(),
+            BTreeMap::new(),
+            Limits::default(),
+        )
+    };
+    for names in [["absent", "main"], ["main", "absent"]] {
+        let (prepared, plan) = prepare(&names).unwrap();
+        assert_eq!(
+            plan.packages().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["plugin_data", "main"]
+        );
+        assert_eq!(
+            prepared.get(&["system", "plugins"]),
+            Some(&json!([{"name":names[0]}, {"name":names[1]}]))
+        );
+    }
+    assert_eq!(prepare(&["absent"]).unwrap().1.packages().count(), 0);
+    assert!(
+        matches!(prepare(&["absent","broken"]), Err(Error::Missing(name)) if name=="absent_dep")
+    );
+    let limits = Limits::default();
+    let catalog = Catalog::discover(&temp.0.join("plugins"), &limits).unwrap();
+    assert!(
+        matches!(catalog.resolve(&["absent".into()],&limits), Err(Error::Missing(name)) if name=="absent")
+    );
+}
+
+#[test]
 fn empty_plugin_selection_expands_the_path_without_scanning_the_catalog() {
     let temp = Temp::new();
     temp.package("main", "1", json!({}));

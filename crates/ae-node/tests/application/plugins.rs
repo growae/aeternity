@@ -186,7 +186,7 @@ async fn installed_plugins_use_real_config_helpers_dependency_order_admin_and_ow
         .configuration;
     assert_eq!(
         cached.get(&["system", "plugin_path"]),
-        Some(&json!(lab.0.join("plugins").to_str().unwrap()))
+        Some(&json!("$HOME/plugins"))
     );
     assert_eq!(
         cached.user_map()["system"]["plugins"][0]["config"]["configured_path"],

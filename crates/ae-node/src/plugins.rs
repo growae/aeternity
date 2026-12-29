@@ -161,7 +161,7 @@ impl Plan {
             .map_err(|_| Error::Resolution)?
             .ok_or(Error::Manifest("plugin path"))?;
         let path = path.as_str().ok_or(Error::Manifest("plugin path"))?;
-        let names = if path.is_empty() {
+        let mut names = if path.is_empty() {
             Vec::new()
         } else {
             configuration::selected(&configuration, &context, &limits)?
@@ -193,7 +193,12 @@ impl Plan {
             if names.is_empty() {
                 Vec::new()
             } else {
-                Catalog::discover(&root, &limits)?.resolve(&names, &limits)?
+                // aeu_plugins:select_dirs/2 starts from the installed subset
+                // of configured names. Keep the full user map for later reads.
+                // Dependencies of each installed root still have to resolve.
+                let catalog = Catalog::discover(&root, &limits)?;
+                names.retain(|name| catalog.contains(name));
+                catalog.resolve(&names, &limits)?
             }
         };
         let environment = if packages.is_empty() {

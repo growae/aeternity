@@ -73,11 +73,19 @@ pub struct Catalog {
     packages: BTreeMap<String, BTreeMap<Version, Arc<Package>>>,
 }
 impl Catalog {
+    pub(super) fn contains(&self, name: &str) -> bool {
+        self.packages.contains_key(name)
+    }
     pub fn discover(root: &Path, limits: &Limits) -> Result<Self, Error> {
         let mut packages: BTreeMap<String, BTreeMap<Version, Arc<Package>>> = BTreeMap::new();
         let entries = match std::fs::read_dir(root) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
                 return Ok(Self { packages });
             }
             Err(error) => return Err(error.into()),
