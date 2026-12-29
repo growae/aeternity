@@ -376,11 +376,14 @@ async fn run(abi: u64, responder_abi: u64) {
 
 #[tokio::test]
 async fn solo_close_interrupts_ga_signing_before_a_peer_mutual_close() {
-    for (method, tag) in [
-        ("deposit", "deposit_tx"),
-        ("withdraw", "withdraw_tx"),
-        ("shutdown", "shutdown_sign"),
-        ("update.new", "update"),
+    for (method, tag, peer_ack) in [
+        ("deposit", "deposit_tx", None),
+        ("withdraw", "withdraw_tx", None),
+        ("shutdown", "shutdown_sign", None),
+        ("update.new", "update", None),
+        ("deposit", "deposit_tx", Some("deposit_ack")),
+        ("withdraw", "withdraw_tx", Some("withdraw_ack")),
+        ("shutdown", "shutdown_sign", Some("shutdown_sign_ack")),
     ] {
         let row = Established::row_for_pair(3, 3, true);
         let mut world =
@@ -401,16 +404,25 @@ async fn solo_close_interrupts_ga_signing_before_a_peer_mutual_close() {
         };
         assert_eq!(
             request(
-                &mut world.world.b,
+                socket(&mut world, peer_ack.is_some()),
                 &format!("channels.{method}"),
                 parameters
             )
             .await["result"],
             "ok"
         );
-        // Deliberately leave this request unanswered while the other
-        // participant submits a solo close through the ordinary pool.
-        let old = event(&mut world.world.b, &format!("channels.sign.{tag}")).await;
+        // Interrupt either a local signing request or the second signature
+        // on an actual peer offer. Neither operation reaches the pool.
+        let old = if let Some(ack) = peer_ack {
+            let offer = event(&mut world.world.a, &format!("channels.sign.{tag}")).await;
+            let first = dual::signed(&world.world, &signed_report(&offer), world.initiator, false);
+            signature(&mut world.world.a, &format!("channels.{tag}"), &first).await;
+            let pending = event(&mut world.world.b, &format!("channels.sign.{ack}")).await;
+            assert_eq!(signed_report(&pending), first);
+            pending
+        } else {
+            event(&mut world.world.b, &format!("channels.sign.{tag}")).await
+        };
         assert_eq!(old["params"]["channel_id"], world.channel);
         assert_eq!(
             request(&mut world.world.a, "channels.close_solo", json!({})).await["result"],

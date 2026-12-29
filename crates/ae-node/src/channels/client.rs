@@ -227,6 +227,7 @@ struct Signing {
     sender: Option<mpsc::Sender<Received>>,
     envelope: Arc<Report<Payload>>,
     dispatched: bool,
+    interrupted_by_close: bool,
 }
 enum ReportHistory {
     Ordinary,
@@ -751,6 +752,12 @@ impl Session {
     ) -> Result<(), Error> {
         if self.entry_report(closing).is_some() {
             self.report_phase(closing, deadline).await?;
+        }
+        // Only a committed lifecycle transition can interrupt a request.
+        // A request staged while already closing is live until another
+        // transition, even if it also asks for a shutdown acknowledgment.
+        if let Some(pending) = &mut self.signing {
+            pending.interrupted_by_close = closing && pending.dispatched;
         }
         Ok(())
     }

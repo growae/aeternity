@@ -304,11 +304,14 @@ async fn closing_peer_shutdown_replaces_only_a_dispatched_update_after_successfu
         let reply = Request::new(Tag::ShutdownAck, &tx, &[], key(4)).unwrap();
         let account = AccountPublicKey(key(if case["account"] == 1 { 2 } else { 1 }));
         offers += 1;
-        for (tag, source) in [
-            (Tag::Update, Source::Unsigned),
-            (Tag::UpdateAck, Source::Signed),
+        for (tag, source, transaction) in [
+            (Tag::Update, Source::Unsigned, &old),
+            (Tag::UpdateAck, Source::Signed, &old),
+            // An identical proposal after the close is a new callback,
+            // with a new acknowledgment even if all the bytes match.
+            (Tag::ShutdownAck, Source::Signed, &tx),
         ] {
-            let previous = Request::new(tag, &old, &[], key(4)).unwrap();
+            let previous = Request::new(tag, transaction, &[], key(4)).unwrap();
             for (connected, info) in [(true, true), (true, false), (false, true), (false, false)] {
                 let mut policy = Policy::default();
                 policy.flags.set("info", info).unwrap();
@@ -325,7 +328,7 @@ async fn closing_peer_shutdown_replaces_only_a_dispatched_update_after_successfu
                 let accept = |s: &mut Session| {
                     s.stage_signing(reply.clone(), Source::Signed, key(0), account, false)
                 };
-                // A live update in open still excludes an unrelated offer.
+                // No closing transition has interrupted the active request yet.
                 assert!(matches!(accept(&mut session), Err(Error::Pending)));
                 session.enter_phase(true, deadline()).await.unwrap();
                 session
@@ -343,6 +346,16 @@ async fn closing_peer_shutdown_replaces_only_a_dispatched_update_after_successfu
                 let before = session.log.clone();
                 assert!(matches!(
                     session.stage_signing(reply.clone(), Source::Signed, key(5), account, false),
+                    Err(Error::Pending)
+                ));
+                assert!(matches!(
+                    session.stage_signing(
+                        reply.clone(),
+                        Source::Signed,
+                        key(0),
+                        AccountPublicKey(key(7)),
+                        false
+                    ),
                     Err(Error::Pending)
                 ));
                 if !connected {
@@ -379,6 +392,10 @@ async fn closing_peer_shutdown_replaces_only_a_dispatched_update_after_successfu
                     Payload::Sign(reply.clone())
                 );
                 assert!(receiver.0.try_recv().is_err());
+                // The replacement is itself a dispatched shutdown_ack in closing.
+                // A repeated attempt cannot replace it without a new interruption.
+                assert!(matches!(accept(&mut session), Err(Error::Pending)));
+                assert!(Arc::ptr_eq(session.signing_request().unwrap(), &reply));
                 let requests = session.history(10, Some(&["req".into()]), Some(&["sign".into()]));
                 assert_eq!(requests.len(), 2);
                 for (row, request) in requests.iter().zip([&reply, &previous]) {
@@ -387,7 +404,28 @@ async fn closing_peer_shutdown_replaces_only_a_dispatched_update_after_successfu
                         Payload::Sign(request.clone())
                     );
                 }
-                session.finish_signing(&reply).unwrap();
+                if tag == Tag::ShutdownAck {
+                    // Reentering closing interrupts signing again, even though
+                    // the status has not changed and no new notice is sent.
+                    session.enter_phase(true, deadline()).await.unwrap();
+                    assert!(receiver.0.try_recv().is_err());
+                    let next = Request::new(Tag::ShutdownAck, &tx, &[], key(4)).unwrap();
+                    session
+                        .stage_signing(next.clone(), Source::Signed, key(0), account, false)
+                        .unwrap();
+                    assert!(matches!(
+                        session.finish_signing(&reply),
+                        Err(Error::Binding)
+                    ));
+                    assert!(session.deliver_signature_request(deadline()).await.unwrap());
+                    assert_eq!(
+                        receiver.recv(deadline()).await.unwrap().message.info,
+                        Payload::Sign(next.clone())
+                    );
+                    session.finish_signing(&next).unwrap();
+                } else {
+                    session.finish_signing(&reply).unwrap();
+                }
             }
         }
     }

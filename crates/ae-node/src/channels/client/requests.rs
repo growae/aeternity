@@ -40,9 +40,9 @@ impl Session {
     pub fn signing_request(&self) -> Option<&Arc<signing::Request>> {
         self.signing.as_ref().map(|pending| &pending.request)
     }
-    // A solo close can interrupt a local adjustment, shutdown or update
-    // while the client is signing. Only a validated shutdown reply can
-    // replace that operation, and only once staging succeeds.
+    // A solo close can interrupt either side of an adjustment, shutdown
+    // or update. Replace its request only when the validated peer shutdown
+    // can actually be staged. An ordinary delivery retry keeps its slot.
     fn replaces_interrupted_signing(
         &self,
         tag: signing::Tag,
@@ -54,7 +54,7 @@ impl Session {
             && tag == signing::Tag::ShutdownAck
             && source == signing::Source::Signed
             && self.signing.as_ref().is_some_and(|old| {
-                old.dispatched
+                old.interrupted_by_close
                     && old.genesis == genesis
                     && old.account == account
                     && matches!(
@@ -62,8 +62,11 @@ impl Session {
                         signing::Tag::Update
                             | signing::Tag::UpdateAck
                             | signing::Tag::Deposit
+                            | signing::Tag::DepositCreated
                             | signing::Tag::Withdraw
+                            | signing::Tag::WithdrawCreated
                             | signing::Tag::Shutdown
+                            | signing::Tag::ShutdownAck
                     )
             })
     }
@@ -169,6 +172,7 @@ impl Session {
             sender: self.connected.then(|| self.sender.clone()),
             envelope,
             dispatched: false,
+            interrupted_by_close: false,
         });
         self.log = next;
         Ok(())
