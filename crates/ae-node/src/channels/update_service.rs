@@ -728,13 +728,7 @@ impl runtime::Handle {
         let task = executor.spawn(async move {
             let result = tokio::select! {
                 biased;
-                _=async{if !*cancelled.borrow(){let _=cancelled.changed().await;}}=>Err(Error::Stopped),
-            error=async{
-                loop {
-                    if let Err(e)=watch::live(&parent,&importer){break e;}
-                    if parent.changed().await.is_err(){break watch::Error::Unavailable;}
-                }
-            }=>Err(Error::Node(error)),
+                error = interrupted(&mut cancelled, &mut parent, &importer) => Err(error),
                 result=driver.run()=>result,
             };
             // The selected future only borrows Driver. Stop, runtime loss and
@@ -749,7 +743,9 @@ impl runtime::Handle {
             } else {
                 result
             };
-            driver.finish(result).await
+            driver
+                .finish(result, interrupted(&mut cancelled, &mut parent, &importer))
+                .await
         });
         Ok(Running {
             handle,
@@ -760,6 +756,31 @@ impl runtime::Handle {
 }
 mod resume;
 pub use resume::Failure as ResumeFailure;
+
+async fn interrupted(
+    cancelled: &mut signal::Receiver<bool>,
+    parent: &mut runtime::Handle,
+    importer: &std::sync::Weak<ae_sync::chain::Importer>,
+) -> Error {
+    tokio::select! {
+        biased;
+        _ = async {
+            if !*cancelled.borrow() {
+                let _ = cancelled.changed().await;
+            }
+        } => Error::Stopped,
+        error = async {
+            loop {
+                if let Err(e) = watch::live(parent, importer) {
+                    break e;
+                }
+                if parent.changed().await.is_err() {
+                    break watch::Error::Unavailable;
+                }
+            }
+        } => Error::Node(error),
+    }
+}
 
 fn status_of(session: &mut Session) -> Result<Status, Error> {
     Ok(Status {
@@ -855,7 +876,7 @@ async fn deliver_info(
                 "info",
                 client::Payload::Info(info.into()),
                 None,
-                Instant::now() + operation_timeout,
+                Instant::now() + operation_timeout.max(Duration::from_millis(1)),
             )
             .await
         {
@@ -917,8 +938,11 @@ impl Driver {
     fn replay(&mut self, state: State) -> Option<Input> {
         self.inbox.events.replay(state.name())
     }
-    async fn finish(mut self, result: Result<Exit, Error>) -> Result<Outcome, Error> {
-        let deadline = self.deadline();
+    async fn finish(
+        mut self,
+        result: Result<Exit, Error>,
+        interrupted: impl Future<Output = Error>,
+    ) -> Result<Outcome, Error> {
         match result {
             Ok(Exit::Handoff(reason)) => Ok(self.handoff(reason)),
             Ok(Exit::Stopped(stopped)) => {
@@ -934,7 +958,7 @@ impl Driver {
                         client::ExitReason::Error("not_found".into())
                     }
                 };
-                self.session.terminate(reason, deadline).await;
+                self.terminate_active(reason, false, interrupted).await?;
                 Ok(Outcome::Stopped(stopped))
             }
             // An out-of-range start_timer exits OTP outside terminate/3.
@@ -991,10 +1015,63 @@ impl Driver {
                     Error::Node(_) => client::ExitReason::Local("runtime_unavailable".into()),
                     _ => client::ExitReason::Local("service_failure".into()),
                 };
-                self.session.terminate(reason, deadline).await;
+                if matches!(reason, client::ExitReason::Local(_)) {
+                    // Stop, runtime loss and local failures retain one bounded attempt.
+                    let deadline = self.deadline();
+                    self.session.terminate(reason, deadline).await;
+                } else {
+                    let timeout_notice =
+                        matches!(&error, Error::EventTimeout(state) if state != "mutual_closed");
+                    self.terminate_active(reason, timeout_notice, interrupted)
+                        .await?;
+                }
                 Err(error)
             }
         }
+    }
+    async fn terminate_active(
+        self,
+        reason: client::ExitReason,
+        timeout_notice: bool,
+        interrupted: impl Future<Output = Error>,
+    ) -> Result<(), Error> {
+        drop(self.inbox);
+        let timeout = self.config.operation_timeout;
+        self.session
+            .retire_with(timeout, |mut reports| async move {
+                tokio::pin!(interrupted);
+                if timeout_notice {
+                    // Until the timeout report commits, cancellation still owns
+                    // the outcome. Afterwards only remaining delivery can stop.
+                    let result = tokio::select! {
+                        biased;
+                        error = &mut interrupted => Err(error),
+                        delivery = deliver_info(&mut reports, "timeout", timeout) => delivery,
+                    };
+                    if let Err(error) = result {
+                        let local = match error {
+                            Error::Stopped => "stopped",
+                            Error::Node(_) => "runtime_unavailable",
+                            _ => "service_failure",
+                        };
+                        let _ = reports
+                            .terminate(
+                                client::ExitReason::Local(local.into()),
+                                Instant::now() + timeout,
+                            )
+                            .await;
+                        return Err(error);
+                    }
+                }
+                let limit = super::run_limit::RunLimit::Service(timeout);
+                tokio::select! {
+                    biased;
+                    _ = reports.terminate_with_limit(reason, limit) => (),
+                    _ = interrupted => (),
+                }
+                Ok(())
+            })
+            .await
     }
     fn handoff(mut self, reason: Reason) -> Outcome {
         self.session.restore_dispatcher(
@@ -1355,12 +1432,8 @@ impl Driver {
                             .map_err(|e| {
                                 Error::Round(Box::new(round::Error::Client(Box::new(e))))
                             })?;
-                        deliver_info(
-                            self.session.reports(),
-                            "timeout",
-                            self.config.operation_timeout,
-                        )
-                        .await?;
+                        // Send the notice during retirement so the first full
+                        // mailbox cannot pin the channel indefinitely.
                         return Err(Error::EventTimeout(name));
                     }
                 },

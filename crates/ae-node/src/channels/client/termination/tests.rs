@@ -166,6 +166,57 @@ async fn blocked_terminal_delivery_retains_original_snapshot_and_releases_credit
     assert_eq!(bytes.available_permits(), BYTES);
 }
 #[tokio::test]
+async fn active_debug_waits_for_byte_credits_or_receiver_loss_with_info_disabled() {
+    for disconnect in [false, true] {
+        let mut policy = Policy::default();
+        policy.flags.set("info", false).unwrap();
+        policy.flags.set("debug", true).unwrap();
+        let (mut session, mut receiver) = Session::new(policy, None).unwrap();
+        session.log_closed_timeout(Some("open")).unwrap();
+        let credits = session.bytes.clone();
+        let held = credits
+            .clone()
+            .acquire_many_owned(BYTES as u32)
+            .await
+            .unwrap();
+        let terminal = session.terminate_with_limit(
+            ExitReason::Atom("normal".into()),
+            RunLimit::Service(Duration::from_millis(5)),
+        );
+        tokio::pin!(terminal);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), &mut terminal)
+                .await
+                .is_err()
+        );
+        if disconnect {
+            drop(receiver);
+            timeout_at(deadline(), terminal).await.unwrap().unwrap();
+            drop(held);
+        } else {
+            drop(held);
+            timeout_at(deadline(), terminal).await.unwrap().unwrap();
+            let message = receiver.recv(deadline()).await.unwrap();
+            assert_eq!(message.message.tag, "debug");
+            let Payload::Log(entries) = &message.message.info else {
+                panic!("debug snapshot")
+            };
+            assert_eq!(entries.len(), 1);
+            assert_eq!(
+                entries[0].entry.value.as_ref(),
+                &HistoryValue::Event(Event::CloseTimeout("open".into()))
+            );
+            drop(message);
+            assert!(matches!(
+                receiver.recv(deadline()).await,
+                Err(Error::Closed)
+            ));
+        }
+        assert_eq!(credits.available_permits(), BYTES);
+    }
+}
+
+#[tokio::test]
 async fn terminal_delivery_deadline_releases_pending_reservations() {
     let (mut session, mut receiver) = Session::new(Policy::default(), None).unwrap();
     let bytes = session.bytes.clone();

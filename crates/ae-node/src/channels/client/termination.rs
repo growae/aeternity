@@ -1,4 +1,5 @@
 use super::*;
+use crate::channels::run_limit::RunLimit;
 use ae_tx::channels::UpdateFieldMismatch;
 use num_bigint::BigInt;
 
@@ -63,18 +64,69 @@ impl ExitReason {
     }
 }
 impl Session {
+    // Only an exiting session can finish delivery after releasing its lease.
+    // Its final reports touch the client mailbox and local history alone.
+    pub(in crate::channels) fn begin_retirement(
+        &mut self,
+    ) -> Option<super::super::registry::Registration> {
+        self.observer = None;
+        self.registration.take()
+    }
+
     pub(in crate::channels) async fn terminate(
-        mut self,
+        self,
         reason: ExitReason,
         deadline: Instant,
     ) -> Result<(), Error> {
+        self.terminate_with_limit(reason, RunLimit::Until(deadline))
+            .await
+    }
+
+    // A timed-out reservation publishes nothing. Retry only the current
+    // stage, keeping the original snapshot across debug delivery attempts.
+    async fn terminal_report(
+        &mut self,
+        tag: &'static str,
+        payload: Payload,
+        limit: RunLimit,
+    ) -> Result<(), Error> {
+        // A sub-clock service duration can expire before report_inner is
+        // entered. Keep explicit deadlines exact and give retries one tick.
+        let limit = match limit {
+            RunLimit::Service(d) => RunLimit::Service(d.max(std::time::Duration::from_millis(1))),
+            other => other,
+        };
+        loop {
+            let history = if matches!(payload, Payload::Log(_)) {
+                ReportHistory::TerminalLog
+            } else {
+                ReportHistory::Transient
+            };
+            match self
+                .report_inner(tag, payload.clone(), None, limit.deadline(), history)
+                .await
+            {
+                Ok(_) => return Ok(()),
+                Err(Error::Timeout) if matches!(limit, RunLimit::Service(_)) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    pub(in crate::channels) async fn terminate_with_limit(
+        mut self,
+        reason: ExitReason,
+        limit: RunLimit,
+    ) -> Result<(), Error> {
         // This consumes the client owner. Runtime retirement may already have
         // fenced its cache, but final reports do not read or mutate chain/cache
-        // state. The enclosing lifecycle retains transport/cache until return.
+        // state. The enclosing lifecycle owns transport retirement.
         self.observer = None;
         // Native terminate sends died before the debug snapshot, which
         // contains the original Data.log. Neither report survives in an FSM.
-        self.transient_report("info", Payload::Died(reason), deadline)
+        self.terminal_report("info", Payload::Died(reason), limit)
             .await?;
         if self.policy.flags.enabled("debug") && self.connected() {
             // Move both generations newest-first into the last message.
@@ -82,14 +134,8 @@ impl Session {
             while let Some(entry) = self.log.pop() {
                 entries.push(entry);
             }
-            self.report_inner(
-                "debug",
-                Payload::Log(entries.into()),
-                None,
-                deadline,
-                ReportHistory::TerminalLog,
-            )
-            .await?;
+            self.terminal_report("debug", Payload::Log(entries.into()), limit)
+                .await?;
         }
         Ok(())
     }

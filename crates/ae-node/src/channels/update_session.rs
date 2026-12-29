@@ -627,6 +627,34 @@ impl Session {
     pub(super) async fn terminate(self, reason: client::ExitReason, deadline: Instant) {
         self.established.terminate(reason, deadline).await;
     }
+    // The client can be slow after a native exit. Do not keep the peer,
+    // registration, watcher or cache lease alive beyond the first attempt.
+    pub(super) fn retire_with<T, F: Future<Output = T>>(
+        self,
+        timeout: std::time::Duration,
+        deliver: impl FnOnce(client::Session) -> F,
+    ) -> impl Future<Output = T> {
+        let Established {
+            channel,
+            mut reports,
+            ..
+        } = self.established;
+        async move {
+            let registration = reports.begin_retirement();
+            let delivery = deliver(reports);
+            tokio::pin!(delivery);
+            let result = tokio::time::timeout(timeout, &mut delivery).await;
+            drop(registration);
+            match result {
+                Ok(output) => {
+                    channel.shutdown().await;
+                    output
+                }
+                // Keep the same future so already delivered stages stay complete.
+                Err(_) => tokio::join!(channel.shutdown(), delivery).1,
+            }
+        }
+    }
     fn check(&self, deadline: Instant) -> Result<(), Error> {
         if deadline <= Instant::now() {
             return Err(Error::Timeout);

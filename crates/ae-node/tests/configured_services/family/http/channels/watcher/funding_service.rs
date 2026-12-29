@@ -1587,6 +1587,9 @@ async fn run_inner(case: Case) {
                 if !matches!(
                     case,
                     Case::Termination(termination::Case::Runtime)
+                        | Case::Inbox(inbox::Case::BusyTimeout {
+                            action: inbox::Busy::ShutdownBeforeDebug
+                        })
                         | Case::Reconnect(reconnect::Case::Owned(reconnect::owned::Case::Shutdown))
                 ) {
                     let cached = handle

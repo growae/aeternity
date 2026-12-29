@@ -9,12 +9,20 @@ use ae_node::channels::{
 };
 use ae_node::channels::{funding_service as funding, update_service as service, updates::Block};
 #[derive(Clone, Copy)]
+pub(super) enum Busy {
+    Drain,
+    Stop,
+    Stagger,
+    StopBeforeDied,
+    ShutdownBeforeDebug,
+}
+#[derive(Clone, Copy)]
 pub(super) enum Case {
     Mixed,
     Busy,
     RejectionCapacity,
     Timer,
-    BusyTimeout { stop: bool },
+    BusyTimeout { action: Busy },
     RetainedInvalid,
     RetainedCapacity,
     LatePeer,
@@ -47,11 +55,35 @@ async fn same_state_handoff_does_not_extend_absolute_idle_deadline() {
 }
 #[tokio::test]
 async fn busy_open_timeout_delivers_once_after_the_client_drains() {
-    super::run(super::Case::Inbox(Case::BusyTimeout { stop: false })).await;
+    super::run(super::Case::Inbox(Case::BusyTimeout {
+        action: Busy::Drain,
+    }))
+    .await;
 }
 #[tokio::test]
 async fn busy_open_timeout_still_honors_stop_with_a_full_client_queue() {
-    super::run(super::Case::Inbox(Case::BusyTimeout { stop: true })).await;
+    super::run(super::Case::Inbox(Case::BusyTimeout { action: Busy::Stop })).await;
+}
+#[tokio::test]
+async fn busy_open_timeout_preserves_died_and_debug_across_separate_stalls() {
+    super::run(super::Case::Inbox(Case::BusyTimeout {
+        action: Busy::Stagger,
+    }))
+    .await;
+}
+#[tokio::test]
+async fn busy_open_timeout_stop_retires_the_owner_blocked_on_died() {
+    super::run(super::Case::Inbox(Case::BusyTimeout {
+        action: Busy::StopBeforeDied,
+    }))
+    .await;
+}
+#[tokio::test]
+async fn busy_open_timeout_runtime_shutdown_retires_the_owner_blocked_on_debug() {
+    super::run(super::Case::Inbox(Case::BusyTimeout {
+        action: Busy::ShutdownBeforeDebug,
+    }))
+    .await;
 }
 #[tokio::test]
 async fn rejected_resume_returns_exact_event_owner_and_keeps_original_receipts() {
@@ -232,9 +264,12 @@ async fn busy_timeout(
     node: &ae_node::runtime::Handle,
     mut established: funding::Established,
     mut client: Receiver,
-    stop: bool,
+    action: Busy,
 ) {
     let channel = established.channel.id();
+    let sender = established.channel.sender().unwrap().clone();
+    let role = ae_channels::noise::Role::Initiator;
+    assert!(node.channel_by_role(channel, role).unwrap().is_some());
     // Queue real reports on the established client before starting the
     // dispatcher. The zero open timer fires with no free mailbox slots.
     for n in 0..32 {
@@ -262,7 +297,20 @@ async fn busy_timeout(
             .await,
         Err(service::Error::Timeout)
     ));
-    if stop {
+    // No queue slot has been released, including for the first notice.
+    assert!(!sender.is_running());
+    assert!(node.channel_by_role(channel, role).unwrap().is_none());
+    assert!(matches!(
+        owner.handle.handoff(deadline()),
+        Err(service::CommandError::Closed)
+    ));
+    let cached = node
+        .channel_cache_status(channel, deadline())
+        .await
+        .unwrap();
+    assert_eq!(cached.state.in_ram.len(), 1);
+    assert_eq!(cached.state.on_disk.len(), 1);
+    if matches!(action, Busy::Stop) {
         owner.stop();
         assert!(matches!(
             owner.finish(deadline()).await,
@@ -270,12 +318,33 @@ async fn busy_timeout(
         ));
         return;
     }
+    // One free slot admits timeout, the next admits died. Freeze the queue
+    // at each boundary so both terminal sends must outlive a local deadline.
+    let mut interrupted = false;
     for n in 0..32 {
         let report = client.recv(deadline()).await.unwrap().message;
         assert_eq!(report.channel, Some(channel));
         assert_eq!(report.info, Payload::Info(n.to_string()));
+        if n > 1 || matches!(action, Busy::Drain) {
+            continue;
+        }
+        assert!(matches!(
+            owner
+                .finish(Instant::now() + Duration::from_millis(200))
+                .await,
+            Err(service::Error::Timeout)
+        ));
+        match (n, action) {
+            (0, Busy::StopBeforeDied) => owner.stop(),
+            (1, Busy::ShutdownBeforeDebug) => node.request_shutdown(),
+            _ => continue,
+        }
+        interrupted = true;
+        break;
     }
-    open_timeout(&mut client, channel, prior.entries(), None).await;
+    if !interrupted {
+        open_timeout(&mut client, channel, prior.entries(), None).await;
+    }
     assert!(
         matches!(owner.finish(deadline()).await, Err(service::Error::EventTimeout(state)) if state == "open")
     );
@@ -294,8 +363,8 @@ pub(super) async fn run(
     funding_handle: funding::Handle,
     signed: ae_execution::channels::state::Signed,
 ) {
-    if let Case::BusyTimeout { stop } = case {
-        boxed_case(|| busy_timeout(node, a, ac, stop)).await;
+    if let Case::BusyTimeout { action } = case {
+        boxed_case(|| busy_timeout(node, a, ac, action)).await;
         b.shutdown().await;
         return;
     }
