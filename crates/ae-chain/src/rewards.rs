@@ -1,6 +1,6 @@
 // aec_chain_state, aec_dev_reward and aec_accounts_trees, aeternity fa2a6d7.
 // Copyright (c) 2017, Aeternity Anstalt. ISC notice in repository LICENSE.
-use ae_codec::headers::{Header, HeaderError, KeyHeader};
+use ae_codec::headers::{HeaderError, KeyHeader};
 use ae_protocol::{NetworkProfile, Protocol, coinbase};
 use ae_state::{
     Trees,
@@ -240,10 +240,7 @@ pub(crate) fn predecessor<'a>(
     let hash = Hash256(h.common.previous_key_hash);
     let r = history.get(&hash).ok_or(Error::HistoryMissing(hash))?;
     if r.header.common.height.checked_add(1) != Some(h.common.height)
-        || Header::Key(r.header.clone())
-            .hash()
-            .map_err(Error::Header)?
-            != hash
+        || r.header.hash().map_err(Error::Header)? != hash
     {
         return Err(Error::HistoryInvalid);
     }

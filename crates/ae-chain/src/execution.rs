@@ -183,7 +183,7 @@ pub(crate) fn micro_proof_context<'a, 'p, A, C>(
                 PreviousGeneration::Unavailable => return Err(Error::MissingHistory),
                 PreviousGeneration::Missing => return Err(Error::WrongProofKey),
                 PreviousGeneration::Found(k) => {
-                    if Header::Key(k.clone()).hash().map_err(Error::Encoding)?.0
+                    if k.hash().map_err(Error::Encoding)?.0
                         != checked.headers.previous_key.common.previous_key_hash
                     {
                         return Err(Error::InvalidHistory);

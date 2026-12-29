@@ -46,7 +46,7 @@ impl<A: NodeWriter + Clone, C: NodeWriter + Clone> Candidate<A, C> {
             ae_protocol::ConsensusAlgorithm::Hyperchain => return Err(Error::WrongConsensus),
         };
         let previous_hash = previous.hash().map_err(Error::Encoding)?;
-        let key_hash = Header::Key(key.clone()).hash().map_err(Error::Encoding)?;
+        let key_hash = key.hash().map_err(Error::Encoding)?;
         if key.common.height != previous.common().height
             || match previous {
                 Header::Key(k) => k != key,

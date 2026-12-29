@@ -161,10 +161,7 @@ pub fn prepare_on_demand<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrd
     execution: &transactions::Config<'_, O>,
     rules: &Rules,
 ) -> Result<Prepared<A, C>, Error<A, C>> {
-    let key_hash = Header::Key(header.clone())
-        .hash()
-        .map_err(Error::Encoding)?
-        .0;
+    let key_hash = header.hash().map_err(Error::Encoding)?.0;
     let gas = execution
         .network
         .fixed_block_gas_limit()
@@ -272,10 +269,7 @@ pub(crate) fn pre_transform<A: NodeWriter + Clone, C: NodeWriter + Clone, O: Map
         execution,
         &rules,
         |next, migration, context| {
-            let key_hash = Header::Key(header.clone())
-                .hash()
-                .map_err(Error::Encoding)?
-                .0;
+            let key_hash = header.hash().map_err(Error::Encoding)?.0;
             with_block_environment(
                 execution,
                 header,

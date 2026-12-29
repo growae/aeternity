@@ -522,7 +522,7 @@ fn grant_uses_the_opening_block_and_credits_exact_balances_across_forks() {
         let mut previous = Hash256([0; 32]);
         for h in opening..height {
             let header = make(h, previous);
-            previous = Header::Key(header.clone()).hash().unwrap();
+            previous = header.hash().unwrap();
             history.insert(
                 previous,
                 Record {

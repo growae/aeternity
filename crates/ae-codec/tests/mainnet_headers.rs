@@ -57,6 +57,11 @@ fn genesis_and_both_sides_of_every_fork_match_external_bytes_and_hashes() {
         assert_eq!(header.encode().unwrap(), bytes);
         let hash = header.hash().unwrap();
         assert_eq!(hash.as_ref(), api_hash(&data["hash"]));
+        assert_eq!(key.hash().unwrap(), hash);
+        let mut unsigned = bytes.clone();
+        unsigned[180..348].fill(0);
+        assert_eq!(header.signature_bytes().unwrap(), unsigned);
+        assert_eq!(header.encode().unwrap(), bytes);
         assert_eq!(
             api::encode(ApiType::KeyBlockHash, hash.as_ref()),
             data["hash"].as_str().unwrap()
@@ -102,4 +107,42 @@ fn key_header_shape_is_not_contextual_consensus_validation() {
         Header::decode(&roma_info, HeaderMode::ProofOfWork),
         Err(HeaderError::VersionInfo)
     );
+}
+
+#[test]
+fn key_header_hash_and_signing_bytes_preserve_hyperchain_flags_and_info() {
+    let bytes = hex::decode(samples()[0]["expected_hex"].as_str().unwrap()).unwrap();
+    let Header::Key(mut key) = Header::decode(&bytes, HeaderMode::ProofOfWork).unwrap() else {
+        panic!("expected key")
+    };
+    key.common.version = 6;
+    key.seal = std::array::from_fn(|i| 0x01020300 + i as u32);
+    key.nonce = u64::MAX;
+    for info in [None, Some([0xab, 0xcd, 0x12, 0x34])] {
+        key.info = info;
+        for flags in 0u32..4 {
+            key.hole = flags & 2 != 0;
+            key.end_of_epoch = flags & 1 != 0;
+            let header = Header::Key(key.clone());
+            let mut raw = header.encode().unwrap();
+            let bits = 0x80000000 | (u32::from(info.is_some()) << 30) | (flags << 28);
+            assert_eq!(&raw[4..8], &bits.to_be_bytes());
+            assert_eq!(
+                Header::decode(&raw, HeaderMode::Hyperchain).unwrap(),
+                header
+            );
+            assert_eq!(key.hash().unwrap(), ae_crypto::blake2b_256(&raw));
+            assert_eq!(header.hash(), key.hash());
+            raw[180..348].fill(0);
+            assert_eq!(header.signature_bytes().unwrap(), raw);
+        }
+    }
+    for version in [0, 1] {
+        key.common.version = version;
+        let header = Header::Key(key.clone());
+        assert_eq!(key.hash(), Err(HeaderError::VersionInfo));
+        assert_eq!(header.hash(), Err(HeaderError::VersionInfo));
+        assert_eq!(header.encode(), Err(HeaderError::VersionInfo));
+        assert_eq!(header.signature_bytes(), Err(HeaderError::VersionInfo));
+    }
 }

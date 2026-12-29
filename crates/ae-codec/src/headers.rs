@@ -110,7 +110,7 @@ impl Header {
             if version == 0 || (version == 1 && optional) {
                 return Err(HeaderError::VersionInfo);
             }
-            if bytes.len() != 364 + usize::from(optional) * 4 {
+            if bytes.len() != KEY_BYTES + usize::from(optional) * 4 {
                 return Err(HeaderError::Malformed);
             }
         } else if flags & 0x3fff_ffff != 0 {
@@ -168,69 +168,120 @@ impl Header {
         }
     }
 
+    fn parts(&self) -> Parts<'_> {
+        match self {
+            Self::Key(k) => Parts::Key(k),
+            Self::Micro(m) => Parts::Micro(m),
+        }
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>, HeaderError> {
-        let flags = match self {
+        self.parts().encode(false)
+    }
+
+    pub fn signature_bytes(&self) -> Result<Vec<u8>, HeaderError> {
+        self.parts().encode(true)
+    }
+
+    pub fn hash(&self) -> Result<Hash256, HeaderError> {
+        self.parts().hash()
+    }
+}
+
+// The largest wire header is a key with the optional four-byte info field.
+const KEY_BYTES: usize = 364;
+const MAX_HEADER_BYTES: usize = KEY_BYTES + 4;
+
+#[derive(Clone, Copy)]
+enum Parts<'a> {
+    Key(&'a KeyHeader),
+    Micro(&'a MicroHeader),
+}
+
+impl Parts<'_> {
+    fn write(self, signing: bool, mut put: impl FnMut(&[u8])) -> Result<(), HeaderError> {
+        let (common, flags) = match self {
             Self::Key(k) => {
                 if k.common.version == 0 || (k.common.version == 1 && k.info.is_some()) {
                     return Err(HeaderError::VersionInfo);
                 }
-                KEY | if k.info.is_some() { OPTIONAL } else { 0 }
+                let flags = KEY
+                    | if k.info.is_some() { OPTIONAL } else { 0 }
                     | if k.hole { HOLE } else { 0 }
-                    | if k.end_of_epoch { END_OF_EPOCH } else { 0 }
+                    | if k.end_of_epoch { END_OF_EPOCH } else { 0 };
+                (&k.common, flags)
             }
-            Self::Micro(m) => {
+            Self::Micro(m) => (
+                &m.common,
                 if m.proof_of_fraud.is_some() {
                     OPTIONAL
                 } else {
                     0
-                }
-            }
+                },
+            ),
         };
-        let mut bytes = Vec::with_capacity(368);
-        let common = self.common();
-        bytes.extend_from_slice(&common.version.to_be_bytes());
-        bytes.extend_from_slice(&flags.to_be_bytes());
-        bytes.extend_from_slice(&common.height.to_be_bytes());
-        bytes.extend_from_slice(&common.previous_hash);
-        bytes.extend_from_slice(&common.previous_key_hash);
-        bytes.extend_from_slice(&common.state_hash);
+        put(&common.version.to_be_bytes());
+        put(&flags.to_be_bytes());
+        put(&common.height.to_be_bytes());
+        put(&common.previous_hash);
+        put(&common.previous_key_hash);
+        put(&common.state_hash);
         match self {
             Self::Key(k) => {
-                bytes.extend_from_slice(&k.miner);
-                bytes.extend_from_slice(&k.beneficiary);
-                bytes.extend_from_slice(&k.target.to_be_bytes());
-                for word in k.seal {
-                    bytes.extend_from_slice(&word.to_be_bytes());
+                put(&k.miner);
+                put(&k.beneficiary);
+                put(&k.target.to_be_bytes());
+                if signing {
+                    put(&[0; 42 * 4]);
+                } else {
+                    for word in &k.seal {
+                        put(&word.to_be_bytes());
+                    }
                 }
-                bytes.extend_from_slice(&k.nonce.to_be_bytes());
-                bytes.extend_from_slice(&k.time.to_be_bytes());
-                if let Some(info) = k.info {
-                    bytes.extend_from_slice(&info);
+                put(&k.nonce.to_be_bytes());
+                put(&k.time.to_be_bytes());
+                if let Some(info) = &k.info {
+                    put(info);
                 }
             }
             Self::Micro(m) => {
-                bytes.extend_from_slice(&m.transactions_hash);
-                bytes.extend_from_slice(&m.time.to_be_bytes());
-                if let Some(pof) = m.proof_of_fraud {
-                    bytes.extend_from_slice(&pof);
+                put(&m.transactions_hash);
+                put(&m.time.to_be_bytes());
+                if let Some(pof) = &m.proof_of_fraud {
+                    put(pof);
                 }
-                bytes.extend_from_slice(&m.signature);
+                put(if signing { &[0; 64] } else { &m.signature });
             }
         }
+        Ok(())
+    }
+
+    fn encode(self, signing: bool) -> Result<Vec<u8>, HeaderError> {
+        let capacity = match self {
+            Self::Key(k) => KEY_BYTES + usize::from(k.info.is_some()) * 4,
+            Self::Micro(m) => 216 + usize::from(m.proof_of_fraud.is_some()) * 32,
+        };
+        let mut bytes = Vec::with_capacity(capacity);
+        self.write(signing, |field| bytes.extend_from_slice(field))?;
         Ok(bytes)
     }
 
-    pub fn signature_bytes(&self) -> Result<Vec<u8>, HeaderError> {
-        let mut blank = self.clone();
-        match &mut blank {
-            Self::Key(k) => k.seal = [0; 42],
-            Self::Micro(m) => m.signature = [0; 64],
-        }
-        blank.encode()
+    fn hash(self) -> Result<Hash256, HeaderError> {
+        let mut bytes = [0; MAX_HEADER_BYTES];
+        let mut used = 0;
+        self.write(false, |field| {
+            let end = used + field.len();
+            bytes[used..end].copy_from_slice(field);
+            used = end;
+        })?;
+        Ok(blake2b_256(&bytes[..used]))
     }
+}
 
+impl KeyHeader {
+    /// Hash a borrowed key directly while walking the reward history.
     pub fn hash(&self) -> Result<Hash256, HeaderError> {
-        Ok(blake2b_256(&self.encode()?))
+        Parts::Key(self).hash()
     }
 }
 
@@ -262,6 +313,7 @@ mod tests {
                 Header::decode(&raw, HeaderMode::ProofOfWork),
                 Ok(header.clone())
             );
+            assert_eq!(header.hash().unwrap(), blake2b_256(&raw));
             let signing = header.signature_bytes().unwrap();
             assert_eq!(&signing[..signing.len() - 64], &raw[..raw.len() - 64]);
             assert_eq!(&signing[signing.len() - 64..], &[0; 64]);
