@@ -67,6 +67,11 @@ fn rejected(error: &authentication::Error) -> bool {
     )
 }
 impl Session {
+    pub(in crate::channels) fn waiting_for_settlement_unlock(&self) -> bool {
+        self.solo.as_ref().is_some_and(|pending| {
+            pending.stage == Stage::WaitingUnlock && pending.signed.is_some()
+        })
+    }
     #[cfg(test)]
     pub(in crate::channels) async fn inspect_pending(
         &mut self,

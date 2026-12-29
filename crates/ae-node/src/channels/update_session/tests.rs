@@ -132,3 +132,19 @@ fn responder_recovery_clears_the_imported_half_without_mutating_the_saved_state(
         ));
     }
 }
+
+impl Session {
+    pub(in crate::channels) async fn check_restarted_peer_loss_after_phase_changes(&mut self) {
+        use ae_channels::lifecycle::Disconnect;
+        // A subsequent live closing transition keeps the local actor. Entering
+        // open again cannot restore the funding-only permission to reaccept.
+        self.enter_lifecycle(true, deadline()).await.unwrap();
+        assert_eq!(self.phase(), Phase::Closing);
+        assert_eq!(self.peer_disconnected(true), Disconnect::Keep);
+        self.prepeer_connected(true);
+        self.enter_lifecycle(false, deadline()).await.unwrap();
+        assert_eq!(self.phase(), Phase::Open);
+        assert_eq!(self.peer_disconnected(true), Disconnect::Stop);
+        assert!(self.client_may_disconnect());
+    }
+}

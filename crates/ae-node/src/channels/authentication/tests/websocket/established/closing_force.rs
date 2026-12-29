@@ -200,3 +200,109 @@ async fn closing_ga_reestablish_acks_the_forced_round_without_publishing_it() {
         world.stop().await;
     }
 }
+
+#[tokio::test]
+async fn closing_restart_separates_peer_retention_from_local_client_replacement() {
+    use crate::channels::{reconnect::restart_closing, update_session::Phase};
+    use ae_channels::lifecycle::Disconnect;
+
+    // Take both funded sessions while their transports are still present.
+    // Drive the peer-loss decision directly so the local client stays attached.
+    let world = Established::with_policy(1, Duration::from_secs(10), true).await;
+    let mut sessions = Vec::new();
+    for role in [Role::Initiator, Role::Responder] {
+        let mut owner = world.owner(role);
+        let until = deadline();
+        owner
+            .handle()
+            .updates()
+            .unwrap()
+            .handoff(until)
+            .unwrap()
+            .wait(until)
+            .await
+            .unwrap();
+        while matches!(owner.status(), registry::Status::Running) {
+            owner.changed(until).await.unwrap();
+        }
+        let mut session = owner.take_handoff().unwrap().session;
+        assert_eq!(session.phase(), Phase::Open);
+        assert!(session.client_may_disconnect());
+        assert_eq!(session.peer_disconnected(false), Disconnect::Stop);
+        let funded = if role == Role::Responder {
+            Disconnect::Reestablish
+        } else {
+            Disconnect::Stop
+        };
+        assert_eq!(session.peer_disconnected(true), funded);
+        session.prepeer_connected(true);
+
+        // A cold owner on a solo-closing chain can replace its frontend.
+        // Only the initiator enters closing during the handshake.
+        session.restored_phase(restart_closing(role, true));
+        assert!(session.client_may_disconnect());
+        let (phase, expected) = match role {
+            Role::Initiator => (Phase::Closing, Disconnect::Keep),
+            Role::Responder => (Phase::Open, Disconnect::Stop),
+        };
+        assert_eq!(session.phase(), phase);
+        for keep_running in [false, true] {
+            assert_eq!(
+                session.peer_disconnected(keep_running),
+                expected,
+                "role {role:?} keep_running={keep_running}"
+            );
+            session.prepeer_connected(true);
+        }
+        session
+            .check_restarted_peer_loss_after_phase_changes()
+            .await;
+        sessions.push(session);
+    }
+    for session in sessions {
+        session.shutdown().await;
+    }
+    world.stop().await;
+}
+
+#[tokio::test]
+async fn closing_restart_stops_on_unplanned_client_loss_in_both_roles() {
+    use crate::channels::{reconnect::restart_closing, update_service::Error};
+
+    for (actor, role) in [(1, Role::Initiator), (2, Role::Responder)] {
+        let mut world = Established::with_policy(1, Duration::from_secs(10), true).await;
+        let mut owner = world.owner(role);
+        let until = deadline();
+        owner
+            .handle()
+            .updates()
+            .unwrap()
+            .handoff(until)
+            .unwrap()
+            .wait(until)
+            .await
+            .unwrap();
+        while matches!(owner.status(), registry::Status::Running) {
+            owner.changed(until).await.unwrap();
+        }
+        let mut handoff = owner.take_handoff().unwrap();
+        handoff.session.restored_phase(restart_closing(role, true));
+        let mut driver = world
+            .world
+            .fixture
+            .node
+            .handle
+            .resume_channel_updates(handoff, Default::default())
+            .unwrap();
+        assert!(driver.handle.status().connected);
+        // No replacement requested and no parked transaction to transfer.
+        socket(&mut world, actor).close(None).await.unwrap();
+        let result = driver.finish(until).await;
+        assert!(
+            matches!(result, Err(Error::ClientDisconnected)),
+            "role {role:?}, error {:?}",
+            result.err()
+        );
+        world.stop().await;
+    }
+}

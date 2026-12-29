@@ -16,7 +16,7 @@ use tokio::{
 struct State {
     closed: bool,
     clients: HashMap<ClientId, Weak<Entry>>,
-    retired: VecDeque<ClientId>,
+    retired: VecDeque<(ClientId, bool)>,
 }
 struct Entry {
     dispatched: AtomicBool,
@@ -60,7 +60,7 @@ impl Registry {
     pub(super) async fn retire(&self, id: ClientId, deadline: Instant) -> Result<bool, Error> {
         let entry = {
             let state = self.0.lock().map_err(|_| Error::Startup)?;
-            if state.retired.contains(&id) {
+            if state.retired.iter().any(|(client, _)| *client == id) {
                 return Ok(true);
             }
             state.clients.get(&id).and_then(Weak::upgrade)
@@ -80,6 +80,20 @@ impl Registry {
                 .map_err(|_| Error::Startup)?;
         }
         Ok(true)
+    }
+    // The receiver is dropped before Registration. The actor can observe
+    // either side of that boundary. Only a dispatched takeover is intentional.
+    pub(in crate::channels) fn replacing(&self, id: ClientId) -> bool {
+        let Ok(state) = self.0.lock() else {
+            return false;
+        };
+        if state.closed {
+            return false;
+        }
+        if let Some(entry) = state.clients.get(&id).and_then(Weak::upgrade) {
+            return *entry.stop.borrow();
+        }
+        state.retired.contains(&(id, true))
     }
     pub(crate) fn close(&self) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -116,7 +130,9 @@ impl Drop for Registration {
         if state.retired.len() == 1024 {
             state.retired.pop_front();
         }
-        state.retired.push_back(self.id);
+        state
+            .retired
+            .push_back((self.id, *self.entry.stop.borrow()));
         self.entry.done.send_replace(true);
     }
 }
@@ -133,15 +149,35 @@ mod tests {
         let registration = registry.register(attachment.id()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         assert!(!registry.retire(attachment.id(), deadline).await.unwrap());
+        assert!(!registry.replacing(attachment.id()));
         registration.dispatched();
         let copy = registry.clone();
-        let task = tokio::spawn(async move { copy.retire(attachment.id(), deadline).await });
+        let id = attachment.id();
+        let task = tokio::spawn(async move { copy.retire(id, deadline).await });
         registration.stopped().await;
         assert!(!task.is_finished());
+        assert!(registry.replacing(attachment.id()));
         drop(receiver);
         drop(registration);
         assert!(task.await.unwrap().unwrap());
+        assert!(registry.replacing(attachment.id()));
         assert_eq!(registry.count(), 0);
+    }
+    #[tokio::test]
+    async fn ordinary_drop_is_not_a_takeover_even_after_a_retire_retry() {
+        let registry = Registry::default();
+        let (attachment, receiver) = Attachment::new().unwrap();
+        let registration = registry.register(attachment.id()).unwrap();
+        registration.dispatched();
+        drop(receiver);
+        drop(registration);
+        assert!(
+            registry
+                .retire(attachment.id(), Instant::now())
+                .await
+                .unwrap()
+        );
+        assert!(!registry.replacing(attachment.id()));
     }
     #[tokio::test]
     async fn node_close_fences_new_clients_and_retires_undispatched_sockets() {
@@ -149,6 +185,7 @@ mod tests {
         let (attachment, receiver) = Attachment::new().unwrap();
         let registration = registry.register(attachment.id()).unwrap();
         registry.close();
+        assert!(!registry.replacing(attachment.id()));
         registration.stopped().await;
         let (next, _) = Attachment::new().unwrap();
         assert!(registry.register(next.id()).is_err());

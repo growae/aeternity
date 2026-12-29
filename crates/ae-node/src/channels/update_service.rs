@@ -678,7 +678,8 @@ impl runtime::Handle {
         let Continuation {
             status,
             clock,
-            client_down,
+            mut client_down,
+            transfer_settlement,
             rejection,
         } = match continuation {
             Some(continuation) => continuation,
@@ -688,10 +689,17 @@ impl runtime::Handle {
                     status,
                     clock: Default::default(),
                     client_down: false,
+                    transfer_settlement: false,
                     rejection: None,
                 }
             }
         };
+        // Explicit handoff can outlive the retiring frontend. Preserve a
+        // signed unlock watch only if it was already detached on resume.
+        if transfer_settlement && !client_down && !session.reports().connected() {
+            session.reports().observe_client_down(true);
+            client_down = true;
+        }
         status.send_replace(initial_status);
         let control = inbox.control.get_or_insert_with(Default::default);
         let handle = Handle {
@@ -775,6 +783,7 @@ enum Exit {
     Stopped(Stopped),
 }
 pub(super) struct Continuation {
+    transfer_settlement: bool,
     status: signal::Sender<Status>,
     clock: timers::Clock,
     client_down: bool,
@@ -992,6 +1001,9 @@ impl Driver {
             Continuation {
                 status: self.status,
                 clock: self.clock,
+                transfer_settlement: matches!(reason, Reason::Requested)
+                    && self.session.client_may_disconnect()
+                    && self.session.waiting_for_settlement_unlock(),
                 client_down: self.client_down,
                 rejection: self.rejection,
             },
@@ -1025,7 +1037,7 @@ impl Driver {
         }
     }
     fn client_disconnected(&mut self) -> Result<(), Error> {
-        let may_disconnect = self.session.client_may_disconnect();
+        let may_disconnect = self.session.retain_after_client_loss();
         self.session.reports().observe_client_down(may_disconnect);
         if !may_disconnect {
             return Err(Error::ClientDisconnected);

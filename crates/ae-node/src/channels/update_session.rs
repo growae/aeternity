@@ -170,6 +170,7 @@ pub struct Session {
     chain_pending: Option<chain::Pending>,
     lifecycle: chain::Lifecycle,
     channel_closing: bool,
+    funded_here: bool,
     peer_disconnected: bool,
     inband: Option<history::Inband>,
 }
@@ -242,6 +243,7 @@ impl Established {
                 .ok_or(Error::Node(watch::Error::Unavailable))?,
         );
         watch::live(&parent, &importer).map_err(Error::Node)?;
+        let funded_here = established.client_may_disconnect;
         Ok(Session {
             parent,
             importer,
@@ -265,6 +267,7 @@ impl Established {
             chain_pending: None,
             lifecycle: chain::Lifecycle::Open,
             channel_closing: false,
+            funded_here,
             peer_disconnected: false,
             inband: None,
         })
@@ -283,6 +286,21 @@ impl Session {
     }
     pub(super) fn client_may_disconnect(&self) -> bool {
         self.established.client_may_disconnect
+    }
+    pub(super) fn retain_after_client_loss(&self) -> bool {
+        if self.funded_here {
+            return true;
+        }
+        // A restart does not grant the funding permission. Preserve only
+        // a deliberate frontend takeover on a recovered closing chain.
+        self.client_may_disconnect()
+            && self.established.reports.client_id().is_some_and(|id| {
+                self.parent
+                    .information
+                    .channel_services
+                    .clients()
+                    .replacing(id)
+            })
     }
     pub fn pending_inputs(&self) -> usize {
         self.established.pending_inputs()
@@ -339,6 +357,10 @@ impl Session {
     }
 
     pub(super) fn restored_phase(&mut self, closing: bool) {
+        // aesc_fsm sets client_may_disconnect only during funding. A cold
+        // owner may replace its local client during closing recovery, but
+        // that permission does not let it reaccept a disconnected peer.
+        self.funded_here = false;
         self.channel_closing = closing;
         self.lifecycle = if closing {
             chain::Lifecycle::Closing
@@ -367,7 +389,7 @@ impl Session {
             self.channel_closing,
             self.role(),
             keep_running,
-            self.client_may_disconnect(),
+            self.funded_here,
         );
         if result != ae_channels::lifecycle::Disconnect::Stop {
             self.peer_disconnected = true;
