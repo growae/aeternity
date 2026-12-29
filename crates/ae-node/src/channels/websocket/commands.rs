@@ -56,7 +56,7 @@ impl Session {
         config: &Config,
         trace: Option<&dyn ae_channels::diagnostics::Output>,
     ) -> Result<Option<Value>, Error> {
-        let requests = jsonrpc::unpack(
+        let requests = jsonrpc::unpack_websocket(
             bytes,
             ae_codec::jsx::Limits {
                 bytes: config.input_bytes,

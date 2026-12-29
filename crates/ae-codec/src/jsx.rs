@@ -47,10 +47,12 @@ impl Default for Limits {
     }
 }
 impl Limits {
+    pub const MAX_VALUES: usize = 65_536;
+
     fn check(self) -> Result<Self, Error> {
         if self.bytes > 64 << 20
             || self.depth > 64
-            || self.values > 65536
+            || self.values > Self::MAX_VALUES
             || self.string_bytes > 64 << 20
             || self.number_bytes > 4096
         {
@@ -74,10 +76,18 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub fn decode(input: &[u8], limits: Limits) -> Result<Value, Error> {
+    decode_counted(input, limits).map(|(value, _)| value)
+}
+
+// Charge every parsed value, including fields overwritten by duplicate keys.
+// Protocols with a separate payload budget cannot recover this count from
+// the decoded map alone.
+pub fn decode_counted(input: &[u8], limits: Limits) -> Result<(Value, usize), Error> {
     let mut parser = Parser::new(input, limits)?;
     let value = parser.value(0)?;
+    let count = parser.values;
     parser.finish()?;
-    Ok(value)
+    Ok((value, count))
 }
 
 // jsx:decode/1 represents a nonempty object as a property list. Keep its

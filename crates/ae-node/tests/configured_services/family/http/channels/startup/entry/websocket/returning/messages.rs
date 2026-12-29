@@ -106,6 +106,52 @@ async fn websocket_messages_preserve_iodata_limits_errors_and_mixed_batch_replie
 }
 
 #[tokio::test]
+async fn websocket_byte_list_messages_preserve_the_inband_limit_and_history() {
+    let mut world = World::new(false).await;
+    let (a, b) = (account(false), account(true));
+
+    // The peer limit counts flattened bytes. A list of integer bytes can
+    // exceed the ordinary JSON value budget well before reaching it.
+    let maximum = ae_channels::codec::MAX_INBAND_MESSAGE;
+    let bytes = vec![b'x'; maximum];
+    send(&mut world.a, message("full", json!(bytes), None, &b)).await;
+    assert_eq!(next(&mut world.a).await["result"], "ok");
+    let expected = "x".repeat(maximum);
+    received(&mut world.b, &world.channel, &a, &b, &expected).await;
+
+    for bad in [json!(vec![0; maximum + 1]), json!([bytes, [256]])] {
+        send(&mut world.a, message("bad", bad.clone(), None, &b)).await;
+        let error = next(&mut world.a).await;
+        assert_eq!(error["error"]["code"], -32000);
+        assert_eq!(error["error"]["request"]["params"]["info"], bad);
+    }
+
+    // A mixed batch preserves the explicit reply and delivers the nested
+    // iolist once. Neither rejected payload reaches the peer or its history.
+    let nested = json!(["a", [vec![98; maximum - 2]], "c"]);
+    send(
+        &mut world.a,
+        json!([
+            message("nested", nested, None, &b),
+            {"jsonrpc":"2.0","id":"ping","method":"channels.system","params":{"action":"ping"}}
+        ]),
+    )
+    .await;
+    let reply = next(&mut world.a).await;
+    assert_eq!(reply["id"], "ping");
+    assert_eq!(reply["result"]["tag"], "pong");
+    let nested = format!("a{}c", "b".repeat(maximum - 2));
+    received(&mut world.b, &world.channel, &a, &b, &nested).await;
+    for (socket, direction) in [(&mut world.a, "send"), (&mut world.b, "receive")] {
+        let rows = history(socket, direction).await;
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        assert_eq!(rows[0]["info"]["info"], nested);
+        assert_eq!(rows[1]["info"]["info"], expected);
+    }
+    world.stop().await;
+}
+
+#[tokio::test]
 async fn websocket_message_during_signature_does_not_conflict_with_update() {
     let mut world = World::new(false).await;
     let (a, b) = (account(false), account(true));

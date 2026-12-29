@@ -130,24 +130,80 @@ pub fn unpack(
         Err(jsx::Error::Parse) => return Ok(None),
         Err(error) => return Err(error),
     };
+    Ok(requests(value))
+}
+
+// sc_ws_api_jsonrpc passes channels.message info through iolist_to_binary.
+// A byte list can contain one JSON value per byte. Keep the normal frame
+// budget for everything except the message data, including other batch items.
+pub fn unpack_websocket(
+    input: &[u8],
+    limits: jsx::Limits,
+) -> Result<Option<Vec<Map<String, Value>>>, jsx::Error> {
+    let error = match unpack(input, limits) {
+        Err(e @ jsx::Error::Limit("values")) => e,
+        other => return other,
+    };
+    // Retry only the value-count failure. Byte, string, number and nesting
+    // limits still apply. Include one excess byte so a 65001-byte list gets
+    // the same invalid_request response as a 65001-byte binary.
+    let extra = crate::codec::MAX_INBAND_MESSAGE + 1;
+    let expanded = jsx::Limits {
+        values: (limits.values + extra).min(jsx::Limits::MAX_VALUES),
+        ..limits
+    };
+    let Ok((value, count)) = jsx::decode_counted(input, expanded) else {
+        return Err(error);
+    };
+    let Some(items) = requests(value) else {
+        return Err(error);
+    };
+    let data: usize = items
+        .iter()
+        .filter(|item| item.get("method").and_then(Value::as_str) == Some("channels.message"))
+        .filter_map(|item| item.get("params")?.as_object())
+        .filter(|params| params.contains_key("to"))
+        .filter_map(|params| params.get("info")?.as_array())
+        .map(|list| iodata_values(list))
+        .sum();
+    if count > limits.values + data.min(extra) {
+        return Err(error);
+    }
+    Ok(Some(items))
+}
+
+// Containers, empty strings and invalid elements consume the ordinary
+// budget. The decoder has already bounded the nesting depth.
+fn iodata_values(list: &[Value]) -> usize {
+    list.iter()
+        .map(|item| match item {
+            Value::Array(items) => iodata_values(items),
+            Value::Number(n) => usize::from(n.as_u64().is_some_and(|n| n <= 255)),
+            Value::String(s) => usize::from(!s.is_empty()),
+            _ => 0,
+        })
+        .sum()
+}
+
+fn requests(value: Value) -> Option<Vec<Map<String, Value>>> {
     let values = match value {
         Value::Object(_) => vec![value],
         Value::Array(values) => values,
-        _ => return Ok(None),
+        _ => return None,
     };
     let mut requests = Vec::with_capacity(values.len());
     for value in values {
         let Value::Object(request) = value else {
-            return Ok(None);
+            return None;
         };
         if request.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
             || !request.contains_key("method")
         {
-            return Ok(None);
+            return None;
         }
         requests.push(request);
     }
-    Ok(Some(requests))
+    Some(requests)
 }
 
 #[cfg(test)]
