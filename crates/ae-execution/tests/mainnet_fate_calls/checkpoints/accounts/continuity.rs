@@ -83,24 +83,7 @@ fn iris_authorization_store_survives_ceres_and_a_partial_batch() {
                 }
             }
             refresh(&mut state, step);
-            let mut writes = step.clone();
-            writes["calls"] = J::Array(
-                step["calls"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|r| json!({"key":r["key"],"value":r["serialized"]}))
-                    .collect(),
-            );
-            let expected = sponsored::apply_changes(&snapshot(&state), &writes);
-            check_batch(
-                &mut state,
-                &case["context"],
-                profile,
-                &selected,
-                step,
-                expected,
-            );
+            check_changes(&mut state, case, profile, &selected);
             let account = state.accounts.lookup(owner).unwrap().unwrap();
             assert_eq!(account.authorization().unwrap().contract.value, contract);
         }

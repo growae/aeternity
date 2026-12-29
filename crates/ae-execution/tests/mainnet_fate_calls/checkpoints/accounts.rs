@@ -1,6 +1,8 @@
 use super::*;
 #[path = "accounts/continuity.rs"]
 mod continuity;
+#[path = "accounts/mixed.rs"]
+mod mixed;
 use ae_types::Signature;
 use batch::{Failure, Options, Rejection};
 
@@ -106,6 +108,26 @@ fn run_step(state: &mut Trees, case: &J, profile: &J) {
         &rendered,
         expected,
     );
+}
+
+fn check_changes(
+    state: &mut Trees,
+    case: &J,
+    profile: &J,
+    signed: &[SignedTransaction<Transaction>],
+) {
+    let step = &case["step"];
+    let mut writes = step.clone();
+    writes["calls"] = J::Array(
+        step["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| json!({"key":r["key"],"value":r["serialized"]}))
+            .collect(),
+    );
+    let expected = sponsored::apply_changes(&snapshot(state), &writes);
+    check_batch(state, &case["context"], profile, signed, step, expected);
 }
 
 fn check_batch(
