@@ -97,7 +97,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             .checked_add(request.entry_bound() * size_of::<(u64, Hash256)>())
             .and_then(|n| n.checked_add(rendering_bytes))
             .ok_or(Error::Busy)?;
-        let reservation = self.jobs.reserve(weight)?;
+        let reservation = self.reserve_diagnostic(weight)?;
         let context = self.context.clone();
         let pending = reservation.submit(move |cancel| {
             context.check(&cancel, None)?;

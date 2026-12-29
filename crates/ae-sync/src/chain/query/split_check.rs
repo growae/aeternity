@@ -25,7 +25,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             .map_err(|_| Error::Busy)?
             .checked_add(rendering_bytes)
             .ok_or(Error::Busy)?;
-        let reservation = self.jobs.reserve(weight)?;
+        let reservation = self.reserve_diagnostic(weight)?;
         let context = self.context.clone();
         let timeout = timeout.min(context.config.timeout);
         let deadline = Instant::now()

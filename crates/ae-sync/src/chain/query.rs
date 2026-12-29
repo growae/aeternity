@@ -236,6 +236,21 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         }
         Ok(self.track_read(result?))
     }
+    // A large diagnostic reads one committed view. During a download it
+    // may exceed the remaining import credit even for an empty result.
+    // Keep it separate from the public snapshot worker and never admit
+    // more than one fallback request, including a retained reply.
+    fn reserve_diagnostic(&self, weight: usize) -> Result<blocking::Reservation, Error> {
+        match self.jobs.reserve(weight) {
+            Err(blocking::Error::Busy)
+                if let Some(reads) = &self.download_reads
+                    && *self.context.downloads.borrow() != 0 =>
+            {
+                Ok(reads.diagnostics.reserve(weight)?)
+            }
+            result => Ok(self.track_read(result?)),
+        }
+    }
     fn reserve_header(&self) -> Result<blocking::Reservation, Error> {
         self.check_open()?;
         let weight = self.context.db.read_config().header_read_weight()?;

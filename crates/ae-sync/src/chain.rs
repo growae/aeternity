@@ -231,6 +231,7 @@ type PolicyHook = Arc<
 #[derive(Clone)]
 struct DownloadReads {
     jobs: blocking::Pool,
+    diagnostics: blocking::Pool,
     active: tokio::sync::watch::Sender<usize>,
 }
 pub struct Importer<O = Otp26> {
@@ -382,6 +383,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             self.writes.drain().await;
             if let Some(reads) = &self.download_reads {
                 reads.jobs.drain().await;
+                reads.diagnostics.drain().await;
             }
         }
     }
@@ -490,21 +492,19 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             owns_shutdown: true,
         })
     }
-    /// Enable before sharing the importer. One committed snapshot read can
-    /// accompany a download without increasing the budget for sync speculation.
+    /// Enable before sharing the importer. A generation can occupy the import
+    /// budget for its entire download. Keep one bounded snapshot worker and
+    /// one bounded operator worker, so long diagnostics cannot block status.
     pub fn with_download_reads(mut self) -> Result<Self, Error> {
         if self.download_reads.is_none() {
             if !self.owns_shutdown || Arc::get_mut(&mut self.context).is_none() {
                 return Err(Error::Configuration);
             }
             self.check_open()?;
+            let bytes = self.context.config.bytes.min(DEFAULT_JOB_BYTES);
             self.download_reads = Some(DownloadReads {
-                jobs: blocking::Pool::named(
-                    "ae-chain-snapshot",
-                    1,
-                    1,
-                    self.context.config.bytes.min(DEFAULT_JOB_BYTES),
-                )?,
+                jobs: blocking::Pool::named("ae-chain-snapshot", 1, 1, bytes)?,
+                diagnostics: blocking::Pool::named("ae-chain-diag", 1, 1, bytes)?,
                 active: tokio::sync::watch::channel(0).0,
             });
         }
@@ -551,6 +551,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         self.jobs.drain().await;
         if let Some(reads) = &self.download_reads {
             reads.jobs.drain().await;
+            reads.diagnostics.drain().await;
         }
     }
     pub fn stop(&self) {
@@ -562,6 +563,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         self.writes.stop();
         if let Some(reads) = &self.download_reads {
             reads.jobs.stop();
+            reads.diagnostics.stop();
         }
     }
     pub async fn join(&self) {
@@ -569,6 +571,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         self.writes.join().await;
         if let Some(reads) = &self.download_reads {
             reads.jobs.join().await;
+            reads.diagnostics.join().await;
         }
     }
 
@@ -748,6 +751,7 @@ impl<O> Drop for Importer<O> {
             self.writes.stop();
             if let Some(reads) = &self.download_reads {
                 reads.jobs.stop();
+                reads.diagnostics.stop();
             }
         }
     }
