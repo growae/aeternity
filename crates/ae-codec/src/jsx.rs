@@ -74,22 +74,35 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub fn decode(input: &[u8], limits: Limits) -> Result<Value, Error> {
-    let limits = limits.check()?;
-    if input.len() > limits.bytes {
-        return Err(Error::Limit("bytes"));
-    }
-    let mut parser = Parser {
-        input,
-        at: usize::from(input.starts_with(b"\xef\xbb\xbf")) * 3,
-        limits,
-        values: 0,
-    };
+    let mut parser = Parser::new(input, limits)?;
     let value = parser.value(0)?;
-    parser.skip(true)?;
-    if parser.at != input.len() {
+    parser.finish()?;
+    Ok(value)
+}
+
+// jsx:decode/1 represents a nonempty object as a property list. Keep its
+// source order and repeated keys. [] is an empty list, while {} is [{}],
+// which is not a list of key/value pairs. Nested objects use the usual map
+// representation, so this entry point is for top-level pairs.
+pub fn decode_pairs(input: &[u8], limits: Limits) -> Result<Vec<(String, Value)>, Error> {
+    let mut parser = Parser::new(input, limits)?;
+    parser.start_value(0)?;
+    let mut pairs = Vec::new();
+    if parser.take(b'{') {
+        parser.members(0, |key, value| pairs.push((key, value)))?;
+        if pairs.is_empty() {
+            return Err(Error::Parse);
+        }
+    } else if parser.take(b'[') {
+        parser.skip(false)?;
+        if !parser.take(b']') {
+            return Err(Error::Parse);
+        }
+    } else {
         return Err(Error::Parse);
     }
-    Ok(value)
+    parser.finish()?;
+    Ok(pairs)
 }
 
 // jsx_parser:clean_string with default options. Callers bound input bytes;
@@ -137,7 +150,27 @@ struct Parser<'a> {
     limits: Limits,
     values: usize,
 }
-impl Parser<'_> {
+impl<'a> Parser<'a> {
+    fn new(input: &'a [u8], limits: Limits) -> Result<Self, Error> {
+        let limits = limits.check()?;
+        if input.len() > limits.bytes {
+            return Err(Error::Limit("bytes"));
+        }
+        Ok(Parser {
+            input,
+            at: usize::from(input.starts_with(b"\xef\xbb\xbf")) * 3,
+            limits,
+            values: 0,
+        })
+    }
+    fn finish(mut self) -> Result<(), Error> {
+        self.skip(true)?;
+        if self.at != self.input.len() {
+            return Err(Error::Parse);
+        }
+        Ok(())
+    }
+
     fn peek(&self) -> Option<u8> {
         self.input.get(self.at).copied()
     }
@@ -203,37 +236,49 @@ impl Parser<'_> {
             }
         }
     }
-    fn value(&mut self, depth: usize) -> Result<Value, Error> {
+    fn start_value(&mut self, depth: usize) -> Result<(), Error> {
         self.skip(false)?;
         self.values += 1;
         if self.values > self.limits.values {
             return Err(Error::Limit("values"));
         }
+        if matches!(self.peek(), Some(b'{' | b'[')) && depth >= self.limits.depth {
+            return Err(Error::Limit("depth"));
+        }
+        Ok(())
+    }
+    fn members(&mut self, depth: usize, mut put: impl FnMut(String, Value)) -> Result<(), Error> {
+        loop {
+            self.skip(false)?;
+            if self.take(b'}') {
+                break;
+            }
+            let key = self.string()?;
+            self.skip(false)?;
+            if !self.take(b':') {
+                return Err(Error::Parse);
+            }
+            let value = self.value(depth + 1)?;
+            put(key, value);
+            self.skip(false)?;
+            if self.take(b'}') {
+                break;
+            }
+            if !self.take(b',') {
+                return Err(Error::Parse);
+            }
+        }
+        Ok(())
+    }
+    fn value(&mut self, depth: usize) -> Result<Value, Error> {
+        self.start_value(depth)?;
         match self.peek() {
-            Some(b'{' | b'[') if depth >= self.limits.depth => Err(Error::Limit("depth")),
             Some(b'{') => {
                 self.at += 1;
                 let mut object = Map::new();
-                loop {
-                    self.skip(false)?;
-                    if self.take(b'}') {
-                        break;
-                    }
-                    let key = self.string()?;
-                    self.skip(false)?;
-                    if !self.take(b':') {
-                        return Err(Error::Parse);
-                    }
-                    let value = self.value(depth + 1)?;
+                self.members(depth, |key, value| {
                     object.insert(key, value);
-                    self.skip(false)?;
-                    if self.take(b'}') {
-                        break;
-                    }
-                    if !self.take(b',') {
-                        return Err(Error::Parse);
-                    }
-                }
+                })?;
                 Ok(Value::Object(object))
             }
             Some(b'[') => {

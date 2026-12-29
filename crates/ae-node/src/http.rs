@@ -71,6 +71,7 @@ pub use dry_run::service::Config as DryRunConfig;
 pub(crate) use listeners::Running;
 pub use post::Limits as SubmissionLimits;
 pub use response::Cors;
+pub use rosetta::convert_bootstrap_accounts;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {

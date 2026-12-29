@@ -81,6 +81,20 @@ pub(super) struct Response {
     pub body: Vec<u8>,
     application_headers: bool,
 }
+pub(super) fn escape_separators(mut encoded: String) -> String {
+    // JSX escapes Unicode line and paragraph separators even in UTF-8
+    // text. Keep the response on one line for clients that split records
+    // at those characters. Literal backslash escapes are already quoted.
+    if !encoded.is_ascii() {
+        for (separator, escape) in [('\u{2028}', r"\u2028"), ('\u{2029}', r"\u2029")] {
+            if encoded.contains(separator) {
+                encoded = encoded.replace(separator, escape);
+            }
+        }
+    }
+    encoded
+}
+
 impl Response {
     pub(super) fn cache_headers(&mut self, headers: Headers) {
         if self.application_headers {
@@ -104,7 +118,7 @@ impl Response {
     pub fn json(status: u16, body: Value) -> Self {
         // The external dispatcher uses atom keys for this pair. JSX writes
         // reason first, whereas serde_json sorts object keys alphabetically.
-        let mut encoded = match &body {
+        let encoded = match &body {
             Value::Object(fields)
                 if status >= 400
                     && fields.len() == 2
@@ -118,17 +132,7 @@ impl Response {
             }
             _ => serde_json::to_string(&body).expect("JSON value"),
         };
-        // JSX escapes Unicode line and paragraph separators even in UTF-8
-        // text. Keep the response on one line for clients that split records
-        // at those characters. Literal backslash escapes are already quoted.
-        if !encoded.is_ascii() {
-            for (separator, escape) in [('\u{2028}', r"\u2028"), ('\u{2029}', r"\u2029")] {
-                if encoded.contains(separator) {
-                    encoded = encoded.replace(separator, escape);
-                }
-            }
-        }
-        Self::raw_json(status, encoded.into_bytes())
+        Self::raw_json(status, escape_separators(encoded).into_bytes())
     }
     pub fn raw_json(status: u16, body: Vec<u8>) -> Self {
         Self {

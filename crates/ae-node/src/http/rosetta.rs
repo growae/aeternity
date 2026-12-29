@@ -1,6 +1,8 @@
 // aehttp_dispatch_rosetta and aeapi, aeternity fa2a6d7.
 // Copyright (c) Aeternity developers. ISC: repository LICENSE.
 pub(super) mod block;
+mod bootstrap;
+pub use bootstrap::convert_bootstrap_accounts;
 mod chain;
 mod construction;
 mod pool;
