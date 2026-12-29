@@ -249,8 +249,16 @@ where
             let started = match prepared.start_fresh(&settings, deadline).await {
                 Ok(started) => started,
                 Err(error) => {
+                    use startup::fresh::{AdmissionError, StartError};
                     if let Some(error) = commands::startup_error(&error) {
                         startup_error(&mut socket, error, &config, observer, idle).await?;
+                    } else if matches!(
+                        &error,
+                        StartError::Admission(AdmissionError::Normalization(core::init::Error::Invalid { .. }))
+                    ) {
+                        // aesc_fsm:init returns {stop, {invalid, Detail}}. The
+                        // handler stops without a JSON reply and Cowboy closes.
+                        close(&mut socket, &config, Some(CloseCode::Normal)).await;
                     }
                     return Err(Error::Fresh(Box::new(error)));
                 }

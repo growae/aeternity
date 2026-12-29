@@ -146,3 +146,49 @@ async fn expired_job_precedes_invalid_fresh_role_after_queued_idle() {
 async fn existing_channel_role_exception_precedes_idle_and_queue_expiry() {
     reject(Case::ExpiredExisting).await;
 }
+
+#[tokio::test]
+async fn websocket_negative_minimum_depth_stops_without_json_and_releases_admission() {
+    use ae_channels::{options, startup::init};
+    use ae_node::channels::startup::fresh::AdmissionError;
+
+    let lab = Lab::new();
+    let (running, _, _) = launch(&lab).await;
+    let (manager, settings) = settings();
+    let settings = Arc::new(settings);
+    let owner = ws::jobs::Owner::new(
+        ws::jobs::Policy {
+            counter: Some(1.into()),
+            ..Default::default()
+        },
+        Default::default(),
+    )
+    .unwrap();
+    let jobs = owner.handle();
+    for role in ["initiator", "responder"] {
+        let (address, task) =
+            queued_listener(running.handle(), settings.clone(), jobs.clone()).await;
+        let query = query_string(role, 0, "").replace("minimum_depth=1", "minimum_depth=-1");
+        let mut socket = connect(address, &query).await;
+        let result = timeout_at(deadline(), task).await.unwrap().unwrap();
+        assert!(
+            matches!(
+                &result,
+                Err(ws::Error::Fresh(error)) if matches!(
+                    error.as_ref(),
+                    StartError::Admission(AdmissionError::Normalization(init::Error::Invalid {
+                        field: "minimum_depth", value
+                    })) if value == &options::Value::integer(-1)
+                )
+            ),
+            "{role} {result:?}"
+        );
+        expect_close(&mut socket, 1000).await;
+        assert_eq!(jobs.status().active, 0);
+        assert_eq!(jobs.status().waiting, 0);
+        assert_eq!(settings.admission.admitted().unwrap(), 0);
+    }
+    assert!(running.shutdown().await.unwrap().status().joined);
+    manager.shutdown().await;
+    owner.shutdown().await;
+}
