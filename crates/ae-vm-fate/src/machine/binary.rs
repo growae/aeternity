@@ -238,6 +238,15 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                     if bits.sign() == Sign::Minus {
                         return Err(self.native("badarg"));
                     }
+                    // The bit-syntax segment length must fit an OTP word.
+                    // A wider positive length fails even with unlimited host memory.
+                    let word_bits = match self.context.arithmetic_word_size {
+                        crate::maps::order::WordSize::Bits32 => 32,
+                        crate::maps::order::WordSize::Bits64 => 64,
+                    };
+                    if bits.magnitude().bits() > word_bits {
+                        return Err(self.native("system_limit"));
+                    }
                     let size = size.to_usize().ok_or(DataError::ResourceLimit)?;
                     self.binary_bound(size)?;
                     let mut bytes = vec![if n.sign() == Sign::Minus { 255 } else { 0 }; size];

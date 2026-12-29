@@ -856,3 +856,76 @@ fn switch_and_projection_failures_preserve_the_native_checkpoint_across_iris() {
         );
     });
 }
+
+#[test]
+fn int_to_bytes_reports_native_width_overflow_after_opcode_gas_and_vm_checks() {
+    use ae_vm_fate::machine::{Error, Exception};
+    use num_bigint::BigInt;
+
+    each_profile(|executor, mut state| {
+        let limits = Limits::default();
+        let instruction = Instruction {
+            opcode: IntToBytes,
+            operands: vec![Operand::Variable(integer(0)), Stack, Stack],
+        };
+        state.accumulator.top = Value::Integer((-257).into());
+        for width in [61, 64, 127] {
+            let size: BigInt = BigInt::from(1) << width;
+            for (size, expected) in [(size.clone(), "system_limit"), (-size, "badarg")] {
+                state.accumulator.rest = [Value::Integer(size)].into();
+                state.meter.gas = 9.into();
+                assert!(matches!(
+                    executor.step(&state, &instruction, limits).unwrap(),
+                    Outcome::Abort {
+                        reason: Reason::OutOfGas,
+                        ..
+                    }
+                ));
+                state.meter.gas = 10.into();
+                let before = state.accumulator.clone();
+                let result = executor.step(&state, &instruction, limits).unwrap();
+                if executor.context.vm_version == Vm::Three {
+                    assert!(matches!(
+                        result,
+                        Outcome::Exception(Exception::Native(reason)) if reason == expected
+                    ));
+                } else {
+                    assert!(matches!(
+                        result,
+                        Outcome::Abort { reason: Reason::Unavailable("int_to_bytes"), state: aborted, .. }
+                            if aborted.accumulator == before
+                    ));
+                }
+                assert_eq!(state.accumulator, before);
+            }
+        }
+        if executor.context.vm_version == Vm::Three {
+            state.meter.gas = 100.into();
+            state.accumulator.rest = [integer(64)].into();
+            let before = state.accumulator.clone();
+            let small = Limits {
+                max_bytes: 48,
+                ..limits
+            };
+            assert!(matches!(
+                executor.step(&state, &instruction, small),
+                Err(Error::Data(ae_vm_fate::Error::ResourceLimit))
+            ));
+            assert_eq!(state.accumulator, before);
+            let Outcome::Continue { state: out, .. } =
+                executor.step(&state, &instruction, limits).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(out.meter.gas, 81.into());
+            assert_eq!(out.meter.created_cells, 987.into());
+            let mut bytes = vec![255; 64];
+            bytes[62] = 254;
+            assert_eq!(
+                out.memory
+                    .get(&ae_vm_fate::machine::Register::Variable(integer(0))),
+                Some(&Value::Bytes(bytes))
+            );
+        }
+    });
+}
