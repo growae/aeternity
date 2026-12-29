@@ -1,6 +1,20 @@
 use super::*;
 use ae_chain::contract::{self, Kind, Reader, Reply};
 
+/// Large proof reads walk every store path. Scale the normal execution
+/// window with a three-minute ceiling on the extension. Queue admission
+/// still uses the ordinary deadline.
+pub fn execution_timeout(kind: Kind, normal: std::time::Duration) -> std::time::Duration {
+    if kind == Kind::Proof {
+        normal
+            .saturating_mul(4)
+            .min(std::time::Duration::from_secs(180))
+            .max(normal)
+    } else {
+        normal
+    }
+}
+
 pub struct Permit<'a, O> {
     importer: &'a Importer<O>,
     reservation: blocking::Reservation,
@@ -9,7 +23,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
     pub fn contract_query(&self, rendering_bytes: usize) -> Result<Permit<'_, O>, Error> {
         self.check_open()?;
         // Reserve for the largest supported query before the caller selects a kind.
-        let limits = contract::Limits::for_kind(Kind::Proof);
+        let limits = contract::Limits::default();
         let weight = limits
             .reads
             .read_bytes
@@ -18,6 +32,18 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             .and_then(|n| n.checked_add(limits.proof.max_entries.checked_mul(128)?))
             .and_then(|n| n.checked_add(rendering_bytes))
             .ok_or(Error::Busy)?;
+        // The packed proof owns a byte arena, sorted (hash, start, end)
+        // index, one decoded node at a time, and bounded RLP output. The
+        // work counter also charges repeated visits, not live allocations.
+        // The arena and index are dropped before Base64 or JSON rendering.
+        let proof = contract::Limits::for_kind(Kind::Proof);
+        let generation = proof.proof.max_input_bytes * 2
+            + proof.proof.max_entries * (32 + 2 * size_of::<u32>())
+            + proof.reads.rlp.max_items * 128;
+        let rendering = rendering_bytes
+            .checked_add(rendering_bytes.max(proof.proof.max_input_bytes))
+            .ok_or(Error::Busy)?;
+        let weight = weight.max(generation).max(rendering);
         Ok(Permit {
             importer: self,
             reservation: self.reserve_snapshot(weight)?,
@@ -46,7 +72,28 @@ impl<O: MapOrder + Send + Sync + 'static> Permit<'_, O> {
         })?;
         Ok(Ticket {
             pending,
-            timeout: self.importer.context.config.timeout,
+            timeout: execution_timeout(kind, self.importer.context.config.timeout),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn only_store_proofs_receive_the_longer_execution_window() {
+        let seconds = Duration::from_secs;
+        for kind in [Kind::Metadata, Kind::Code] {
+            assert_eq!(execution_timeout(kind, seconds(30)), seconds(30));
+        }
+        for (normal, expected) in [(0, 0), (1, 4), (30, 120), (60, 180), (200, 200)] {
+            assert_eq!(
+                execution_timeout(Kind::Proof, seconds(normal)),
+                seconds(expected)
+            );
+        }
+        assert_eq!(execution_timeout(Kind::Proof, Duration::MAX), Duration::MAX);
     }
 }

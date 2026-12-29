@@ -10,38 +10,95 @@ fn template() -> T {
         ]))),
     ])))
 }
+impl From<rlp::OutputLimit> for Error {
+    fn from(_: rlp::OutputLimit) -> Self {
+        Self::ResourceLimit
+    }
+}
+
+fn entry<'a>(
+    out: &mut rlp::ListWriter,
+    b: &Budget,
+    key: &[u8],
+    values: impl Iterator<Item = Result<&'a [u8], Error>>,
+) -> Result<(), Error> {
+    b.entry(key)?;
+    out.list(|pair| {
+        pair.bytes(key)?;
+        pair.list(|fields| {
+            for value in values {
+                let value = value?;
+                b.charge(value.len().saturating_add(1))?;
+                fields.bytes(value)?;
+            }
+            Ok(())
+        })
+    })
+}
+
 impl Proofs {
     pub fn serialize(&self, limits: Limits) -> Result<Vec<u8>, Error> {
+        self.encode_parts(limits, None)
+    }
+    pub(super) fn encode_parts(
+        &self,
+        limits: Limits,
+        packed: Option<&packed::Packed>,
+    ) -> Result<Vec<u8>, Error> {
         let b = Budget::new(limits);
-        let mut fields = vec![];
-        for (name, part) in [
-            ("accounts", &self.accounts),
-            ("calls", &self.calls),
-            ("channels", &self.channels),
-            ("contracts", &self.contracts),
-            ("ns", &self.names),
-            ("oracles", &self.oracles),
-        ] {
-            let value = match part {
-                None => vec![],
-                Some(p) => {
-                    let mut nodes = vec![];
-                    for (key, values) in &p.nodes {
-                        b.entry(key)?;
-                        for value in values {
-                            b.charge(value.len().saturating_add(1))?;
-                        }
-                        nodes.push(V::Tuple(vec![
-                            V::Binary(key.clone()),
-                            V::List(values.iter().cloned().map(V::Binary).collect()),
-                        ]));
-                    }
-                    vec![V::Tuple(vec![V::Binary(p.root.0.to_vec()), V::List(nodes)])]
-                }
-            };
-            fields.push((name, template(), V::List(value)));
-        }
-        let out = encode(ObjectTag::TreesPoi, fields)?;
+        let limit = if packed.is_some() {
+            limits.max_work_bytes.min(limits.max_input_bytes)
+        } else {
+            limits.max_work_bytes
+        };
+        let out = rlp::ListWriter::encode(limit, |out| -> Result<(), Error> {
+            out.bytes(&[ObjectTag::TreesPoi as u8])?;
+            out.bytes(&[1])?;
+            for (part, raw) in [
+                (&self.accounts, None),
+                (&self.calls, None),
+                (&self.channels, None),
+                (&self.contracts, packed),
+                (&self.names, None),
+                (&self.oracles, None),
+            ] {
+                out.list(|field| -> Result<(), Error> {
+                    let Some(p) = part else { return Ok(()) };
+                    field.list(|pair| {
+                        pair.bytes(&p.root.0)?;
+                        pair.list(|nodes| {
+                            for (key, values) in &p.nodes {
+                                entry(nodes, &b, key, values.iter().map(|v| Ok(v.as_slice())))?;
+                            }
+                            if let Some(raw) = raw {
+                                debug_assert!(p.nodes.is_empty());
+                                for (hash, range) in &raw.index {
+                                    let bytes =
+                                        &raw.bytes[range.start as usize..range.end as usize];
+                                    let value = rlp::decode_with_limits(bytes, b.decode_limits())
+                                        .map_err(object::ObjectError::from)?;
+                                    let rlp::Rlp::List(values) = value else {
+                                        return Err(Error::InvalidValue);
+                                    };
+                                    // Decode and re-encode, including permissive non-canonical inputs.
+                                    entry(
+                                        nodes,
+                                        &b,
+                                        &hash.0,
+                                        values.into_iter().map(|v| match v {
+                                            rlp::Rlp::Bytes(bytes) => Ok(bytes),
+                                            _ => Err(Error::InvalidValue),
+                                        }),
+                                    )?;
+                                }
+                            }
+                            Ok(())
+                        })
+                    })
+                })?;
+            }
+            Ok(())
+        })?;
         b.charge(out.len())?;
         Ok(out)
     }

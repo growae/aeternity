@@ -66,7 +66,9 @@ impl NodeReader for Borrowed<'_> {
 impl<S: NodeReader> Contracts<S> {
     pub fn proof(&self, key: [u8; 32]) -> Result<ContractProof, Error> {
         let mut proof = ContractProof::new(self.root_hash().ok_or(Error::WrongRootHash)?);
-        self.add_to_proof(key, &mut proof)?;
+        self.visit_proof(key, |hash, bytes| {
+            proof.nodes.put_node(hash, bytes).map_err(Error::from)
+        })?;
         Ok(proof)
     }
     // Existing nodes survive a failed addition, just as the immutable Erlang
@@ -75,20 +77,37 @@ impl<S: NodeReader> Contracts<S> {
         if self.root_hash() != Some(proof.root) {
             return Err(Error::WrongRootHash);
         }
+        let additional = self.proof(key)?;
+        if proof.nodes.nodes().is_empty() {
+            *proof = additional;
+        } else {
+            for (hash, bytes) in additional.nodes.nodes() {
+                proof.nodes.put_node(*hash, bytes.clone())?;
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn visit_proof(
+        &self,
+        key: [u8; 32],
+        mut visit: impl FnMut(Hash256, Vec<u8>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let (record, additional) = self.tree().lookup_with_proof(&Nibbles::from_bytes(&key))?;
         if record.is_none() {
             return Err(Error::NotPresent);
         }
+        for (hash, bytes) in additional.nodes() {
+            visit(*hash, bytes.clone())?;
+        }
         let prefix = Nibbles::from_bytes(&store_id(key));
         // iterator_from is exclusive: the store marker itself is not added.
-        let storage = self.tree().proof_for_range(IteratorOptions {
-            after: Some(prefix.clone()),
-            prefix: Some(prefix),
-            max_nibbles: None,
-        })?;
-        for (hash, bytes) in additional.nodes().iter().chain(storage.nodes()) {
-            proof.nodes.put_node(*hash, bytes.clone())?;
-        }
-        Ok(())
+        self.tree().visit_proof_for_range(
+            IteratorOptions {
+                after: Some(prefix.clone()),
+                prefix: Some(prefix),
+                max_nibbles: None,
+            },
+            visit,
+        )
     }
 }

@@ -37,13 +37,25 @@ pub enum SafeDecodeError {
 }
 
 pub fn encode(kind: ApiType, payload: &[u8]) -> String {
+    if kind.is_base64() {
+        // Only the last, incomplete triple needs to share a Base64 group
+        // with the checksum. Write complete triples straight to the result.
+        let prefix = kind.prefix();
+        let width = (payload.len() + 4).div_ceil(3) * 4;
+        let mut text = String::with_capacity(prefix.len() + 1 + width);
+        text.push_str(prefix);
+        text.push('_');
+        let (whole, rest) = payload.split_at(payload.len() / 3 * 3);
+        BASE64.encode_string(whole, &mut text);
+        let mut tail = [0; 6];
+        tail[..rest.len()].copy_from_slice(rest);
+        tail[rest.len()..rest.len() + 4].copy_from_slice(&api_checksum(payload));
+        BASE64.encode_string(&tail[..rest.len() + 4], &mut text);
+        return text;
+    }
     let mut checked = payload.to_vec();
     checked.extend_from_slice(&api_checksum(payload));
-    let body = if kind.is_base64() {
-        BASE64.encode(checked)
-    } else {
-        bs58::encode(checked).into_string()
-    };
+    let body = bs58::encode(checked).into_string();
     format!("{}_{}", kind.prefix(), body)
 }
 
@@ -140,6 +152,18 @@ pub fn decode_id(text: &str, allowed: &[ApiType]) -> Result<Id, SafeDecodeError>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn poi_base64_matches_encoding_the_complete_checksummed_payload() {
+        let data: Vec<u8> = (0..=255).cycle().take(65539).collect();
+        for len in (0..=9).chain(65534..=65539) {
+            let bytes = &data[..len];
+            let mut checked = bytes.to_vec();
+            checked.extend_from_slice(&api_checksum(bytes));
+            let encoded = encode(ApiType::Poi, bytes);
+            assert_eq!(encoded, format!("pi_{}", BASE64.encode(checked)));
+            assert_eq!(decode(&encoded).unwrap(), (ApiType::Poi, bytes.to_vec()));
+        }
+    }
     #[test]
     fn all_prefixes_and_widths() {
         for kind in ApiType::ALL {

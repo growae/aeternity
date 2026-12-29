@@ -9,6 +9,7 @@ use ae_types::{AccountPublicKey, Hash256};
 use std::collections::BTreeMap;
 
 mod encoding;
+mod packed;
 mod range;
 mod walk;
 pub use range::{ProofRange, ProofView};

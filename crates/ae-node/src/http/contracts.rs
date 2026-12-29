@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 const JSON_BYTES: usize = 8 << 20;
+const PROOF_JSON_BYTES: usize = 64 << 20;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Operation {
     pub key: Vec<u8>,
@@ -108,11 +109,17 @@ fn encoded(bytes: Vec<u8>, proof: bool) -> Result<Value, Response> {
     } else {
         bytes.len().saturating_mul(2)
     };
-    if width.saturating_add(128) > JSON_BYTES {
+    let limit = if proof { PROOF_JSON_BYTES } else { JSON_BYTES };
+    if width.saturating_add(128) > limit {
         return Err(Response::unavailable(true));
     }
     Ok(if proof {
-        json!({"poi":api::encode(ApiType::Poi,&bytes)})
+        let text = api::encode(ApiType::Poi, &bytes);
+        Value::Object(
+            [("poi".to_owned(), Value::String(text))]
+                .into_iter()
+                .collect(),
+        )
     } else {
         json!({"bytecode":api::encode(ApiType::ContractBytearray,&bytes)})
     })
@@ -122,7 +129,17 @@ pub(super) fn finish(op: &Operation, mut value: Value, v3: bool, strings: bool) 
         response::integers_as_strings(&mut value);
     }
     if super::model::valid(op.name(), &value, v3) {
-        Response::json(200, value)
+        if op.kind == Kind::Proof
+            && let Some(text) = value.get("poi").and_then(Value::as_str)
+        {
+            // Base64 contains no JSON escapes. Reserve the closing quote
+            // and brace too, so the final write cannot double the buffer.
+            let mut body = Vec::with_capacity(text.len() + 10);
+            serde_json::to_writer(&mut body, &value).expect("JSON value");
+            Response::raw_json(200, body)
+        } else {
+            Response::json(200, value)
+        }
     } else {
         Response::invalid_response()
     }
@@ -147,9 +164,16 @@ pub(super) async fn query(
     }
     let importer = captured.ok_or_else(|| Response::unavailable(false))?;
     let (permit, remaining) = super::transport::admit_read(parent, config, importer, || {
-        importer.contract_query(48 << 20)
+        importer.contract_query(if op.kind == Kind::Proof {
+            PROOF_JSON_BYTES
+        } else {
+            48 << 20
+        })
     })
     .await?;
+    let queued = config.timeout.saturating_sub(remaining);
+    let remaining =
+        chain::query::contracts::execution_timeout(op.kind, config.timeout).saturating_sub(queued);
     let key = op.decode()?;
     let operation = op.clone();
     let ticket = permit

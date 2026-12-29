@@ -10,7 +10,7 @@ use ae_codec::{
 use ae_protocol::NetworkProfile;
 use ae_state::StateRoots;
 use ae_trie::{MemoryStore, NodeReader, Trie};
-use ae_types::Hash256;
+use ae_types::{AccountPublicKey, Hash256};
 use serde_json::Value as Json;
 use std::{
     cell::{Cell, RefCell},
@@ -332,13 +332,13 @@ fn contract_proof_fits_the_point_read_budget_with_hundreds_of_store_entries() {
     check_store_proof(534, Limits::default());
 }
 #[test]
-fn contract_proof_visits_large_stores_without_relaxing_point_or_byte_limits() {
+fn contract_proof_visits_large_stores_without_relaxing_point_limits() {
     let proof = Limits::for_kind(Kind::Proof);
     for kind in [Kind::Code, Kind::Metadata] {
         let point = Limits::for_kind(kind);
         assert_eq!(point.reads.reads, point::Limits::default().reads);
-        assert_eq!(proof.reads.read_bytes, point.reads.read_bytes);
-        assert_eq!(proof.proof.max_work_bytes, point.proof.max_work_bytes);
+        assert_eq!(point.reads.read_bytes, 16 << 20);
+        assert_eq!(point.proof.max_work_bytes, 32 << 20);
     }
     check_store_proof(12_000, proof);
 }
@@ -368,7 +368,7 @@ fn check_store_proof(count: u32, mut limits: Limits) {
         ..Default::default()
     };
     let state = roots.hash();
-    let (db, _) = bound_database(db, roots, "present");
+    let (db, _) = bound_database(db, roots.clone(), "present");
     let view = View::load(db.clone()).unwrap();
     let query = |limits| Reader::new(&view, limits)?.query(key(), Kind::Proof);
     if large {
@@ -387,6 +387,24 @@ fn check_store_proof(count: u32, mut limits: Limits) {
     }
     let proof = Proofs::deserialize(&bytes, limits.proof).unwrap();
     assert_eq!(proof.hash(), state);
+    assert_eq!(proof.serialize(limits.proof).unwrap(), bytes);
+    let metered = point::view(&view, limits.reads).unwrap();
+    let source = metered.source();
+    let contracts = Contracts::from_root(roots.contracts, source.clone()).unwrap();
+    let accounts = ae_state::accounts::Accounts::from_root(roots.accounts, source.clone()).unwrap();
+    let mut ordinary = Proofs::new(&roots);
+    ordinary
+        .add_contract(key(), &contracts, limits.proof)
+        .unwrap();
+    ordinary
+        .add_account(AccountPublicKey(key()), &accounts, limits.proof)
+        .unwrap();
+    assert_eq!(ordinary, proof);
+    let mut short = limits;
+    short.proof.max_input_bytes = bytes.len() - 1;
+    assert_eq!(query(short), Err(Error::ResourceLimit));
+    short.proof.max_input_bytes = bytes.len();
+    assert_eq!(query(short), Ok(Reply::Proof(bytes.clone())));
     if large {
         let mut short = limits.proof;
         short.max_key_bytes = 733;

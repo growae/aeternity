@@ -192,6 +192,7 @@ pub fn decode_one_detailed(
 
 mod encode;
 pub(crate) use encode::{Encoder, encode_with};
+pub use encode::{ListWriter, OutputLimit};
 pub use encode::{encode, encode_list};
 
 #[cfg(test)]

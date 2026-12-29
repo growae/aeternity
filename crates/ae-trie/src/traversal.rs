@@ -17,8 +17,19 @@ impl<S: NodeReader> Trie<S> {
     // The union of the point proofs for the returned keys. This does not
     // prove absence at the range boundaries.
     pub fn proof_for_range(&self, options: IteratorOptions) -> Result<MemoryStore, Error> {
-        let mut iter = self.iter_with_options(options);
         let mut proof = MemoryStore::default();
+        self.visit_proof_for_range(options, |hash, bytes| proof.put_node(hash, bytes))?;
+        Ok(proof)
+    }
+
+    /// Visit committed paths in traversal order. Shared subtrees can emit
+    /// the same hash more than once. Discard partial results on failure.
+    pub fn visit_proof_for_range<E: From<Error>>(
+        &self,
+        options: IteratorOptions,
+        mut visit: impl FnMut(Hash256, Vec<u8>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut iter = self.iter_with_options(options);
         let mut pending = Vec::new();
         while let Some(row) = iter.next_with(|depth, reference| {
             // A compressed path may turn out to miss the range. Keep only
@@ -32,10 +43,10 @@ impl<S: NodeReader> Trie<S> {
         }) {
             row?;
             for (_, hash, bytes) in pending.drain(..) {
-                proof.put_node(hash, bytes)?;
+                visit(hash, bytes)?;
             }
         }
-        Ok(proof)
+        Ok(())
     }
 
     pub fn reachable_nodes(&self) -> Result<MemoryStore, Error> {

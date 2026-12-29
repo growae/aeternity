@@ -3,12 +3,11 @@
 use crate::repository::{self as repo, Read, Record, View, point};
 use ae_codec::rlp;
 use ae_state::{
-    accounts::Accounts,
     contracts::{Code, Contract, Contracts},
     transport::{self, Proofs},
 };
 use ae_trie::{Nibbles, Value};
-use ae_types::{AccountPublicKey, IdTag};
+use ae_types::IdTag;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -93,12 +92,17 @@ impl Limits {
     pub fn for_kind(kind: Kind) -> Self {
         let mut limits = Self::default();
         if kind == Kind::Proof {
-            // A contract proof visits every populated store path. The node
-            // count can exceed the point lookup budget even for a proof
-            // smaller than 1 MiB. Keep the byte and work caps independent.
-            limits.reads.reads = limits.proof.max_entries;
-            // Each proof node contains several RLP items.
-            limits.proof.max_items = transport::Limits::default().max_items;
+            // A single Lima store at 324380 required 329,505 reads. The
+            // full proof and its sorted node index have independent caps.
+            limits.reads.reads = 352 * 1024;
+            limits.reads.read_bytes = 48 << 20;
+            limits.proof.max_input_bytes = 48 << 20;
+            limits.proof.max_entries = 384 * 1024;
+            limits.proof.max_items = 4 << 20;
+            // Store verification accounts for every visited node in its
+            // field and encoded forms, plus both copies of the contents.
+            // This is cumulative work, separate from snapshot read bytes.
+            limits.proof.max_work_bytes = 4 * limits.proof.max_input_bytes;
             // FATE store suffixes include serialized map keys. A mainnet
             // proof at 322935 contains a 734-byte suffix.
             limits.proof.max_key_bytes = 4 << 10;
@@ -169,25 +173,13 @@ impl<S: Read> Reader<S> {
         }
         let tree = Contracts::from_root(record.roots.state.contracts, self.view.source().clone())?;
         if kind == Kind::Proof {
-            let mut proofs = Proofs::new(&record.roots.state);
-            // Contract proof includes every store path, then the account path.
-            // It does not resolve code references or require a store marker.
-            proofs
-                .add_contract(key, &tree, self.limits.proof)
+            return Proofs::encode_contract(&record.roots.state, key, &tree, self.limits.proof)
+                .map(Reply::Proof)
                 .map_err(|e| match e {
                     transport::Error::NotPresent => Error::NotPresent,
+                    transport::Error::EmptyAccountsProof => Error::AccountNotPresent,
                     e => e.into(),
-                })?;
-            let accounts =
-                Accounts::from_root(record.roots.state.accounts, self.view.source().clone())
-                    .map_err(|e| Error::from(transport::Error::from(e)))?;
-            proofs
-                .add_account(AccountPublicKey(key), &accounts, self.limits.proof)
-                .map_err(|e| match e {
-                    transport::Error::NotPresent => Error::AccountNotPresent,
-                    e => e.into(),
-                })?;
-            return Ok(Reply::Proof(proofs.serialize(self.limits.proof)?));
+                });
         }
         let contract = self.contract(&tree, key)?;
         if kind == Kind::Metadata {
