@@ -683,8 +683,10 @@ impl Write for Output {
     }
 }
 impl Snapshot {
+    pub(in crate::channels) const MAXIMUM_JSON_BYTES: usize = BYTES;
+
     pub fn json(&self, maximum_bytes: usize) -> Result<Vec<u8>, FormatError> {
-        if maximum_bytes > BYTES {
+        if maximum_bytes > Self::MAXIMUM_JSON_BYTES {
             return Err(FormatError::Capacity);
         }
         let mut out = Output {

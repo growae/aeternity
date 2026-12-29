@@ -16,6 +16,7 @@ use num_bigint::Sign;
 use serde_json::json;
 
 mod budget;
+mod history;
 
 pub(super) struct Session {
     actor: registry::Resident,
@@ -418,17 +419,7 @@ impl Session {
                 let (_, value) = reports::query(query::Reply::ContractCall(call))?;
                 response("dry_run", "call_contract", value)
             }
-            Reply::History(history) => {
-                let bytes = match history.json(self.maximum) {
-                    Ok(b) => b,
-                    Err(_) => return Ok(Outcome::NoReply),
-                };
-                response(
-                    "history",
-                    "fetch",
-                    serde_json::from_slice(&bytes).map_err(|_| Error::Report)?,
-                )
-            }
+            Reply::History(history) => history::reply(&history, self.maximum)?,
             Reply::Query(query::Reply::Balances(values)) => response(
                 "get",
                 "balances",

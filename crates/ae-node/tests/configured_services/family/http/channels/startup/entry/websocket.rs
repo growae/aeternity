@@ -487,7 +487,10 @@ async fn funding_and_update(configured: bool) {
             node.clone(),
             settings.clone(),
             count.clone(),
-            Default::default(),
+            Config {
+                output_bytes: 64 << 20,
+                ..Default::default()
+            },
         )
         .await;
         (address, Some(task))
@@ -559,6 +562,22 @@ async fn funding_and_update(configured: bool) {
     )
     .await;
     assert!(next(&mut a).await["result"]["signed_tx"].is_string());
+    // A history fetch must survive a mixed batch even when the socket
+    // allows more data than the history serializer can retain.
+    send(
+        &mut a,
+        json!([
+            {"jsonrpc":"2.0","id":5,"method":"channels.history.fetch","params":{"n":1}},
+            {"jsonrpc":"2.0","id":6,"method":"channels.system","params":{"action":"ping"}}
+        ]),
+    )
+    .await;
+    let batch = next(&mut a).await;
+    assert_eq!(batch.as_array().unwrap().len(), 2);
+    assert_eq!(batch[0]["id"], 5);
+    assert_eq!(batch[0]["result"].as_array().unwrap().len(), 1);
+    assert_eq!(batch[1]["id"], 6);
+    assert_eq!(batch[1]["result"]["tag"], "pong");
     a.close(None).await.unwrap();
     b.close(None).await.unwrap();
     if let Some(task) = task_a {
