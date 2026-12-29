@@ -7,7 +7,8 @@ impl<S: NodeReader> Trie<S> {
     pub fn iter_with_options(&self, options: IteratorOptions) -> TrieIterator<'_, S> {
         TrieIterator {
             store: &self.store,
-            stack: vec![(Vec::new(), self.root_reference())],
+            path: Vec::new(),
+            stack: vec![(0, None, self.root_reference())],
             options,
             failed: false,
             key_limit: None,
@@ -192,7 +193,11 @@ pub struct IteratorOptions {
 }
 pub struct TrieIterator<'a, S> {
     store: &'a S,
-    stack: Vec<(Vec<u8>, Reference)>,
+    // Depth-first traversal keeps every pending parent on this path.
+    // Retain its length and the branch edge instead of copying whole
+    // prefixes for siblings. The root and extensions have no extra edge.
+    path: Vec<u8>,
+    stack: Vec<(usize, Option<u8>, Reference)>,
     options: IteratorOptions,
     failed: bool,
     key_limit: Option<usize>,
@@ -209,7 +214,8 @@ impl<S: NodeReader> TrieIterator<'_, S> {
         self.stack.clear();
         Some(Err(Error::ResourceLimit))
     }
-    fn accepted(&self, key: &[u8]) -> bool {
+    fn accepted(&self) -> bool {
+        let key = self.path.as_slice();
         self.options
             .after
             .as_ref()
@@ -237,14 +243,20 @@ impl<S: NodeReader> TrieIterator<'_, S> {
         if self.failed {
             return None;
         }
-        while let Some((mut path, reference)) = self.stack.pop() {
+        while let Some((depth, edge, reference)) = self.stack.pop() {
+            let path = &mut self.path;
+            debug_assert!(depth <= path.len());
+            path.truncate(depth);
+            if let Some(nibble) = edge {
+                path.push(nibble);
+            }
             if self.key_limit.is_some_and(|n| path.len() > n) {
                 return self.fail_limit();
             }
             // Seek past whole subtrees below an exclusive cursor. A prefix of
             // the cursor still needs traversal to find its later descendants.
             if self.options.after.as_ref().is_some_and(|after| {
-                path.as_slice() < after.as_slice() && !after.as_slice().starts_with(&path)
+                path.as_slice() < after.as_slice() && !after.as_slice().starts_with(path)
             }) {
                 continue;
             }
@@ -255,7 +267,7 @@ impl<S: NodeReader> TrieIterator<'_, S> {
                 .options
                 .prefix
                 .as_ref()
-                .is_some_and(|p| !p.0.starts_with(&path) && !path.starts_with(&p.0))
+                .is_some_and(|p| !p.0.starts_with(path) && !path.starts_with(&p.0))
             {
                 continue;
             }
@@ -273,8 +285,8 @@ impl<S: NodeReader> TrieIterator<'_, S> {
                         return self.fail_limit();
                     }
                     path.extend(tail);
-                    if self.accepted(&path) {
-                        return Some(Ok((Nibbles(path), value)));
+                    if self.accepted() {
+                        return Some(Ok((Nibbles(self.path.clone()), value)));
                     }
                 }
                 Node::Extension { path: tail, child } => {
@@ -282,7 +294,7 @@ impl<S: NodeReader> TrieIterator<'_, S> {
                         return self.fail_limit();
                     }
                     path.extend(tail);
-                    self.stack.push((path, Reference::Hash(child)));
+                    self.stack.push((path.len(), None, Reference::Hash(child)));
                 }
                 Node::Branch { children, value } => {
                     if self.key_limit == Some(path.len())
@@ -292,13 +304,11 @@ impl<S: NodeReader> TrieIterator<'_, S> {
                     }
                     for (n, child) in children.into_iter().enumerate().rev() {
                         if !child.is_empty() {
-                            let mut next = path.clone();
-                            next.push(n as u8);
-                            self.stack.push((next, child));
+                            self.stack.push((path.len(), Some(n as u8), child));
                         }
                     }
-                    if !value.is_empty() && self.accepted(&path) {
-                        return Some(Ok((Nibbles(path), value)));
+                    if !value.is_empty() && self.accepted() {
+                        return Some(Ok((Nibbles(self.path.clone()), value)));
                     }
                 }
             }
@@ -616,6 +626,29 @@ mod tests {
         );
         assert!(tree.read_only_subtree(&Nibbles(vec![0, 1])).is_err());
     }
+    #[test]
+    fn iteration_restores_ancestors_across_extensions_and_deferred_siblings() {
+        let mut rows = Vec::new();
+        let mut prefix = vec![4, 5, 6];
+        for depth in 1..=64u8 {
+            // This branch has a value, a deeper descendant and a later sibling.
+            rows.push((Nibbles(prefix.clone()), vec![depth; 40]));
+            let mut sibling = prefix.clone();
+            sibling.extend([15, depth % 16]);
+            rows.push((Nibbles(sibling), vec![depth]));
+            prefix.extend([0, 1, 2]);
+        }
+        rows.push((Nibbles(prefix), vec![99]));
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        let tree = Trie::from_sorted_bytes(MemoryStore::default(), &rows).unwrap();
+        let actual = tree.iter().collect::<Result<Vec<_>, _>>().unwrap();
+        let expected = rows
+            .into_iter()
+            .map(|(key, value)| (key, Value::Bytes(value)))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+    }
+
     #[test]
     fn exclusive_cursor_seeks_without_reading_earlier_subtrees() {
         use std::cell::Cell;
