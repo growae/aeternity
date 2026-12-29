@@ -9,6 +9,44 @@ fn id(kind: ApiType, value: &J) -> [u8; 32] {
         .unwrap()
 }
 
+// The stored proof belongs to the first microblock of a later Ceres
+// generation. Bind it to the signed header independently of the replay.
+fn check_proof_header(root: [u8; 32]) {
+    let anchor: J = serde_json::from_str(include_str!(
+        "../../../fixtures/mainnet_fate_continuity_anchor.json"
+    ))
+    .unwrap();
+    let decode =
+        |name: &str| Header::decode(&bytes(&anchor[name]), HeaderMode::ProofOfWork).unwrap();
+    let opening = decode("opening");
+    let micro = decode("micro");
+    let (Header::Key(k), Header::Micro(m)) = (&opening, &micro) else {
+        panic!("wrong proof anchor type")
+    };
+    let key_hash = id(ApiType::KeyBlockHash, &anchor["key_hash"]);
+    assert_eq!(opening.hash().unwrap().0, key_hash);
+    assert_eq!(
+        micro.hash().unwrap().0,
+        id(ApiType::MicroBlockHash, &anchor["micro_hash"])
+    );
+    let height = anchor["height"].as_u64().unwrap();
+    assert_eq!(k.common.height, height);
+    assert_eq!(
+        k.common.version,
+        NetworkProfile::mainnet().scheduled_protocol_at(height) as u32
+    );
+    assert_eq!(m.common.height, height);
+    assert_eq!(m.common.version, k.common.version);
+    assert_eq!(m.common.previous_hash, key_hash);
+    assert_eq!(m.common.previous_key_hash, key_hash);
+    assert!(ae_crypto::verify_ed25519(
+        &AccountPublicKey(k.miner),
+        &micro.signature_bytes().unwrap(),
+        &Signature(m.signature)
+    ));
+    assert_eq!(m.common.state_hash, root);
+}
+
 // The later proof is independent of the account refreshes used to start
 // each microblock. Neither contract code nor store entries are refreshed.
 fn check_final_store(state: &Trees, fixture: &J, contract: [u8; 32]) {
@@ -17,6 +55,7 @@ fn check_final_store(state: &Trees, fixture: &J, contract: [u8; 32]) {
     let proof = Proofs::deserialize(&raw, limits).unwrap();
     assert_eq!(proof.serialize(limits).unwrap(), raw);
     assert_eq!(proof.hash().0, key(&fixture["root"]));
+    check_proof_header(proof.hash().0);
     let address = AccountPublicKey(contract);
     let account = state.accounts.lookup(address).unwrap().unwrap();
     proof.verify_account(address, &account, limits).unwrap();
