@@ -1,10 +1,7 @@
 // Use the same signed histories as the joined tests. The parent owns the
 // temporary chain directory across all child exits.
 use super::*;
-use std::{mem::ManuallyDrop, process::Command, time::Instant};
-
-const STEP: &str = "AE_TEST_CERES_REOPEN_STEP";
-const EXIT_AFTER_COMMIT: i32 = 76;
+use restart_child::{EXIT_AFTER_COMMIT, run_stage};
 
 fn cuts(first: usize) -> Vec<Stage> {
     let mut cuts = Vec::new();
@@ -27,36 +24,7 @@ fn check_restarts(profile: usize, first: usize) {
     let child_name = format!("{}::open_stage", module_path!().split_once("::").unwrap().1);
     let final_step = cuts(first).len() + 1;
     for step in 0..=final_step {
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .current_dir(&lab.0)
-            .args(["--exact", &child_name, "--ignored", "--nocapture"])
-            .env(STEP, format!("{profile}:{first}:{step}"))
-            .spawn()
-            .unwrap();
-        let until = Instant::now() + Duration::from_secs(120);
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            if Instant::now() >= until {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("Ceres child timed out at stage {step}")
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        };
-        assert_eq!(
-            status.code(),
-            Some(if step == final_step {
-                0
-            } else {
-                EXIT_AFTER_COMMIT
-            }),
-            "stage {step}"
-        );
-        // A filtered-out child would also return zero on the final read.
-        let marker = lab.0.join(format!("checked-{step}"));
-        let status = repo::Status::decode(&std::fs::read(marker).unwrap()).unwrap();
+        let status = run_stage(&lab, &child_name, [profile, first, step], final_step);
         if step == final_step {
             assert_eq!(status.revision, 455);
             assert_eq!(status.tip, Some(id(&maps["blocks"][438])));
@@ -84,22 +52,10 @@ fn interrupted_names_first_profile_1() {
 #[tokio::test]
 #[ignore = "one bounded stage invoked by a process restart controller"]
 async fn open_stage() {
-    let args = std::env::var(STEP).unwrap();
-    let [profile, first, step]: [usize; 3] = args
-        .split(':')
-        .map(|v| v.parse().unwrap())
-        .collect::<Vec<_>>()
-        .try_into()
-        .unwrap();
+    let (lab, [profile, first, step]) = restart_child::open();
     assert!(first <= 1 && profile <= 1);
     let stages = cuts(first);
     assert!(step <= stages.len() + 1);
-    let root = std::env::current_dir().unwrap();
-    assert!(
-        root.join("data/aecore/.genesis/accounts_test.json")
-            .is_file()
-    );
-    let lab = ManuallyDrop::new(Lab(root));
     let (maps, names) = histories();
     let branches = [&maps, &names].map(|f| f["blocks"].as_array().unwrap().as_slice());
     let spec = profile::specification(&maps["fate_profiles"][profile]);

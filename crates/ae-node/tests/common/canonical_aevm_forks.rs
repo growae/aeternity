@@ -62,6 +62,8 @@ pub mod mutable;
 mod naming;
 #[path = "execution_profile.rs"]
 mod profile;
+#[path = "canonical_restart.rs"]
+mod restart_child;
 #[path = "canonical_shared_maps.rs"]
 mod shared_maps;
 use ae_chain::{

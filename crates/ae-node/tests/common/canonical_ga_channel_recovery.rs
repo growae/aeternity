@@ -1,6 +1,9 @@
 use super::*;
 use ae_storage::Database;
 
+#[path = "canonical_ga_channel_restart.rs"]
+mod interrupted;
+
 fn check(db: &Database, fixture: &J, last: usize) {
     let data = &fixture["ga_channel"];
     let rows = data["blocks"].as_array().unwrap();

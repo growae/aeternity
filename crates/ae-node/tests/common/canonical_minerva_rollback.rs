@@ -38,7 +38,7 @@ fn observations(row: &J) -> &[J] {
         .unwrap()
 }
 
-fn check_history(
+pub(super) fn check_history(
     db: &Database,
     rows: &[J],
     boundary: usize,
@@ -97,7 +97,7 @@ fn minerva_contracts(db: &Database, fixture: &J, last: usize) {
     }
 }
 
-fn rollback(db: &Database, rows: &[J], boundary: usize) -> repo::Change {
+pub(super) fn rollback(db: &Database, rows: &[J], boundary: usize) -> repo::Change {
     let old = db.view().unwrap();
     let target = hash(&rows[boundary]["hash"]);
     // A hash target deletes later micros at the same height. A height
