@@ -158,21 +158,7 @@ impl Envelope<'_> {
                 .encode()
                 .map_err(|_| Error::Corrupt("stored header"))?;
             let size = if let Header::Micro(m) = &self.header {
-                let proof = if self.proof.is_empty() {
-                    0
-                } else {
-                    binary_size(self.proof)?
-                };
-                let version = Unsigned::from(u64::from(m.common.version));
-                let payload = 1usize
-                    .checked_add(binary_size(version.as_bytes())?)
-                    .and_then(|n| n.checked_add(framed_size(wire_payload).ok()?))
-                    .and_then(|n| n.checked_add(framed_size(proof).ok()?))
-                    .ok_or(Error::ResourceLimit)?;
-                header
-                    .len()
-                    .checked_add(framed_size(payload)?)
-                    .ok_or(Error::ResourceLimit)?
+                micro_size(header.len(), m.common.version, wire_payload, self.proof)?
             } else {
                 header.len()
             };
@@ -188,21 +174,6 @@ fn blob<'a>(value: &Rlp<'a>) -> Result<&'a [u8], Error> {
         Ok(bytes)
     } else {
         Err(Error::Corrupt("block record fields"))
-    }
-}
-fn framed_size(payload: usize) -> Result<usize, Error> {
-    let prefix = if payload <= 55 {
-        1
-    } else {
-        1 + (usize::BITS - payload.leading_zeros()).div_ceil(8) as usize
-    };
-    payload.checked_add(prefix).ok_or(Error::ResourceLimit)
-}
-fn binary_size(bytes: &[u8]) -> Result<usize, Error> {
-    if matches!(bytes, [byte] if *byte <= 0x7f) {
-        Ok(1)
-    } else {
-        framed_size(bytes.len())
     }
 }
 fn parse<'a>(bytes: &'a [u8], config: &ReadConfig) -> Result<Envelope<'a>, Error> {

@@ -405,3 +405,53 @@ fn generation_reads_require_bodies_only_for_selected_micros() {
         ))
     ));
 }
+
+#[test]
+fn generation_views_share_exact_wire_byte_and_item_limits() {
+    let node = Node::new();
+    let [key, micro] = commit_bootstrap(&node);
+    let view = node.db.view().unwrap();
+    let hash = key.hash().unwrap();
+    let key = key.encode().unwrap();
+    let expected = micro.encode().unwrap();
+    let exact = serving::Limits {
+        items: 2,
+        bytes: key.len() + expected.len(),
+    };
+    let bytes = serving::encoded_generation(&view, hash, true, exact)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bytes.key, key);
+    assert_eq!(bytes.micros, [expected]);
+    let hashes = serving::generation_summary(&view, hash, true, exact)
+        .unwrap()
+        .unwrap();
+    assert_eq!(hashes.micros, [micro.hash().unwrap()]);
+    assert_eq!(
+        serving::generation(&view, hash, true, exact)
+            .unwrap()
+            .unwrap()
+            .micros,
+        [micro]
+    );
+    for short in [
+        serving::Limits { items: 1, ..exact },
+        serving::Limits {
+            bytes: exact.bytes - 1,
+            ..exact
+        },
+    ] {
+        assert!(matches!(
+            serving::generation(&view, hash, true, short),
+            Err(Error::ResourceLimit)
+        ));
+        assert!(matches!(
+            serving::encoded_generation(&view, hash, true, short),
+            Err(Error::ResourceLimit)
+        ));
+        assert!(matches!(
+            serving::generation_summary(&view, hash, true, short),
+            Err(Error::ResourceLimit)
+        ));
+    }
+}

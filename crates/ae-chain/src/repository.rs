@@ -692,18 +692,21 @@ impl<S: Read> View<S> {
         &self.source
     }
     pub fn block(&self, h: Hash256) -> Result<Option<Block>, Error> {
+        Ok(self.block_with_size(h)?.map(|(block, _)| block))
+    }
+    fn block_with_size(&self, h: Hash256) -> Result<Option<(Block, usize)>, Error> {
         self.source
             .get_bounded(&key(BLOCKS, h.0), self.config.max_block_bytes)?
             .map(|b| self.block_from_record(h, &b))
             .transpose()
     }
     // Full validation for both point reads and records visited on this view.
-    fn block_from_record(&self, h: Hash256, bytes: &[u8]) -> Result<Block, Error> {
-        let block = blocks::decode(self, bytes)?;
+    fn block_from_record(&self, h: Hash256, bytes: &[u8]) -> Result<(Block, usize), Error> {
+        let (block, wire_size) = blocks::decode(self, bytes)?;
         if block.hash().map_err(|_| Error::Corrupt("block hash"))? != h {
             return Err(Error::Corrupt("block identity"));
         }
-        Ok(block)
+        Ok((block, wire_size))
     }
     // Authenticate only the header. This does not load transaction records or
     // validate transaction/proof contents and cannot replace block validation.

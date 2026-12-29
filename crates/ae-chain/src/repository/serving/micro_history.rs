@@ -43,8 +43,10 @@ pub fn micro_blocks_between<S: Read>(
             if limits.blocks.items == 0 || limits.blocks.bytes == 0 {
                 return Err(Error::ResourceLimit);
             }
-            let block = view.require_block(terminal)?;
-            charge(&block, &mut limits.blocks)?;
+            let (block, bytes) = view
+                .block_with_size(terminal)?
+                .ok_or(Error::Missing(terminal))?;
+            charge(bytes, &mut limits.blocks)?;
             output.push(block);
         }
         current = previous;

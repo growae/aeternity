@@ -23,29 +23,48 @@ fn validate_presence(header: &Header, present: bool) -> Result<(), Error> {
     }
     Ok(())
 }
-fn bounded(block: &Block, config: &ReadConfig) -> Result<(), Error> {
-    let mut size = block
-        .header()
-        .encode()
-        .map_err(|_| Error::UnsupportedBlock)?
-        .len();
-    if let Block::Micro(m) = block {
-        if m.transactions.len() > config.max_transactions {
-            return Err(Error::ResourceLimit);
-        }
-        for tx in &m.transactions {
-            size = size
-                .checked_add(tx.encode().len())
-                .ok_or(Error::ResourceLimit)?;
-            if size > config.max_block_bytes {
-                return Err(Error::ResourceLimit);
-            }
-        }
+fn framed_size(payload: usize) -> Result<usize, Error> {
+    let prefix = if payload <= 55 {
+        1
+    } else {
+        1 + (usize::BITS - payload.leading_zeros()).div_ceil(8) as usize
+    };
+    payload.checked_add(prefix).ok_or(Error::ResourceLimit)
+}
+fn binary_size(bytes: &[u8]) -> Result<usize, Error> {
+    if matches!(bytes, [byte] if *byte <= 0x7f) {
+        Ok(1)
+    } else {
+        framed_size(bytes.len())
     }
-    if block.encode().map_err(|_| Error::UnsupportedBlock)?.len() > config.max_block_bytes {
-        return Err(Error::ResourceLimit);
-    }
-    Ok(())
+}
+// Wire microblocks contain a header followed by one RLP object. Its tag
+// occupies one byte, and transactions and the optional proof each have
+// their own list framing. Compact records store only transaction hashes.
+fn micro_size(
+    header: usize,
+    version: u32,
+    transactions: usize,
+    proof: &[u8],
+) -> Result<usize, Error> {
+    let version = Unsigned::from(u64::from(version));
+    let proof = if proof.is_empty() {
+        0
+    } else {
+        binary_size(proof)?
+    };
+    let fields = [
+        1,
+        binary_size(version.as_bytes())?,
+        framed_size(transactions)?,
+        framed_size(proof)?,
+    ];
+    let payload = fields.into_iter().try_fold(0usize, |size, field| {
+        size.checked_add(field).ok_or(Error::ResourceLimit)
+    })?;
+    header
+        .checked_add(framed_size(payload)?)
+        .ok_or(Error::ResourceLimit)
 }
 pub(super) fn encode(block: &Block, config: &ReadConfig) -> Result<Vec<u8>, Error> {
     encode_with_presence(block, config, false)
@@ -55,31 +74,50 @@ pub(super) fn encode_with_presence(
     config: &ReadConfig,
     present: bool,
 ) -> Result<Vec<u8>, Error> {
-    bounded(block, config)?;
+    encode_record(block, config, present).map(|(record, _)| record)
+}
+fn encode_record(
+    block: &Block,
+    config: &ReadConfig,
+    present: bool,
+) -> Result<(Vec<u8>, usize), Error> {
     let present = present && matches!(block, Block::Key(k) if k.seal == [0; 42]);
     let header = block
         .header()
         .encode()
         .map_err(|_| Error::UnsupportedBlock)?;
+    let mut hashes = Vec::new();
+    let mut proof = Vec::new();
+    let wire_size = match block {
+        Block::Key(_) => header.len(),
+        Block::Micro(m) => {
+            if m.transactions.len() > config.max_transactions {
+                return Err(Error::ResourceLimit);
+            }
+            let mut payload = 0usize;
+            for tx in &m.transactions {
+                let encoded = tx.encode();
+                payload = payload
+                    .checked_add(binary_size(&encoded)?)
+                    .ok_or(Error::ResourceLimit)?;
+                if payload > config.max_block_bytes.saturating_sub(header.len()) {
+                    return Err(Error::ResourceLimit);
+                }
+                hashes.push(binary(blake2b_256(&encoded).0));
+            }
+            if let Some(p) = &m.proof {
+                proof = p.encode().map_err(|_| Error::UnsupportedBlock)?;
+            }
+            micro_size(header.len(), m.header.common.version, payload, &proof)?
+        }
+    };
+    if wire_size > config.max_block_bytes {
+        return Err(Error::ResourceLimit);
+    }
     if Header::decode(&header, config.mode).map_err(|_| Error::UnsupportedBlock)? != block.header()
     {
         return Err(Error::UnsupportedBlock);
     }
-    let (hashes, proof) = match block {
-        Block::Key(_) => (vec![], vec![]),
-        Block::Micro(m) => (
-            m.transactions
-                .iter()
-                .map(|tx| binary(tx.hash().0))
-                .collect(),
-            m.proof
-                .as_ref()
-                .map(|p| p.encode())
-                .transpose()
-                .map_err(|_| Error::UnsupportedBlock)?
-                .unwrap_or_default(),
-        ),
-    };
     if let Block::Micro(m) = block
         && let Some(original) = &m.proof
         && fraud::Proof::decode(&proof, config.mode, config.body).map_err(fraud_error)?
@@ -98,9 +136,9 @@ pub(super) fn encode_with_presence(
     if out.len() > config.max_block_bytes {
         return Err(Error::ResourceLimit);
     }
-    Ok(out)
+    Ok((out, wire_size))
 }
-pub(super) fn decode<S: Read>(view: &View<S>, bytes: &[u8]) -> Result<Block, Error> {
+pub(super) fn decode<S: Read>(view: &View<S>, bytes: &[u8]) -> Result<(Block, usize), Error> {
     decode_with_transactions(view, bytes, |hash| view.transaction(hash))
 }
 pub(super) fn decode_with_transactions<S: Read>(
@@ -110,7 +148,7 @@ pub(super) fn decode_with_transactions<S: Read>(
         Hash256,
     )
         -> Result<Option<ae_tx::SignedTransaction<ae_tx::Transaction>>, Error>,
-) -> Result<Block, Error> {
+) -> Result<(Block, usize), Error> {
     let config = view.config();
     if bytes.len() > config.max_block_bytes {
         return Err(Error::ResourceLimit);
@@ -134,7 +172,7 @@ pub(super) fn decode_with_transactions<S: Read>(
                 *tx = latest;
             }
         }
-        return Ok(block);
+        return Ok((block, bytes.len()));
     }
     let (payload, present) = payload(bytes)?;
     let rlp = ae_codec::rlp::decode_with_limits(payload, config.body).map_err(|e| {
@@ -191,10 +229,11 @@ pub(super) fn decode_with_transactions<S: Read>(
             })
         }
     };
-    if encode_with_presence(&block, config, present)? != bytes {
+    let (record, wire_size) = encode_record(&block, config, present)?;
+    if record != bytes {
         return Err(Error::Corrupt("block record encoding"));
     }
-    Ok(block)
+    Ok((block, wire_size))
 }
 fn fraud_error(error: fraud::Error) -> Error {
     if matches!(
@@ -215,5 +254,41 @@ fn read_error(error: crate::block::Error) -> Error {
         }
         e if e.is_operational() => Error::ResourceLimit,
         _ => Error::Corrupt("legacy block encoding"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transport_size_matches_rlp_at_prefix_boundaries() {
+        for version in [1, 4, 127, 128, 256, u32::MAX] {
+            for length in [0, 1, 2, 54, 55, 56, 127, 255, 256, 65535, 65536] {
+                let tx = vec![0x7f; length];
+                let proof = vec![0x80; length];
+                let version_bytes = Unsigned::from(u64::from(version));
+                let body = list(vec![
+                    binary([ae_codec::object::ObjectTag::MicroBlock as u8]),
+                    binary(version_bytes.as_bytes()),
+                    list(vec![binary(&tx)]),
+                    list(if proof.is_empty() {
+                        vec![]
+                    } else {
+                        vec![binary(&proof)]
+                    }),
+                ])
+                .encode();
+                assert_eq!(
+                    micro_size(216, version, binary_size(&tx).unwrap(), &proof),
+                    Ok(216 + body.len())
+                );
+            }
+        }
+        assert_eq!(
+            micro_size(216, 1, usize::MAX, &[]),
+            Err(Error::ResourceLimit)
+        );
+        assert_eq!(micro_size(usize::MAX, 1, 0, &[]), Err(Error::ResourceLimit));
     }
 }

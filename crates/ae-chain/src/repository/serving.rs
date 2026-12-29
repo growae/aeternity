@@ -12,9 +12,9 @@ pub struct Limits {
     pub bytes: usize,
 }
 #[derive(Debug)]
-pub struct Generation {
-    pub key: Block,
-    pub micros: Vec<Block>,
+pub struct Generation<T = Block> {
+    pub key: T,
+    pub micros: Vec<T>,
 }
 #[derive(Debug)]
 pub struct GenerationSummary {
@@ -73,14 +73,11 @@ pub fn successors<S: Read>(
     Ok(Some(out))
 }
 
-fn charge(block: &Block, limits: &mut Limits) -> Result<(), Error> {
+fn charge(bytes: usize, limits: &mut Limits) -> Result<(), Error> {
     limits.items = limits.items.checked_sub(1).ok_or(Error::ResourceLimit)?;
-    let bytes = block
-        .encode()
-        .map_err(|_| Error::Corrupt("block encoding"))?;
     limits.bytes = limits
         .bytes
-        .checked_sub(bytes.len())
+        .checked_sub(bytes)
         .ok_or(Error::ResourceLimit)?;
     Ok(())
 }
@@ -91,13 +88,42 @@ pub fn generation<S: Read>(
     forward: bool,
     limits: Limits,
 ) -> Result<Option<Generation>, Error> {
+    collect_generation(view, hash, forward, limits, Ok)
+}
+
+// Peer replies need canonical bytes. Release each decoded microblock before
+// reading the next one, retaining only the bytes that go into the reply.
+pub fn encoded_generation<S: Read>(
+    view: &View<S>,
+    hash: Hash256,
+    forward: bool,
+    limits: Limits,
+) -> Result<Option<Generation<Vec<u8>>>, Error> {
+    collect_generation(view, hash, forward, limits, |block| {
+        block.encode().map_err(|_| Error::Corrupt("block encoding"))
+    })
+}
+
+fn collect_generation<S: Read, T>(
+    view: &View<S>,
+    hash: Hash256,
+    forward: bool,
+    limits: Limits,
+    convert: impl Fn(Block) -> Result<T, Error>,
+) -> Result<Option<Generation<T>>, Error> {
     let mut micros = Vec::new();
-    let key = walk_generation(view, hash, forward, limits, |block| {
-        micros.push(block);
+    let Some(key) = walk_generation(view, hash, forward, limits, |_, block| {
+        micros.push(convert(block)?);
         Ok(())
-    })?;
+    })?
+    else {
+        return Ok(None);
+    };
     micros.reverse();
-    Ok(key.map(|key| Generation { key, micros }))
+    Ok(Some(Generation {
+        key: convert(key)?,
+        micros,
+    }))
 }
 
 // Preserve full-block availability and traversal semantics while retaining
@@ -109,8 +135,8 @@ pub fn generation_summary<S: Read>(
     limits: Limits,
 ) -> Result<Option<GenerationSummary>, Error> {
     let mut micros = Vec::new();
-    let key = walk_generation(view, hash, forward, limits, |block| {
-        micros.push(block.hash().map_err(|_| Error::Corrupt("micro hash"))?);
+    let key = walk_generation(view, hash, forward, limits, |hash, _| {
+        micros.push(hash);
         Ok(())
     })?;
     let Some(Block::Key(key)) = key else {
@@ -125,9 +151,9 @@ fn walk_generation<S: Read>(
     hash: Hash256,
     forward: bool,
     mut limits: Limits,
-    mut visit: impl FnMut(Block) -> Result<(), Error>,
+    mut visit: impl FnMut(Hash256, Block) -> Result<(), Error>,
 ) -> Result<Option<Block>, Error> {
-    let Some(block @ Block::Key(_)) = view.block(hash)? else {
+    let Some((block @ Block::Key(_), key_bytes)) = view.block_with_size(hash)? else {
         return Ok(None);
     };
     let header = block.header();
@@ -164,7 +190,7 @@ fn walk_generation<S: Read>(
             Hash256(next.common.previous_hash)
         }
     };
-    charge(&block, &mut limits)?;
+    charge(key_bytes, &mut limits)?;
     let mb_height = match (view.config().mode, forward) {
         (HeaderMode::ProofOfWork, false) => height.checked_sub(1),
         (HeaderMode::ProofOfWork, true) | (HeaderMode::Hyperchain, false) => Some(height),
@@ -180,16 +206,19 @@ fn walk_generation<S: Read>(
             if view.source().get(&key(HEIGHTS, index))?.is_none() {
                 break;
             }
-            let block = view.require_block(cursor)?;
+            let (block, bytes) = view
+                .block_with_size(cursor)?
+                .ok_or(Error::Missing(cursor))?;
             if block.header().common().height != mb_height {
                 return Err(Error::Corrupt("generation height index"));
             }
             let Block::Micro(ref micro) = block else {
                 break;
             };
-            cursor = Hash256(micro.header.common.previous_hash);
-            charge(&block, &mut limits)?;
-            visit(block)?;
+            let previous = Hash256(micro.header.common.previous_hash);
+            charge(bytes, &mut limits)?;
+            visit(cursor, block)?;
+            cursor = previous;
         }
     }
     Ok(Some(block))

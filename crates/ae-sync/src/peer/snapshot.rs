@@ -1,7 +1,4 @@
-use ae_chain::{
-    block::Block,
-    repository::{self, Read, View, serving},
-};
+use ae_chain::repository::{self, Read, View, serving};
 use ae_codec::headers::Header;
 use ae_p2p::{
     message::{self, Kind, Message, Value},
@@ -128,27 +125,19 @@ pub fn serve<S: Read>(
                 unreachable!("decoded schema")
             };
             let result = hash(&fields["hash"])
-                .map(|h| serving::generation(chain, h, forward, serving_limits(limits)))
+                .map(|h| serving::encoded_generation(chain, h, forward, serving_limits(limits)))
                 .transpose()?
                 .flatten();
             let Some(generation) = result else {
                 return refusal(Kind::Generation, b"block_not_found", limits).map(Some);
             };
-            let encode =
-                |block: Block| block.encode().map(Value::Binary).map_err(|_| Error::Header);
             answer(
                 Kind::Generation,
                 BTreeMap::from([
-                    ("key_block".into(), encode(generation.key)?),
+                    ("key_block".into(), Value::Binary(generation.key)),
                     (
                         "micro_blocks".into(),
-                        Value::List(
-                            generation
-                                .micros
-                                .into_iter()
-                                .map(encode)
-                                .collect::<Result<_, _>>()?,
-                        ),
+                        Value::List(generation.micros.into_iter().map(Value::Binary).collect()),
                     ),
                     ("forward".into(), Value::Boolean(forward)),
                 ]),

@@ -221,7 +221,7 @@ impl Update {
             .get(&key(BLOCKS, hash.0))
             .and_then(Option::as_ref)
             .ok_or(Error::Corrupt("missing staged block"))?;
-        let block = blocks::decode_with_transactions(view, raw, |h| {
+        let (block, _) = blocks::decode_with_transactions(view, raw, |h| {
             match self.writes.get(&key(TRANSACTIONS, h.0)) {
                 Some(Some(raw)) => {
                     let tx = ae_tx::storage::decode(raw, view.config().transaction_record())?;
