@@ -5,7 +5,7 @@ use ae_state::{
     Trees,
     accounts::Accounts,
     calls::{Call, ReturnType},
-    names::NamePointerResolver,
+    names::resolve_name_id,
 };
 use ae_trie::{NodeReader, NodeWriter};
 use ae_tx::{ContractOperation, ContractTransaction};
@@ -372,17 +372,10 @@ fn prepare_call<A: NodeWriter + Clone, C: NodeWriter + Clone>(
                 "contract_call_by_name_hash_not_available_at_protocol",
             ));
         }
-        let key = next
-            .names
-            .resolve_id(target.value, b"contract_pubkey")?
-            .value;
+        let (name, id) = resolve_name_id(next.names.tree(), target.value, b"contract_pubkey")?;
         // Original name lookup enters the primop cache, flushed before the VM.
-        let name = next
-            .names
-            .name(target.value)?
-            .ok_or(ae_state::names::Error::NameNotFound)?;
         next.names.enter_name(&name)?;
-        key
+        id.value
     } else {
         target.value
     };

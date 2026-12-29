@@ -214,14 +214,25 @@ impl<S: NodeReader> NameResolver for Trie<S> {
 }
 impl<S: NodeReader> NamePointerResolver for Trie<S> {
     fn resolve_id(&self, hash: [u8; 32], pointer: &[u8]) -> Result<Id, Error> {
-        let Some(ae_trie::Value::Bytes(bytes)) = self.get(&Nibbles::from_bytes(&hash))? else {
-            return Err(Error::NameNotFound);
-        };
-        let name = Name::deserialize(hash, &bytes)?;
-        match name.resolve(pointer)? {
-            // The legacy resolver accepts any admitted ID tag here.
-            PointerValue::Id(id) => Ok(*id),
-            PointerValue::Data(_) => Err(Error::PointerNotId),
-        }
+        resolve_name_id(self, hash, pointer).map(|(_, id)| id)
     }
+}
+
+// aeprimop:int_resolve_name retains the exact object it resolved, so it
+// can flush the name to the expiry index before entering a contract.
+pub fn resolve_name_id(
+    tree: &Trie<impl NodeReader>,
+    hash: [u8; 32],
+    pointer: &[u8],
+) -> Result<(Name, Id), Error> {
+    let Some(ae_trie::Value::Bytes(bytes)) = tree.get(&Nibbles::from_bytes(&hash))? else {
+        return Err(Error::NameNotFound);
+    };
+    let name = Name::deserialize(hash, &bytes)?;
+    // The legacy resolver accepts any admitted ID tag here.
+    let id = match name.resolve(pointer)? {
+        PointerValue::Id(id) => *id,
+        PointerValue::Data(_) => return Err(Error::PointerNotId),
+    };
+    Ok((name, id))
 }

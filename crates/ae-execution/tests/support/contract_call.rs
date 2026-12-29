@@ -568,3 +568,87 @@ fn fate_advance_exhaustion_reports_operational_context_without_publishing() {
         contracts::process_call(&tx, &mut t, &context, &config, Limits::default(), 10000).unwrap();
     check(row, &t, &receipt);
 }
+
+#[test]
+fn named_targets_resolve_once_and_match_native_outcomes() {
+    use ae_tx::ContractOperation;
+    use oracle_write_tests::{Faults, fault_host};
+    let order = otp_order::profile(&CALLS["profile"]);
+    let overrides = Overrides::default();
+    let mut counts = [0; 9];
+    for row in rows(&CALLS["cases"]) {
+        let Some(id @ 38..=46) = row["case_id"].as_u64() else {
+            continue;
+        };
+        counts[(id - 38) as usize] += 1;
+        let tx = transaction(row);
+        let ContractOperation::Call { contract, .. } = tx.operation() else {
+            unreachable!()
+        };
+        assert_eq!(contract.tag, ae_types::IdTag::Name);
+        let host = fault_host(chain(row), &Faults::default());
+        let mut t = trees(row, &host);
+        // Count only name-tree and expiry-index reads. Derive the budget from
+        // the same input, independently of trie shape and storage layout.
+        let counter = Faults::default();
+        t.names = fault_host(chain(row), &counter).names;
+        let mut control = t.names.clone();
+        let context = tx_context(row);
+        counter.reads_left.set(Some(usize::MAX));
+        if context.protocol >= ae_protocol::Protocol::Ceres {
+            let resolved = control.name(contract.value).unwrap();
+            if let Some(name) = resolved.filter(|_| row["result"]["kind"] == "ok") {
+                control.enter_name(&name).unwrap();
+            }
+        }
+        let budget = usize::MAX - counter.reads_left.get().unwrap();
+        let vm = vm_context(row);
+        let config = Config {
+            control: None,
+            diagnostic_profile: ae_vm_fate::diagnostic::Profile::Test,
+            context: &vm,
+            order: &order,
+            overrides: &overrides,
+            environment: &host.environment,
+            history: host.history.clone(),
+            auth_tx: None,
+            metering_floor: None,
+        };
+        if id == 38 && context.protocol >= ae_protocol::Protocol::Ceres {
+            assert!(budget > 0);
+            let mut expired = tx.clone();
+            expired.set_ttl((context.height - 1).into());
+            counter.reads_left.set(Some(0));
+            assert!(matches!(
+                contracts::process_call(
+                    &expired,
+                    &mut t,
+                    &context,
+                    &config,
+                    Limits::default(),
+                    10000
+                ),
+                Err(contracts::Error::Primitive(ae_execution::Error::TtlExpired))
+            ));
+            counter.reads_left.set(None);
+            assert_eq!(publication_tests::snapshot(&t), row["initial"]);
+        }
+        counter.reads_left.set(Some(usize::MAX));
+        let result =
+            contracts::process_call(&tx, &mut t, &context, &config, Limits::default(), 10000);
+        let reads = usize::MAX - counter.reads_left.take().unwrap();
+        match result {
+            Ok(receipt) => check(row, &t, &receipt),
+            Err(e) => {
+                assert_eq!(failure(&e), row["result"]);
+                assert_eq!(publication_tests::snapshot(&t), row["initial"]);
+            }
+        }
+        assert_eq!(
+            reads, budget,
+            "protocol {}, VM {}, case {id}",
+            row["protocol"], row["vm"]
+        );
+    }
+    assert_eq!(counts, [8; 9]);
+}
