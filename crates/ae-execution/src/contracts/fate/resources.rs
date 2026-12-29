@@ -14,11 +14,12 @@ use ae_vm_fate::{
 /// the repeated visits to 2,000 longer keys charge 2,514,337,461 bytes
 /// in the projected call even with no hits. At 274,789, visits to 2,000
 /// longer keys and the returned pairs charge 6,573,472,736 bytes.
-/// These cumulative charges do not reserve memory or change the
-/// per-operation ceiling.
+/// At 320,980 a name resolution loop revisits live values across 114,495
+/// advances. The projected call charges 311,705,099 nodes. These cumulative
+/// charges do not reserve memory or change the per-operation ceiling.
 pub fn transaction_limits() -> Limits {
     Limits {
-        max_nodes: 256_000_000,
+        max_nodes: 384_000_000,
         max_bytes: 8usize.saturating_mul(1 << 30),
         ..Limits::default()
     }
