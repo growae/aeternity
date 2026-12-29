@@ -31,11 +31,7 @@ pub(crate) fn after_setup(
     mut context: Arc<resolution::Context>,
     cwd: &Path,
 ) -> Result<Arc<resolution::Context>, Error> {
-    if context
-        .operator_environment()
-        .and_then(|env| env.get("setup", "log_dir"))
-        .is_none()
-    {
+    if !context.has_explicit_setting("setup", "log_dir") {
         return Ok(context);
     }
     let expanded = context.expand("setup", &serde_json::json!("$LOG_DIR"))?;
@@ -105,6 +101,53 @@ mod tests {
         Configuration,
         resolution::{Context, Directories},
     };
+    #[test]
+    fn embedded_log_dir_is_fixed_once_for_later_setup_reads() {
+        let mut context = Context::new(Directories {
+            home: "/release".into(),
+            data: "/data".into(),
+            log: "fallback".into(),
+        })
+        .unwrap();
+        context
+            .set(
+                "setup".into(),
+                "log_dir".into(),
+                serde_json::json!("relative//./trace"),
+            )
+            .unwrap();
+        let original = Arc::new(context);
+        let config = Configuration::from_value(serde_json::json!({
+            "sync": {"whitelist_file": "$LOG_DIR/blocks.json"}
+        }))
+        .unwrap();
+        let path = ["sync", "whitelist_file"];
+        let fixed = after_setup(original.clone(), Path::new("/vm")).unwrap();
+        let repeated = after_setup(fixed.clone(), Path::new("/different")).unwrap();
+        assert!(Arc::ptr_eq(&fixed, &repeated));
+        let resolved = config.resolve(&repeated).unwrap();
+        assert_eq!(
+            resolve(&resolved, Path::new("/different")).unwrap().root,
+            Path::new("/vm/relative/trace")
+        );
+        assert_eq!(
+            resolved.get(&path).unwrap().unwrap(),
+            "/vm/relative/trace/blocks.json"
+        );
+        assert_eq!(
+            config
+                .resolve(&original)
+                .unwrap()
+                .get(&path)
+                .unwrap()
+                .unwrap(),
+            "relative//./trace/blocks.json"
+        );
+        assert!(matches!(
+            after_setup(original, Path::new("relative")),
+            Err(Error::Directory)
+        ));
+    }
     #[test]
     fn explicit_level_and_rate_preserve_native_absent_handler_defaults_and_fixed_setup_root() {
         let mut context = Context::new(Directories {

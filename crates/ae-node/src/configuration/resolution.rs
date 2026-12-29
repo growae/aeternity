@@ -116,6 +116,15 @@ impl Context {
     pub fn operator_environment(&self) -> Option<&super::application_input::Environment> {
         self.operator_environment.as_deref()
     }
+    // Check both sources without triggering expansion or treating defaults as overrides.
+    pub(super) fn has_explicit_setting(&self, app: &str, key: &str) -> bool {
+        self.applications
+            .get(app)
+            .is_some_and(|values| values.contains_key(key))
+            || self
+                .operator_environment()
+                .is_some_and(|env| env.get(app, key).is_some())
+    }
     pub(crate) fn operator_path(&self, app: &str, key: &str) -> Result<Option<PathBuf>, Error> {
         let Some(term) = typed::application_term(self, app, &[key])? else {
             return Ok(None);
