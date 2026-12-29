@@ -929,3 +929,116 @@ fn int_to_bytes_reports_native_width_overflow_after_opcode_gas_and_vm_checks() {
         }
     });
 }
+
+#[test]
+fn call_argument_budget_tracks_the_prefix_available_before_and_after_iris() {
+    use ae_vm_fate::{
+        code::{Code, Function},
+        machine::program::{Entry, Outcome as Program},
+        types::Type,
+    };
+
+    each_profile(|executor, mut machine| {
+        machine.meter.gas = 10_000.into();
+        for opcode in [Call, CallT] {
+            let mut code = Code::default();
+            let entry = Entry {
+                function: Value::String(vec![1, 2, 3, 4]),
+                arguments: vec![],
+                call_value: 0.into(),
+                allow_init: false,
+            };
+            let callee = vec![1, 2, 3, 5];
+            let mut blocks = BTreeMap::from([(
+                0,
+                vec![Instruction {
+                    opcode,
+                    operands: vec![Imm(Value::String(callee.clone()))],
+                }],
+            )]);
+            if opcode == Call {
+                blocks.insert(
+                    1,
+                    vec![Instruction {
+                        opcode: Return,
+                        operands: vec![],
+                    }],
+                );
+            }
+            code.functions.insert(
+                vec![1, 2, 3, 4],
+                Function {
+                    attributes: vec![],
+                    arguments: vec![],
+                    returns: Type::Any,
+                    blocks,
+                },
+            );
+            code.functions.insert(
+                callee,
+                Function {
+                    attributes: vec![],
+                    arguments: vec![Type::Integer; 64],
+                    returns: Type::Any,
+                    blocks: BTreeMap::from([(
+                        0,
+                        vec![Instruction {
+                            opcode: Returnr,
+                            operands: vec![Imm(integer(42))],
+                        }],
+                    )]),
+                },
+            );
+            let Program::Continue { state, .. } = executor
+                .start_program(&code, &machine, &entry, Limits::default())
+                .unwrap()
+            else {
+                panic!()
+            };
+            let run = |max_nodes| {
+                executor.run_program(
+                    &code,
+                    &state,
+                    Limits {
+                        max_nodes,
+                        ..Limits::default()
+                    },
+                    3,
+                )
+            };
+            assert!(matches!(
+                run(1),
+                Err(ae_vm_fate::machine::Error::Data(
+                    ae_vm_fate::Error::ResourceLimit
+                ))
+            ));
+            for budget in [64, 1024] {
+                let result = run(budget).unwrap();
+                if machine.meter.protocol < 5 {
+                    let Program::Returned { state: out, .. } = result else {
+                        panic!()
+                    };
+                    assert_eq!(out.machine.accumulator.top, integer(42));
+                    assert_eq!(out.machine.meter.created_cells, 917.into());
+                    assert_eq!(
+                        out.machine.meter.gas,
+                        if opcode == Call { 9969 } else { 9979 }.into()
+                    );
+                } else {
+                    let Program::Abort {
+                        reason: Reason::EmptyStack(64),
+                        state: out,
+                        ..
+                    } = result
+                    else {
+                        panic!()
+                    };
+                    assert_eq!(out.machine.meter.gas, 0.into());
+                    assert_eq!(out.machine.meter.created_cells, 980.into());
+                    assert_eq!(out.machine.accumulator, state.machine.accumulator);
+                }
+            }
+            assert_eq!(state.machine.meter, machine.meter);
+        }
+    });
+}

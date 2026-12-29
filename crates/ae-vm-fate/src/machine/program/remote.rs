@@ -939,18 +939,7 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: Host<S::Error>> Step<'_, '_, S, O,
             return Err(self.native("function_clause"));
         };
         let n = arg_types.len();
-        if n > self.remaining.max_nodes {
-            return Err(DataError::ResourceLimit.into());
-        }
-        if n > self.state.accumulator.rest.len().saturating_add(1) && self.state.meter.protocol >= 5
-        {
-            return Err(Fault::Abort(Reason::EmptyStack(n)));
-        }
-        let args: Vec<_> = std::iter::once(&self.state.accumulator.top)
-            .chain(self.state.accumulator.rest.iter())
-            .take(n)
-            .cloned()
-            .collect();
+        let args = self.call_arguments(n)?;
         self.state.accumulator.drop_n(n, &mut self.state.meter);
         self.native_meter()?;
         let Value::List(args) = self.unfold(Value::List(args), CostModel::Unfold)? else {

@@ -432,6 +432,25 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
             .map(|(i, v)| (Register::Argument(Value::Integer(i.into())), v))
             .collect();
     }
+    // aefa_fate:pop_args/2 takes a prefix including the accumulator.
+    // From Iris an underflow aborts before any arguments need copying.
+    // Lima binds only the available prefix but still drops the full arity.
+    fn call_arguments(&self, arity: usize) -> Result<Vec<Value>, Fault<S::Error>> {
+        let stack = &self.state.accumulator;
+        let available = stack.rest.len().saturating_add(1);
+        if arity > available && self.state.meter.protocol >= 5 {
+            return Err(Fault::Abort(Reason::EmptyStack(arity)));
+        }
+        let count = arity.min(available);
+        if count > self.remaining.max_nodes {
+            return Err(DataError::ResourceLimit.into());
+        }
+        Ok(std::iter::once(&stack.top)
+            .chain(stack.rest.iter())
+            .take(count)
+            .cloned()
+            .collect())
+    }
     fn program_instruction<F: FrameStorage>(
         &mut self,
         code: &Code,
@@ -443,18 +462,7 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
             Opcode::Call | Opcode::CallT => {
                 let name = self.read(&ins.operands[0])?;
                 let n = self.program_function(code, &name)?.arguments.len();
-                if n > self.remaining.max_nodes {
-                    return Err(DataError::ResourceLimit.into());
-                }
-                let available = self.state.accumulator.rest.len().saturating_add(1);
-                if n > available && self.state.meter.protocol >= 5 {
-                    return Err(Fault::Abort(Reason::EmptyStack(n)));
-                }
-                let args: Vec<_> = std::iter::once(&self.state.accumulator.top)
-                    .chain(self.state.accumulator.rest.iter())
-                    .take(n)
-                    .cloned()
-                    .collect();
+                let args = self.call_arguments(n)?;
                 if ins.opcode == Opcode::Call {
                     let stack = self.state.accumulator.save_caller(n, &mut self.state.meter);
                     self.native_meter()?;
