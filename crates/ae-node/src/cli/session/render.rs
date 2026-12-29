@@ -17,11 +17,16 @@ pub(super) fn line(prompt: &str, line: &str, cursor: usize, columns: u16) -> Str
     }
     let available = columns - used - 1;
     let before = &line[..cursor];
+    // When scrolling, keep the character selected by forward delete visible.
+    // A wide grapheme needs both of its cells on the right of the cursor.
+    let mut after = line[cursor..].graphemes(true).peekable();
+    let focus = after.peek().map_or(0, |g| g.width());
+    let left = available.checked_sub(focus).unwrap_or(available);
     let mut width = 0;
     let mut start = before.len();
     for (offset, g) in before.grapheme_indices(true).rev() {
         let w = g.width();
-        if width + w > available {
+        if width + w > left {
             break;
         }
         start = offset;
@@ -29,7 +34,7 @@ pub(super) fn line(prompt: &str, line: &str, cursor: usize, columns: u16) -> Str
     }
     out.push_str(&before[start..]);
     let position = used + width;
-    for g in line[cursor..].graphemes(true) {
+    for g in after {
         let w = g.width();
         if width + w > available {
             break;
@@ -48,6 +53,36 @@ pub(super) fn line(prompt: &str, line: &str, cursor: usize, columns: u16) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scrolled_input_shows_the_character_at_the_cursor() {
+        // Moving left from the end must put the cursor on the last letter.
+        assert_eq!(
+            line("node> ", "show status", 10, 14),
+            "\r\x1b[2Knode>  status\r\x1b[12C"
+        );
+        assert_eq!(
+            line("node> ", "show status", 11, 14),
+            "\r\x1b[2Knode>  status\r\x1b[13C"
+        );
+        assert_eq!(
+            line("ae> ", "show forks depth 100", 18, 11),
+            "\r\x1b[2Kae> pth 10\r\x1b[9C"
+        );
+    }
+
+    #[test]
+    fn scrolled_cursor_reserves_whole_graphemes_without_wrapping() {
+        for (focus, expected) in [
+            ("界", "\r\x1b[2Kn> 45界\r\x1b[5C"),
+            ("e\u{301}", "\r\x1b[2Kn> 345e\u{301}\r\x1b[6C"),
+            ("👩‍👩‍👧‍👦", "\r\x1b[2Kn> 45👩‍👩‍👧‍👦\r\x1b[5C"),
+        ] {
+            assert_eq!(line("n> ", &format!("12345{focus}6"), 5, 8), expected);
+        }
+        // At two columns even dropping the prompt cannot fit a wide glyph.
+        assert_eq!(line("n> ", "a界", 1, 2), "\r\x1b[2Ka\r\x1b[1C");
+    }
+
     #[test]
     fn display_uses_grapheme_width_and_never_wraps_at_the_margin() {
         assert_eq!(line("node> ", "ab", 1, 80), "\r\x1b[2Knode> ab\r\x1b[7C");
