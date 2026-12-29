@@ -17,6 +17,24 @@ mod value;
 pub(super) use listener::{application_maximum as registry_maximum, maximum as listener_maximum};
 pub(super) use registry::{key as registry_key, scalar as registry_scalar};
 
+// setup:get_env expands the entire application term. Preserve the original
+// tuple and list distinction until aec_mining selects the fields it needs.
+pub(super) fn mining_pair(context: &Context) -> Result<Option<[Term; 2]>, Error> {
+    context.validate()?;
+    let Some(raw) = context
+        .operator_environment()
+        .and_then(|env| env.get("aecore", "aec_mining"))
+    else {
+        return Ok(None);
+    };
+    let Term::Tuple(pair) = State::new(context)?.expand("aecore", raw, &[], 0)? else {
+        return Err(Error::Field("aec_mining"));
+    };
+    pair.try_into()
+        .map(Some)
+        .map_err(|_| Error::Field("aec_mining"))
+}
+
 // aemon_config getters retain their native term domain. Adaptation belongs to
 // the selected monitoring reader, not application input capture or expansion.
 pub(super) fn monitoring_value(context: &Context, key: &str) -> Result<Term, Error> {

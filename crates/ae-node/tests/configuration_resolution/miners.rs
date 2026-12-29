@@ -143,3 +143,160 @@ fn captured_application_miners_expand_and_prepare_exact_external_worker_configur
         fallback.miners
     );
 }
+
+fn operator(overrides: &[&str]) -> Context {
+    use ae_node::configuration::application_input::{AecoreArguments, Snapshot};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut args = AecoreArguments::default();
+    if !overrides.is_empty() {
+        args.push(
+            &overrides
+                .iter()
+                .copied()
+                .map(Into::into)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+    }
+    let snapshot = Snapshot::capture_with_aecore(
+        &["tests/fixtures/operator_config/packaged.config".into()],
+        root,
+        root,
+        &Default::default(),
+        &args,
+    )
+    .unwrap();
+    let mut ctx = context();
+    snapshot.apply(&mut ctx).unwrap();
+    ctx
+}
+
+#[test]
+fn operator_cuckoo_reads_packaged_and_development_settings() {
+    let cfg = Configuration::empty();
+    let fallback = mining::System::default();
+    let packaged = operator(&[]);
+    let production = cfg.resolve(&packaged).unwrap().mining(&fallback).unwrap();
+    assert_eq!(production.edge_bits, 29.into());
+    assert_eq!(production.miners[0].extra_args, "-t 1");
+    // config/dev1/sys.config, supplied via the operator argument overlay.
+    let dev = operator(&[
+        "aec_mining",
+        r#"{15,[{<<"mean15-generic">>, <<"-t 5">>, false, 10, undefined, <<"aecuckoo">>} ]}"#,
+    ]);
+    let resolved = cfg.resolve(&dev).unwrap();
+    assert_eq!(resolved.mining_edge_bits(&29.into()).unwrap(), 15.into());
+    let parsed = resolved.mining(&fallback).unwrap();
+    assert_eq!(parsed.edge_bits, 15.into());
+    assert_eq!(parsed.miners.len(), 1);
+    let m = &parsed.miners[0];
+    assert_eq!(m.executable, "mean15-generic");
+    assert_eq!(m.extra_args, "-t 5");
+    assert_eq!(m.repeats, 10.into());
+    assert_eq!(m.addressed_instances, None);
+}
+
+#[test]
+fn operator_cuckoo_expands_typed_tuples_and_keeps_embedding_precedence() {
+    let mut ctx = operator(&[
+        "graph_size",
+        "15",
+        "exec_name",
+        r#"<< "selected" >>"#,
+        "aec_mining",
+        r#"{{'$value',"$env(graph_size)"},[
+         {<<"$env(exec_name)">>, <<>>, true, 2, [3,1,3], <<"aecuckooprebuilt">>},
+         {<<"spare">>, <<"--quiet">>, false, 1, [], <<"aecuckoo">>}
+        ]}"#,
+    ]);
+    let cfg = Configuration::empty();
+    let system = mining::System::default();
+    let parsed = cfg.resolve(&ctx).unwrap().mining(&system).unwrap();
+    assert_eq!(parsed.edge_bits, 15.into());
+    assert_eq!(parsed.miners[0].executable, "spare");
+    assert_eq!(parsed.miners[0].addressed_instances, Some(vec![]));
+    assert_eq!(parsed.miners[1].executable, "selected");
+    assert_eq!(parsed.miners[1].executable_group, "aecuckooprebuilt");
+    assert!(parsed.miners[1].hex_encoded_header);
+    assert_eq!(
+        parsed
+            .instances()
+            .unwrap()
+            .iter()
+            .map(|x| (x.native_id, x.device.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (2, Some(3.into())),
+            (1, Some(1.into())),
+            (0, Some(3.into()))
+        ]
+    );
+    ctx.set("aecore".into(), "aec_mining".into(), json!([29, []]))
+        .unwrap();
+    let embedded = cfg.resolve(&ctx).unwrap().mining(&system).unwrap();
+    assert_eq!(embedded.edge_bits, 29.into());
+    assert!(embedded.miners.is_empty());
+}
+
+#[test]
+fn operator_cuckoo_validates_only_selected_settings() {
+    let bad_rows = operator(&["aec_mining", "{15, [not_a_tuple]}"]);
+    let empty = Configuration::empty();
+    let partial = empty.resolve(&bad_rows).unwrap();
+    assert_eq!(partial.mining_edge_bits(&29.into()).unwrap(), 15.into());
+    assert!(partial.mining(&Default::default()).is_err());
+    let modern = Configuration::from_value(json!({"mining":{"cuckoo":{"miners":[]}}})).unwrap();
+    let explicit = modern
+        .resolve(&bad_rows)
+        .unwrap()
+        .mining(&Default::default())
+        .unwrap();
+    assert!(explicit.miners.is_empty());
+    assert_eq!(explicit.edge_bits, 15.into());
+    let user = Configuration::from_value(json!({"mining":{"cuckoo":{"edge_bits":29,"miners":[]}}}))
+        .unwrap();
+    let bad_edge = operator(&["aec_mining", "{bad, bad}"]);
+    assert!(
+        empty
+            .resolve(&bad_edge)
+            .unwrap()
+            .mining_edge_bits(&29.into())
+            .is_err()
+    );
+    assert_eq!(
+        user.resolve(&bad_edge)
+            .unwrap()
+            .mining_edge_bits(&15.into())
+            .unwrap(),
+        29.into()
+    );
+    let malformed = operator(&["aec_mining", "[15, []]"]);
+    assert!(
+        user.resolve(&malformed)
+            .unwrap()
+            .mining_edge_bits(&29.into())
+            .is_err()
+    );
+}
+
+#[test]
+fn operator_cuckoo_rejects_wrong_native_term_types() {
+    let cfg = Configuration::empty();
+    for row in [
+        r#"{"text",<<>>,false,1,undefined,<<"aecuckoo">>}"#,
+        r#"{<<"a">>,<<>>,<<"true">>,1,undefined,<<"aecuckoo">>}"#,
+        r#"{<<"a">>,<<>>,false,1.0,undefined,<<"aecuckoo">>}"#,
+        r#"{<<"a">>,<<>>,false,1,null,<<"aecuckoo">>}"#,
+        r#"{<<"a">>,<<>>,false,1,[0,1],aecuckoo}"#,
+        r#"[<<"a">>,<<>>,false,1,[],<<"aecuckoo">>]"#,
+    ] {
+        let ctx = operator(&["aec_mining", &format!("{{29,[{row}]}}")]);
+        assert!(
+            cfg.resolve(&ctx)
+                .unwrap()
+                .mining(&Default::default())
+                .is_err(),
+            "{row}"
+        );
+    }
+}

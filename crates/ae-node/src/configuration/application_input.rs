@@ -278,6 +278,7 @@ impl Snapshot {
                             | "mempool_nonce_baseline"
                             | "mempool_nonce_offset"
                             | "mempool_allow_reentry"
+                            | "aec_mining"
                             | "mining_min_miner_gas_price"
                             | "mining_max_auth_fun_gas"
                             | "ping_interval"

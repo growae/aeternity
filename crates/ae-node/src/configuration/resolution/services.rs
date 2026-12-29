@@ -1,4 +1,5 @@
 use super::*;
+use crate::configuration::application_input::Term;
 use ae_sync::{
     chain::{hyperchain, pow},
     keys,
@@ -190,43 +191,67 @@ impl Resolved<'_> {
         &self,
         system: &pow::configuration::System,
     ) -> Result<pow::configuration::Configuration, Error> {
-        let mut system = system.clone();
-        system.edge_bits = self.mining_edge_bits(&system.edge_bits)?;
         let empty = json!({});
         let user = self.get(&["mining", "cuckoo"])?.unwrap_or(&empty);
-        // aec_mining selects even an empty modern list before deprecated or
-        // application miners. Do not validate an unused application list.
-        if user.get("miners").is_none()
-            && user.get("miner").is_none()
-            && let Some(application) = self.context.application("aecore", "aec_mining")?
-        {
-            // mining_edge_bits already checked the application tuple shape.
-            system = system.with_miners(&application[1]).map_err(Error::Mining)?;
-        }
+        // An empty modern list also suppresses the application list.
+        let select = user.get("miners").is_none() && user.get("miner").is_none();
+        let system = self.mining_system(system.clone(), select)?;
         pow::configuration::Configuration::from_value(user, &system).map_err(Error::Mining)
     }
-    // aec_mining:get_edge_bits reads the application tuple before applying
-    // the user override. The tuple's miner list is unused by verification.
+
     pub fn mining_edge_bits(
         &self,
         fallback: &num_bigint::BigInt,
     ) -> Result<num_bigint::BigInt, Error> {
-        let application = self.context.application("aecore", "aec_mining")?;
-        let system = application
-            .as_ref()
-            .map(|v| {
-                v.as_array()
-                    .filter(|v| v.len() == 2)
-                    .map(|v| &v[0])
-                    .ok_or(Error::Field("aec_mining"))
-            })
-            .transpose()?;
-        let value = self.get(&["mining", "cuckoo", "edge_bits"])?.or(system);
-        value.map_or_else(
-            || Ok(fallback.clone()),
-            |v| super::super::protocols::integer(v).ok_or(Error::Field("edge_bits")),
-        )
+        // Verification reads the pair but never constructs the worker list.
+        let system = pow::configuration::System {
+            edge_bits: fallback.clone(),
+            miners: Vec::new(),
+        };
+        Ok(self.mining_system(system, false)?.edge_bits)
     }
+
+    fn mining_system(
+        &self,
+        mut system: pow::configuration::System,
+        select_miners: bool,
+    ) -> Result<pow::configuration::System, Error> {
+        let user = self.get(&["mining", "cuckoo", "edge_bits"])?;
+        let edge = |value: &Value| {
+            super::super::protocols::integer(value).ok_or(Error::Field("edge_bits"))
+        };
+        // aec_mining:get_options always requires a pair, even with an
+        // edge override. Explicit embedding settings supersede sys.config.
+        if let Some(application) = self.context.application("aecore", "aec_mining")? {
+            let pair = application
+                .as_array()
+                .filter(|v| v.len() == 2)
+                .ok_or(Error::Field("aec_mining"))?;
+            if user.is_none() {
+                system.edge_bits = edge(&pair[0])?;
+            }
+            if select_miners {
+                system = system.with_miners(&pair[1]).map_err(Error::Mining)?;
+            }
+        } else if let Some([bits, miners]) = typed::mining_pair(self.context)? {
+            if user.is_none() {
+                system.edge_bits = bits.integer().ok_or(Error::Field("edge_bits"))?.clone();
+            }
+            if select_miners {
+                system.miners = miners
+                    .list()
+                    .ok_or(Error::Field("system miners"))?
+                    .iter()
+                    .map(operator_miner)
+                    .collect::<Result<_, _>>()?;
+            }
+        }
+        if let Some(value) = user {
+            system.edge_bits = edge(value)?;
+        }
+        Ok(system)
+    }
+
     pub fn hyperchain(
         &self,
         height: &str,
@@ -243,4 +268,43 @@ impl Resolved<'_> {
         let data = Zeroizing::new(serde_json::to_vec(value).map_err(|_| Error::Encoding)?);
         hyperchain::configuration::Configuration::parse(&data).map_err(Error::Hyperchain)
     }
+}
+
+// Erlang system definitions use six-element tuples. The shared PoW
+// configuration validates bounds, reverses the list and expands devices.
+fn operator_miner(term: &Term) -> Result<pow::configuration::Miner, Error> {
+    let Some([executable, arguments, header, repeats, devices, group]) = term.tuple() else {
+        return Err(Error::Field("system miner"));
+    };
+    let text = |value: &Term, name| {
+        let bytes = value.binary().ok_or(Error::Field(name))?;
+        std::str::from_utf8(bytes)
+            .map(str::to_owned)
+            .map_err(|_| Error::Encoding)
+    };
+    let addressed_instances = match devices {
+        Term::Atom(s) if s == "undefined" => None,
+        Term::List(ids) => Some(
+            ids.iter()
+                .map(|id| {
+                    id.integer()
+                        .cloned()
+                        .ok_or(Error::Field("addressed_instances"))
+                })
+                .collect::<Result<_, _>>()?,
+        ),
+        _ => return Err(Error::Field("addressed_instances")),
+    };
+    Ok(pow::configuration::Miner {
+        executable: text(executable, "executable")?,
+        extra_args: text(arguments, "extra_args")?,
+        hex_encoded_header: match header.atom() {
+            Some("true") => true,
+            Some("false") => false,
+            _ => return Err(Error::Field("hex_encoded_header")),
+        },
+        repeats: repeats.integer().cloned().ok_or(Error::Field("repeats"))?,
+        addressed_instances,
+        executable_group: text(group, "executable_group")?,
+    })
 }
