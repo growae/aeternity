@@ -393,6 +393,7 @@ struct Driver {
 // Only the publication is retryable. The watcher and peer inputs have
 // already been consumed, and the enclosing driver still owns cancellation.
 enum FundingReport<'a> {
+    Info(&'static str),
     Watched(&'a Signed, &'static str),
     Locked(client::Direction),
     Inband {
@@ -416,6 +417,10 @@ impl FundingReport<'_> {
         loop {
             let deadline = Instant::now() + timeout;
             let result = match &mut self {
+                Self::Info(info) => reports
+                    .report_transition("info", client::Payload::Info((*info).into()), deadline)
+                    .await
+                    .map(|_| ()),
                 Self::Watched(signed, info) => {
                     reports
                         .report_funding_transaction(signed, info, deadline)
@@ -865,7 +870,9 @@ impl Driver {
                             )
                             .map_err(|e| Error::Client(Box::new(e)))?;
                         self.reports.commit_history(logged);
-                        self.info("funding_created").await?;
+                        FundingReport::Info("funding_created")
+                            .deliver(&mut self.reports, self.config.operation_timeout)
+                            .await?;
                     }
                     (Phase::HalfSigned, codec::Message::FundingSigned(message)) => {
                         self.parent
@@ -919,7 +926,11 @@ impl Driver {
                 .await
                 .map_err(|e| Error::Funding(Box::new(e)))?;
             owned.opening_history = None;
-            self.info("funding_signed").await?;
+            // Admission succeeded. Retry the notice alone before starting
+            // the watch, without consuming another frame or resubmitting.
+            FundingReport::Info("funding_signed")
+                .deliver(&mut self.reports, self.config.operation_timeout)
+                .await?;
         }
         let watch_deadline = self.deadline();
         funding

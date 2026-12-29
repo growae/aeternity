@@ -9,6 +9,7 @@ pub(super) enum Case {
     Deadline,
     Broadcast,
     PeerDisconnect,
+    SlowFundingSigned,
     PeerBeforeSignature,
     PoolRejected,
     PeerAwaitingCreated,
@@ -69,6 +70,11 @@ async fn rejected_create(owner: &mut Running, client: &mut Receiver) {
 }
 
 #[tokio::test]
+async fn admitted_create_waits_for_funding_signed_delivery_before_watching() {
+    super::run(super::Case::FundingTermination(Case::SlowFundingSigned)).await;
+}
+
+#[tokio::test]
 async fn funded_peer_disconnect_preserves_native_terminal_reason() {
     super::run(super::Case::FundingTermination(Case::PeerDisconnect)).await;
 }
@@ -90,7 +96,10 @@ async fn peer_reports(client: &mut Receiver, case: Case) {
         died.info,
         Payload::Died(ExitReason::Atom("disconnect".into()))
     );
-    assert_eq!(died.channel.is_some(), matches!(case, Case::PeerDisconnect));
+    assert_eq!(
+        died.channel.is_some(),
+        matches!(case, Case::PeerDisconnect | Case::SlowFundingSigned)
+    );
     let debug = client.recv(deadline()).await.unwrap().message;
     assert_eq!(debug.channel, died.channel);
     assert_eq!(debug.tag, "debug");
@@ -117,7 +126,7 @@ async fn peer_reports(client: &mut Receiver, case: Case) {
     );
     let prior = entries[2].entry.value.as_report().unwrap();
     match case {
-        Case::PeerDisconnect => assert!(
+        Case::PeerDisconnect | Case::SlowFundingSigned => assert!(
             matches!(&prior.info, Payload::OnChain { info, .. } if info == "funding_signed")
         ),
         Case::PeerBeforeSignature => {
@@ -218,7 +227,7 @@ pub(super) async fn run(
     }
     if matches!(
         case,
-        Case::Broadcast | Case::PeerDisconnect | Case::PoolRejected
+        Case::Broadcast | Case::PeerDisconnect | Case::SlowFundingSigned | Case::PoolRejected
     ) {
         a.handle
             .submit_signature(SignTag::Create, sign(&request, network, false), deadline())
@@ -264,7 +273,12 @@ pub(super) async fn run(
         })
         .await;
     }
-    if matches!(case, Case::PeerDisconnect) {
+    if matches!(case, Case::SlowFundingSigned) {
+        // Pool admission has already completed. Leave the info queue full
+        // across the 500 ms delivery deadline, then resume the same client.
+        tokio::time::sleep(Duration::from_millis(750)).await;
+    }
+    if matches!(case, Case::PeerDisconnect | Case::SlowFundingSigned) {
         for _ in 0..32 {
             assert_eq!(
                 ac.recv(deadline()).await.unwrap().message.info,
