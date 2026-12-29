@@ -423,6 +423,47 @@ fn signed_roma_calls_forward_value_and_keep_the_contract_store_across_blocks() {
     assert_eq!(paid, Unsigned::from(192).mul_u64(1_000_000_000_000_000_000));
 }
 
+#[test]
+fn signed_roma_call_keeps_a_single_unit_without_writing_contract_storage() {
+    let fixture: J =
+        serde_json::from_str(include_str!("fixtures/roma_retained_payment.json")).unwrap();
+    let mut checked = 0;
+    let mixed = replay_roma_blocks(&fixture, |height, row, tx, call, before, trees| {
+        assert_eq!(height, 28_191);
+        assert_eq!(
+            tx.transaction().leaf().kind(),
+            TransactionKind::ContractCall
+        );
+        let TransactionLeaf::Contract(op) = tx.transaction().leaf() else {
+            panic!("expected a contract call");
+        };
+        let call = call.unwrap();
+        assert_eq!(call.return_type, ae_state::calls::ReturnType::Ok);
+        assert_eq!(call.serialize().unwrap(), bytes(&row["receipt"]));
+        assert_eq!(call.gas_used, Unsigned::from(5_806));
+        assert_eq!(call.gas_price, Unsigned::from(1));
+        assert_eq!(op.amount(), &Unsigned::from(1));
+        // No internal spend. The payment changes the contract account but
+        // leaves both its nonce and the contract tree untouched.
+        let contract = AccountPublicKey(call.contract);
+        let old = before.accounts.lookup(contract).unwrap().unwrap();
+        let new = trees.accounts.lookup(contract).unwrap().unwrap();
+        assert_eq!(new.serialize().unwrap(), bytes(&row["contract"]));
+        assert_eq!(new.balance(), &old.balance().add(op.amount()));
+        assert_eq!(new.nonce(), old.nonce());
+        assert_eq!(before.contracts.root_hash(), trees.contracts.root_hash());
+        let caller = AccountPublicKey(call.caller.value);
+        let previous = before.accounts.lookup(caller).unwrap().unwrap();
+        let owner = trees.accounts.lookup(caller).unwrap().unwrap();
+        assert_eq!(owner.serialize().unwrap(), bytes(&row["caller"]));
+        assert_eq!(owner.nonce(), &previous.nonce().add(&1.into()));
+        let debit = op.fee().add(&call.gas_used).add(op.amount());
+        assert_eq!(owner.balance().add(&debit), *previous.balance());
+        checked += 1;
+    });
+    assert_eq!((checked, mixed), (1, 0));
+}
+
 fn replay_roma_blocks(
     fixture: &J,
     mut inspect: impl FnMut(
