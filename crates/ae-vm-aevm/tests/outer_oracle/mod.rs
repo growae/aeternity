@@ -78,7 +78,60 @@ impl ChainHost for OracleSource<'_> {
     ) -> HostResult<Word, Self::Error> {
         panic!("no address")
     }
-    fn oracle(&self, r: OracleRequest<'_>, _: &J, _: &mut Budget) -> HostResult<V, Self::Error> {
+    fn oracle_height(
+        &self,
+        _: Word,
+        _: &J,
+        _: &mut Budget,
+    ) -> Result<num_bigint::BigUint, runtime::Fault<Self::Error>> {
+        assert_eq!(self.0.mode, "queries");
+        Ok(27530u32.into())
+    }
+    fn prepare_oracle(
+        &self,
+        request: primops::OracleWrite<'_>,
+        chain: &J,
+        _: &mut Budget,
+    ) -> HostResult<((), usize), Self::Error> {
+        assert_eq!(self.0.mode, "queries");
+        let primops::OracleWrite::Query {
+            oracle,
+            value,
+            fee,
+            query_ttl,
+            response_ttl,
+        } = request
+        else {
+            panic!("expected a query")
+        };
+        assert_eq!(oracle, Word::from(9));
+        assert_eq!(value, &V::Integer((chain.as_u64().unwrap() + 1).into()));
+        assert_eq!(fee, &10.into());
+        assert_eq!(query_ttl, response_ttl);
+        assert!(!query_ttl.absolute);
+        assert_eq!(query_ttl.value, 50u8.into());
+        // The 96 native query transactions each occupy 113 bytes.
+        Ok(Ok(((), 113)))
+    }
+    fn apply_oracle(
+        &self,
+        _: Word,
+        _: (),
+        signature: Option<[u8; 64]>,
+        chain: &J,
+        _: &mut Budget,
+    ) -> HostResult<(V, J), Self::Error> {
+        assert_eq!(self.0.mode, "queries");
+        assert!(signature.is_none());
+        let next = chain.as_u64().unwrap() + 1;
+        Ok(Ok((V::Integer(next.into()), J::from(next))))
+    }
+    fn oracle(
+        &self,
+        r: OracleRequest<'_>,
+        chain: &J,
+        _: &mut Budget,
+    ) -> HostResult<V, Self::Error> {
         let (event, value, format) = match r {
             OracleRequest::QueryFormat(k) => (
                 vec![atom("query_format"), binary(k.0)],
@@ -92,7 +145,12 @@ impl ChainHost for OracleSource<'_> {
             ),
             OracleRequest::Question(k, q) => (
                 vec![atom("question"), binary(k.0), binary(q.0)],
-                self.value(),
+                if self.0.mode == "queries" {
+                    assert_eq!(q, Word::from(chain.as_u64().unwrap()));
+                    V::Integer(q.unsigned().into())
+                } else {
+                    self.value()
+                },
                 false,
             ),
             OracleRequest::Answer(k, q) => (
@@ -370,5 +428,118 @@ fn oracle_call_limits_and_backend_failures_remain_retryable() {
         );
         assert_eq!(s, before);
         assert_eq!(c, chain);
+    }
+}
+
+#[test]
+fn repeated_oracle_calls_reuse_the_private_frame_at_exact_gas() {
+    use ae_vm_aevm::runtime_heap::Type;
+    use std::sync::Arc;
+    let w = Arc::new(Type::Word);
+    let input = Arc::new(Type::Tuple(vec![w.clone(), w.clone()]));
+    for (mode, cost, count, expected) in [
+        ("fees", 1_223_722u64, 0u64, 7),
+        ("queries", 2_323_369, 96, 96),
+    ] {
+        // Clear the state pointer and place the oracle address at 64.
+        let mut code = hex::decode("5060006000527f").unwrap();
+        code.extend(Word::from(9).0);
+        code.extend([0x60, 64, 0x52]);
+        if mode == "fees" {
+            code.extend([0x60, 106, 0x60, 32, 0x52]);
+            let read = hex::decode("6000600060006020600060005af1").unwrap();
+            for i in 1..=96 {
+                code.extend_from_slice(&read);
+                if i != 96 {
+                    code.push(0x50);
+                }
+            }
+        } else {
+            // Queue 96 word queries with two delta TTLs of 50. The PUSH32
+            // constants are the ABI type hashes for query and get_question.
+            code.extend(
+                hex::decode(
+                    "606560205260c060805261010060a052600060c052603260e052600061010052603261012052",
+                )
+                .unwrap(),
+            );
+            let query = hex::decode(concat!(
+                "606052600060007f",
+                "7cfc51fcd862858e37d08dd2e72e360fcecf5914790fb88eaa67c319710ad3e7",
+                "6020600a60005af1"
+            ))
+            .unwrap();
+            for i in 1..=96 {
+                code.extend([0x60, i]);
+                code.extend_from_slice(&query);
+                if i != 96 {
+                    code.push(0x50);
+                }
+            }
+            code.extend(
+                hex::decode(concat!(
+                    "6060526069602052600060007f",
+                    "d2aec3e57bf0332b72c0a103308389b57e402588de292b0c71d479e952a7e038",
+                    "6020600060005af1"
+                ))
+                .unwrap(),
+            );
+        }
+        // Log and return the last value. Charge the full program on entry.
+        code.extend(hex::decode("8060605260206060a06000f3").unwrap());
+        code.resize(code.len() + 24 * 1024, 0);
+        let mut s = State::new(
+            Version::Sophia1,
+            code,
+            cost.into(),
+            FloatProfile::Otp26Word64,
+        );
+        s.context.address = 11.into();
+        s.protocol = 1;
+        s.data = [word(32), word(99), word(0)].concat();
+        s.out_type = Some(w.clone());
+        let original = s.clone();
+        let chain = J::from(0);
+        let h = OracleSource(Source {
+            mode,
+            events: RefCell::new(vec![]),
+            fail: Cell::new(None),
+        });
+        let invoke = |s: &State| {
+            outer_call::invoke(
+                s,
+                Some(&input),
+                &chain,
+                &h,
+                OrderProfile::Otp26Word64Crc32c,
+                Limits::default(),
+            )
+        };
+        let Outcome::Complete {
+            state,
+            chain: after,
+        } = invoke(&s).unwrap()
+        else {
+            panic!("expected completed oracle calls")
+        };
+        assert_eq!(state.gas, 0u8.into());
+        assert_eq!(state.output, Word::from(expected).0);
+        assert_eq!(state.logs.len(), 1);
+        assert_eq!(state.logs[0].data, Word::from(expected).0);
+        assert_eq!(after, J::from(count));
+        assert_eq!(
+            h.0.events.borrow().len(),
+            if mode == "fees" { 192 } else { 291 }
+        );
+        assert_eq!(s, original);
+        s.gas -= 1u8;
+        assert_eq!(
+            invoke(&s),
+            Ok(Outcome::Error {
+                reason: Failure::OutOfGas,
+                gas: 0u8.into()
+            })
+        );
+        assert_eq!(chain, J::from(0));
     }
 }

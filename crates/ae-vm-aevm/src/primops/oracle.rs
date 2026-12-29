@@ -65,7 +65,7 @@ pub(crate) fn heap_fault<E>(e: heap::Error) -> Fault<E> {
     }
 }
 pub(super) fn call<H: ChainHost>(
-    s: &State,
+    frame: Frame<'_>,
     allowance: &BigUint,
     data: &[u8],
     chain: &H::Chain,
@@ -75,16 +75,16 @@ pub(super) fn call<H: ChainHost>(
     let op = calls::words(data, 1, b).map_err(Fault::widen)?[0];
     let id = op.unsigned().to_u16().expect("oracle read ID");
     let base: BigUint = if id >= 110 { 5000u16 } else { 12000 }.into();
-    let state = Box::new(execution::snapshot(s, b, true)?);
+    let state = frame.into_private(b)?;
     let error = |e| Ok((Outcome::Error(e), chain.clone()));
-    if allowance < &base || s.auth_tx_hash.is_some() {
+    if allowance < &base || state.auth_tx_hash.is_some() {
         return error(Error::BaseGas {
             op,
             required: base,
             state,
         });
     }
-    if id >= 110 && !matches!(s.version, Version::Sophia3 | Version::Sophia4) {
+    if id >= 110 && !matches!(state.version, Version::Sophia3 | Version::Sophia4) {
         return error(Error::IllegalOracle(op));
     }
     let (words, reps) = match id {

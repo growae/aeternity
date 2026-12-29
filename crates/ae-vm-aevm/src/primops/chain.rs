@@ -137,13 +137,13 @@ fn run<H: ChainHost>(
             chain.clone(),
         ));
     }
-    let s = frame.state();
     if matches!(id, Some(104..=106 | 110 | 111)) {
-        return oracle::call(s, allowance, data, chain, host, b);
+        return oracle::call(frame, allowance, data, chain, host, b);
     }
     if matches!(id, Some(100..=103)) {
-        return oracle_write::call(s, allowance, value, data, chain, host, b);
+        return oracle_write::call(frame, allowance, value, data, chain, host, b);
     }
+    let s = frame.state();
     if id == Some(200) {
         return name::resolve(s, allowance, data, chain, host, b);
     }

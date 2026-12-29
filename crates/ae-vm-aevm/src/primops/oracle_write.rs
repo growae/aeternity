@@ -119,7 +119,7 @@ fn delta<H: ChainHost>(
     }
 }
 pub(super) fn call<H: ChainHost>(
-    s: &State,
+    frame: Frame<'_>,
     allowance: &BigUint,
     value: &BigInt,
     data: &[u8],
@@ -129,10 +129,10 @@ pub(super) fn call<H: ChainHost>(
 ) -> Result<(Outcome, H::Chain), Fault<H::Error>> {
     let op = calls::words(data, 1, b).map_err(Fault::widen)?[0];
     let id = op.unsigned().to_u16().expect("oracle write ID");
-    let state = Box::new(execution::snapshot(s, b, true)?);
+    let state = frame.into_private(b)?;
     let error = |e| Ok((Outcome::Error(e), chain.clone()));
     let base = BigUint::from(12000u16);
-    if allowance < &base || s.auth_tx_hash.is_some() {
+    if allowance < &base || state.auth_tx_hash.is_some() {
         return error(Error::BaseGas {
             op,
             required: base,
@@ -207,7 +207,7 @@ pub(super) fn call<H: ChainHost>(
             ttl: qt.as_ref().unwrap(),
             query: ty(&args[5]),
             response: ty(&args[6]),
-            abi: s.abi_version,
+            abi: state.abi_version,
         },
         101 => OracleWrite::Query {
             oracle: word(&args[1]),
