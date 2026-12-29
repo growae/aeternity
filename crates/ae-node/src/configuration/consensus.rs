@@ -62,6 +62,8 @@ impl Kind {
 // zero even when aecore supplies the selected parent connection settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct HyperchainInputs {
+    block_time: Option<Value>,
+    production_time: Option<Value>,
     enabled: Option<bool>,
     margin: Option<Unsigned>,
     parent: Result<Option<Parent>, &'static str>,
@@ -103,8 +105,12 @@ impl HyperchainInputs {
     pub(super) fn resolve(resolved: &Resolved<'_>) -> Result<Self, super::resolution::Error> {
         let config = resolved.get(&["chain", "consensus", "0", "config"])?;
         let field = |key: &str| config.and_then(|c| c.get(key));
-        // Preserve missing-key defaults and defer malformed inputs to plugin startup.
+        // Keep missing fields distinct from malformed ones for plugin validation.
+        // Project only scalar values, never retain an arbitrary subtree.
+        let timing = |key: &str| field(key).map(|v| Value::from(v.as_u64()));
         Ok(Self {
+            block_time: timing("child_block_time"),
+            production_time: timing("child_block_production_time"),
             parent: Parent::resolve(field("parent_chain")),
             enabled: field("default_pinning_behavior").map_or(Some(false), Value::as_bool),
             margin: field("parent_pin_sync_margin")
@@ -157,6 +163,18 @@ impl Specification {
         let id = Value::String(api::encode(ApiType::ContractPubkey, &election));
         let mut fields: BTreeMap<_, _> = config.iter().map(|(k, v)| (k.as_str(), v)).collect();
         fields.insert("election_contract", &id);
+        // Both child timing callbacks read the user map. Validate supplied
+        // user timings here and leave the handling of missing values to their
+        // respective consumers at startup and producer selection.
+        for (name, value) in [
+            ("child_block_time", &inputs.block_time),
+            ("child_block_production_time", &inputs.production_time),
+        ] {
+            fields.remove(name);
+            if let Some(value) = value {
+                fields.insert(name, value);
+            }
+        }
         fields.remove("default_pinning_behavior");
         fields.remove("parent_pin_sync_margin");
         let bytes = Zeroizing::new(serde_json::to_vec(&fields).map_err(|_| Error::Shape)?);

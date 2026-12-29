@@ -140,9 +140,9 @@ async fn produce_to_eoe(
     result.and_then(|hash| stopped.map(|()| hash))
 }
 
-fn configured(lab: &Hc) -> configured::Prepared {
+fn configured(lab: &Hc, context: &Context) -> configured::Prepared {
     configured::Prepared::load(
-        &lab.config.resolve(&lab.temp.context()).unwrap(),
+        &lab.config.resolve(context).unwrap(),
         None,
         &lab.temp.0,
         &lab.initial,
@@ -176,6 +176,7 @@ fn target(block: &Block) -> Target {
 }
 fn run(
     lab: &Hc,
+    context: &Context,
     block: &Block,
     facts: &Value,
 ) -> Result<ae_storage::repair::Receipt, repair::Failure> {
@@ -183,7 +184,7 @@ fn run(
         .temp
         .write("repair-facts.json", serde_json::to_vec(facts).unwrap());
     repair::Prepared::from_configured(
-        configured(lab),
+        configured(lab, context),
         lab.temp.0.join("chain"),
         Default::default(),
         target(block),
@@ -193,25 +194,30 @@ fn run(
     .unwrap()
     .run()
 }
-fn decimal(n: &ae_types::Unsigned) -> String {
-    num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Plus, n.as_bytes()).to_string()
-}
-fn facts(lab: &Hc, identity: &repo::Identity, block: &Block, pin: Option<Vec<u8>>) -> Value {
-    let config = configured(lab);
-    let parent = config
-        .genesis()
-        .settings()
-        .consensus()
-        .genesis()
-        .hyperchain()
-        .unwrap();
-    let chain = match parent.chain {
-        ae_sync::parent_pins::Chain::Aeternity => "AE2AE",
-        ae_sync::parent_pins::Chain::Bitcoin => "AE2BTC",
-        ae_sync::parent_pins::Chain::Dogecoin => "AE2DOGE",
+fn facts(identity: &repo::Identity, block: &Block, pin: Option<Vec<u8>>, split: bool) -> Value {
+    // Derive the witness independently of the parser under test. The first
+    // epoch uses entropy at user height 1 even when the cache starts at 8.
+    let mut binding = json!([
+        "AE2AE",
+        hex::encode(b"ae_mainnet"),
+        "1",
+        "5",
+        "2",
+        "200",
+        "1000"
+    ]);
+    let heights: &[u64] = if split {
+        binding
+            .as_array_mut()
+            .unwrap()
+            .extend([json!("8"), json!("5")]);
+        &[1]
+    } else {
+        &[1, 6, 11, 16]
     };
-    let entropy: Vec<_> = [1u64, 6, 11, 16]
-        .into_iter()
+    let entropy: Vec<_> = heights
+        .iter()
+        .copied()
         .map(|h| {
             // The live Aeternity parent adapter retains the API string bytes,
             // as aehttpc_aeternity does; entropy is not its decoded 32-byte hash.
@@ -234,15 +240,7 @@ fn facts(lab: &Hc, identity: &repo::Identity, block: &Block, pin: Option<Vec<u8>
         1,
         hex::encode(identity.encode()),
         target(block).encoded(),
-        [
-            chain,
-            hex::encode(parent.network),
-            decimal(&parent.cache.child_start_height),
-            decimal(parent.parent_epoch_length.as_ref().unwrap()),
-            decimal(&parent.cache.finality),
-            decimal(&parent.cache.max_size),
-            decimal(&parent.cache.retry_interval)
-        ],
+        binding,
         entropy,
         pins
     ])
@@ -250,12 +248,55 @@ fn facts(lab: &Hc, identity: &repo::Identity, block: &Block, pin: Option<Vec<u8>
 
 #[tokio::test]
 async fn configured_offline_hc_repair_reopens_micro_and_eoe_using_only_local_facts() {
+    exercise_repair(false).await;
+}
+
+#[tokio::test]
+async fn split_parent_configuration_replays_with_user_entropy_after_worker_shutdown() {
+    exercise_repair(true).await;
+}
+
+async fn exercise_repair(split: bool) {
     use repo::Read;
     // Only fixture seeding runs the existing bounded owned HC/loopback-parent
     // assembly. Every owner and the parent listener close before maintenance.
     let parent = Parent::start();
-    let lab = finalizing_lab(&parent);
-    let prepared = lab.prepared(Default::default(), "chain");
+    let mut lab = finalizing_lab(&parent);
+    let mut context = lab.temp.context();
+    if split {
+        let mut user = lab.config.user_map().clone();
+        let cfg = &mut user["chain"]["consensus"]["0"]["config"];
+        let stakers = cfg.as_object_mut().unwrap().remove("stakers").unwrap();
+        let polling = cfg["parent_chain"]
+            .as_object_mut()
+            .unwrap()
+            .remove("polling")
+            .unwrap();
+        lab.config = Configuration::from_value(user).unwrap();
+        // Only the selected plugin has the stakers and parent connection.
+        // Its timing and epoch values must not supersede the user callbacks.
+        context.set(
+            "aecore".into(),
+            "consensus".into(),
+            json!({"0":{"type":"hyperchain","config":{
+                "stakers":stakers,
+                "child_block_time":0, "child_block_production_time":0,
+                "parent_chain":{"start_height":8,"finality":5,"parent_epoch_length":37,"polling":polling}
+            }}}),
+        ).unwrap();
+    }
+    let open = configured(&lab, &context)
+        .open("chain", Default::default())
+        .unwrap();
+    let prepared = startup::Prepared::new(open, limits().hyperchain).unwrap();
+    if split {
+        let runtime = prepared.runtime();
+        assert_eq!(runtime.parent.cache.child_start_height, 8.into());
+        assert_eq!(runtime.parent.cache.finality, 5.into());
+        assert_eq!(runtime.eoe.eoe.host.parent_start_height, 1.into());
+        assert_eq!(runtime.eoe.eoe.host.parent_epoch_length, 5.into());
+        assert_eq!(runtime.eoe.eoe.block_time, 4.into());
+    }
     let db = prepared.configured().chain().database().clone();
     let hc = prepared.execution().clone();
     let tx = transaction(&prepared);
@@ -309,8 +350,8 @@ async fn configured_offline_hc_repair_reopens_micro_and_eoe_using_only_local_fac
     assert_eq!(eoe.header().common().height, 3);
     assert_eq!(eoe.hash().unwrap(), seeded_eoe);
     let pin = repo::ledger::hyperchain_pin_request(&view, &eoe, &hc).unwrap();
-    let micro_facts = facts(&lab, &identity, &micro, None);
-    let eoe_facts = facts(&lab, &identity, &eoe, pin);
+    let micro_facts = facts(&identity, &micro, None, split);
+    let eoe_facts = facts(&identity, &eoe, pin, split);
     let ae_trie::Value::List(mut fields) = ae_trie::Value::decode(&identity.encode()).unwrap()
     else {
         panic!()
@@ -323,13 +364,16 @@ async fn configured_offline_hc_repair_reopens_micro_and_eoe_using_only_local_fac
     let checkpoint = view.hyperchain_checkpoint().unwrap();
     drop(view);
     drop(db);
+    if split {
+        assert!(parent.requests.lock().unwrap().contains(&1));
+    }
     drop(parent);
     for (block, facts) in [
         (&micro, &micro_facts),
         (&eoe, &eoe_facts),
         (&eoe, &legacy_facts),
     ] {
-        let receipt = run(&lab, block, facts).unwrap_or_else(|error| {
+        let receipt = run(&lab, &context, block, facts).unwrap_or_else(|error| {
             panic!(
                 "repair {} at height {}: {error:?}",
                 target(block).encoded(),
@@ -344,14 +388,17 @@ async fn configured_offline_hc_repair_reopens_micro_and_eoe_using_only_local_fac
     }
     let mut missing = eoe_facts.clone();
     missing[4] = json!([]);
-    let error = run(&lab, &eoe, &missing).unwrap_err();
+    let error = run(&lab, &context, &eoe, &missing).unwrap_err();
     assert_eq!(error.phase(), Phase::Preflight);
     assert!(error.detail().contains("EntropyNotCaptured"), "{error}");
+    if split {
+        assert!(error.detail().contains("EntropyNotCaptured(1)"), "{error}");
+    }
     let mut negative = eoe_facts.clone();
     for row in negative[4].as_array_mut().unwrap() {
         row[1] = Value::Null;
     }
-    let error = run(&lab, &eoe, &negative).unwrap_err();
+    let error = run(&lab, &context, &eoe, &negative).unwrap_err();
     assert_eq!(error.phase(), Phase::Preflight);
     assert!(error.detail().contains("Leader(NotInCache)"), "{error}");
     for (name, index, value) in [
@@ -370,7 +417,7 @@ async fn configured_offline_hc_repair_reopens_micro_and_eoe_using_only_local_fac
             serde_json::to_vec(&foreign).unwrap(),
         );
         let error = match repair::Prepared::from_configured(
-            configured(&lab),
+            configured(&lab, &context),
             lab.temp.0.join("chain"),
             Default::default(),
             target(&eoe),
@@ -394,7 +441,7 @@ async fn configured_offline_hc_repair_reopens_micro_and_eoe_using_only_local_fac
         serde_json::to_vec(&duplicate).unwrap(),
     );
     let error = match repair::Prepared::from_configured(
-        configured(&lab),
+        configured(&lab, &context),
         lab.temp.0.join("chain"),
         Default::default(),
         target(&eoe),
@@ -414,7 +461,7 @@ async fn configured_offline_hc_repair_reopens_micro_and_eoe_using_only_local_fac
     bounded.facts.file_bytes = 1;
     assert!(
         repair::Prepared::from_configured(
-            configured(&lab),
+            configured(&lab, &context),
             lab.temp.0.join("chain"),
             Default::default(),
             target(&eoe),
@@ -425,7 +472,7 @@ async fn configured_offline_hc_repair_reopens_micro_and_eoe_using_only_local_fac
     );
     assert!(
         repair::Prepared::from_configured(
-            configured(&lab),
+            configured(&lab, &context),
             lab.temp.0.join("chain"),
             Default::default(),
             target(&eoe),
@@ -441,7 +488,7 @@ async fn configured_offline_hc_repair_reopens_micro_and_eoe_using_only_local_fac
         .write("foreign-facts.json", serde_json::to_vec(&foreign).unwrap());
     assert!(
         repair::Prepared::from_configured(
-            configured(&lab),
+            configured(&lab, &context),
             lab.temp.0.join("chain"),
             Default::default(),
             target(&eoe),
