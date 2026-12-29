@@ -80,7 +80,7 @@ pub(super) fn used(ty: &TypeRef, bytes: &[u8], b: &mut Budget) -> Result<BTreeSe
                     continue;
                 }
                 enter(&mut active, &mut tasks, &ptr, b)?;
-                tasks.push(Task::Read(t, &ptr + 32u8, depth + 1));
+                tasks.push(Task::Read(t, &ptr + 32u8, depth));
                 tasks.push(Task::Read(item, ptr, depth + 1));
             }
             Type::Tuple(ts) => {

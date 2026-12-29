@@ -138,10 +138,10 @@ pub(crate) fn parse_type(
             let tail = word(bytes, &(&ptr + 32u8))?;
             tasks.push(Task::Cons(kind == 2));
             if kind == 1 {
-                tasks.push(Task::Types(tail, depth + 1));
+                tasks.push(Task::Types(tail, depth));
                 tasks.push(Task::Type(first, depth + 1));
             } else {
-                tasks.push(Task::Cases(tail, depth + 1));
+                tasks.push(Task::Cases(tail, depth));
                 tasks.push(Task::Types(first, depth + 1));
             }
             continue;

@@ -74,7 +74,7 @@ pub(super) fn encode(types: &[TypeRef], pair: bool, b: &mut Budget) -> Result<Ve
                 if let Some((head, tail)) = ts.split_first() {
                     let base = allocate(&mut out, 64, b)?;
                     set(&mut out, dest, base);
-                    tasks.push(Task::Types(tail, base + 32, d + 1));
+                    tasks.push(Task::Types(tail, base + 32, d));
                     tasks.push(Task::Type(head, base, d + 1));
                 } else {
                     out[dest..dest + 32].fill(255);
@@ -84,7 +84,7 @@ pub(super) fn encode(types: &[TypeRef], pair: bool, b: &mut Budget) -> Result<Ve
                 if let Some((head, tail)) = cs.split_first() {
                     let base = allocate(&mut out, 64, b)?;
                     set(&mut out, dest, base);
-                    tasks.push(Task::Cases(tail, base + 32, d + 1));
+                    tasks.push(Task::Cases(tail, base + 32, d));
                     tasks.push(Task::Types(head, base, d + 1));
                 } else {
                     out[dest..dest + 32].fill(255);

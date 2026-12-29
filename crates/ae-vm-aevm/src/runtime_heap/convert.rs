@@ -378,6 +378,7 @@ pub(super) fn run(
         if depth > b.depth {
             return Err(Error::ResourceLimit);
         }
+        let mut list_cell = false;
         let fields: Vec<Plan> = match &plan {
             Plan::Word => {
                 frame.set(dest, &ptr);
@@ -442,6 +443,7 @@ pub(super) fn run(
                         frames.push(frame);
                         continue;
                     }
+                    list_cell = true;
                     vec![Plan::Native(item.clone()), plan.clone()]
                 }
                 Type::Tuple(ts) => {
@@ -478,6 +480,7 @@ pub(super) fn run(
             },
             Plan::Rep => rep_fields(&frame.source, &ptr)?,
             Plan::RepList | Plan::RepLists => {
+                list_cell = true;
                 if ptr == Word([255; 32]).unsigned() {
                     frame.set(dest, &ptr);
                     frames.push(frame);
@@ -517,7 +520,13 @@ pub(super) fn run(
                 plan,
                 ptr: BigUint::from_bytes_be(&bytes[i * 32..i * 32 + 32]),
                 dest: base + i * 32,
-                depth: depth + 1,
+                // A list tail continues the same container. Each cell still
+                // pays the work and allocation costs and stays active for cycle checks.
+                depth: if list_cell && i == 1 {
+                    depth
+                } else {
+                    depth + 1
+                },
             });
         }
         frames.push(frame);

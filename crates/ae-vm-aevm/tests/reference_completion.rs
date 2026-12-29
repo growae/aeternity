@@ -378,14 +378,7 @@ fn native_heap_graphs_padding_types_and_stack_widths_match_original() {
     for (i, row) in EXPANDED["cases"].as_array().unwrap().iter().enumerate() {
         let s = input(row);
         let before = s.clone();
-        let actual = execution::evaluate(
-            &s,
-            Limits {
-                max_depth: 2048,
-                ..Limits::default()
-            },
-        )
-        .unwrap();
+        let actual = execution::evaluate(&s, Limits::default()).unwrap();
         counts[match &actual {
             Outcome::Complete(_) => 0,
             Outcome::Error { .. } => 1,
@@ -402,7 +395,7 @@ fn native_heap_graphs_padding_types_and_stack_widths_match_original() {
 }
 
 #[test]
-fn deep_native_heap_copy_is_iterative_and_depth_stops_are_retryable() {
+fn flat_list_copy_counts_element_depth_independently_of_length() {
     let mut selected = 0;
     for row in EXPANDED["cases"].as_array().unwrap() {
         if !row["case_id"].as_str().unwrap().starts_with("[deep_list,") {
@@ -412,14 +405,20 @@ fn deep_native_heap_copy_is_iterative_and_depth_stops_are_retryable() {
         let s = input(row);
         let before = s.clone();
         assert_eq!(
-            execution::evaluate(&s, Limits::default()),
+            execution::evaluate(
+                &s,
+                Limits {
+                    max_depth: 0,
+                    ..Limits::default()
+                }
+            ),
             Err(Stop::ResourceLimit)
         );
         assert_eq!(s, before);
         let actual = execution::evaluate(
             &s,
             Limits {
-                max_depth: 2048,
+                max_depth: 1,
                 ..Limits::default()
             },
         )

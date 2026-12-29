@@ -537,3 +537,90 @@ fn invocation_work_and_host_failures_never_publish_partial_chain_snapshots() {
         );
     }
 }
+
+#[test]
+fn long_list_call_logs_persists_and_reopens_across_lima() {
+    use ae_vm_aevm::{
+        execution::Failure,
+        heap::{self, Value},
+        runtime_heap::Type,
+        store,
+    };
+    use std::sync::Arc;
+    let encode = |v| heap::encode(&v, heap::Limits::default()).unwrap();
+    let empty = Value::List(vec![]);
+    let init = encode(Value::Tuple(vec![
+        Value::Type(heap::Type::List(Box::new(heap::Type::Word))),
+        empty.clone(),
+    ]));
+    let list = Value::List((1..=300).map(|n| Value::Integer(n.into())).collect());
+    let data = encode(Value::Tuple(vec![Value::Integer(501.into()), list.clone()]));
+    let read = encode(Value::Tuple(vec![Value::Integer(502.into()), empty]));
+    let expected = encode(list);
+    let words = Arc::new(Type::List(Arc::new(Type::Word)));
+    let input = Arc::new(Type::Tuple(vec![Arc::new(Type::Word), words.clone()]));
+    // aevm_eeevm:eval/1 logs the first word, stores the list and returns it.
+    // From Lima the 300 two-word cells also cost 5 gas per byte to persist.
+    for (version, protocol, cost) in [
+        (Version::Sophia1, 1, 5685u64),
+        (Version::Sophia3, 3, 5685),
+        (Version::Sophia2, 4, 101685),
+        (Version::Sophia4, 6, 101685),
+    ] {
+        let mut s = State::new(
+            version,
+            hex::decode("6020015180602090a0805980600052526000f3").unwrap(),
+            cost.into(),
+            FloatProfile::Otp26Word64,
+        );
+        s.context.address = 11.into();
+        s.protocol = protocol;
+        s.out_type = Some(words.clone());
+        s.data = data.clone();
+        s.map_store = store::initialize(version, ORDER, &init, Limits::default()).unwrap();
+        let invoke = |s: &State| {
+            runtime::invoke(
+                s,
+                Some(&input),
+                &vec![],
+                &Host::default(),
+                ORDER,
+                Limits::default(),
+            )
+        };
+        let Outcome::Complete { state, mut chain } = invoke(&s).unwrap() else {
+            panic!("expected list write")
+        };
+        assert_eq!(state.output, expected);
+        assert_eq!(state.gas, 0u8.into());
+        assert_eq!(state.logs.len(), 1);
+        assert_eq!(state.logs[0].data, word(1).as_ref());
+        assert_eq!(chain.len(), 1);
+        let saved = chain.pop().unwrap();
+        assert_eq!(saved[&vec![0]], expected);
+
+        s.gas = (cost - 1).into();
+        if matches!(version, Version::Sophia1 | Version::Sophia2) {
+            assert_eq!(invoke(&s), Err(Fault::Native(Native::OutOfGas)));
+        } else {
+            assert_eq!(
+                invoke(&s),
+                Ok(Outcome::Error {
+                    reason: Failure::OutOfGas,
+                    gas: 0u8.into()
+                })
+            );
+        }
+
+        s.code = hex::decode("60005160006000526000f3").unwrap();
+        s.data = read.clone();
+        s.map_store = saved;
+        s.gas = 2_000_000u64.into();
+        let Outcome::Complete { state, chain } = invoke(&s).unwrap() else {
+            panic!("expected saved list")
+        };
+        assert_eq!(state.output, expected);
+        assert_eq!(state.gas, 1_997_474u64.into());
+        assert!(chain.is_empty() && state.logs.is_empty());
+    }
+}

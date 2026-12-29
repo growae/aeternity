@@ -1148,3 +1148,82 @@ fn initial_store_construction_limits_stop_and_retry_without_partial_results() {
         }
     }
 }
+
+#[test]
+fn long_map_reference_lists_keep_cycle_and_work_checks() {
+    let word_ty = Arc::new(Type::Word);
+    let ty = Arc::new(Type::List(Arc::new(Type::Map(word_ty.clone(), word_ty))));
+    let mut bytes = word(32).to_vec();
+    for i in 0..300 {
+        bytes.extend_from_slice(&word(i % 7));
+        bytes.extend_from_slice(&word(32 + 64 * (i + 1)));
+    }
+    let tail = bytes.len() - 32;
+    bytes[tail..].fill(255);
+    let limits = Limits {
+        max_depth: 1,
+        ..Limits::default()
+    };
+    assert_eq!(
+        store::used_maps(&ty, &bytes, limits).unwrap(),
+        (0u8..7).map(BigUint::from).collect()
+    );
+    assert_eq!(
+        store::used_maps(
+            &ty,
+            &bytes,
+            Limits {
+                max_work: 100,
+                ..limits
+            }
+        ),
+        Err(Error::ResourceLimit)
+    );
+    bytes[tail..].copy_from_slice(&word(32));
+    assert_eq!(
+        store::used_maps(&ty, &bytes, limits),
+        Err(Error::CircularReferences)
+    );
+}
+
+#[test]
+fn wide_tuple_and_variant_type_lists_round_trip_through_storage() {
+    use ae_vm_aevm::{
+        heap::{self, Value},
+        opcode::Version,
+        store::OrderProfile,
+    };
+    let limits = Limits::default();
+    let encode = |v| heap::encode(&v, heap::Limits::default()).unwrap();
+    for (ty, value) in [
+        (
+            heap::Type::Tuple(vec![heap::Type::Word; 300]),
+            Value::Tuple((1..=300).map(|n| Value::Integer(n.into())).collect()),
+        ),
+        (
+            heap::Type::Variant(vec![vec![]; 300]),
+            Value::Variant {
+                tag: 299,
+                values: vec![],
+            },
+        ),
+    ] {
+        let ty = Value::Type(ty);
+        let bytes = encode(ty.clone());
+        assert_eq!(
+            runtime_heap::binary_to_binary(&Arc::new(Type::TypeRep), &bytes, limits).unwrap(),
+            bytes
+        );
+        let init = encode(Value::Tuple(vec![ty, value.clone()]));
+        let saved = store::initialize(
+            Version::Sophia4,
+            OrderProfile::Otp26Word64Crc32c,
+            &init,
+            limits,
+        )
+        .unwrap();
+        assert_eq!(saved[&vec![0]], encode(value));
+        assert_eq!(saved[&vec![1]], bytes);
+        assert!(store::state_type(&saved, limits).unwrap().is_some());
+    }
+}
