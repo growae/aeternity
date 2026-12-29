@@ -84,6 +84,7 @@ pub(super) async fn start<L: Send + 'static>(
 pub(super) enum Rejection {
     Reply(jsonrpc::Error),
     Stop,
+    Exception,
     Abort,
 }
 
@@ -108,7 +109,16 @@ pub(super) fn rejection(error: &Error) -> Rejection {
             },
             _ => Rejection::Abort,
         },
+        // Losing a live FSM before the retry leaves maybe_reestablish
+        // without a pub_key. Losing it during gen_statem:call exits the
+        // caller. Both exceptions escape websocket_init to Cowboy.
+        Error::StartupUse(error)
+            if matches!(error.as_ref(), UseError::Command(CommandError::Closed)) =>
+        {
+            Rejection::Exception
+        }
         Error::Reconnect(error) => match error.as_ref() {
+            CommandError::Closed => Rejection::Exception,
             CommandError::Client(error) => match error.as_ref() {
                 client::Error::Authentication => invalid_id(),
                 // check_existing_client retries once. This is the final refusal.

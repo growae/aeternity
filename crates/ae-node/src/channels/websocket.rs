@@ -225,9 +225,8 @@ where
         if !queued && !matches!(prepared.target(), startup::Target::Fresh) {
             return Err(Error::ReturningChannel);
         }
-        prepared
-            .refresh_returning()
-            .map_err(|e| Error::StartupUse(Box::new(e)))?;
+        // returning::start refreshes each lookup, including its first one.
+        // Keep any owner loss inside the reconnect error handling below.
         let clients = parent.information.channel_services.clients();
         let (started, lease) = if !matches!(prepared.target(), startup::Target::Fresh) {
             match returning::start(prepared, &settings, &clients, deadline).await {
@@ -240,12 +239,18 @@ where
                         returning::Rejection::Stop => {
                             close(&mut socket, &config, Some(CloseCode::Normal)).await;
                         }
+                        returning::Rejection::Exception => {
+                            close(&mut socket, &config, Some(CloseCode::Error)).await;
+                        }
                         returning::Rejection::Abort => (),
                     }
                     return Err(error);
                 }
             }
         } else {
+            prepared
+                .refresh_returning()
+                .map_err(|e| Error::StartupUse(Box::new(e)))?;
             let started = match prepared.start_fresh(&settings, deadline).await {
                 Ok(started) => started,
                 Err(error) => {

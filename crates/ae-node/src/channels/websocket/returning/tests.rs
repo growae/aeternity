@@ -26,10 +26,22 @@ fn final_existing_client_refusal_selects_normal_stop() {
 }
 
 #[test]
+fn live_owner_loss_before_or_during_reconnect_escapes_websocket_init() {
+    for error in [
+        Error::StartupUse(Box::new(startup::UseError::Command(CommandError::Closed))),
+        Error::Reconnect(Box::new(CommandError::Closed)),
+    ] {
+        assert_eq!(rejection(&error), Rejection::Exception);
+    }
+}
+
+#[test]
 fn local_runtime_failures_do_not_masquerade_as_ordinary_stops() {
     for error in [
         Error::Timeout,
-        Error::Reconnect(Box::new(CommandError::Closed)),
+        Error::StartupUse(Box::new(startup::UseError::Unavailable)),
+        Error::Reconnect(Box::new(CommandError::Timeout)),
+        Error::StartupUse(Box::new(startup::UseError::Command(CommandError::Capacity))),
         restored(restore::Error::Cache(cache::Error::Capacity)),
     ] {
         assert_eq!(rejection(&error), Rejection::Abort);

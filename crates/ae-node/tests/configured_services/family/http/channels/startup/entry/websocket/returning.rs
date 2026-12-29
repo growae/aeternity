@@ -343,6 +343,59 @@ async fn configured_live_reconnect_authenticates_takeover_retains_jobs_and_prese
 }
 
 #[tokio::test]
+async fn live_retry_after_restored_responder_exits_closes_with_1011() {
+    let mut world = World::new(false).await;
+    world.leave().await;
+    let h = world.running.handle();
+    world.b = connect(
+        world.address,
+        &returning(&world.channel, "responder", &world.b_token),
+    )
+    .await;
+    world.b_token = token(&next(&mut world.b).await);
+    world.a = connect(
+        world.address,
+        &returning(&world.channel, "initiator", &world.a_token),
+    )
+    .await;
+    token(&next(&mut world.a).await);
+    event(&mut world.a, "channels.update").await;
+    event(&mut world.b, "channels.update").await;
+    let key = api::decode_as(ApiType::Channel, &world.channel)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert!(h.channel_by_role(key, Role::Responder).unwrap().is_some());
+
+    // This dispatch makes the current frontend eligible for replacement.
+    // Unlike a newly funded owner, a restored responder cannot survive the
+    // old frontend's DOWN. The retry loses its live target during startup.
+    ping(&mut world.b).await;
+    let mut replacement = connect(
+        world.address,
+        &returning(&world.channel, "responder", &world.b_token),
+    )
+    .await;
+    let frame = timeout_at(deadline(), replacement.next())
+        .await
+        .expect("reconnect retry timed out")
+        .expect("missing WebSocket close frame")
+        .expect("reconnect closed without a handshake");
+    let Message::Close(Some(close)) = frame else {
+        panic!("expected a close before any application data, got {frame:?}");
+    };
+    assert_eq!(u16::from(close.code), 1011);
+    assert!(close.reason.is_empty());
+    closed(&mut world.b).await;
+    until(|| {
+        h.channel_by_role(key, Role::Responder).unwrap().is_none()
+            && h.channels().unwrap().jobs.active == 0
+    })
+    .await;
+    world.stop().await;
+}
+
+#[tokio::test]
 async fn configured_cached_reestablishment_rotates_tokens_uses_cached_ports_and_resumes_updates() {
     let mut world = World::new(false).await;
     world.leave().await;

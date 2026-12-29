@@ -92,7 +92,9 @@ impl<L> Prepared<L> {
                     Role::Responder => "responder",
                 };
                 let Some(Value::Binary(account)) = self.parsed.options.get(name) else {
-                    return Err(UseError::Unavailable);
+                    // A live lookup never supplied the account needed for
+                    // cached startup. The reconnect lost its original owner.
+                    return Err(UseError::Command(update_service::CommandError::Closed));
                 };
                 let account = account
                     .as_slice()
@@ -116,7 +118,7 @@ impl<L> Prepared<L> {
             .channel_registry
             .resident(actor.id)
             .map_err(UseError::Registry)?
-            .ok_or(UseError::Unavailable)
+            .ok_or(UseError::Command(update_service::CommandError::Closed))
     }
     pub fn parsed(&self) -> &core::Prepared {
         &self.parsed
