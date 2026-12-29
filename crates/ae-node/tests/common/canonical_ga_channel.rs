@@ -12,6 +12,9 @@ use ae_vm_fate::value::Value;
 use ga_nested::{account, integer};
 use std::collections::BTreeSet;
 
+#[path = "canonical_ga_channel_recovery.rs"]
+mod recovery;
+
 const FEE: u64 = 1_000_000_000_000;
 const PRICE: u64 = 1_000_000;
 const LABELS: [&str; 6] = [
