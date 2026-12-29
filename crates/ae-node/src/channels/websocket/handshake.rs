@@ -100,6 +100,7 @@ pub(super) async fn accept(
         last_read: Instant::now(),
     };
     let mut query = None;
+    let mut malformed_query = false;
     let callback = |request: &Request, response: Response| {
         let reject = |status| {
             let mut error = tungstenite::http::Response::new(None);
@@ -110,9 +111,11 @@ pub(super) async fn accept(
             );
             Err(error)
         };
-        // Cowboy routes first and accepts a single trailing slash.
-        if !matches!(request.uri().path(), "/channel" | "/channel/") {
-            return reject(StatusCode::NOT_FOUND);
+        // Cowboy routes the decoded path before sc_ws_handler sees the query.
+        match crate::http::channel_path(request.uri().path()) {
+            Some(true) => (),
+            Some(false) => return reject(StatusCode::NOT_FOUND),
+            None => return reject(StatusCode::BAD_REQUEST),
         }
         // sc_ws_handler:init/2 calls cowboy_req:parse_qs before requesting
         // an upgrade. A syntax error gets an empty HTTP 400. Local limits
@@ -126,6 +129,7 @@ pub(super) async fn accept(
             },
         );
         if matches!(params, Err(core::Failure::MalformedQuery)) {
+            malformed_query = true;
             return reject(StatusCode::BAD_REQUEST);
         }
         // cow_qs returns [] only for an absent, empty or separator-only
@@ -152,7 +156,9 @@ pub(super) async fn accept(
     .await
     .map_err(|_| Error::Timeout)?
     .map_err(|error| match error {
-        tungstenite::Error::Http(ref response) if response.status() == StatusCode::BAD_REQUEST => {
+        tungstenite::Error::Http(ref response)
+            if malformed_query && response.status() == StatusCode::BAD_REQUEST =>
+        {
             Error::NativeStartup(core::Failure::MalformedQuery)
         }
         other => other.into(),

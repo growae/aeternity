@@ -73,6 +73,12 @@ pub use post::Limits as SubmissionLimits;
 pub use response::Cors;
 pub use rosetta::convert_bootstrap_accounts;
 
+// HTTP and channel WebSockets use the same Cowboy path normalization.
+pub(crate) fn channel_path(path: &str) -> Option<bool> {
+    let segments = transport::path_segments(path)?;
+    Some(matches!(segments.as_slice(), [segment] if segment.as_slice() == b"channel"))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     External,

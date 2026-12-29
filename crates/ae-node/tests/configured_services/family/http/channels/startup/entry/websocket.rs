@@ -688,6 +688,62 @@ async fn websocket_frames_preserve_silent_decode_batches_ping_and_owned_cancella
 }
 
 #[tokio::test]
+async fn websocket_matches_decoded_channel_paths_before_startup() {
+    use tokio_tungstenite::tungstenite::Error as SocketError;
+
+    let lab = Lab::new();
+    let (mut running, _, _) = launch_mode(&lab, true).await;
+    let address = running
+        .listen_configured_http(Default::default(), None)
+        .await
+        .unwrap()[4]
+        .status()
+        .address;
+    let query = query_string("responder", 0, "&keep_running=false&slogan=hello%20world");
+    for (path, expected) in [
+        ("/ch%61nnel", 101),
+        ("/%63hannel/", 101),
+        ("/channel/.", 101),
+        ("/channel%2F", 404),
+        ("/channel//", 404),
+        ("/channel%", 400),
+        ("/channel", 101),
+    ] {
+        let stream = TcpStream::connect(address).await.unwrap();
+        let url = format!("ws://{address}{path}?{query}");
+        let response = timeout_at(deadline(), tokio_tungstenite::client_async(url, stream))
+            .await
+            .unwrap();
+        match response {
+            Ok((mut socket, response)) => {
+                assert_eq!(response.status().as_u16(), expected, "{path}");
+                let up = next(&mut socket).await;
+                assert_eq!(up["params"]["data"]["event"], "fsm_up", "{path}");
+                send(
+                    &mut socket,
+                    json!({"jsonrpc":"2.0","id":1,"method":"channels.system","params":{"action":"ping"}}),
+                )
+                .await;
+                assert_eq!(next(&mut socket).await["result"]["tag"], "pong", "{path}");
+                socket.close(None).await.unwrap();
+            }
+            Err(SocketError::Http(response)) => {
+                assert_eq!(response.status().as_u16(), expected, "{path}");
+                assert!(response.body().as_ref().is_none_or(Vec::is_empty));
+            }
+            Err(error) => panic!("{path} {error}"),
+        }
+    }
+    let node = running.handle();
+    assert!(running.shutdown().await.unwrap().status().joined);
+    let status = node.channels().unwrap();
+    assert_eq!(
+        (status.admitted, status.websockets, status.jobs.active),
+        (0, 0, 0)
+    );
+}
+
+#[tokio::test]
 async fn websocket_rejects_wrong_routes_oversized_headers_and_slow_upgrades_before_admission() {
     use tokio::io::AsyncWriteExt;
     let lab = Lab::new();
