@@ -490,6 +490,12 @@ impl Session {
                 Err(error @ Error::Timer(_)) if self.stage == Stage::Initial => {
                     Outcome::Failed(error)
                 }
+                // The timer action was valid, but start_timer itself failed.
+                // The waiting transport retires without terminal reports.
+                Err(error @ Error::Timer(ae_channels::timers::Error::ClockRange)) => {
+                    self.retire_waiting().await;
+                    Outcome::Failed(error)
+                }
                 // A peer that received our reestablish request can disconnect
                 // without acknowledging it. This is aesc_fsm:reestablish_init's
                 // disconnect cast. Listener and connection setup failures still

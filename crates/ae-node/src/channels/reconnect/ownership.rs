@@ -18,6 +18,9 @@ impl Session {
         if let Some(recovered) = self.recovered.take() {
             recovered.restored.terminate(reason, deadline).await;
         }
+        self.retire_waiting().await;
+    }
+    pub(super) async fn retire_waiting(mut self) {
         self.connecting = None;
         self.sending = None;
         self.peer = None;

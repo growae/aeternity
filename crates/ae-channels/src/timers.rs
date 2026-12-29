@@ -247,9 +247,14 @@ impl Clock {
                 if n.sign() == Sign::Minus {
                     return Err(Error::Negative);
                 }
-                // A Rust scheduling budget, not the platform-dependent OTP
-                // start_timer range. Action selection above retains BigInts.
-                let ms = n.to_u64().ok_or(Error::ClockRange)?;
+                // The pinned OTP clock spans this many milliseconds from
+                // start_time to end_time. A delay spanning its whole lifetime
+                // cannot be armed. Keep the original integer until this point.
+                const OTP_CLOCK_SPAN_MS: u64 = 9_223_372_035_000;
+                let ms = n
+                    .to_u64()
+                    .filter(|ms| *ms < OTP_CLOCK_SPAN_MS)
+                    .ok_or(Error::ClockRange)?;
                 let deadline = Instant::now()
                     .checked_add(Duration::from_millis(ms))
                     .ok_or(Error::ClockRange)?;

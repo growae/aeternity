@@ -1,6 +1,63 @@
 use super::*;
 
 #[tokio::test]
+async fn responder_timer_range_is_checked_when_the_fsm_arms_it() {
+    let lab = Lab::new();
+    let (mut running, _, _) = launch_mode(&lab, true).await;
+    let address = running
+        .listen_configured_http(Default::default(), None)
+        .await
+        .unwrap()[4]
+        .status()
+        .address;
+
+    // A positive timeout accepted by gen_statem but too wide for start_timer
+    // ends the owner after fsm_up, without terminate/3 or its died report.
+    for extra in [
+        "&timeout_idle=1267650600228229401496703205376",
+        "&timeout_awaiting_open=281474976710656",
+    ] {
+        let mut socket = connect(address, &query_string("responder", 0, extra)).await;
+        assert_eq!(next(&mut socket).await["params"]["data"]["event"], "fsm_up");
+        expect_close(&mut socket, 1000).await;
+    }
+
+    // Negative actions fail in gen_statem itself and still run terminate/3.
+    let mut socket = connect(address, &query_string("responder", 0, "&timeout_idle=-1")).await;
+    for event in ["fsm_up", "died"] {
+        assert_eq!(next(&mut socket).await["params"]["data"]["event"], event);
+    }
+    expect_close(&mut socket, 1000).await;
+
+    // A state-specific value overrides the idle alias. Unused timers must
+    // survive option parsing, and a valid delay may exceed 32 bits.
+    let mut socket = connect(
+        address,
+        &query_string(
+            "responder",
+            0,
+            "&timeout_idle=281474976710656&timeout_awaiting_open=4294967296",
+        ),
+    )
+    .await;
+    assert_eq!(next(&mut socket).await["params"]["data"]["event"], "fsm_up");
+    send(
+        &mut socket,
+        json!({"jsonrpc":"2.0","id":1,"method":"channels.system","params":{"action":"ping"}}),
+    )
+    .await;
+    assert_eq!(next(&mut socket).await["result"]["tag"], "pong");
+    socket.close(None).await.unwrap();
+    let node = running.handle();
+    assert!(running.shutdown().await.unwrap().status().joined);
+    let status = node.channels().unwrap();
+    assert_eq!(
+        (status.admitted, status.websockets, status.jobs.active),
+        (0, 0, 0)
+    );
+}
+
+#[tokio::test]
 async fn original_listener_failure_envelope_and_invalid_port_silence_precede_cleanup_and_retry() {
     let rows: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

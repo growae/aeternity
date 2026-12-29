@@ -219,7 +219,12 @@ impl Driver {
                 // OTP does not call terminate for a failed init callback.
                 // Invalid initial timer terms fail before fsm_up/ack; negative
                 // numeric timers fail when OTP installs the action after ack.
-                if self.initialization.acknowledged() {
+                // A valid action can still fail inside erlang:start_timer.
+                // That exception bypasses terminate/3, including the final
+                // died and debug reports. The transport still needs cleanup.
+                let timer_failed = matches!(error, Error::Timer(timers::Error::ClockRange))
+                    || matches!(&error, Error::Funding(e) if matches!(e.as_ref(), funding::Error::Timer(timers::Error::ClockRange)));
+                if self.initialization.acknowledged() && !timer_failed {
                     let _ = self.reports.terminate(reason, deadline).await;
                 }
                 owned.shutdown(&self.parent).await;

@@ -904,6 +904,11 @@ impl Driver {
                 self.session.terminate(reason, deadline).await;
                 Ok(Outcome::Stopped(stopped))
             }
+            // An out-of-range start_timer exits OTP outside terminate/3.
+            Err(error @ Error::Timer(timers::Error::ClockRange)) => {
+                self.session.shutdown().await;
+                Err(error)
+            }
             Err(error) => {
                 let reason = match &error {
                     Error::ClientDisconnected => {
