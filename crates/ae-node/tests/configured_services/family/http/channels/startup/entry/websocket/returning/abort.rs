@@ -257,7 +257,32 @@ async fn websocket_abort_funding_calls_are_denied_without_losing_signatures() {
     )
     .await;
     token(&next(&mut b).await);
-    denied(request(&mut b, "channels.responder_sign", json!({"error":"42"})).await);
+    // awaiting_open answers calls before checking the sign tag. After
+    // attachment the same abort reaches the funding-specific refusal.
+    for (method, code) in [
+        ("channels.responder_sign", json!("42")),
+        ("channels.initiator_sign", json!(1)),
+        ("channels.update_ack", json!("+0042")),
+        ("channels.snapshot_solo_tx", json!(65535)),
+    ] {
+        let params = json!({"error":code});
+        let reply = request(&mut b, method, params.clone()).await;
+        assert_eq!(
+            reply,
+            json!({
+                "jsonrpc":"2.0","version":1,"channel_id":null,"id":method,
+                "error":{"code":3,"message":"Rejected",
+                    "data":[{"code":108,"message":"Not ready"}],
+                    "request":{"jsonrpc":"2.0","id":method,"method":method,"params":params}}
+            })
+        );
+    }
+    // Invalid codes fail in the JSON-RPC layer before the FSM sees them.
+    for code in [json!(0), json!("65536")] {
+        let reply = request(&mut b, "channels.responder_sign", json!({"error":code})).await;
+        assert_eq!(reply["error"]["code"], -32603, "{reply}");
+    }
+    ping(&mut b).await;
     let mut a = connect(
         address,
         &query_string("initiator", port, "&keep_running=false"),

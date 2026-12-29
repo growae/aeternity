@@ -71,10 +71,6 @@ impl Driver {
             return Ok(());
         }
         let state = early::State::from_name(name).ok_or(Error::Configuration)?;
-        if matches!(command.kind, Kind::Abort { .. }) {
-            command.answer(Err(ClientError::NotAllowedNow));
-            return Ok(());
-        }
         if let Kind::Unilateral { kind, .. } = &command.kind {
             // The funding owner has not committed a stable signed state yet.
             // In particular, do not postpone solo calls behind create signing.
@@ -293,6 +289,9 @@ impl Driver {
                 return Ok(());
             }
             Kind::History(_) => early::Call::History,
+            // Abort is a call. The awaiting_open gate precedes the
+            // funding-specific refusal, unlike a signed error cast.
+            Kind::Abort { .. } => early::Call::Abort,
             Kind::Contract { .. }
             | Kind::AssumeDepth(_)
             | Kind::Update { .. }
@@ -305,7 +304,6 @@ impl Driver {
                 unreachable!("established client method")
             }
             Kind::Reattach { .. }
-            | Kind::Abort { .. }
             | Kind::Unilateral { .. }
             | Kind::Message { .. }
             | Kind::Query { .. }
@@ -322,6 +320,7 @@ impl Driver {
                 .map_err(|_| Error::Capacity)?,
             early::Action::Error(reason) => command.answer(Err(match reason {
                 "not_ready" => ClientError::NotReady,
+                "not_allowed_now" => ClientError::NotAllowedNow,
                 "unknown_request" => ClientError::UnknownRequest,
                 _ => unreachable!(),
             })),
