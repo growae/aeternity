@@ -828,8 +828,6 @@ fn run<E>(
                 let from = pop(&mut s)?.unsigned();
                 let size = pop(&mut s)?.unsigned();
                 let size = size.to_usize().ok_or(Stop::ResourceLimit)?;
-                budget.bytes(size)?;
-                budget.work(size)?;
                 let source: &[u8] = match op {
                     0x37 => &s.data,
                     0x39 => &s.code,
@@ -840,13 +838,19 @@ fn run<E>(
                         .unwrap_or_default(),
                     _ => &s.return_data,
                 };
-                budget.memory(&s.memory, &to, size)?;
-                let mut bytes = vec![0; size];
-                if let Some(from) = from.to_usize().filter(|p| *p < source.len()) {
-                    let n = size.min(source.len() - from);
-                    bytes[..n].copy_from_slice(&source[from..from + n]);
+                let available = from
+                    .to_usize()
+                    .and_then(|i| source.get(i..))
+                    .unwrap_or_default();
+                let n = size.min(available.len());
+                // Dynamic gas uses the full request. Operational work follows
+                // the bytes copied and the stored words cleared by padding.
+                budget.work(n)?;
+                if n < size {
+                    s.memory.zero_area(&(&to + n), size - n, budget)?;
                 }
-                s.memory.write_area(&to, &bytes);
+                budget.memory(&s.memory, &to, n)?;
+                s.memory.write_area(&to, &available[..n]);
             }
             0x50 => {
                 pop(&mut s)?;

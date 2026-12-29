@@ -80,6 +80,35 @@ impl Memory {
             offset = 0;
         }
     }
+    // A copy past its source overwrites the destination with zeroes. Holes
+    // already read as zero, but even a wholly absent tail expands MSIZE.
+    pub(crate) fn zero_area(
+        &mut self,
+        address: &BigUint,
+        size: usize,
+        budget: &mut crate::execution::Budget,
+    ) -> Result<(), crate::execution::Stop> {
+        if size == 0 {
+            return Ok(());
+        }
+        let (first, start) = Self::aligned(address);
+        let (last, end) = Self::aligned(&(address + (size - 1)));
+        let mut next = first.clone();
+        while next <= last {
+            let Some((base, &word)) = self.words.range(next..=last.clone()).next() else {
+                break;
+            };
+            budget.work(1)?;
+            let lo = if base == &first { start } else { 0 };
+            let hi = if base == &last { end + 1 } else { 32 };
+            let mut cleared = word;
+            cleared.0[lo..hi].fill(0);
+            next = base + 32u8;
+            self.write(base.clone(), cleared);
+        }
+        self.extend(&last);
+        Ok(())
+    }
     // Callers choose an operational byte allowance before allocating an area.
     // On exhaustion even the logical high-water mark is unchanged.
     pub fn area(

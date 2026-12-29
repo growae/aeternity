@@ -697,3 +697,137 @@ fn step_trace_limit_does_not_change_work_stops_on_repeated_jumps() {
     assert_eq!(result, Err(Stop::ResourceLimit));
     assert_eq!(result, execution::evaluate(&s, limits));
 }
+
+#[test]
+fn padded_codecopy_overwrites_sparse_words_at_the_native_gas_boundary() {
+    // In the original VM these 31 copies each read the last 13 code bytes
+    // and pad to 65,533 bytes. Sentinels straddle both ends of the range.
+    let mut code =
+        hex::decode("60a16101005360b16101015360c16180ff5360d1620100fd5360e1620100fe53").unwrap();
+    let copy = hex::decode("61fffd6200017e61010139").unwrap();
+    code.extend(copy.repeat(31));
+    code.extend(hex::decode("6040610100a06020620100dfa059620100df516000f3").unwrap());
+    let mut first = vec![0; 64];
+    first[0] = 0xa1;
+    first[1..14].copy_from_slice(&code[382..]);
+    for version in [
+        Version::Sophia1,
+        Version::Sophia2,
+        Version::Sophia3,
+        Version::Sophia4,
+    ] {
+        let mut s = State::new(
+            version,
+            code.clone(),
+            206_840u32.into(),
+            gas::FloatProfile::Otp26Word64,
+        );
+        s.context.address = 11.into();
+        s.out_type = Some(std::sync::Arc::new(ae_vm_aevm::runtime_heap::Type::Word));
+        s.stack.push(Word::from(32));
+        s.memory.store(&32u8.into(), Word::from(501));
+        s.memory.store(&64u8.into(), Word::from(211));
+        let before = s.clone();
+        let Outcome::Complete(done) = execution::evaluate(&s, Limits::default()).unwrap() else {
+            panic!("expected CODECOPY to finish")
+        };
+        assert!(done.gas.is_zero());
+        assert_eq!(done.stack, [Word::from(65_792), Word::from(32)]);
+        assert_eq!(done.memory.words().len(), 4);
+        assert_eq!(done.logs.len(), 2);
+        assert_eq!(done.logs[0].data, first);
+        assert_eq!(done.logs[1].data, Word::from(0xe1).0);
+        assert_eq!(done.output, Word::from(0xe1).0);
+        assert_eq!(s, before);
+        s.gas -= 1u8;
+        assert_eq!(
+            execution::evaluate(&s, Limits::default()).unwrap(),
+            Outcome::Error {
+                reason: Failure::OutOfGas,
+                gas: BigUint::zero()
+            }
+        );
+    }
+}
+
+#[test]
+fn zero_padding_expands_memory_without_allocating_empty_words() {
+    // PUSH2 65533, PUSH32 max, PUSH2 257, COPY, MSIZE, STOP.
+    for (op, gas) in [(0x37, 20_582u64), (0x3e, 14_438)] {
+        let mut code = vec![0x61, 0xff, 0xfd, 0x7f];
+        code.extend([255; 32]);
+        code.extend([0x61, 1, 1, op, 0x59, 0]);
+        let mut s = State::new(
+            Version::Solidity1,
+            code,
+            gas.into(),
+            gas::FloatProfile::Otp26Word64,
+        );
+        let limits = Limits {
+            max_memory_words: 0,
+            ..Limits::default()
+        };
+        let Outcome::Complete(done) = execution::evaluate(&s, limits).unwrap() else {
+            panic!("expected sparse copy to finish")
+        };
+        assert!(done.gas.is_zero());
+        assert!(done.memory.words().is_empty());
+        assert_eq!(done.stack, [Word::from(65_792)]);
+        s.gas -= 1u8;
+        assert_eq!(
+            execution::evaluate(&s, limits).unwrap(),
+            Outcome::Error {
+                reason: Failure::OutOfGas,
+                gas: BigUint::zero()
+            }
+        );
+    }
+}
+
+#[test]
+fn padded_extcodecopy_clips_partial_words_and_honors_work_limits() {
+    let mut s = State::new(
+        Version::Sophia4,
+        vec![0x3c, 0],
+        50_000u32.into(),
+        gas::FloatProfile::Otp26Word64,
+    );
+    let original = vec![0xab; 192];
+    s.memory.write_area(&0u8.into(), &original);
+    s.external_code_blocks.insert(7u8.into(), vec![0xcc, 0xdd]);
+    for offset in 0..32usize {
+        for n in [0, 1, 2, 13, 31, 32, 33, 63, 64, 65, 128] {
+            s.stack = vec![
+                Word::from(7),
+                Word::from(offset as u64),
+                Word::from(1),
+                Word::from(n as u64),
+            ];
+            let mut expected = original.clone();
+            if n > 0 {
+                expected[offset] = 0xdd;
+                expected[offset + 1..offset + n].fill(0);
+            }
+            let Outcome::Complete(mut done) = execution::evaluate(&s, Limits::default()).unwrap()
+            else {
+                panic!("expected EXTCODECOPY to finish")
+            };
+            assert_eq!(done.memory.area(&0u8.into(), 192, 192).unwrap(), expected);
+        }
+    }
+    let before = s.clone();
+    // The final case copies one byte and clears four occupied words.
+    // Interrupt in the middle of clearing, then retry the same state.
+    let limited = |max_work| {
+        execution::evaluate(
+            &s,
+            Limits {
+                max_work,
+                ..Limits::default()
+            },
+        )
+    };
+    assert_eq!(limited(17), Err(Stop::ResourceLimit));
+    assert!(matches!(limited(20), Ok(Outcome::Complete(_))));
+    assert_eq!(s, before);
+}
