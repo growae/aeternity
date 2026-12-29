@@ -423,6 +423,39 @@ fn signed_roma_calls_forward_value_and_keep_the_contract_store_across_blocks() {
     assert_eq!(paid, Unsigned::from(192).mul_u64(1_000_000_000_000_000_000));
 }
 
+fn check_retained_payment(
+    row: &J,
+    tx: &SignedTransaction<Transaction>,
+    call: &ae_state::calls::Call,
+    before: &Trees,
+    trees: &Trees,
+) {
+    assert_eq!(
+        tx.transaction().leaf().kind(),
+        TransactionKind::ContractCall
+    );
+    let TransactionLeaf::Contract(op) = tx.transaction().leaf() else {
+        panic!("expected a contract call");
+    };
+    assert_eq!(call.return_type, ae_state::calls::ReturnType::Ok);
+    assert_eq!(call.serialize().unwrap(), bytes(&row["receipt"]));
+    assert_eq!(call.gas_price, Unsigned::from(1));
+    assert_eq!(op.amount(), &Unsigned::from(1));
+    let contract = AccountPublicKey(call.contract);
+    let old = before.accounts.lookup(contract).unwrap().unwrap();
+    let new = trees.accounts.lookup(contract).unwrap().unwrap();
+    assert_eq!(new.serialize().unwrap(), bytes(&row["contract"]));
+    assert_eq!(new.balance(), &old.balance().add(op.amount()));
+    assert_eq!(new.nonce(), old.nonce());
+    let caller = AccountPublicKey(call.caller.value);
+    let previous = before.accounts.lookup(caller).unwrap().unwrap();
+    let owner = trees.accounts.lookup(caller).unwrap().unwrap();
+    assert_eq!(owner.serialize().unwrap(), bytes(&row["caller"]));
+    assert_eq!(owner.nonce(), &previous.nonce().add(&1.into()));
+    let debit = op.fee().add(&call.gas_used).add(op.amount());
+    assert_eq!(owner.balance().add(&debit), *previous.balance());
+}
+
 #[test]
 fn signed_roma_call_keeps_a_single_unit_without_writing_contract_storage() {
     let fixture: J =
@@ -430,38 +463,53 @@ fn signed_roma_call_keeps_a_single_unit_without_writing_contract_storage() {
     let mut checked = 0;
     let mixed = replay_roma_blocks(&fixture, |height, row, tx, call, before, trees| {
         assert_eq!(height, 28_191);
-        assert_eq!(
-            tx.transaction().leaf().kind(),
-            TransactionKind::ContractCall
-        );
-        let TransactionLeaf::Contract(op) = tx.transaction().leaf() else {
-            panic!("expected a contract call");
-        };
         let call = call.unwrap();
-        assert_eq!(call.return_type, ae_state::calls::ReturnType::Ok);
-        assert_eq!(call.serialize().unwrap(), bytes(&row["receipt"]));
+        check_retained_payment(row, tx, call, before, trees);
         assert_eq!(call.gas_used, Unsigned::from(5_806));
-        assert_eq!(call.gas_price, Unsigned::from(1));
-        assert_eq!(op.amount(), &Unsigned::from(1));
-        // No internal spend. The payment changes the contract account but
-        // leaves both its nonce and the contract tree untouched.
-        let contract = AccountPublicKey(call.contract);
-        let old = before.accounts.lookup(contract).unwrap().unwrap();
-        let new = trees.accounts.lookup(contract).unwrap().unwrap();
-        assert_eq!(new.serialize().unwrap(), bytes(&row["contract"]));
-        assert_eq!(new.balance(), &old.balance().add(op.amount()));
-        assert_eq!(new.nonce(), old.nonce());
         assert_eq!(before.contracts.root_hash(), trees.contracts.root_hash());
-        let caller = AccountPublicKey(call.caller.value);
-        let previous = before.accounts.lookup(caller).unwrap().unwrap();
-        let owner = trees.accounts.lookup(caller).unwrap().unwrap();
-        assert_eq!(owner.serialize().unwrap(), bytes(&row["caller"]));
-        assert_eq!(owner.nonce(), &previous.nonce().add(&1.into()));
-        let debit = op.fee().add(&call.gas_used).add(op.amount());
-        assert_eq!(owner.balance().add(&debit), *previous.balance());
         checked += 1;
     });
     assert_eq!((checked, mixed), (1, 0));
+}
+
+#[test]
+fn signed_roma_call_keeps_a_single_unit_and_updates_one_store_entry_after_a_spend() {
+    let fixture: J =
+        serde_json::from_str(include_str!("fixtures/roma_stored_payment.json")).unwrap();
+    let mut kinds = Vec::new();
+    let mixed = replay_roma_blocks(&fixture, |height, row, tx, call, before, trees| {
+        assert_eq!(height, 28_430);
+        assert_eq!(row["rollback"], "tx_nonce_already_used_for_account");
+        kinds.push(tx.transaction().leaf().kind());
+        let Some(call) = call else {
+            assert_eq!(before.contracts.root_hash(), trees.contracts.root_hash());
+            return;
+        };
+        check_retained_payment(row, tx, call, before, trees);
+        assert_eq!(call.gas_used, Unsigned::from(2_664));
+        assert_ne!(before.contracts.root_hash(), trees.contracts.root_hash());
+        // The original store has two entries. Only byte 415 of slot zero changed.
+        let store = |state: &Trees| {
+            state
+                .contracts
+                .read_store(call.contract)
+                .unwrap()
+                .contents()
+                .unwrap()
+        };
+        let mut expected = store(before);
+        assert_eq!(expected.len(), 2);
+        let slot = expected.get_mut([0].as_slice()).unwrap();
+        assert_eq!(slot.len(), 672);
+        assert_eq!(slot[415], 0);
+        slot[415] = 1;
+        assert_eq!(store(trees), expected);
+    });
+    assert_eq!(
+        kinds,
+        [TransactionKind::Spend, TransactionKind::ContractCall]
+    );
+    assert_eq!(mixed, 1);
 }
 
 fn replay_roma_blocks(
@@ -507,6 +555,31 @@ fn replay_roma_blocks(
         let mut whole = trees.clone();
         for (row, tx) in steps.iter().zip(&txs) {
             let before = trees.clone();
+            if let Some(reason) = row["rollback"].as_str() {
+                // A failing duplicate must undo the entire first application,
+                // including any call receipt, account and contract store writes.
+                let failed = batch::apply_micro(
+                    &[tx.clone(), tx.clone()],
+                    &mut trees,
+                    &context,
+                    &config,
+                    remaining.into(),
+                    fees.into(),
+                )
+                .unwrap_err();
+                assert_eq!(failed.index, 1);
+                let batch::Failure::Transaction(error) = failed.failure else {
+                    panic!("expected a duplicate transaction")
+                };
+                assert_eq!(
+                    transactions::reasons::transaction(&error).unwrap().tag,
+                    reason
+                );
+                assert_eq!(
+                    historical_state::roots(&trees),
+                    historical_state::roots(&before)
+                );
+            }
             let applied = batch::apply_micro(
                 std::slice::from_ref(tx),
                 &mut trees,
