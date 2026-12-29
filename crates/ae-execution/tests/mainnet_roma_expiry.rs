@@ -349,3 +349,107 @@ fn expired_preclaim_can_be_reused_and_claimed_with_stale_expiry_keys() {
         }
     }
 }
+
+// Only the two oracle tries are projected here. The six-root state
+// commitment alone cannot distinguish an imported index from a live one.
+#[test]
+fn roma_contract_oracles_expire_after_their_last_live_height_across_snapshot_restore() {
+    use ae_state::{
+        oracles::Oracle,
+        transport::{Config, ExpiryKeys, Limits},
+    };
+
+    let input: Json =
+        serde_json::from_str(include_str!("fixtures/roma_contract_oracle_expiry.json")).unwrap();
+    let changes = input["changes"].as_array().unwrap();
+    let registrations = input["registrations"].as_array().unwrap();
+    assert_eq!((registrations.len(), changes.len()), (11, 8));
+    let oracle = |row: &Json| {
+        let record = Oracle::deserialize(hash(&row["key"]).0, &bytes(&row["value"])).unwrap();
+        assert_eq!(
+            record.expires_by,
+            Unsigned::from(row["height"].as_u64().unwrap() + 200)
+        );
+        record
+    };
+    let mut opening: Trees =
+        Trees::from_roots_lazy(&StateRoots::default(), None, None, MemoryStore::default());
+    let mut keys = Vec::new();
+    for row in &registrations[..10] {
+        opening.oracles.insert_oracle(&oracle(row)).unwrap();
+        keys.push(bytes(&row["index"]));
+    }
+    keys.sort_unstable();
+    let check = |trees: &Trees, row: &Json| {
+        assert_eq!(trees.oracles.root_hash(), Some(hash(&row["registry"])));
+        assert_eq!(trees.oracles.cache_root_hash(), Some(hash(&row["expiry"])));
+    };
+    check(&opening, &changes[0]);
+    let wire = opening.serialize_to_binary(Limits::default()).unwrap();
+    let rebuilt: Trees = Trees::deserialize_from_binary(
+        &wire,
+        MemoryStore::default(),
+        MemoryStore::default(),
+        Config::default(),
+    )
+    .unwrap();
+    assert_eq!(rebuilt.roots(), opening.roots());
+    assert_eq!(
+        rebuilt.oracles.cache_root_hash(),
+        Some(hash(&input["rebuilt"]))
+    );
+    assert_ne!(
+        rebuilt.oracles.cache_root_hash(),
+        opening.oracles.cache_root_hash()
+    );
+
+    let mut trees = Trees::deserialize_with_expiry_indexes(
+        &wire,
+        &opening.roots(),
+        ExpiryKeys {
+            root: None,
+            keys: &[],
+        },
+        ExpiryKeys {
+            root: opening.oracles.cache_root_hash(),
+            keys: &keys,
+        },
+        Limits::default(),
+    )
+    .unwrap();
+    let mut next = changes.iter().peekable();
+    let mut expected = next.next().unwrap();
+    check(&trees, expected);
+    // The new registration is inside a microblock. Expiry runs once at
+    // each key block, including heights with no registry changes.
+    for height in 27_649..=27_828 {
+        let refunds =
+            ae_execution::oracles::prune(&mut trees.accounts, &mut trees.oracles, height).unwrap();
+        assert!(refunds.is_empty());
+        if height == 27_655 {
+            check(&trees, expected);
+            let row = &registrations[10];
+            assert_eq!(row["height"], height);
+            trees.oracles.insert_oracle(&oracle(row)).unwrap();
+        }
+        if next.peek().is_some_and(|row| row["height"] == height) {
+            expected = next.next().unwrap();
+        }
+        check(&trees, expected);
+        for row in registrations {
+            let start = row["height"].as_u64().unwrap();
+            let live = (start..=start + 200).contains(&height);
+            let actual = trees.oracles.oracle(hash(&row["key"]).0).unwrap();
+            assert_eq!(actual, live.then(|| oracle(row)));
+            let index = Nibbles::from_bytes(&bytes(&row["index"]));
+            assert_eq!(
+                trees.oracles.cache().get(&index).unwrap(),
+                live.then(|| Value::Bytes(vec![0]))
+            );
+        }
+    }
+    assert!(next.next().is_none());
+    assert_eq!(trees.oracles.tree().iter().count(), 1);
+    assert_eq!(trees.oracles.cache().iter().count(), 1);
+    assert_eq!(trees.accounts.root_hash(), None);
+}
