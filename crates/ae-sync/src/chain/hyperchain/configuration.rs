@@ -52,7 +52,7 @@ struct ParentHeights {
     start: Unsigned,
     finality: Unsigned,
 }
-fn parent_height(
+fn parent_unsigned(
     m: &Map<String, Value>,
     name: &'static str,
     default: u64,
@@ -248,10 +248,10 @@ impl Configuration {
                     v.as_bool().ok_or(Error::Field("default_pinning_behavior"))
                 })?,
             cache: parent_cache::Config {
-                child_start_height: parent_height(pc, "start_height", 0)?,
-                finality: parent_height(pc, "finality", 5)?,
-                retry_interval: number(polling, "retry_interval", 1000)?.into(),
-                max_size: number(polling, "cache_size", 200)?.into(),
+                child_start_height: parent_unsigned(pc, "start_height", 0)?,
+                finality: parent_unsigned(pc, "finality", 5)?,
+                retry_interval: parent_unsigned(polling, "retry_interval", 1000)?,
+                max_size: parent_unsigned(polling, "cache_size", 200)?,
             },
             fetch_interval: Duration::from_millis(number(polling, "fetch_interval", 500)?),
             child_keys,

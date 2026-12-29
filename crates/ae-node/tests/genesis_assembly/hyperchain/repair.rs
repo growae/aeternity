@@ -2,6 +2,9 @@ use super::*;
 use ae_chain::{block::Block, repository as repo};
 use ae_node::application::repair::{self, Phase, Target};
 
+const CACHE_SIZE: &str = "18446744073709551616";
+const RETRY_INTERVAL: &str = "18446744073709551617";
+
 fn finalizing_lab(parent: &Parent) -> Hc {
     use ae_vm_fate::{
         abi::{self, AbiTerm},
@@ -190,8 +193,7 @@ fn run(
         target(block),
         Some(path),
         limits(),
-    )
-    .unwrap()
+    )?
     .run()
 }
 fn facts(identity: &repo::Identity, block: &Block, pin: Option<Vec<u8>>, split: bool) -> Value {
@@ -207,6 +209,8 @@ fn facts(identity: &repo::Identity, block: &Block, pin: Option<Vec<u8>>, split: 
         "1000"
     ]);
     let heights: &[u64] = if split {
+        binding[5] = json!(CACHE_SIZE);
+        binding[6] = json!(RETRY_INTERVAL);
         binding
             .as_array_mut()
             .unwrap()
@@ -267,11 +271,14 @@ async fn exercise_repair(split: bool) {
         let mut user = lab.config.user_map().clone();
         let cfg = &mut user["chain"]["consensus"]["0"]["config"];
         let stakers = cfg.as_object_mut().unwrap().remove("stakers").unwrap();
-        let polling = cfg["parent_chain"]
+        let mut polling = cfg["parent_chain"]
             .as_object_mut()
             .unwrap()
             .remove("polling")
             .unwrap();
+        // The native cache uses integer arithmetic for both thresholds.
+        polling["cache_size"] = serde_json::from_str(CACHE_SIZE).unwrap();
+        polling["retry_interval"] = serde_json::from_str(RETRY_INTERVAL).unwrap();
         lab.config = Configuration::from_value(user).unwrap();
         // Only the selected plugin has the stakers and parent connection.
         // Its timing and epoch values must not supersede the user callbacks.
@@ -293,6 +300,14 @@ async fn exercise_repair(split: bool) {
         let runtime = prepared.runtime();
         assert_eq!(runtime.parent.cache.child_start_height, 8.into());
         assert_eq!(runtime.parent.cache.finality, 5.into());
+        assert_eq!(
+            runtime.parent.cache.max_size,
+            ae_types::Unsigned::from_decimal(CACHE_SIZE).unwrap()
+        );
+        assert_eq!(
+            runtime.parent.cache.retry_interval,
+            ae_types::Unsigned::from_decimal(RETRY_INTERVAL).unwrap()
+        );
         assert_eq!(runtime.eoe.eoe.host.parent_start_height, 1.into());
         assert_eq!(runtime.eoe.eoe.host.parent_epoch_length, 5.into());
         assert_eq!(runtime.eoe.eoe.block_time, 4.into());
@@ -385,6 +400,22 @@ async fn exercise_repair(split: bool) {
             receipt.roots.state.hash().0,
             block.header().common().state_hash
         );
+    }
+    if split {
+        // The two settings differ only by one. Neither can be rounded off
+        // when the offline repair checks its persisted parent configuration.
+        for (index, wrong) in [(5, RETRY_INTERVAL), (6, CACHE_SIZE)] {
+            let mut mismatch = eoe_facts.clone();
+            mismatch[3][index] = json!(wrong);
+            let error = run(&lab, &context, &eoe, &mismatch).unwrap_err();
+            assert_eq!(error.phase(), Phase::Preflight);
+            assert!(
+                error
+                    .detail()
+                    .contains("parent facts configuration binding"),
+                "{error}"
+            );
+        }
     }
     let mut missing = eoe_facts.clone();
     missing[4] = json!([]);
