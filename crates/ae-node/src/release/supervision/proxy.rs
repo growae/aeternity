@@ -77,122 +77,256 @@ impl Drop for Proxy {
     }
 }
 
-// Read only enough of the first framed argv to recognize long-running
-// commands from the release client. Forward the original bytes once. The
-// child retains responsibility for parsing, limits and the request timer.
+// Forward exactly one framed request. The admin worker and release client
+// already enforce the parsed command timeout. Guessing it here from the
+// first argument used to cut off migrations and long -t requests at 60 s.
 async fn relay(client: &mut UnixStream, path: PathBuf) -> io::Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let (mut upstream, extended) = tokio::time::timeout_at(deadline, async {
+    use crate::admin::{FRAME_BYTES, IO_TIMEOUT};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut upstream = tokio::time::timeout(IO_TIMEOUT, async {
         let mut upstream = UnixStream::connect(path).await?;
         if peer_uid(&upstream)? != rustix::process::geteuid().as_raw() {
             return Err(invalid("admin upstream uid mismatch"));
         }
-        let extended = prefix(client, &mut upstream).await?;
-        Ok::<_, io::Error>((upstream, extended))
+        let size = client.read_u32().await?;
+        if size as usize > FRAME_BYTES {
+            return Err(invalid("admin frame too large"));
+        }
+        upstream.write_u32(size).await?;
+        let mut frame = (&mut *client).take(u64::from(size));
+        if tokio::io::copy(&mut frame, &mut upstream).await? != u64::from(size) {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok::<_, io::Error>(upstream)
     })
     .await??;
-    if extended {
-        tokio::time::timeout_at(
-            deadline + Duration::from_secs(3600),
-            responses(client, &mut upstream),
-        )
-        .await??;
-    } else {
-        tokio::time::timeout_at(
-            deadline,
-            tokio::io::copy_bidirectional(client, &mut upstream),
-        )
-        .await??;
-    }
-    Ok(())
-}
 
-// Only a child response may take the extended wait. Release the proxy
-// slot on either disconnect, and bound the delivery of each progress chunk.
-async fn responses(client: &mut UnixStream, upstream: &mut UnixStream) -> io::Result<()> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // Keep streaming progress without buffering the full reply. The
+    // supervisor also drops this connection on a child change or stop.
     let (mut input, mut output) = client.split();
     let (mut reply, mut request) = upstream.split();
-    let mut buf = [0; 8192];
-    tokio::select! {
-        sent = tokio::io::copy(&mut input, &mut request) => sent.map(|_| ()),
-        result = async {
-            loop {
-                let n = reply.read(&mut buf).await?;
-                if n == 0 {return Ok(());}
-                tokio::time::timeout(Duration::from_secs(10),output.write_all(&buf[..n])).await??;
+    let responses = async {
+        let mut buf = [0; 8192];
+        loop {
+            let n = reply.read(&mut buf).await?;
+            if n == 0 {
+                return Ok(());
             }
-        } => result
+            tokio::time::timeout(IO_TIMEOUT, output.write_all(&buf[..n])).await??;
+        }
+    };
+    tokio::pin!(responses);
+    tokio::select! {
+        result = &mut responses => result,
+        read = input.read_u8() => match read {
+            Ok(_) => Err(invalid("unexpected second admin request")),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                // Let the child observe disconnect before it claims a
+                // database operation. Preserve the reply for legacy callers
+                // that close only the write half of an ordinary command.
+                request.shutdown().await?;
+                tokio::time::timeout(Duration::from_secs(60), responses).await?
+            }
+            Err(e) => Err(e),
+        }
     }
-}
-
-async fn prefix(client: &mut UnixStream, upstream: &mut UnixStream) -> io::Result<bool> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    const SCAN: &[u8] = br#"["db_safe_access_scan""#;
-    const ROLLBACK: &[u8] = br#"["db_rollback""#;
-    let size = client.read_u32().await?;
-    let mut bytes = [0; SCAN.len() + 1];
-    let count = bytes.len().min(size as usize);
-    let first = &mut bytes[..count];
-    client.read_exact(first).await?;
-    upstream.write_u32(size).await?;
-    upstream.write_all(first).await?;
-    Ok([SCAN, ROLLBACK]
-        .iter()
-        .any(|arg| first.starts_with(arg) && matches!(first.get(arg.len()), Some(b',' | b']'))))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_socket::Directory;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    #[tokio::test]
-    async fn proxy_extends_only_database_operations_and_preserves_frames_and_eof() {
-        for (argv, extended) in [
-            (vec!["db_rollback", "-h", "10"], true),
-            (vec!["db_safe_access_scan"], true),
-            (vec!["db_safe_access_scan", "--tree", "calls"], true),
-            (vec!["db_rollback_old", "-h", "1"], false),
-            (vec!["help", "db_rollback"], false),
-            (vec!["ping"], false),
-        ] {
-            let (mut caller, mut client) = UnixStream::pair().unwrap();
-            let (mut upstream, mut child) = UnixStream::pair().unwrap();
-            let data = serde_json::to_vec(&argv).unwrap();
-            caller.write_u32(data.len() as u32).await.unwrap();
-            caller.write_all(&data).await.unwrap();
-            assert_eq!(prefix(&mut client, &mut upstream).await.unwrap(), extended);
-            let task = tokio::spawn(async move { responses(&mut client, &mut upstream).await });
-            assert_eq!(child.read_u32().await.unwrap(), data.len() as u32);
-            let mut bytes = vec![0; data.len()];
-            child.read_exact(&mut bytes).await.unwrap();
-            assert_eq!(bytes, data);
-            child.write_all(b"reply").await.unwrap();
-            let mut reply = [0; 5];
-            caller.read_exact(&mut reply).await.unwrap();
-            assert_eq!(&reply, b"reply");
-            if argv.len() == 1 {
-                drop(child);
-                tokio::time::timeout(Duration::from_secs(2), task)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(caller.read(&mut reply).await.unwrap(), 0);
-                continue;
+    async fn elapse(seconds: u64) {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        tokio::time::resume();
+    }
+
+    async fn request(path: PathBuf, child: &Bound, bytes: Vec<u8>) -> (UnixStream, UnixStream) {
+        let mut caller = UnixStream::connect(path).await.unwrap();
+        let (mut target, _) = child.listener.accept().await.unwrap();
+        let send = async {
+            caller.write_u32(bytes.len() as u32).await.unwrap();
+            for part in bytes.chunks(9001) {
+                caller.write_all(part).await.unwrap();
             }
-            drop(caller);
-            assert_eq!(
-                tokio::time::timeout(Duration::from_secs(2), child.read_u8())
-                    .await
-                    .unwrap()
-                    .unwrap_err()
-                    .kind(),
-                io::ErrorKind::UnexpectedEof
-            );
-            drop(child);
-            task.await.unwrap().unwrap();
+        };
+        let receive = async {
+            assert_eq!(target.read_u32().await.unwrap() as usize, bytes.len());
+            let mut received = vec![0; bytes.len()];
+            target.read_exact(&mut received).await.unwrap();
+            assert_eq!(received, bytes);
+        };
+        tokio::join!(send, receive);
+        (caller, target)
+    }
+
+    #[tokio::test]
+    async fn delayed_replies_follow_the_child_deadline_on_the_original_connection() {
+        let directory = Directory::new();
+        let target = Directory::new();
+        let child = Bound::bind(&target.path()).unwrap();
+        let (_sender, watch) = watch::channel(Some(target.path()));
+        let proxy = Proxy::bind(&directory.path(), watch).unwrap();
+        for (argv, seconds) in [
+            (&["db_migrate", "-s"][..], 3599),
+            (&["db_rollback", "-h", "10"], 120),
+            (&["db_safe_access_scan", "--tree", "calls"], 200),
+            (&["offline", "on", "-t70000"], 65),
+            (&["maintenance", "off", "-t120000"], 100),
+            (&["tx_pool", "size", "-t90000"], 89),
+            (&["peers", "list", "connected", "-t120000"], 119),
+        ] {
+            let (mut caller, mut upstream) =
+                request(directory.path(), &child, serde_json::to_vec(argv).unwrap()).await;
+            let progress = b"\x02\0\0\0\x01.";
+            if argv[0] == "db_safe_access_scan" {
+                upstream.write_all(progress).await.unwrap();
+                let mut data = [0; 6];
+                caller.read_exact(&mut data).await.unwrap();
+                assert_eq!(&data, progress);
+            }
+            elapse(seconds).await;
+            let reply = b"\0\0\0\0\x02ok";
+            upstream.write_all(reply).await.unwrap();
+            drop(upstream);
+            let mut data = vec![];
+            caller.read_to_end(&mut data).await.unwrap();
+            assert_eq!(data, reply, "{argv:?}");
         }
+        proxy.join().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn target_replacement_and_stop_close_pending_calls_without_replay() {
+        let directory = Directory::new();
+        let first = Directory::new();
+        let second = Directory::new();
+        let a = Bound::bind(&first.path()).unwrap();
+        let b = Bound::bind(&second.path()).unwrap();
+        let (sender, watch) = watch::channel(Some(first.path()));
+        let proxy = Proxy::bind(&directory.path(), watch).unwrap();
+        let body =
+            serde_json::to_vec(&["tx_pool", "push", &"x".repeat(512 << 10), "-t90000"]).unwrap();
+        let (mut caller, mut old) = request(directory.path(), &a, body).await;
+        sender.send_replace(Some(second.path()));
+        let mut buf = [0; 1];
+        assert_eq!(caller.read(&mut buf).await.unwrap(), 0);
+        assert_eq!(old.read(&mut buf).await.unwrap(), 0);
+        // The very first frame at the new child must be the new request.
+        let (mut caller, mut new) = request(directory.path(), &b, br#"["status"]"#.to_vec()).await;
+        proxy.join().await.unwrap();
+        assert_eq!(caller.read(&mut buf).await.unwrap(), 0);
+        assert_eq!(new.read(&mut buf).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn relay_bounds_partial_and_oversize_requests_before_waiting_for_a_reply() {
+        let directory = Directory::new();
+        let target = Directory::new();
+        let child = Bound::bind(&target.path()).unwrap();
+        let (_sender, watch) = watch::channel(Some(target.path()));
+        let proxy = Proxy::bind(&directory.path(), watch).unwrap();
+        for size in [u32::MAX, 2048] {
+            let mut caller = UnixStream::connect(directory.path()).await.unwrap();
+            let (mut upstream, _) = child.listener.accept().await.unwrap();
+            caller.write_u32(size).await.unwrap();
+            if size == 2048 {
+                caller.write_all(b"[").await.unwrap();
+                assert_eq!(upstream.read_u32().await.unwrap(), size);
+                assert_eq!(upstream.read_u8().await.unwrap(), b'[');
+                elapse(11).await;
+            }
+            let mut buf = [0; 1];
+            assert_eq!(upstream.read(&mut buf).await.unwrap(), 0);
+            assert_eq!(caller.read(&mut buf).await.unwrap(), 0);
+        }
+        proxy.join().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn caller_eof_reaches_the_owner_and_a_half_closed_reader_can_finish() {
+        let directory = Directory::new();
+        let target = Directory::new();
+        let child = Bound::bind(&target.path()).unwrap();
+        let (_sender, watch) = watch::channel(Some(target.path()));
+        let proxy = Proxy::bind(&directory.path(), watch).unwrap();
+        for name in ["status", "db_rollback", "db_migrate", "db_safe_access_scan"] {
+            let (mut caller, mut upstream) = request(
+                directory.path(),
+                &child,
+                serde_json::to_vec(&[name]).unwrap(),
+            )
+            .await;
+            let mut buf = [0; 1];
+            if name == "status" {
+                caller.shutdown().await.unwrap();
+                assert_eq!(upstream.read(&mut buf).await.unwrap(), 0);
+                upstream.write_all(b"reply").await.unwrap();
+                drop(upstream);
+                let mut data = vec![];
+                caller.read_to_end(&mut data).await.unwrap();
+                assert_eq!(data, b"reply");
+            } else {
+                drop(caller);
+                assert_eq!(upstream.read(&mut buf).await.unwrap(), 0);
+            }
+        }
+        proxy.join().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn supervised_release_client_keeps_its_deadline_and_reports_uncertain_mutations() {
+        use crate::admin::{Arguments, execute};
+        let directory = Directory::new();
+        let target = Directory::new();
+        let child = Bound::bind(&target.path()).unwrap();
+        let (_sender, watch) = watch::channel(Some(target.path()));
+        let proxy = Proxy::bind(&directory.path(), watch).unwrap();
+        for (argv, wait, timely) in [
+            (&["db_migrate", "-s"][..], 3599, true),
+            (&["offline", "on", "-t90000"], 83, true),
+            (&["maintenance", "off", "-t120000"], 90, true),
+            (&["tx_pool", "size", "-t90000"], 75, true),
+            (&["peers", "list", "connected", "-t200000"], 170, true),
+            (&["tx_pool", "size", "-t90000"], 101, false),
+            (&["db_migrate"], 3611, false),
+        ] {
+            let args = [
+                OsString::from("--socket"),
+                directory.path().into_os_string(),
+            ]
+            .into_iter()
+            .chain(argv.iter().map(OsString::from));
+            let pending = tokio::spawn(execute(Arguments::parse(args).unwrap()));
+            let (mut owner, _) = child.listener.accept().await.unwrap();
+            let len = owner.read_u32().await.unwrap();
+            let mut frame = vec![0; len as usize];
+            owner.read_exact(&mut frame).await.unwrap();
+            assert_eq!(serde_json::from_slice::<Vec<String>>(&frame).unwrap(), argv);
+            elapse(wait).await;
+            if timely {
+                owner.write_all(b"\0\0\0\0\x02ok").await.unwrap();
+                let response = pending.await.unwrap().unwrap();
+                assert!(response.success);
+                assert_eq!(response.text, "ok");
+            } else {
+                let error = pending.await.unwrap().unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+                assert_eq!(
+                    error.to_string().contains("outcome is unknown"),
+                    argv[0] == "db_migrate"
+                );
+                assert_eq!(
+                    owner.read_u8().await.unwrap_err().kind(),
+                    io::ErrorKind::UnexpectedEof
+                );
+            }
+        }
+        proxy.join().await.unwrap();
     }
 }

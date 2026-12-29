@@ -52,11 +52,11 @@ pub const USAGE: &str = concat!(
     "ae-node admin --socket PATH tx_pool size [--show all|visited|not_visited] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool inspect HASH [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool miner_gas_price get [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool miner_gas_price set NUMBER [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool push TRANSACTION [-f|--force] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool delete HASH [-t MILLISECONDS]\nEnable the local Unix socket with --admin-socket PATH in an existing private directory (mode 0700). Pool and peer commands accept -tMILLISECONDS or -t MILLISECONDS (0..4294967295, default 10000). Repeated options take the last value. --force bypasses normal pool admission checks, including signature and fee checks, and permits deleted transactions to reenter. Block validation still applies. Gas-price updates require at least 1000000, accept up to 1024 binary bytes, survive worker replacement and reset when the database is closed. They do not rewrite pending transactions. A lost response or a timeout after submission does not cancel the command; do not automatically repeat it.",
     "\n       ae-node admin --socket PATH peers list connected [--show all|inbound|outbound] [-c|--count] [-t MILLISECONDS]\n       ae-node admin --socket PATH peers list verified|unverified|blocked [-c|--count] [-t MILLISECONDS]\n       ae-node admin --socket PATH peers add ADDRESS [-c|--trusted] [-t MILLISECONDS]\n       ae-node admin --socket PATH peers remove PEER_ID | block ADDRESS | unblock PEER_ID [-t MILLISECONDS]\nPeer lists are complete or return an explicit limit error (1024 entries, 1 MiB retained addresses, 2 MiB response). Peer commands require active networking. Add accepts IPv4-compatible hosts and ports 1..65535. Block preserves raw address ports. Boolean flags accept explicit true/false. Unverified list output preserves native concatenation. Lost responses never authorize automatic retries."
 );
-const FRAME_BYTES: usize = 16 << 20;
+pub(crate) const FRAME_BYTES: usize = 16 << 20;
 #[cfg(unix)]
 const RESPONSE_BYTES: usize = 2 << 20;
 #[cfg(unix)]
-const IO_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(unix)]
 const CLIENTS: usize = 16;
 
