@@ -195,13 +195,34 @@ fn list<H: MapHost>(
     }
     Ok(out)
 }
+// Public entry points borrow the caller's state. A running CALL already
+// owns its isolated frame and can append map versions without copying it.
+pub(crate) enum Frame<'a> {
+    Borrowed(&'a State),
+    Owned(Box<State>),
+}
+impl Frame<'_> {
+    fn state(&self) -> &State {
+        match self {
+            Self::Borrowed(s) => s,
+            Self::Owned(s) => s,
+        }
+    }
+    fn into_private(self, b: &mut Budget) -> Result<Box<State>, Stop> {
+        match self {
+            Self::Borrowed(s) => Ok(Box::new(execution::snapshot(s, b, true)?)),
+            Self::Owned(s) => Ok(s),
+        }
+    }
+}
 fn run<H: MapHost>(
-    s: &State,
+    frame: Frame<'_>,
     data: &[u8],
     host: &H,
     b: &mut Budget,
 ) -> Result<Outcome, Problem<H::Error>> {
-    let mut next = execution::snapshot(s, b, true)?;
+    let mut state = frame.into_private(b)?;
+    let s = state.as_mut();
     let op = calls::words(data, 1, b)?[0].unsigned().to_u16();
     let mut gas_spent = BigUint::from(0u8);
     let output = match op {
@@ -210,8 +231,7 @@ fn run<H: MapHost>(
             let parent = Some(BigUint::from_bytes_be(&data[..32]));
             let key = store::parse_type(data, args[1].unsigned(), parent.clone(), b)?;
             let value = store::parse_type(data, args[2].unsigned(), parent, b)?;
-            let (id, maps) = s.maps.empty_inner(key, value, b)?;
-            next.maps = maps;
+            let id = s.maps.empty_inner(key, value, b)?;
             Word::from_unsigned(&id).0.to_vec()
         }
         Some(op @ 301..=305) => {
@@ -269,10 +289,9 @@ fn run<H: MapHost>(
                         } else {
                             None
                         };
-                        let (id, maps) =
+                        let id =
                             s.maps
                                 .update_inner(&id, Arc::from(key), value, &s.map_store, b)?;
-                        next.maps = maps;
                         Word::from_unsigned(&id).0.to_vec()
                     }
                 }
@@ -284,7 +303,7 @@ fn run<H: MapHost>(
     Ok(Outcome::Complete {
         data: output,
         gas_spent,
-        state: Box::new(next),
+        state,
     })
 }
 // Map calls have zero base gas; the original helper ignores the separate call
@@ -303,7 +322,7 @@ pub(crate) fn call_map_inner<H: MapHost>(
     host: &H,
     b: &mut Budget,
 ) -> Result<Outcome, Fault<H::Error>> {
-    match run(state, data, host, b) {
+    match run(Frame::Borrowed(state), data, host, b) {
         Ok(out) => Ok(out),
         Err(Problem::Returned(e)) => Ok(Outcome::Error(e)),
         Err(Problem::Host(e)) => Err(Fault::Host(e)),

@@ -203,22 +203,34 @@ impl Maps {
         value_type: TypeRef,
         limits: Limits,
     ) -> Result<(BigUint, Self), Error> {
-        self.empty_inner(key_type, value_type, &mut Budget::new(limits))
+        let mut b = Budget::new(limits);
+        reserve_maps(self, &mut b)?;
+        let mut next = self.clone();
+        let id = next.empty_inner(key_type, value_type, &mut b)?;
+        Ok((id, next))
+    }
+    // Each version gets a fresh ID. Older entries remain available to the
+    // running contract, including when it branches from an earlier version.
+    fn add_version(&mut self, map: Map, b: &mut Budget) -> Result<BigUint, Error> {
+        b.work(1)?;
+        b.bytes(std::mem::size_of::<(BigUint, Map)>())?;
+        b.bytes(
+            usize::try_from(self.next_id.bits().div_ceil(8)).map_err(|_| Error::ResourceLimit)?,
+        )?;
+        let id = self.next_id.clone();
+        self.next_id += 1u8;
+        self.entries.insert(id.clone(), map);
+        Ok(id)
     }
     pub(crate) fn empty_inner(
-        &self,
+        &mut self,
         key_type: TypeRef,
         value_type: TypeRef,
         b: &mut Budget,
-    ) -> Result<(BigUint, Self), Error> {
-        reserve_maps(self, b)?;
+    ) -> Result<BigUint, Error> {
         runtime_heap::check_type(&key_type, b)?;
         runtime_heap::check_type(&value_type, b)?;
-        let mut next = self.clone();
-        let id = next.next_id.clone();
-        next.next_id += 1u8;
-        next.entries.insert(
-            id.clone(),
+        self.add_version(
             Map {
                 key_type,
                 value_type,
@@ -226,8 +238,8 @@ impl Maps {
                 size: BigInt::zero(),
                 data: Data::Local(Entries::new()),
             },
-        );
-        Ok((id, next))
+            b,
+        )
     }
     pub fn update(
         &self,
@@ -237,21 +249,27 @@ impl Maps {
         store: &Store,
         limits: Limits,
     ) -> Result<(BigUint, Self), Error> {
-        self.update_inner(id, key, value, store, &mut Budget::new(limits))
+        let mut b = Budget::new(limits);
+        reserve_maps(self, &mut b)?;
+        let mut next = self.clone();
+        let id = next.update_inner(id, key, value, store, &mut b)?;
+        Ok((id, next))
     }
     pub(crate) fn update_inner(
-        &self,
+        &mut self,
         id: &BigUint,
         key: Bytes,
         value: Option<Bytes>,
         store: &Store,
         b: &mut Budget,
-    ) -> Result<(BigUint, Self), Error> {
-        reserve_maps(self, b)?;
+    ) -> Result<BigUint, Error> {
         b.bytes(key.len())?;
         b.bytes(value.as_ref().map_or(0, |v| v.len()))?;
         let old = self.get_inner(id, &key, store, b)?.is_some();
-        let mut map = self.get_map(id)?.clone();
+        let parent = self.get_map(id)?;
+        reserve_map(parent, b)?;
+        b.bytes(64)?;
+        let mut map = parent.clone();
         map.size += i32::from(value.is_some()) - i32::from(old);
         let mut data = match map.data {
             Data::Stored => {
@@ -266,11 +284,7 @@ impl Maps {
             data.insert(key, value);
         }
         map.data = Data::Local(data);
-        let mut next = self.clone();
-        let new_id = next.next_id.clone();
-        next.next_id += 1u8;
-        next.entries.insert(new_id.clone(), map);
-        Ok((new_id, next))
+        self.add_version(map, b)
     }
     pub fn merged(&self, new: &Self, limits: Limits) -> Result<Self, Error> {
         let mut b = Budget::new(limits);

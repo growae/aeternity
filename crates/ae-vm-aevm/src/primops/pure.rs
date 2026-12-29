@@ -50,7 +50,7 @@ fn option(value: Option<&[u8; 32]>) -> Vec<u8> {
     out
 }
 fn run<H: MapHost>(
-    s: &State,
+    frame: Frame<'_>,
     allowance: &BigUint,
     data: &[u8],
     host: &H,
@@ -59,8 +59,9 @@ fn run<H: MapHost>(
     let op = calls::words(data, 1, b)?[0];
     let id = op.unsigned().to_u16();
     if matches!(id, Some(300..=399)) {
-        return super::run(s, data, host, b);
+        return super::run(frame, data, host, b);
     }
+    let s = frame.state();
     let base = match id {
         Some(400 | 410 | 420 | 421) => 1300u16,
         Some(401..=405) => 30,
@@ -183,10 +184,16 @@ pub fn call_local<H: MapHost>(
     host: &H,
     limits: Limits,
 ) -> Result<Outcome, Fault<H::Error>> {
-    call_local_inner(state, allowance, data, host, &mut Budget::new(limits))
+    call_local_inner(
+        Frame::Borrowed(state),
+        allowance,
+        data,
+        host,
+        &mut Budget::new(limits),
+    )
 }
 pub(crate) fn call_local_inner<H: MapHost>(
-    state: &State,
+    state: Frame<'_>,
     allowance: &BigUint,
     data: &[u8],
     host: &H,

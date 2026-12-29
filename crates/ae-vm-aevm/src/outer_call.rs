@@ -270,7 +270,7 @@ fn prepare<H: Host>(
         &Bound { host, chain },
         b,
     )?;
-    s = *input.state;
+    let mut s = input.state;
     if s.version != Version::Solidity1 {
         let charge = gas::memory(
             &(input.data.len() / 32).into(),
@@ -335,21 +335,28 @@ fn prepare<H: Host>(
         return Ok(Prepared::Step(
             CallStep::Continue {
                 value: Word::from(1),
-                state: Box::new(s),
+                state: s,
             },
             chain.clone(),
         ));
     }
     let (response, next_chain) = if s.version != Version::Solidity1 && destination.is_zero() {
-        let (result, next_chain) =
-            primops::call_inner(&s, &call_gas, &value, &input.data, chain, host, b)?;
+        let (result, next_chain) = primops::call_inner(
+            primops::Frame::Owned(s),
+            &call_gas,
+            &value,
+            &input.data,
+            chain,
+            host,
+            b,
+        )?;
         match result {
             primops::Outcome::Complete {
                 data,
                 gas_spent,
                 state,
             } => {
-                s = *state;
+                s = state;
                 (
                     Response::Complete {
                         data,
@@ -381,7 +388,7 @@ fn prepare<H: Host>(
         b.bytes(std::mem::size_of::<Pending>())?;
         return Ok(Prepared::Call(Box::new(Pending {
             origin: Word::wrapping(&s.context.origin),
-            state: Box::new(s),
+            state: s,
             destination,
             input: input.data,
             output_type: input.output_type,
@@ -398,7 +405,7 @@ fn prepare<H: Host>(
     finish_response(
         Pending {
             origin: Word::ZERO,
-            state: Box::new(s),
+            state: s,
             destination,
             input: input.data,
             output_type: input.output_type,

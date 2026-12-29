@@ -121,7 +121,7 @@ impl<H: ChainHost> MapHost for Bound<'_, H> {
     }
 }
 fn run<H: ChainHost>(
-    s: &State,
+    frame: Frame<'_>,
     allowance: &BigUint,
     value: &BigInt,
     data: &[u8],
@@ -133,10 +133,11 @@ fn run<H: ChainHost>(
     let id = op.unsigned().to_u16();
     if matches!(id, Some(300..=599)) {
         return Ok((
-            call_local_inner(s, allowance, data, &Bound { host, chain }, b)?,
+            call_local_inner(frame, allowance, data, &Bound { host, chain }, b)?,
             chain.clone(),
         ));
     }
+    let s = frame.state();
     if matches!(id, Some(104..=106 | 110 | 111)) {
         return oracle::call(s, allowance, data, chain, host, b);
     }
@@ -222,7 +223,7 @@ pub fn call<H: ChainHost>(
     limits: Limits,
 ) -> Result<(Outcome, H::Chain), Fault<H::Error>> {
     call_inner(
-        state,
+        Frame::Borrowed(state),
         allowance,
         value,
         data,
@@ -232,7 +233,7 @@ pub fn call<H: ChainHost>(
     )
 }
 pub(crate) fn call_inner<H: ChainHost>(
-    state: &State,
+    state: Frame<'_>,
     allowance: &BigUint,
     value: &BigInt,
     data: &[u8],

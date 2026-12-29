@@ -1189,3 +1189,160 @@ fn check_map_empty_calls(code: &[u8], calls: u8, cost: u64) {
     }
     assert_eq!(cases, 272);
 }
+
+#[test]
+fn map_updates_keep_prior_versions_and_reopen_with_historical_gas_and_size() {
+    use ae_vm_aevm::{
+        execution::Failure,
+        heap::{self, Value},
+        runtime_heap::Type,
+        store,
+    };
+    use std::sync::Arc;
+    let encode = |v| heap::encode(&v, heap::Limits::default()).unwrap();
+    let pair = |(k, v): (i32, i32)| (Value::Integer(k.into()), Value::Integer(v.into()));
+    let initial = encode(Value::Tuple(vec![
+        Value::Type(heap::Type::Map(
+            Box::new(heap::Type::Word),
+            Box::new(heap::Type::Word),
+        )),
+        Value::Map(
+            [(1, 1000), (2, 2000), (500, 5000)]
+                .into_iter()
+                .map(pair)
+                .collect(),
+        ),
+    ]));
+    let expected = encode(Value::Map(
+        (3..=148)
+            .map(|k| (k, k + 600))
+            .chain([(2, 4050), (500, 5000)])
+            .map(pair)
+            .collect(),
+    ));
+    // Load the stored map. Each CALL writes a new ID to the next argument.
+    // Update two existing keys, insert 146, delete a present and an absent
+    // key, overwrite key 2, log the last ID, then persist and return that map.
+    let mut code = hex::decode("50600051").unwrap();
+    let store_word = |v: u16, at| {
+        let [hi, lo] = v.to_be_bytes();
+        [0x61, hi, lo, 0x60, at, 0x52]
+    };
+    let call = hex::decode("6000600060006020600060005af1").unwrap();
+    for (k, v) in
+        (1..=148)
+            .map(|k| (k, Some(k + 600)))
+            .chain([(1, None), (999, None), (2, Some(4050))])
+    {
+        code.extend([0x60, 64, 0x52]);
+        code.extend(store_word(if v.is_some() { 302 } else { 303 }, 32));
+        code.extend(store_word(k, 96));
+        if let Some(value) = v {
+            code.extend(store_word(value, 128));
+        }
+        code.extend_from_slice(&call);
+    }
+    code.extend(hex::decode("8060a05260a0600052602060a0a06000f3").unwrap());
+    let w = Arc::new(Type::Word);
+    let arg = Arc::new(Type::Tuple(vec![w.clone(), w.clone()]));
+    let result = Arc::new(Type::Map(w.clone(), w));
+    let chain = map(vec![(atom("balance"), int(0))]);
+    let order = OrderProfile::Otp26Word64Crc32c;
+    for (vm, protocol, cost) in [
+        (Version::Sophia1, 1, 121802u64),
+        (Version::Sophia3, 3, 121802),
+        (Version::Sophia2, 5, 168842),
+        (Version::Sophia4, 6, 168842),
+    ] {
+        let mut s = State::new(vm, code.clone(), cost.into(), FloatProfile::Otp26Word64);
+        s.context.address = 11.into();
+        s.protocol = protocol;
+        s.data = [word(32), word(99), word(0)].concat();
+        s.out_type = Some(result.clone());
+        s.map_store = store::initialize(vm, order, &initial, Limits::default()).unwrap();
+        let original = s.clone();
+        let host = Source {
+            mode: "local",
+            events: RefCell::new(vec![]),
+            fail: Cell::new(None),
+        };
+        let invoke =
+            |s: &State, limits| outer_call::invoke(s, Some(&arg), &chain, &host, order, limits);
+        let short = Limits {
+            max_bytes: 256 * 1024,
+            ..Limits::default()
+        };
+        assert_eq!(
+            invoke(&s, short),
+            Err(Fault::Runtime(runtime::Fault::Stop(Stop::ResourceLimit)))
+        );
+        assert!((1..151).contains(&host.events.borrow().len()));
+        assert_eq!(s, original);
+        host.events.borrow_mut().clear();
+
+        let Outcome::Complete {
+            state,
+            chain: after,
+        } = invoke(&s, Limits::default()).unwrap()
+        else {
+            panic!("expected successful map update")
+        };
+        assert_eq!(state.gas, 0u8.into());
+        assert_eq!(host.events.borrow().len(), 152);
+        assert_eq!(state.output, expected);
+        assert_eq!(state.logs.len(), 1);
+        assert_eq!(state.logs[0].data, Word::from(151).0);
+        assert_eq!(state.maps.next_id, 152u32.into());
+        assert_eq!(state.maps.entries.len(), 152);
+        let value = |id: u32, k| {
+            state
+                .maps
+                .get(&id.into(), &word(k), &state.map_store, Limits::default())
+                .unwrap()
+        };
+        assert_eq!(value(0, 1), Some(word(1000)));
+        assert_eq!(value(148, 1), Some(word(601)));
+        assert_eq!(value(149, 1), None);
+        assert_eq!(value(150, 2), Some(word(602)));
+        assert_eq!(value(151, 2), Some(word(4050)));
+        assert_eq!(s, original);
+
+        s.gas -= 1u8;
+        if vm == Version::Sophia2 {
+            assert_eq!(
+                invoke(&s, Limits::default()),
+                Err(Fault::Runtime(runtime::Fault::Native(
+                    runtime::Native::OutOfGas
+                )))
+            );
+        } else {
+            assert_eq!(
+                invoke(&s, Limits::default()),
+                Ok(Outcome::Error {
+                    reason: Failure::OutOfGas,
+                    gas: 0u8.into()
+                })
+            );
+        }
+
+        s.map_store = support::store(field(&after, "store"));
+        s.map_store.retain(|_, v| !v.is_empty());
+        s.code = hex::decode("5060005160006000526000f3").unwrap();
+        s.gas = 2_000_000u64.into();
+        let Outcome::Complete {
+            state,
+            chain: unchanged,
+        } = invoke(&s, Limits::default()).unwrap()
+        else {
+            panic!("expected saved map")
+        };
+        assert_eq!(unchanged, chain);
+        assert_eq!(state.output, expected);
+        assert_eq!(state.gas, 1_997_509u64.into());
+        // VM 1 reuses the original metadata size even after adding entries.
+        assert_eq!(
+            state.maps.size(&151u32.into()).unwrap(),
+            &BigInt::from(if vm == Version::Sophia1 { 3 } else { 148 })
+        );
+    }
+}
