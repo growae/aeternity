@@ -57,9 +57,10 @@ fn parent_unsigned(
     name: &'static str,
     default: u64,
 ) -> Result<Unsigned, Error> {
-    let Some(value) = m.get(name) else {
-        return Ok(default.into());
-    };
+    m.get(name)
+        .map_or_else(|| Ok(default.into()), |v| parent_value(v, name))
+}
+fn parent_value(value: &Value, name: &'static str) -> Result<Unsigned, Error> {
     let digits = value.as_number().ok_or(Error::Field(name))?.to_string();
     let n = num_bigint::BigUint::parse_bytes(digits.as_bytes(), 10).ok_or(Error::Field(name))?;
     Unsigned::from_field_bytes(&n.to_bytes_be()).map_err(|_| Error::Field(name))
@@ -228,16 +229,13 @@ impl Configuration {
             parent_epoch_length: if selected {
                 None
             } else {
+                // The native parent schedule multiplies by the epoch length.
+                // Zero keeps a fixed parent height and differs from a missing field.
                 pc.get("parent_epoch_length")
-                    .map(|v| {
-                        v.as_u64()
-                            .filter(|n| *n > 0)
-                            .map(Unsigned::from)
-                            .ok_or(Error::Field("parent_epoch_length"))
-                    })
+                    .map(|v| parent_value(v, "parent_epoch_length"))
                     .transpose()?
             },
-            pin_sync_margin: number(root, "parent_pin_sync_margin", 0)?.into(),
+            pin_sync_margin: parent_unsigned(root, "parent_pin_sync_margin", 0)?,
             chain,
             network: network.as_bytes().to_vec(),
             nodes,

@@ -144,6 +144,49 @@ fn configuration_rejects_each_consensus_binding_mismatch_before_starting_childre
     shutdown(c);
 }
 #[test]
+fn standalone_parent_epoch_and_margin_bind_without_narrowing() {
+    use ae_hyperchain::{block::pin_interval, chain::target_heights};
+    let node = Node::new(0);
+    let base = configuration(&node, "AE2AE", false);
+    // Native epoch two. An explicit zero keeps both targets at the start
+    // height and gives an empty pin interval when the margin is zero.
+    for (length, margin, last, lower, upper) in [
+        ("0", "0", "1", "3", "2"),
+        (
+            "18446744073709551616",
+            "18446744073709551617",
+            "73786976294838206465",
+            "18446744073709551618",
+            "73786976294838206467",
+        ),
+    ] {
+        let mut source = base.clone();
+        source["parent_chain"]["parent_epoch_length"] = serde_json::from_str(length).unwrap();
+        source["parent_pin_sync_margin"] = serde_json::from_str(margin).unwrap();
+        let mut execution = node.config.clone();
+        let rules = &mut execution.rules.consensus;
+        rules.parent_epoch_length = Unsigned::from_decimal(length).unwrap();
+        rules.pin_sync_margin = Unsigned::from_decimal(margin).unwrap();
+        let prepared = parsed(&source)
+            .configure(execution.clone(), config(&node, false), Default::default())
+            .unwrap();
+        let host = &prepared.runtime().eoe.eoe.host;
+        assert_eq!(
+            target_heights(
+                &2.into(),
+                &host.parent_epoch_length,
+                &host.parent_start_height
+            ),
+            vec![1.into(), last.parse().unwrap()]
+        );
+        assert_eq!(
+            pin_interval(&execution.rules.consensus, &2.into()),
+            (lower.parse().unwrap(), upper.parse().unwrap())
+        );
+    }
+}
+
+#[test]
 fn selected_parent_cache_keeps_its_own_settings_while_consensus_uses_genesis() {
     let node = Node::new(0);
     let rules = &node.config.rules.consensus;
