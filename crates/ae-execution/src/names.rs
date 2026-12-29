@@ -41,7 +41,7 @@ use crate::{
 };
 use ae_codec::{idna, name_pointer::Pointer};
 use ae_protocol::{NetworkProfile, names as rules};
-use ae_state::names::{self as state, Auction, Commitment, Name, NameResolver, hashing};
+use ae_state::names::{self as state, Auction, Commitment, Name, hashing};
 use ae_trie::NodeReader;
 use ae_tx::{NameOperation, NameTransaction, SignedTransaction};
 use ae_types::{Id, IdTag, Unsigned};
@@ -495,6 +495,19 @@ pub(crate) fn revoke<N: NodeWriter, C: NodeWriter>(
     names.enter_name(&record)?;
     Ok(())
 }
+// int_resolve_name retains the decoded name in the primop cache. Flushing it
+// can normalize the pointer encoding and restore the expiry index. Call only
+// on staged trees so a rejected transaction cannot publish either change.
+pub(crate) fn resolve_staged<N: NodeWriter, C: NodeWriter>(
+    names: &mut Names<N, C>,
+    hash: [u8; 32],
+    pointer: &[u8],
+) -> Result<[u8; 32], state::Error> {
+    let (name, id) = state::resolve_name_id(names.tree(), hash, pointer)?;
+    names.enter_name(&name)?;
+    Ok(id.value)
+}
+
 pub(crate) fn transfer<N: NodeWriter, C: NodeWriter>(
     names: &mut Names<N, C>,
     owner: AccountPublicKey,
@@ -503,7 +516,13 @@ pub(crate) fn transfer<N: NodeWriter, C: NodeWriter>(
 ) -> Result<(), Error> {
     let mut record = owned_name(names, owner, hash)?;
     let recipient = if recipient.tag == IdTag::Name {
-        names.resolve_account(recipient.value)?
+        // A self-transfer publishes just the final record with its new owner.
+        if recipient.value == hash {
+            let (_, id) = state::resolve_name_id(names.tree(), hash, b"account_pubkey")?;
+            AccountPublicKey(id.value)
+        } else {
+            AccountPublicKey(resolve_staged(names, recipient.value, b"account_pubkey")?)
+        }
     } else {
         AccountPublicKey(recipient.value)
     };

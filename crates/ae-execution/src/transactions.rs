@@ -284,23 +284,16 @@ fn process_leaf<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     source: Option<&SignedTransaction<Transaction>>,
 ) -> Result<Receipt, Error<A, C>> {
     let primitive = match leaf {
-        TransactionLeaf::Spend(t) => Some(crate::process_spend(
-            t,
-            &mut trees.accounts,
-            &trees.names,
-            context,
-        )?),
+        TransactionLeaf::Spend(t) => Some(crate::staged_spend(t, trees, context)?),
         TransactionLeaf::Name(t) => Some(names::process(
             t,
             &mut trees.accounts,
             &mut trees.names,
             context,
         )?),
-        TransactionLeaf::Oracle(t) => Some(oracles::process_with_limits(
+        TransactionLeaf::Oracle(t) => Some(oracles::process_staged(
             t,
-            &mut trees.accounts,
-            &mut trees.oracles,
-            &trees.names,
+            trees,
             context,
             config.oracle_limits,
         )?),

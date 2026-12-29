@@ -256,17 +256,11 @@ impl<A: NodeWriter + Clone, C: NodeWriter + Clone> Host<A, C> {
         b.bytes(tx.wire_size())?;
         b.work(tx.wire_size())?;
         let mut next = s.clone();
-        let receipt = match crate::oracles::process_with_limits(
-            tx,
-            &mut next.trees.accounts,
-            &mut next.trees.oracles,
-            &next.trees.names,
-            &next.context,
-            limits,
-        ) {
-            Ok(r) => r,
-            Err(e) => return result(e),
-        };
+        let receipt =
+            match crate::oracles::process_staged(tx, &mut next.trees, &next.context, limits) {
+                Ok(r) => r,
+                Err(e) => return result(e),
+            };
         next.events = append_events(s, receipt.events, b)?;
         let out = match tx.operation() {
             O::Register { .. } => {

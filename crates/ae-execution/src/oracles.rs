@@ -155,6 +155,35 @@ pub fn process_with_limits<
     context: &Context,
     limits: abi::Limits,
 ) -> Result<crate::Receipt, Error> {
+    process_resolving(tx, accounts, oracles, context, limits, |hash| {
+        names.resolve_id(hash, b"oracle_pubkey").map(|id| id.value)
+    })
+}
+
+pub(crate) fn process_staged<A: NodeWriter, S: NodeWriter>(
+    tx: &OracleTransaction,
+    trees: &mut ae_state::Trees<A, S>,
+    context: &Context,
+    limits: abi::Limits,
+) -> Result<crate::Receipt, Error> {
+    process_resolving(
+        tx,
+        &mut trees.accounts,
+        &mut trees.oracles,
+        context,
+        limits,
+        |hash| crate::names::resolve_staged(&mut trees.names, hash, b"oracle_pubkey"),
+    )
+}
+
+fn process_resolving<S: NodeWriter, O: NodeWriter, C: NodeWriter>(
+    tx: &OracleTransaction,
+    accounts: &mut Accounts<S>,
+    oracles: &mut Oracles<O, C>,
+    context: &Context,
+    limits: abi::Limits,
+    resolve: impl FnOnce([u8; 32]) -> Result<[u8; 32], ae_state::names::Error>,
+) -> Result<crate::Receipt, Error> {
     use ae_state::oracles::Oracle;
     use ae_tx::OracleOperation;
     use ae_types::IdTag;
@@ -267,7 +296,7 @@ pub fn process_with_limits<
                         if context.protocol < Protocol::Iris {
                             return Err(Failure::NamedQueryUnavailable.into());
                         }
-                        names.resolve_id(ident.value, b"oracle_pubkey")?.value
+                        resolve(ident.value)?
                     } else {
                         ident.value
                     };

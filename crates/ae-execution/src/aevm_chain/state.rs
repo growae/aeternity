@@ -168,12 +168,7 @@ impl<A: NodeWriter + Clone, C: NodeWriter + Clone> Host<A, C> {
         budget.work(1)?;
         budget.bytes(tx.wire_size())?;
         let mut next = chain.clone();
-        let receipt = match crate::process_spend(
-            tx,
-            &mut next.trees.accounts,
-            &next.trees.names,
-            &next.context,
-        ) {
+        let receipt = match crate::staged_spend(tx, &mut next.trees, &next.context) {
             Ok(r) => r,
             Err(e) => return result(e),
         };

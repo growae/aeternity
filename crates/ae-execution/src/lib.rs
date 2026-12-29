@@ -249,12 +249,31 @@ pub fn process_spend<S: NodeWriter, N: NameResolver>(
     names: &N,
     context: &Context,
 ) -> Result<Receipt, Error> {
+    spend_resolving(tx, accounts, context, |hash| names.resolve_account(hash))
+}
+
+fn staged_spend<A: NodeWriter, S: NodeWriter>(
+    tx: &Spend,
+    trees: &mut ae_state::Trees<A, S>,
+    context: &Context,
+) -> Result<Receipt, Error> {
+    spend_resolving(tx, &mut trees.accounts, context, |hash| {
+        names::resolve_staged(&mut trees.names, hash, b"account_pubkey").map(AccountPublicKey)
+    })
+}
+
+fn spend_resolving<S: NodeWriter>(
+    tx: &Spend,
+    accounts: &mut Accounts<S>,
+    context: &Context,
+    resolve: impl FnOnce([u8; 32]) -> Result<AccountPublicKey, name_state::Error>,
+) -> Result<Receipt, Error> {
     check_simple(tx.wire_size(), tx.fee(), tx.ttl(), true, context)?;
     let mut changes = BTreeMap::new();
     let sender = tx.sender();
     prepare_sender(accounts, &mut changes, sender, tx.nonce(), context)?;
     let recipient = if tx.recipient().tag == ae_types::IdTag::Name {
-        names.resolve_account(tx.recipient().value)?
+        resolve(tx.recipient().value)?
     } else {
         AccountPublicKey(tx.recipient().value)
     };
