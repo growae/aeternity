@@ -258,3 +258,80 @@ async fn cancelling_a_blocked_funding_delivery_leaves_no_partial_report() {
         Err(client::Error::Closed)
     ));
 }
+
+#[tokio::test]
+async fn funding_peer_loss_retries_only_the_notice_before_fallback_fails() {
+    use ae_channels::lifecycle::Disconnect;
+    use client::{ExitReason, Payload};
+
+    let mut policy = ae_channels::client::Policy::default();
+    policy.flags.set("debug", true).unwrap();
+    let (mut reports, mut receiver) = client::Session::new(policy, None).unwrap();
+    reports.set_channel([9; 32]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    reports
+        .report(
+            "info",
+            Payload::Info("funding_signed".into()),
+            None,
+            deadline,
+        )
+        .await
+        .unwrap();
+    let prior = receiver.recv(deadline).await.unwrap();
+    for n in 0..32 {
+        reports
+            .transient_report("info", Payload::Info(n.to_string()), deadline)
+            .await
+            .unwrap();
+    }
+    {
+        let pending = Driver::report_peer_loss(
+            &mut reports,
+            Disconnect::Reestablish,
+            Duration::from_millis(5),
+        );
+        tokio::pin!(pending);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), &mut pending)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            receiver.recv(deadline).await.unwrap().message.info,
+            Payload::Info("0".into())
+        );
+        assert!(matches!(
+            timeout_at(deadline, pending).await.unwrap(),
+            Err(Error::NativeException("function_clause"))
+        ));
+    }
+    for n in 1..32 {
+        assert_eq!(
+            receiver.recv(deadline).await.unwrap().message.info,
+            Payload::Info(n.to_string())
+        );
+    }
+    let reason = ExitReason::Exception("function_clause".into());
+    reports.terminate(reason.clone(), deadline).await.unwrap();
+    let notice = receiver.recv(deadline).await.unwrap();
+    assert_eq!(notice.message.channel, Some([9; 32]));
+    assert_eq!(
+        notice.message.info,
+        Payload::Info("peer_disconnected".into())
+    );
+    assert_eq!(
+        receiver.recv(deadline).await.unwrap().message.info,
+        Payload::Died(reason)
+    );
+    let debug = receiver.recv(deadline).await.unwrap();
+    let Payload::Log(entries) = &debug.message.info else {
+        panic!("missing debug log")
+    };
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].entry.value.as_report().unwrap(), &prior.message);
+    assert!(matches!(
+        receiver.recv(deadline).await,
+        Err(client::Error::Closed)
+    ));
+}

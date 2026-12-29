@@ -394,6 +394,7 @@ struct Driver {
 // already been consumed, and the enclosing driver still owns cancellation.
 enum FundingReport<'a> {
     Info(&'static str),
+    PeerDisconnected,
     SignatureError(&'static str),
     OnChain(client::Payload),
     SnapshotDepth(ae_types::Hash256),
@@ -423,6 +424,14 @@ impl FundingReport<'_> {
             let result = match &mut self {
                 Self::Info(info) => reports
                     .report_transition("info", client::Payload::Info((*info).into()), deadline)
+                    .await
+                    .map(|_| ()),
+                Self::PeerDisconnected => reports
+                    .transient_report(
+                        "info",
+                        client::Payload::Info("peer_disconnected".into()),
+                        deadline,
+                    )
                     .await
                     .map(|_| ()),
                 Self::SignatureError(reason) => {
@@ -532,21 +541,23 @@ impl Driver {
             self.keep_running(),
             self.may_disconnect,
         );
+        Self::report_peer_loss(&mut self.reports, action, self.config.operation_timeout).await
+    }
+
+    async fn report_peer_loss(
+        reports: &mut client::Session,
+        action: ae_channels::lifecycle::Disconnect,
+        timeout: Duration,
+    ) -> Result<(), Error> {
         if action == ae_channels::lifecycle::Disconnect::Reestablish {
-            // The notice is delivered before fallback. Until both funding
-            // locks arrive there is no stable state, so OTP terminates using
-            // the history from before this cast, even when info is enabled.
-            self.reports
-                .transient_report(
-                    "info",
-                    client::Payload::Info("peer_disconnected".into()),
-                    self.deadline(),
-                )
-                .await
-                .map_err(|e| Error::Client(Box::new(e)))?;
+            // OTP delivers the notice before fallback fails without a stable
+            // state. Its final debug log still belongs to the previous state.
+            FundingReport::PeerDisconnected
+                .deliver(reports, timeout)
+                .await?;
             return Err(Error::NativeException("function_clause"));
         }
-        self.reports.observe_peer_down(action);
+        reports.observe_peer_down(action);
         Ok(())
     }
     async fn funding_timeout(&mut self, phase: Phase, state: &str) -> Result<(), Error> {
@@ -558,7 +569,9 @@ impl Driver {
         self.reports
             .log_closed_timeout(Some(state))
             .map_err(|e| Error::Client(Box::new(e)))?;
-        self.info("timeout").await
+        FundingReport::Info("timeout")
+            .deliver(&mut self.reports, self.config.operation_timeout)
+            .await
     }
     async fn info(&mut self, info: &str) -> Result<(), Error> {
         self.reports
