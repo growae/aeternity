@@ -97,7 +97,10 @@ pub fn decode_one_detailed(
         end: usize,
         items: Vec<Rlp<'a>>,
     }
-    let mut frames: Vec<Frame<'_>> = Vec::new();
+    // Flat trie nodes need only one list frame. Allocate the ancestor
+    // stack only when a nonempty list actually nests inside another.
+    let mut active: Option<Frame<'_>> = None;
+    let mut parents = Vec::new();
     let mut position = 0usize;
     let mut items = 0usize;
     loop {
@@ -107,7 +110,7 @@ pub fn decode_one_detailed(
         if items > limits.max_items {
             return Err(DecodeFailure::new(DecodeError::ResourceLimit, None));
         }
-        let boundary = frames.last().map_or(bytes.len(), |f| f.end);
+        let boundary = active.as_ref().map_or(bytes.len(), |f| f.end);
         let prefix = *bytes.get(position).ok_or_else(|| {
             DecodeFailure::new(DecodeError::Truncated, Some(&bytes[position..boundary]))
         })?;
@@ -157,13 +160,15 @@ pub fn decode_one_detailed(
             ));
         }
         if list && length != 0 {
-            if frames.len() >= limits.max_depth {
+            if parents.len() + usize::from(active.is_some()) >= limits.max_depth {
                 return Err(DecodeFailure::new(DecodeError::ResourceLimit, None));
             }
-            frames.push(Frame {
+            if let Some(parent) = active.replace(Frame {
                 end,
                 items: Vec::new(),
-            });
+            }) {
+                parents.push(parent);
+            }
             position = start;
             continue;
         }
@@ -174,7 +179,7 @@ pub fn decode_one_detailed(
             Rlp::Bytes(&bytes[start..end])
         };
         loop {
-            let Some(frame) = frames.last_mut() else {
+            let Some(frame) = active.as_mut() else {
                 return Ok(Decoded {
                     value,
                     tail: &bytes[position..],
@@ -185,7 +190,8 @@ pub fn decode_one_detailed(
             if position != frame.end {
                 break;
             }
-            value = Rlp::List(frames.pop().expect("frame just inspected").items);
+            value = Rlp::List(std::mem::take(&mut frame.items));
+            active = parents.pop();
         }
     }
 }
@@ -286,6 +292,44 @@ mod tests {
             Err(DecodeError::LeadingZeroLength)
         );
     }
+    #[test]
+    fn nested_siblings_restore_list_bounds_and_count_only_nonempty_depth() {
+        // [1, [2, [3]], [4], []] followed by a separate item.
+        let raw = [0xc8, 1, 0xc3, 2, 0xc1, 3, 0xc1, 4, 0xc0, 5];
+        let limits = DecodeLimits {
+            max_input_bytes: raw.len(),
+            max_items: 9,
+            max_depth: 3,
+        };
+        let decoded = decode_one_detailed(&raw, limits).unwrap();
+        assert_eq!(decoded.items, 9);
+        assert_eq!(decoded.tail, &[5]);
+        assert_eq!(encode(&decoded.value), raw[..9]);
+        for smaller in [
+            DecodeLimits {
+                max_items: 8,
+                ..limits
+            },
+            DecodeLimits {
+                max_depth: 2,
+                ..limits
+            },
+        ] {
+            assert_eq!(
+                decode_one_with_limits(&raw, smaller),
+                Err(DecodeError::ResourceLimit)
+            );
+        }
+        let shallow = DecodeLimits {
+            max_depth: 1,
+            ..limits
+        };
+        assert_eq!(
+            decode_with_limits(&[0xc1, 0xc0], shallow),
+            Ok(Rlp::List(vec![Rlp::List(vec![])]))
+        );
+    }
+
     #[test]
     fn malformed_and_bounded_inputs() {
         for raw in [
