@@ -1227,3 +1227,87 @@ fn wide_tuple_and_variant_type_lists_round_trip_through_storage() {
         assert!(store::state_type(&saved, limits).unwrap().is_some());
     }
 }
+
+#[test]
+fn local_map_versions_charge_the_index_once_per_copy_and_share_older_buffers() {
+    let store = Store::new();
+    let (empty, maps) = Maps::default()
+        .empty(
+            Arc::new(Type::Word),
+            Arc::new(Type::String),
+            Limits::default(),
+        )
+        .unwrap();
+    let string = |bytes| {
+        let mut data = word(32).to_vec();
+        data.extend_from_slice(&word(bytes));
+        data.resize(64 + bytes as usize, 7);
+        Arc::<[u8]>::from(data)
+    };
+    let large = string(4544);
+    let key = word(19);
+    let (parent, original) = maps
+        .update(
+            &empty,
+            key.clone(),
+            Some(large.clone()),
+            &store,
+            Limits::default(),
+        )
+        .unwrap();
+    // Enough for the input and a new index, but not another payload.
+    let limits = Limits {
+        max_bytes: large.len() + 1024,
+        ..Limits::default()
+    };
+    let small = string(32);
+    let (added, next) = original
+        .update(&parent, word(20), Some(small.clone()), &store, limits)
+        .unwrap();
+    assert_eq!(next.size(&added).unwrap(), &2.into());
+    for id in [&parent, &added] {
+        let Data::Local(data) = &next.get_map(id).unwrap().data else {
+            panic!()
+        };
+        let (k, v) = data.get_key_value(&key).unwrap();
+        assert!(Arc::ptr_eq(k, &key));
+        assert!(Arc::ptr_eq(v.as_ref().unwrap(), &large));
+    }
+    let (removed, without) = original
+        .update(&parent, key.clone(), None, &store, limits)
+        .unwrap();
+    assert_eq!(without.size(&removed).unwrap(), &0.into());
+    let (replaced, changed) = original
+        .update(&parent, key.clone(), Some(small.clone()), &store, limits)
+        .unwrap();
+    assert_eq!(changed.size(&replaced).unwrap(), &1.into());
+    assert_eq!(
+        changed.get(&replaced, &key, &store, limits).unwrap(),
+        Some(small)
+    );
+
+    // The initial admission and each new payload still count in full.
+    for (bytes, value) in [
+        (large.len() - 1, None),
+        (limits.max_bytes, Some(string(4544))),
+    ] {
+        assert_eq!(
+            original.update(
+                &parent,
+                key.clone(),
+                value,
+                &store,
+                Limits {
+                    max_bytes: bytes,
+                    ..limits
+                }
+            ),
+            Err(Error::ResourceLimit)
+        );
+    }
+    assert_eq!(original.entries.len(), 2);
+    assert_eq!(
+        original.get(&parent, &key, &store, limits).unwrap(),
+        Some(large)
+    );
+}

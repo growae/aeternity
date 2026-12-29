@@ -31,24 +31,32 @@ pub struct Maps {
     pub next_id: BigUint,
 }
 
-pub(crate) fn reserve_map(map: &Map, b: &mut Budget) -> Result<(), Error> {
+fn reserve_metadata(map: &Map, b: &mut Budget) -> Result<(), Error> {
     runtime_heap::check_type(&map.key_type, b)?;
     runtime_heap::check_type(&map.value_type, b)?;
     b.bytes(usize::try_from(map.size.bits().div_ceil(8)).map_err(|_| Error::ResourceLimit)?)?;
     if let Some(id) = &map.parent {
         b.bytes(usize::try_from(id.bits().div_ceil(8)).map_err(|_| Error::ResourceLimit)?)?;
     }
+    Ok(())
+}
+pub(crate) fn reserve_map(map: &Map, b: &mut Budget) -> Result<(), Error> {
+    reserve_metadata(map, b)?;
     if let Data::Local(data) = &map.data {
         reserve_entries(data, b)?;
     }
     Ok(())
 }
-pub(crate) fn reserve_entries(entries: &Entries, b: &mut Budget) -> Result<(), Error> {
+fn reserve_entry_slots(entries: &Entries, b: &mut Budget) -> Result<(), Error> {
     b.work(entries.len())?;
+    b.bytes(entries.len().checked_mul(64).ok_or(Error::ResourceLimit)?)?;
+    Ok(())
+}
+pub(crate) fn reserve_entries(entries: &Entries, b: &mut Budget) -> Result<(), Error> {
+    reserve_entry_slots(entries, b)?;
     for (key, value) in entries {
         b.bytes(key.len())?;
         b.bytes(value.as_ref().map_or(0, |v| v.len()))?;
-        b.bytes(64)?;
     }
     Ok(())
 }
@@ -267,7 +275,12 @@ impl Maps {
         b.bytes(value.as_ref().map_or(0, |v| v.len()))?;
         let old = self.get_inner(id, &key, store, b)?.is_some();
         let parent = self.get_map(id)?;
-        reserve_map(parent, b)?;
+        // The admitted parent keeps its Arc buffers. Cloning a version
+        // allocates the index slots and shares the existing keys and values.
+        reserve_metadata(parent, b)?;
+        if let Data::Local(entries) = &parent.data {
+            reserve_entry_slots(entries, b)?;
+        }
         b.bytes(64)?;
         let mut map = parent.clone();
         map.size += i32::from(value.is_some()) - i32::from(old);
