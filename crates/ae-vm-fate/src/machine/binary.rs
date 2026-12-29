@@ -209,7 +209,31 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
         {
             return Err(Fault::Abort(Reason::Unavailable(name(op))));
         }
-        let x = self.read(&a[1])?;
+        let mut x = self.read(&a[1])?;
+        // VM1 measures and reverses raw bytes. For ASCII each byte is one
+        // code point and NFC leaves both input and reversed text unchanged.
+        // Keep the VM2+ work charge linear without allocating code point buffers.
+        if matches!(op, StrReverse | StrLength)
+            && let Value::String(bytes) = &mut x
+            && (self.context.vm_version == VmVersion::One || bytes.is_ascii())
+        {
+            if self.context.vm_version >= VmVersion::Two {
+                self.remaining.max_nodes = self
+                    .remaining
+                    .max_nodes
+                    .checked_sub(bytes.len())
+                    .ok_or(DataError::ResourceLimit)?;
+            }
+            if op == StrLength {
+                if self.context.vm_version >= VmVersion::Two {
+                    self.cells(bytes.len().into())?;
+                }
+                return self.write(&a[0], Value::Integer(bytes.len().into()));
+            }
+            bytes.reverse();
+            self.cells((bytes.len() / 8 + 1).into())?;
+            return self.write(&a[0], x);
+        }
         if matches!(
             op,
             StrJoin | BytesConcat | IntToBytes | BytesSplit | BytesSplitAny | BytesToFixedSize
@@ -312,13 +336,6 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                 if op == StrToBytes {
                     self.cells((bytes.len() / 8 + 1).into())?;
                     Value::Bytes(bytes.clone())
-                } else if op == StrLength && self.context.vm_version == VmVersion::One {
-                    Value::Integer(bytes.len().into())
-                } else if op == StrReverse && self.context.vm_version == VmVersion::One {
-                    let mut bytes = bytes.clone();
-                    bytes.reverse();
-                    self.cells((bytes.len() / 8 + 1).into())?;
-                    Value::String(bytes)
                 } else {
                     let Some(points) = self.chars(bytes)? else {
                         return Err(if matches!(op, StrLength | StrToList) {

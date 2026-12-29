@@ -1042,3 +1042,156 @@ fn call_argument_budget_tracks_the_prefix_available_before_and_after_iris() {
         }
     });
 }
+
+#[test]
+fn string_reversal_fits_the_native_gas_boundary_and_preserves_both_nfc_passes() {
+    use ae_vm_fate::machine::{Error, Register};
+
+    let instruction = Instruction {
+        opcode: StrReverse,
+        operands: vec![Operand::Variable(integer(1)); 2],
+    };
+    let key = Register::Variable(integer(1));
+    each_profile(|executor, mut state| {
+        let raw = executor.context.vm_version == Vm::One;
+        for (input, expected, gas, cells) in [
+            (
+                b"Arbitrary text\r\n".repeat(8192),
+                b"\n\rtxet yrartibrA".repeat(8192),
+                278_645,
+                17_365,
+            ),
+            (vec![], vec![], 101, 981),
+            (
+                b"e\xcc\x81B".to_vec(),
+                if raw {
+                    b"B\x81\xcce".to_vec()
+                } else {
+                    "Bé".as_bytes().to_vec()
+                },
+                101,
+                981,
+            ),
+            (
+                b"\xcc\x81e".to_vec(),
+                if raw {
+                    b"e\x81\xcc".to_vec()
+                } else {
+                    "é".as_bytes().to_vec()
+                },
+                101,
+                981,
+            ),
+        ] {
+            let input = Value::String(input);
+            state.memory.insert(key.clone(), input.clone());
+            state.meter.gas = gas.into();
+            if !raw && gas > 101 {
+                for low in [
+                    Limits {
+                        max_nodes: 131_072,
+                        ..Limits::default()
+                    },
+                    Limits {
+                        max_bytes: 131_071,
+                        ..Limits::default()
+                    },
+                ] {
+                    assert!(matches!(
+                        executor.step(&state, &instruction, low),
+                        Err(Error::Data(ae_vm_fate::Error::ResourceLimit))
+                    ));
+                }
+            }
+            let Outcome::Continue { state: done, .. } = executor
+                .step(&state, &instruction, Limits::default())
+                .unwrap()
+            else {
+                panic!("expected string reversal")
+            };
+            assert_eq!(done.meter.gas, 0.into());
+            assert_eq!(done.meter.created_cells, cells.into());
+            assert_eq!(done.memory.get(&key), Some(&Value::String(expected)));
+            state.meter.gas -= 1;
+            assert!(matches!(
+                executor.step(&state, &instruction, Limits::default()),
+                Ok(Outcome::Abort {
+                    reason: Reason::OutOfGas,
+                    ..
+                })
+            ));
+            assert_eq!(state.memory.get(&key), Some(&input));
+        }
+    });
+}
+
+#[test]
+fn string_length_keeps_the_native_byte_and_normalized_cell_charges() {
+    use ae_vm_fate::machine::{Error, Register};
+    let instruction = Instruction {
+        opcode: StrLength,
+        operands: vec![Operand::Variable(integer(1)); 2],
+    };
+    let key = Register::Variable(integer(1));
+    each_profile(|executor, mut state| {
+        let raw = executor.context.vm_version == Vm::One;
+        for (input, count, cost) in [
+            (
+                (0..=127u8).cycle().take(262_144).collect::<Vec<_>>(),
+                262_144,
+                67_371_018,
+            ),
+            (vec![], 0, 10),
+            ((0..44).collect(), 44, 54),
+            ((0..45).collect(), 45, 100),
+            (b"e\xcc\x81B".to_vec(), 2, 12),
+        ] {
+            let (length, cells, gas) = if raw {
+                (input.len() as u64, 980, 10)
+            } else {
+                (count, 980 + count, cost)
+            };
+            let input = Value::String(input);
+            state.memory.insert(key.clone(), input.clone());
+            state.meter.gas = gas.into();
+            if !raw && count == 262_144 {
+                let low = Limits {
+                    max_nodes: 262_143,
+                    ..Limits::default()
+                };
+                assert!(matches!(
+                    executor.step(&state, &instruction, low),
+                    Err(Error::Data(ae_vm_fate::Error::ResourceLimit))
+                ));
+            }
+            let Outcome::Continue { state: done, .. } = executor
+                .step(&state, &instruction, Limits::default())
+                .unwrap()
+            else {
+                panic!("expected string length")
+            };
+            assert_eq!(done.meter.gas, 0.into());
+            assert_eq!(done.meter.created_cells, cells.into());
+            assert_eq!(done.memory.get(&key), Some(&integer(length)));
+            for budget in [gas - 1, 1_000_000]
+                .into_iter()
+                .filter(|budget| *budget < gas)
+            {
+                state.meter.gas = budget.into();
+                let Outcome::Abort {
+                    reason: Reason::OutOfGas,
+                    state: stopped,
+                    ..
+                } = executor
+                    .step(&state, &instruction, Limits::default())
+                    .unwrap()
+                else {
+                    panic!("expected out of gas")
+                };
+                assert_eq!(stopped.meter.gas, 0.into());
+                assert_eq!(stopped.memory.get(&key), Some(&input));
+            }
+            assert_eq!(state.memory.get(&key), Some(&input));
+        }
+    });
+}
