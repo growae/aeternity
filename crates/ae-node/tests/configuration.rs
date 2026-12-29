@@ -494,6 +494,75 @@ fn release_version_is_the_rust_package_version_and_foreground_alias_preserves_ar
 }
 
 #[test]
+fn release_noinput_keeps_runtime_groups_and_rejects_nested_commands() {
+    use ae_node::application::command;
+    for mode in ["console", "foreground"] {
+        let args = [
+            mode,
+            "-noinput",
+            "--execution-profile",
+            "profile",
+            "--config",
+            "--admin-socket",
+            "-network_id",
+            "ae_private",
+            "--",
+            "--admin-socket",
+            "admin",
+            "--control-socket",
+            "control",
+        ];
+        let command::Command::Run(run) =
+            command::Command::parse(args.into_iter().map(OsString::from)).unwrap()
+        else {
+            panic!("expected noninteractive foreground");
+        };
+        assert_eq!(run.network.as_deref(), Some(b"ae_private".as_slice()));
+        assert_eq!(run.config, Some("--admin-socket".into()));
+        assert_eq!(run.admin_socket, Some("admin".into()));
+        assert_eq!(run.control_socket, Some("control".into()));
+        for nested in ["import", "repair-state", "start", "-noinput"] {
+            let invalid = [mode, "-noinput", nested, "--execution-profile", "profile"];
+            assert!(command::Command::parse(invalid.into_iter().map(OsString::from)).is_err());
+        }
+    }
+    let interactive = ["console", "--execution-profile", "profile"];
+    assert!(command::Command::parse(interactive.into_iter().map(OsString::from)).is_err());
+}
+
+#[test]
+fn release_help_does_not_open_control_or_admin_sockets() {
+    use ae_node::application::command;
+    for name in [
+        "ping",
+        "pid",
+        "stop",
+        "restart",
+        "reboot",
+        "reload",
+        "status",
+        "offline",
+        "maintenance",
+        "foreground",
+        "console",
+    ] {
+        for args in [[name, "--help"], [name, "-h"], ["help", name]] {
+            assert!(
+                matches!(
+                    command::Command::parse(args.map(OsString::from)),
+                    Ok(command::Command::Help)
+                ),
+                "{args:?}"
+            );
+        }
+    }
+    for args in [["stop", "--help", "bad"], ["help", "stop", "bad"]] {
+        assert!(command::Command::parse(args.map(OsString::from)).is_err());
+    }
+    assert!(command::Command::parse(["db_rollback", "-h"].map(OsString::from)).is_err());
+}
+
+#[test]
 fn original_yaml_aliases_and_version_specific_scalars() {
     let cases: Value = serde_json::from_str(include_str!(
         "fixtures/erlang_node_configuration_aliases.json"

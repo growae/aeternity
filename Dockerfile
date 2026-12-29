@@ -68,7 +68,7 @@ if [ "${0##*/}" = check_config ]; then exec "$node" check_config "$@"; fi
 socket_dir=/dev/shm/aeternity
 socket=$socket_dir/node.sock
 admin_socket=$socket_dir/admin.sock
-case ${1-} in bin/aeternity|aeternity) shift ;; esac
+case ${1-} in aeternity|bin/aeternity|./bin/aeternity|"$root/bin/aeternity") shift ;; esac
 mode=foreground
 case ${1-} in
     console|foreground)
@@ -79,6 +79,7 @@ case ${1-} in
     status|offline|maintenance)
         action=$1
         shift
+        case ${1-} in -h|--help) exec "$node" "$action" "$@" ;; esac
         if [ "${1-}" = --socket ]; then
             if [ "$#" -lt 2 ]; then echo "$action requires a path after --socket" >&2; exit 2; fi
             admin_socket=$2
@@ -101,10 +102,11 @@ case ${1-} in
     ping|pid|stop|restart|reboot|reload)
         action=$1
         shift
+        case ${1-} in -h|--help) exec "$node" "$action" "$@" ;; esac
         if [ "${1-}" = --socket ]; then exec "$node" "$action" "$@"; fi
         exec "$node" "$action" --socket "$socket" "$@"
         ;;
-    bin/check_config|./bin/check_config) shift; exec "$node" check_config "$@" ;;
+    bin/check_config|./bin/check_config|"$root/bin/check_config") shift; exec "$node" check_config "$@" ;;
     --help|-h|--version|-V) exec "$node" "$@" ;;
     ""|-*) ;;
     *) exec "$node" "$@" ;;
@@ -115,7 +117,27 @@ fi
 profile=$root/resources/execution-profile.json
 resources=$root/resources
 home=$root
+# Mirror runtime_options. A fixed option consumes one value, even when
+# the value looks like another option. OTP groups stop at a leading dash.
+pending=no
 for option do
+    case $pending in
+        value) pending=no; continue ;;
+        group)
+            case $option in
+                --) continue ;;
+                -*) ;;
+                *) continue ;;
+            esac
+            ;;
+    esac
+    case $option in
+        -aecore|-aeutils|-aehttp|-jobs|-setup|-aemon|-network_id|-config)
+            pending=group
+            continue
+            ;;
+    esac
+    pending=value
     case $option in
         --execution-profile) profile= ;;
         --resource-dir) resources= ;;
@@ -136,7 +158,11 @@ if [ "$mode" = foreground ] || [ "$mode" = supervise ]; then
 fi
 exec "$node" "$mode" "$@"
 LAUNCH
-RUN ln -s aeternity bin/check_config && test "$(bin/check_config aeternity.yaml)" = OK
+RUN ln -s aeternity bin/check_config \
+    && test "$(bin/check_config aeternity.yaml)" = OK \
+    && bin/aeternity ./bin/aeternity console -noinput --help >/dev/null \
+    && bin/aeternity status --help >/dev/null \
+    && bin/aeternity ping --help >/dev/null
 
 COPY --chmod=0755 <<'HEALTH' /healthcheck.sh
 #!/bin/sh
