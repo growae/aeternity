@@ -25,6 +25,7 @@ pub enum Reply {
 pub enum Error {
     NotPresent,
     AccountNotPresent,
+    Cancelled,
     NoStateTrees,
     InvalidObject,
     ResourceLimit,
@@ -110,6 +111,24 @@ impl Limits {
         limits
     }
 }
+// Large proofs walk hundreds of thousands of store nodes. Stop before
+// the next backend read if the request was dropped during traversal.
+#[derive(Clone)]
+struct ProofSource<'a, S> {
+    inner: &'a point::Meter<S>,
+    cancelled: &'a dyn Fn() -> bool,
+}
+impl<S: Read> ae_trie::NodeReader for ProofSource<'_, S> {
+    fn node(&self, hash: &ae_types::Hash256) -> Result<Option<Vec<u8>>, ae_trie::Error> {
+        if (self.cancelled)() {
+            return Err(ae_trie::Error::ResourceLimit);
+        }
+        self.inner.node(hash)
+    }
+    fn decode_limits(&self) -> rlp::DecodeLimits {
+        self.inner.decode_limits()
+    }
+}
 pub struct Reader<S> {
     view: View<point::Meter<S>>,
     limits: Limits,
@@ -159,6 +178,17 @@ impl<S: Read> Reader<S> {
         Ok(contract)
     }
     pub fn query(&self, key: [u8; 32], kind: Kind) -> Result<Reply, Error> {
+        self.query_with_cancel(key, kind, || false)
+    }
+    pub fn query_with_cancel(
+        &self,
+        key: [u8; 32],
+        kind: Kind,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Reply, Error> {
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
         let top = self.view.status().tip.ok_or(Error::NoStateTrees)?;
         let raw = self
             .view
@@ -171,16 +201,26 @@ impl<S: Read> Reader<S> {
         if record.roots.state.hash().0 != header.common().state_hash {
             return Err(repo::Error::Corrupt("contract state binding").into());
         }
-        let tree = Contracts::from_root(record.roots.state.contracts, self.view.source().clone())?;
         if kind == Kind::Proof {
-            return Proofs::encode_contract(&record.roots.state, key, &tree, self.limits.proof)
-                .map(Reply::Proof)
-                .map_err(|e| match e {
-                    transport::Error::NotPresent => Error::NotPresent,
-                    transport::Error::EmptyAccountsProof => Error::AccountNotPresent,
-                    e => e.into(),
+            let source = ProofSource {
+                inner: self.view.source(),
+                cancelled: &cancelled,
+            };
+            let result = Contracts::from_root(record.roots.state.contracts, source)
+                .map_err(transport::Error::from)
+                .and_then(|tree| {
+                    Proofs::encode_contract(&record.roots.state, key, &tree, self.limits.proof)
                 });
+            if cancelled() {
+                return Err(Error::Cancelled);
+            }
+            return result.map(Reply::Proof).map_err(|e| match e {
+                transport::Error::NotPresent => Error::NotPresent,
+                transport::Error::EmptyAccountsProof => Error::AccountNotPresent,
+                e => e.into(),
+            });
         }
+        let tree = Contracts::from_root(record.roots.state.contracts, self.view.source().clone())?;
         let contract = self.contract(&tree, key)?;
         if kind == Kind::Metadata {
             return Ok(Reply::Metadata(contract));

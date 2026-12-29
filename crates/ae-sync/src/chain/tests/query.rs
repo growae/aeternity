@@ -1871,6 +1871,57 @@ async fn download_reads_share_one_snapshot_across_names_oracles_and_contracts() 
 }
 
 #[tokio::test]
+async fn point_contract_queries_fit_the_previous_budget_and_cannot_submit_a_proof() {
+    use ae_chain::contract::{Error as QueryError, Kind};
+
+    let (_temp, importer) = setup(Config {
+        bytes: 112 << 20,
+        ..Default::default()
+    });
+    let importer = importer.with_download_reads().unwrap();
+    let capacity = importer.available();
+    for downloading in [false, true] {
+        let generation = downloading.then(|| importer.reserve_generation().unwrap());
+        let before = importer.available();
+        let point = || importer.contract_point_query(48 << 20);
+        assert!(matches!(
+            importer.contract_query(48 << 20),
+            Err(Error::Busy)
+        ));
+        assert!(matches!(
+            importer.contract_point_query(usize::MAX),
+            Err(Error::Busy)
+        ));
+        assert!(matches!(
+            point().unwrap().submit([3; 32], Kind::Proof, |_| ()),
+            Err(Error::Busy)
+        ));
+        assert_eq!(importer.available(), before);
+        for kind in [Kind::Code, Kind::Metadata] {
+            let response = point()
+                .unwrap()
+                .submit([3; 32], kind, |v| v)
+                .unwrap()
+                .wait_retained()
+                .await
+                .unwrap();
+            assert_eq!(response.value, Err(QueryError::NotPresent));
+            assert!(matches!(point(), Err(Error::Busy)));
+            drop(response);
+            assert_eq!(importer.available(), before);
+        }
+        drop(generation);
+        assert_eq!(importer.available(), capacity);
+    }
+    importer.stop();
+    assert!(matches!(
+        importer.contract_point_query(0),
+        Err(Error::Closed)
+    ));
+    importer.join().await;
+}
+
+#[tokio::test]
 async fn state_queries_still_apply_size_checks_during_a_download() {
     use ae_chain::name;
     let (_temp, importer) = setup(Config {

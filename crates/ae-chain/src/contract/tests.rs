@@ -384,6 +384,22 @@ fn check_store_proof(count: u32, mut limits: Limits) {
     assert!(reads <= limits.reads.reads && copied <= limits.reads.read_bytes);
     if large {
         assert!(reads > point::Limits::default().reads);
+        let reader = Reader::new(&view, limits).unwrap();
+        db.trace.borrow_mut().clear();
+        assert_eq!(
+            reader.query_with_cancel(key(), Kind::Proof, || true),
+            Err(Error::Cancelled)
+        );
+        assert!(db.trace.borrow().is_empty());
+        for cutoff in [64, reads / 2, reads - 1] {
+            db.trace.borrow_mut().clear();
+            let reader = Reader::new(&view, limits).unwrap();
+            let stopped =
+                reader.query_with_cancel(key(), Kind::Proof, || db.trace.borrow().len() >= cutoff);
+            assert!(matches!(stopped, Err(Error::Cancelled)));
+            assert_eq!(db.trace.borrow().len(), cutoff);
+        }
+        assert_eq!(query(limits), Ok(Reply::Proof(bytes.clone())));
     }
     let proof = Proofs::deserialize(&bytes, limits.proof).unwrap();
     assert_eq!(proof.hash(), state);

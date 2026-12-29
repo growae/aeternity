@@ -18,11 +18,25 @@ pub fn execution_timeout(kind: Kind, normal: std::time::Duration) -> std::time::
 pub struct Permit<'a, O> {
     importer: &'a Importer<O>,
     reservation: blocking::Reservation,
+    point_only: bool,
 }
 impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
     pub fn contract_query(&self, rendering_bytes: usize) -> Result<Permit<'_, O>, Error> {
+        self.reserve_contract(rendering_bytes, false)
+    }
+
+    // Metadata and code requests never traverse the full contract store.
+    // Preserve their admission window even when large proofs are enabled.
+    pub fn contract_point_query(&self, rendering_bytes: usize) -> Result<Permit<'_, O>, Error> {
+        self.reserve_contract(rendering_bytes, true)
+    }
+
+    fn reserve_contract(
+        &self,
+        rendering_bytes: usize,
+        point_only: bool,
+    ) -> Result<Permit<'_, O>, Error> {
         self.check_open()?;
-        // Reserve for the largest supported query before the caller selects a kind.
         let limits = contract::Limits::default();
         let weight = limits
             .reads
@@ -32,6 +46,13 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             .and_then(|n| n.checked_add(limits.proof.max_entries.checked_mul(128)?))
             .and_then(|n| n.checked_add(rendering_bytes))
             .ok_or(Error::Busy)?;
+        if point_only {
+            return Ok(Permit {
+                importer: self,
+                reservation: self.reserve_snapshot(weight)?,
+                point_only,
+            });
+        }
         // The packed proof owns a byte arena, sorted (hash, start, end)
         // index, one decoded node at a time, and bounded RLP output. The
         // work counter also charges repeated visits, not live allocations.
@@ -46,6 +67,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         let weight = weight.max(generation).max(rendering);
         Ok(Permit {
             importer: self,
+            point_only,
             reservation: self.reserve_snapshot(weight)?,
         })
     }
@@ -58,12 +80,19 @@ impl<O: MapOrder + Send + Sync + 'static> Permit<'_, O> {
         render: impl FnOnce(Result<Reply, contract::Error>) -> T + Send + 'static,
     ) -> Result<Ticket<T>, Error> {
         self.importer.check_open()?;
+        if self.point_only && kind == Kind::Proof {
+            return Err(Error::Busy);
+        }
         let context = self.importer.context.clone();
         let limits = contract::Limits::for_kind(kind);
         let pending = self.reservation.submit(move |cancel| {
             context.check(&cancel, None)?;
             let view = context.db.view()?;
-            let reply = Reader::new(&view, limits).and_then(|reader| reader.query(key, kind));
+            let reply = Reader::new(&view, limits).and_then(|reader| {
+                reader.query_with_cancel(key, kind, || {
+                    cancel.cancelled() || context.stopped.load(std::sync::atomic::Ordering::Acquire)
+                })
+            });
             drop(view);
             context.check(&cancel, None)?;
             let result = render(reply);
