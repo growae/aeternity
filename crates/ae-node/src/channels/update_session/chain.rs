@@ -902,6 +902,44 @@ mod tests {
     }
 
     #[test]
+    fn postponed_force_advances_the_recovery_marker_even_at_history_capacity() {
+        use ae_channels::codec;
+        let (mut reports, _rx) = client::Session::new(Default::default(), None).unwrap();
+        reports.change_log_keep(300).unwrap();
+        let mut change = callback();
+        fn frame<'a>(channel_id: &'a [u8; 32], data: &'a [u8]) -> codec::Message<'a> {
+            codec::Message::Error(codec::Data { channel_id, data })
+        }
+        let overhead = codec::OwnedMessage::capture(
+            &frame(&change.channel_id, &[]),
+            Default::default(),
+            1 << 20,
+        )
+        .unwrap()
+        .retained_bytes();
+        let mut data = vec![0; (1 << 16) - overhead];
+        // 256 peer rows fill the 16 MiB byte budget before the count window.
+        for index in 0..=u8::MAX {
+            data[0] = index;
+            reports
+                .log_dropped_peer(&frame(&change.channel_id, &data))
+                .unwrap();
+        }
+        assert_eq!(reports.history(300, None, None).len(), 256);
+        assert!(postpone_force(Phase::AdjustmentDepth, &change, &mut reports).unwrap());
+        assert_eq!(reports.recovery_marker(), Some(change.transaction_hash().0));
+        assert_eq!(reports.history(300, None, None).len(), 256);
+        change.kind = ChangeKind::Changed;
+        Arc::make_mut(&mut change.channel).locked_until = 0.into();
+        assert!(postpone_force(Phase::MutualClosed, &change, &mut reports).unwrap());
+        let rows = reports.history(300, None, None);
+        assert_eq!(rows.len(), 257);
+        assert_eq!(rows[0].entry.tag, "channel_changed");
+        assert_eq!(rows[1].entry.tag, "channel_closing");
+        assert_eq!(rows[2].entry.operation, "drop");
+    }
+
+    #[test]
     fn postponed_force_records_each_callback_only_on_state_redelivery() {
         let (mut reports, _rx) = client::Session::new(Default::default(), None).unwrap();
         reports.change_log_keep(8).unwrap();

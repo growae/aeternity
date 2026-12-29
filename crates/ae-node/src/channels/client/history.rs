@@ -732,9 +732,9 @@ impl Session {
             ChangeKind::Closing => "channel_closing",
         };
         let mut next = self.history_checkpoint();
-        if delivery > 0 {
-            Self::reserve_space_in(&mut next.0, bytes + delivery)?;
-        }
+        // A postponed force-progress callback and a muted report still
+        // record the change before advancing the recovery marker.
+        Self::reserve_space_in(&mut next.0, bytes + delivery)?;
         let row = self.prepare_history_after(Some(next), "rcv", tag, value, bytes)?;
         self.commit_history(row);
         Ok(())
@@ -836,30 +836,37 @@ impl Session {
         if !self.connected {
             return;
         }
-        let mut prepared = self.prepare_history(
-            "disconnect",
-            "error",
-            HistoryValue::Event(Event::ClientDisconnected(self.client_id)),
-            256,
-        );
-        if !may_disconnect {
-            prepared = prepared.and_then(|down| {
-                self.prepare_history_after(
-                    Some(down),
-                    "evt",
-                    "close",
-                    HistoryValue::Event(Event::CloseAtom("client_disconnected".into())),
-                    320,
-                )
-            });
-        }
-        // Monitor loss is irreversible. If the bounded log cannot retain the
-        // whole transition, keep its old contents and honor the same policy.
-        if let Ok(log) = prepared {
+        // A monitor event cannot be retried. Stage the whole transition
+        // before replacing any older rows, including a terminal close.
+        if let Ok(log) = self.prepare_client_down(may_disconnect) {
             self.commit_history(log);
         }
         if may_disconnect {
             self.disconnect();
+        }
+    }
+    fn prepare_client_down(&self, may_disconnect: bool) -> Result<Prepared, Error> {
+        self.check_owner()?;
+        let mut next = self.history_checkpoint();
+        let close = if may_disconnect { 0 } else { 320 };
+        Self::reserve_space_in(&mut next.0, 256 + close)?;
+        let down = self.prepare_history_after(
+            Some(next),
+            "disconnect",
+            "error",
+            HistoryValue::Event(Event::ClientDisconnected(self.client_id)),
+            256,
+        )?;
+        if may_disconnect {
+            Ok(down)
+        } else {
+            self.prepare_history_after(
+                Some(down),
+                "evt",
+                "close",
+                HistoryValue::Event(Event::CloseAtom("client_disconnected".into())),
+                close,
+            )
         }
     }
     pub(in crate::channels) fn observe_peer_down(

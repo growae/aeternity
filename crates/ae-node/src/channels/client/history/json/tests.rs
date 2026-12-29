@@ -709,53 +709,61 @@ fn watcher_history_preserves_disabled_reports_and_rejects_oversized_rows_atomica
         change.kind = kind;
         let mut policy = Policy::default();
         policy.flags.set("on_chain_tx", false).unwrap();
-        let (mut session, _receiver) = Session::new(policy, None).unwrap();
-        session.change_log_keep(4).unwrap();
+        policy.flags.set("info", false).unwrap();
         let (_, weight) = Session::watcher_change(&change).unwrap();
-        session.log.add(Logged {
-            entry: Entry {
-                operation: "evt".into(),
-                tag: "prior".into(),
-                timestamp: (1, 0, 0),
-                value: Arc::new(HistoryValue::Event(Event::PeerDisconnected)),
-            },
-            bytes: BYTES - weight + 1,
-        });
-        assert!(matches!(
-            session.log_channel_change(&change),
-            Err(Error::Capacity)
-        ));
-        assert_eq!(session.log.len(), 1);
-        let mut prior = session.log.pop().unwrap();
-        assert_eq!(prior.entry.tag, "prior");
-        prior.bytes -= 1;
-        session.log.add(prior);
-        session.log_channel_change(&change).unwrap();
-        assert_eq!(session.log.len(), 2);
-        let received = Query::new(1, Some(vec!["rcv".into()]), None).unwrap();
-        let row = session.history_snapshot(&received).unwrap();
-        assert_eq!(row.entries().len(), 1);
-        let raw = row.json(65536).unwrap();
-        let result: Value = serde_json::from_slice(&raw).unwrap();
-        let tag = match kind {
-            ChangeKind::Changed => "channel_changed",
-            ChangeKind::Closing => "channel_closing",
-        };
-        assert_eq!(result[0]["type"], "receive");
-        assert_eq!(result[0]["tag"], tag);
-        assert_eq!(result[0]["info"]["channel"], body);
-        // A new row that is too large must leave both entries intact.
-        drop(row);
-        Arc::make_mut(&mut change.channel)
-            .state_hash
-            .resize(MESSAGE + 1, 0);
-        assert!(matches!(
-            session.log_channel_change(&change),
-            Err(Error::Capacity)
-        ));
-        assert_eq!(session.log.len(), 2);
-        let after = session.history_snapshot(&received).unwrap();
-        assert_eq!(after.json(65536).unwrap(), raw);
+        for room in [0, weight - 1, weight] {
+            let mut change = change.clone();
+            let (mut session, _receiver) = Session::new(policy.clone(), None).unwrap();
+            session.change_log_keep(4).unwrap();
+            session.log.add(Logged {
+                entry: Entry {
+                    operation: "evt".into(),
+                    tag: "prior".into(),
+                    timestamp: (1, 0, 0),
+                    value: Arc::new(HistoryValue::Event(Event::PeerDisconnected)),
+                },
+                bytes: BYTES - room,
+            });
+            session
+                .log_reported_change(
+                    &change,
+                    &change.latest.transaction,
+                    "channel_changed",
+                    Some("closing"),
+                )
+                .unwrap();
+            let rows = session.history(4, None, None);
+            let kept = 1 + usize::from(room == weight);
+            assert_eq!(rows.len(), kept);
+            assert_eq!(rows[0].bytes, weight);
+            if room == weight {
+                assert_eq!(rows[1].entry.tag, "prior");
+            }
+            let received = Query::new(1, Some(vec!["rcv".into()]), None).unwrap();
+            let row = session.history_snapshot(&received).unwrap();
+            assert_eq!(row.entries().len(), 1);
+            let raw = row.json(65536).unwrap();
+            let result: Value = serde_json::from_slice(&raw).unwrap();
+            let tag = match kind {
+                ChangeKind::Changed => "channel_changed",
+                ChangeKind::Closing => "channel_closing",
+            };
+            assert_eq!(result[0]["type"], "receive");
+            assert_eq!(result[0]["tag"], tag);
+            assert_eq!(result[0]["info"]["channel"], body);
+            // A new row that is too large must leave all retained entries intact.
+            drop(row);
+            Arc::make_mut(&mut change.channel)
+                .state_hash
+                .resize(MESSAGE + 1, 0);
+            assert!(matches!(
+                session.log_channel_change(&change),
+                Err(Error::Capacity)
+            ));
+            assert_eq!(session.log.len(), kept);
+            let after = session.history_snapshot(&received).unwrap();
+            assert_eq!(after.json(65536).unwrap(), raw);
+        }
     }
 }
 

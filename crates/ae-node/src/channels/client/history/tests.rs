@@ -173,25 +173,53 @@ async fn open_timeout_preserves_history_at_capacity_when_info_is_disabled() {
 }
 
 #[test]
-fn client_down_retains_the_prior_window_if_the_complete_transition_cannot_fit() {
+fn client_down_preserves_the_monitor_and_terminal_close_at_history_capacity() {
     for may_disconnect in [false, true] {
-        let (mut session, receiver) = Session::new(Policy::default(), None).unwrap();
-        let id = receiver.id();
-        // The terminal path can reserve the DOWN but not the following close.
-        let prior = Logged {
-            entry: Entry {
-                operation: "evt".into(),
-                tag: "close".into(),
-                timestamp: (1, 0, 0),
-                value: Arc::new(HistoryValue::Event(Event::PeerDisconnected)),
-            },
-            bytes: if may_disconnect { BYTES } else { BYTES - 256 },
-        };
-        session.log.add(prior.clone());
-        drop(receiver);
-        session.observe_client_down(may_disconnect);
-        assert_eq!(session.history(10, None, None), vec![&prior]);
-        assert_eq!(session.client_id(), (!may_disconnect).then_some(id));
+        let required = if may_disconnect { 256 } else { 256 + 320 };
+        for room in [0, required - 1, required] {
+            let (mut session, receiver) = Session::new(Policy::default(), None).unwrap();
+            session.change_log_keep(8).unwrap();
+            let id = receiver.id();
+            for (tag, bytes) in [("oldest", 1024), ("prior", BYTES - 1024 - room)] {
+                session.log.add(Logged {
+                    entry: Entry {
+                        operation: "evt".into(),
+                        tag: tag.into(),
+                        timestamp: (1, 0, 0),
+                        value: Arc::new(HistoryValue::Event(Event::PeerDisconnected)),
+                    },
+                    bytes,
+                });
+            }
+            drop(receiver);
+            session.observe_client_down(may_disconnect);
+            let rows = session.history(10, None, None);
+            let down = usize::from(!may_disconnect);
+            assert_eq!(rows.len(), down + 2 + usize::from(room == required));
+            assert_eq!(rows[down].entry.operation, "disconnect");
+            assert_eq!(rows[down].entry.tag, "error");
+            assert_eq!(
+                rows[down].entry.value.as_ref(),
+                &HistoryValue::Event(Event::ClientDisconnected(id))
+            );
+            if !may_disconnect {
+                assert_eq!(rows[0].entry.operation, "evt");
+                assert_eq!(rows[0].entry.tag, "close");
+                assert_eq!(
+                    rows[0].entry.value.as_ref(),
+                    &HistoryValue::Event(Event::CloseAtom("client_disconnected".into()))
+                );
+            }
+            assert_eq!(rows[down + 1].entry.tag, "prior");
+            if room == required {
+                assert_eq!(rows[down + 2].entry.tag, "oldest");
+            }
+            assert_eq!(
+                rows.iter().map(|row| row.bytes).sum::<usize>(),
+                BYTES - room + required - 1024 * usize::from(room < required)
+            );
+            assert_eq!(session.client_id(), (!may_disconnect).then_some(id));
+        }
     }
 }
 
