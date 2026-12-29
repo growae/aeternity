@@ -448,6 +448,17 @@ async fn pending_settle_stage() {
         // the old signed transaction directly into the admission worker.
         let fresh = unilateral::sign(&mut world, &native["steps"][3]).await;
         assert_eq!(fresh.encode(), expected.encode());
+        // Only the responder announced open on restart. Its fresh settle
+        // enters closing after the signing reply, even while still locked.
+        if actor == 2 {
+            assert_eq!(
+                next(&mut world.world.b).await,
+                json!({
+                    "jsonrpc": "2.0", "version": 1, "method": "channels.info",
+                    "params": {"channel_id": world.channel, "data": {"event": "closing"}}
+                })
+            );
+        }
         if retry_height == 9 {
             // Equality is still locked. The restored owner must watch this
             // new request without admitting the settlement until key 10.
