@@ -512,6 +512,124 @@ fn signed_roma_call_keeps_a_single_unit_and_updates_one_store_entry_after_a_spen
     assert_eq!(mixed, 1);
 }
 
+#[test]
+fn signed_roma_transfers_keep_the_first_recipient_after_the_call_tree_is_cleared() {
+    fn word(value: u64) -> Vec<u8> {
+        let mut bytes = vec![0; 32];
+        bytes[24..].copy_from_slice(&value.to_be_bytes());
+        bytes
+    }
+    let fixture: J = serde_json::from_str(include_str!("fixtures/roma_double_map.json")).unwrap();
+    // Each witness starts immediately before the selected call. The second
+    // omits contract nodes written by the first, including its new trie root.
+    let mut first = None;
+    let mut heights = Vec::new();
+    let mixed = replay_roma_blocks(&fixture, |height, row, tx, call, before, trees| {
+        let (gas, previous_balance, marker) = match height {
+            28_425 => (12_252u64, 760_000_000_000u64, 135u64),
+            28_428 => (12_281, 750_000_000_000, 137),
+            _ => panic!("unexpected height"),
+        };
+        heights.push(height);
+        assert_eq!(row["rollback"], "tx_nonce_already_used_for_account");
+        let TransactionLeaf::Contract(op) = tx.transaction().leaf() else {
+            panic!("expected a contract operation");
+        };
+        assert_eq!(op.operation().kind(), TransactionKind::ContractCall);
+        assert_eq!(op.amount(), &Unsigned::from(0));
+        let call = call.unwrap();
+        assert_eq!(call.serialize().unwrap(), bytes(&row["receipt"]));
+        assert_eq!(call.return_type, ae_state::calls::ReturnType::Ok);
+        assert_eq!(call.return_value, word(1));
+        assert_eq!(call.gas_price, Unsigned::from(1));
+        assert_eq!(call.gas_used, Unsigned::from(gas));
+        assert_eq!(before.calls.root_hash(), None);
+        assert_eq!(
+            trees
+                .calls
+                .lookup(&call.contract, call.id)
+                .unwrap()
+                .as_ref(),
+            Some(call)
+        );
+        let caller = AccountPublicKey(call.caller.value);
+        let old = before.accounts.lookup(caller).unwrap().unwrap();
+        let new = trees.accounts.lookup(caller).unwrap().unwrap();
+        assert_eq!(new.serialize().unwrap(), bytes(&row["caller"]));
+        assert_eq!(new.nonce(), &old.nonce().add(&1.into()));
+        assert_eq!(
+            new.balance().add(op.fee()).add(&call.gas_used),
+            *old.balance()
+        );
+        let address = AccountPublicKey(call.contract);
+        let account = before.accounts.lookup(address).unwrap().unwrap();
+        assert_eq!(account.balance(), &Unsigned::from(3));
+        assert_eq!(trees.accounts.lookup(address).unwrap(), Some(account));
+
+        // Two distinct map credits, with no transfer of native currency.
+        let store = |state: &Trees| {
+            state
+                .contracts
+                .read_store(call.contract)
+                .unwrap()
+                .contents()
+                .unwrap()
+        };
+        let mut expected = store(before);
+        let actual = store(trees);
+        let data = op.operation().call_data();
+        assert_eq!(data.len(), 160);
+        let amount = 10_000_000_000;
+        assert_eq!(&data[128..], word(amount));
+        let entry = |account: &[u8]| [word(2).as_slice(), account].concat();
+        let recipient = entry(&data[96..128]);
+        if let Some((root, previous, owner)) = first.take() {
+            assert_eq!(before.contracts.root_hash(), root);
+            assert_eq!(old, owner);
+            assert_ne!(recipient, previous);
+            assert_eq!(expected.get(&previous), Some(&word(amount)));
+        } else {
+            first = Some((trees.contracts.root_hash(), recipient.clone(), new));
+        }
+        assert_eq!(
+            expected.insert(entry(&caller.0), word(previous_balance - amount)),
+            Some(word(previous_balance))
+        );
+        assert_eq!(expected.insert(recipient, word(amount)), None);
+        // The map's metadata is moved, the map ID list is rewritten and
+        // the serialized heap grows by five words. All other slots survive.
+        let metadata = expected.remove(&word(marker)).unwrap();
+        assert_eq!(expected.insert(word(marker + 2), metadata), None);
+        let list = |id| [3, 4, 5, id].into_iter().flat_map(word).collect::<Vec<_>>();
+        assert_eq!(
+            expected.insert(vec![2], list(marker + 2)),
+            Some(list(marker))
+        );
+        let heap = actual.get([0].as_slice()).unwrap();
+        let prior = expected.insert(vec![0], heap.clone()).unwrap();
+        assert_eq!(heap.len(), prior.len() + 160);
+        assert_eq!(actual, expected);
+        assert_eq!(
+            trees.contracts.root_hash().unwrap().0,
+            key(&row["contract_root"])
+        );
+
+        let mut cleared = trees.clone();
+        cleared.calls.prune();
+        assert!(
+            cleared
+                .calls
+                .lookup(&call.contract, call.id)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(cleared.contracts.root_hash(), trees.contracts.root_hash());
+        assert_eq!(store(&cleared), actual);
+    });
+    assert_eq!(heights, [28_425, 28_428]);
+    assert_eq!(mixed, 0);
+}
+
 fn replay_roma_blocks(
     fixture: &J,
     mut inspect: impl FnMut(
@@ -550,7 +668,8 @@ fn replay_roma_blocks(
         let steps = block["steps"].as_array().unwrap();
         let txs: Vec<_> = steps.iter().map(|row| signed(&row["signed"])).collect();
         let mut fees = number("prior_fees");
-        let mut remaining = 6_000_000u64;
+        // A sparse prefix can start after other transactions in the microblock.
+        let mut remaining = block["remaining_gas"].as_u64().unwrap_or(6_000_000);
         let mut events = Vec::new();
         let mut whole = trees.clone();
         for (row, tx) in steps.iter().zip(&txs) {
