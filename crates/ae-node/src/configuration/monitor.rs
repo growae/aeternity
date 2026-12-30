@@ -154,9 +154,17 @@ fn parse_integer(v: &Value) -> Result<Unsigned, Error> {
     Unsigned::from_field_bytes(&n.to_bytes_be())
         .map_err(|_| Error::Field("monitoring_publisher_integer"))
 }
-// Publisher identity is captured once for a dispatched job. Observer identity
-// remains in Settings for its owner lifetime. Neither type exposes key material
-// through Debug/Display.
+// aemon_mon_gen_stats reads only the public filter at init. With no
+// account (including an empty value), no transaction origin can match.
+pub(crate) fn statistics_account(
+    resolved: &Resolved<'_>,
+) -> Result<Option<AccountPublicKey>, Error> {
+    let bytes = Input::select(resolved, Field::Public)
+        .key(ApiType::AccountPubkey, "monitoring_publisher_pubkey")?;
+    Ok(bytes.try_into().ok().map(AccountPublicKey))
+}
+
+// Publisher identity is captured once for a dispatched job.
 pub(crate) struct PublisherIdentity {
     pub public_key: AccountPublicKey,
     pub secret: Option<Arc<Ed25519SecretKey>>,

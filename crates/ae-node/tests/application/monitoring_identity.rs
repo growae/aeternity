@@ -455,6 +455,162 @@ async fn publisher_rotation_keeps_observer_launch_identity_and_strict_ttl_dispos
 }
 
 #[cfg(feature = "test-support")]
+async fn statistics_observed(running: &application::Running) -> monitor::Status {
+    let revision = running
+        .storage()
+        .database()
+        .view()
+        .unwrap()
+        .status()
+        .revision;
+    let monitor = running.handle().monitoring().unwrap();
+    until(|| monitor.status().revision == Some(revision)).await;
+    monitor.status()
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn statistics_retirement_drops_only_the_interrupted_generation() {
+    use ae_sync::chain::on_demand::control::Kind;
+    use monitor::test_support::StatisticsPoint;
+    let lab = lab(false, true);
+    let running = launch(&lab).await;
+    let monitor = running.handle().monitoring().unwrap();
+    let first = publish(&running, A, 1).await;
+    blocks(&running, 2, Kind::Any).await;
+    let initial = statistics_observed(&running).await;
+    assert!(
+        running
+            .storage()
+            .database()
+            .view()
+            .unwrap()
+            .location(first)
+            .unwrap()
+            .is_some()
+    );
+    let stats = monitor.statistics_probe();
+    let mut held = stats.hold_next(StatisticsPoint::BeforeAcquisition);
+    stats.retire_next(StatisticsPoint::BeforeAcquisition);
+    blocks(&running, 1, Kind::Key).await;
+    within(held.entered()).await.unwrap();
+    held.release().unwrap();
+    let state = statistics_observed(&running).await;
+    assert_eq!(state.statistics.restarts, 1);
+    assert_eq!(
+        state.statistics.requests,
+        initial.statistics.requests + 1,
+        "retired cast was sent twice"
+    );
+    assert_eq!(state.statistics.completed, initial.statistics.completed);
+    assert_eq!(state.generations, initial.generations + 1);
+    assert_eq!((state.confirmed, state.queued), (1, 0));
+    assert_eq!(metric_max(&running, "gen_stats.tx.total"), 0.into());
+    assert_eq!(metric_max(&running, "gen_stats.tx.monitoring"), 0.into());
+    let next = publish(&running, A, 2).await;
+    blocks(&running, 1, Kind::Micro).await;
+    blocks(&running, 1, Kind::Key).await;
+    let status = statistics_observed(&running).await;
+    assert!(
+        running
+            .storage()
+            .database()
+            .view()
+            .unwrap()
+            .location(next)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(status.statistics.requests, initial.statistics.requests + 2);
+    assert_eq!(
+        status.statistics.completed,
+        initial.statistics.completed + 1
+    );
+    assert_eq!((status.confirmed, status.queued), (2, 0));
+    assert_eq!(metric_max(&running, "gen_stats.tx.total"), 1.into());
+    assert_eq!(metric_max(&running, "gen_stats.tx.monitoring"), 1.into());
+    stop(running).await;
+    assert!(monitor.status().statistics.joined && monitor.status().joined);
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn statistics_retirement_captures_the_public_account_once_on_restart() {
+    restarted_statistics_filter(true).await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn statistics_retirement_excludes_launch_account_from_restarted_statistics() {
+    restarted_statistics_filter(false).await;
+}
+
+#[cfg(feature = "test-support")]
+async fn restarted_statistics_filter(include_b: bool) {
+    use ae_sync::chain::on_demand::control::Kind;
+    use monitor::test_support::StatisticsPoint;
+    let lab = lab(include_b, true);
+    let running = launch(&lab).await;
+    let monitor = running.handle().monitoring().unwrap();
+    let stats = monitor.statistics_probe();
+    let mut held = stats.hold_next(StatisticsPoint::AfterReply);
+    stats.retire_next(StatisticsPoint::AfterReply);
+    blocks(&running, 1, Kind::Key).await;
+    within(held.entered()).await.unwrap();
+    let initial = statistics_observed(&running).await;
+    assert_eq!(initial.statistics.completed, 1);
+    // Only the observer's public setting changes. It is independent of the
+    // signing configuration and is read once when this subscriber restarts.
+    patch(&running, json!({"pubkey":public(B)}));
+    held.release().unwrap();
+    until(|| {
+        let state = monitor.status();
+        state.statistics.restarts == 1 && !state.statistics.registering
+    })
+    .await;
+    let mut barrier = monitor.observation_probe().hold_next();
+    within(barrier.entered()).await.unwrap();
+    assert_eq!(monitor.status().statistics.completed, 1);
+    assert_eq!(monitor.status().statistics.generation, 1);
+    // Restore A before the replacement receives a generation. Reading the
+    // current configuration on each generation would count just one spend.
+    rotate(&running, A);
+    barrier.release().unwrap();
+    if include_b {
+        rotate(&running, B);
+        publish(&running, B, 1).await;
+        publish(&running, B, 2).await;
+        rotate(&running, A);
+    }
+    publish(&running, A, 1).await;
+    blocks(&running, 1, Kind::Micro).await;
+    blocks(&running, 1, Kind::Key).await;
+    let status = statistics_observed(&running).await;
+    assert_eq!(
+        (
+            status.statistics.generation,
+            status.statistics.restarts,
+            status.statistics.completed
+        ),
+        (2, 1, 2)
+    );
+    assert_eq!(status.confirmed, 1);
+    assert_eq!(status.queued, if include_b { 2 } else { 0 });
+    assert_eq!(
+        metric_max(&running, "gen_stats.tx.total"),
+        num_bigint::BigInt::from(if include_b { 3 } else { 1 })
+    );
+    let expected = if include_b { 2u64 } else { 0 };
+    assert_eq!(
+        metric_max(&running, "gen_stats.tx.monitoring"),
+        expected.into()
+    );
+    assert!(status.failure.is_none());
+    stop(running).await;
+    assert!(monitor.status().statistics.joined && monitor.status().joined);
+}
+
+#[cfg(feature = "test-support")]
 async fn poll_pending<F: std::future::Future>(mut future: std::pin::Pin<&mut F>) {
     std::future::poll_fn(|cx| {
         assert!(

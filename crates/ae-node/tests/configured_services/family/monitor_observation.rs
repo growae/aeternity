@@ -1425,18 +1425,15 @@ async fn clean_statistics_child_retirement_preserves_real_confirmation_and_held_
         })
         .await;
         assert!(!caller.is_finished());
-        // Gate only the next fresh acquisition; an ordinary coordinator tick
-        // may now occur while the old read is still retiring.
-        let mut retry = probe.hold_query(ObservationQuery::StatisticsGeneration(1));
         acquisition.release().unwrap();
-        within(retry.entered()).await.unwrap();
+        observed(&monitor, "interrupted generation settled", |s| {
+            s.revision == Some(committed) && s.statistics.restarts == 1 && !s.statistics.registering
+        })
+        .await;
         let state = monitor.status();
-        let progress = state.observation.unwrap();
-        assert_eq!(state.revision, Some(before));
-        assert_eq!(state.generations, generations);
-        assert_eq!(progress.on_chain_stage, ObservationStage::Complete);
-        assert_eq!(progress.watcher_stage, ObservationStage::Complete);
-        assert_eq!(progress.statistics_stage, ObservationStage::Generation(1));
+        assert_eq!(state.generations, generations + 1);
+        assert_eq!(state.statistics.generation, child_generation);
+        assert_eq!(state.statistics.interrupted, 1);
         assert_eq!((state.confirmed, state.expired, state.queued), (1, 0, 0));
         assert_eq!(
             state.last_error,
@@ -1444,26 +1441,8 @@ async fn clean_statistics_child_retirement_preserves_real_confirmation_and_held_
         );
         assert!(state.failure.is_none());
         assert!(state.statistics.joined && !state.statistics.running);
-        assert_eq!(state.statistics.restarts, 1);
         for metric in metrics {
             assert_eq!(observation_metric_samples(&h, metric), samples);
-        }
-        assert_eq!(
-            observation_metric_samples(&h, "publisher.queue.ttl_expired"),
-            &ttl_samples + 1
-        );
-        assert!(!caller.is_finished());
-        retry.release().unwrap();
-        observed(&monitor, "fresh acquisition after actual join", |s| {
-            s.revision == Some(committed)
-        })
-        .await;
-        let state = monitor.status();
-        assert_eq!(state.generations, generations + 1);
-        assert_eq!(state.statistics.generation, child_generation + 1);
-        assert_eq!(state.statistics.restarts, 1);
-        for metric in metrics {
-            assert_eq!(observation_metric_samples(&h, metric), &samples + 1);
         }
         assert_eq!(
             observation_metric_samples(&h, "publisher.queue.ttl_expired"),
@@ -1488,6 +1467,10 @@ async fn clean_statistics_child_retirement_preserves_real_confirmation_and_held_
         })
         .await;
         assert_eq!(monitor.status().generations, generations + 2);
+        assert_eq!(monitor.status().statistics.generation, child_generation + 1);
+        for metric in metrics {
+            assert_eq!(observation_metric_samples(&h, metric), &samples + 1);
+        }
         assert_eq!(
             (
                 monitor.status().confirmed,
@@ -1712,7 +1695,7 @@ async fn actual_rollback_discards_a_late_ready_statistics_result() {
 }
 
 #[tokio::test]
-async fn statistics_restart_recreates_missing_histograms_before_retrying_a_read() {
+async fn statistics_restart_recreates_missing_histograms_without_retrying_a_lost_cast() {
     statistics_metric_recovery(monitor::test_support::StatisticsPoint::BeforeAcquisition).await
 }
 
@@ -1783,19 +1766,14 @@ async fn statistics_metric_recovery(point: monitor::test_support::StatisticsPoin
     for name in &untouched {
         within(registry.delete(name).unwrap()).await.unwrap();
     }
-    let mut barrier = if after_reply {
-        // No new key is needed for the supervisor to restart the group.
-        old.release().unwrap();
-        observed(&monitor, "joined completed statistics child", |s| {
-            s.statistics.restarts == 1
-        })
-        .await;
-        monitor.observation_probe().hold_next()
-    } else {
-        let retry = statistics.hold_next(StatisticsPoint::BeforeAcquisition);
-        old.release().unwrap();
-        retry
-    };
+    old.release().unwrap();
+    observed(
+        &monitor,
+        "settled statistics restart without another key",
+        |s| s.revision == Some(revision) && s.statistics.restarts == 1 && !s.statistics.registering,
+    )
+    .await;
+    let mut barrier = monitor.observation_probe().hold_next();
     within(barrier.entered()).await.unwrap();
     for (name, options) in originals {
         assert_eq!(
@@ -1821,6 +1799,7 @@ async fn statistics_metric_recovery(point: monitor::test_support::StatisticsPoin
     let status = monitor.status();
     assert_eq!(status.statistics.restarts, 1);
     assert_eq!(status.statistics.completed, u64::from(after_reply));
+    assert_eq!(status.statistics.interrupted, u64::from(!after_reply));
     assert!(status.failure.is_none());
     if after_reply {
         assert_eq!(status.generations, 1);
@@ -1853,12 +1832,12 @@ async fn statistics_metric_recovery(point: monitor::test_support::StatisticsPoin
             status.statistics.restarts,
             status.statistics.completed
         ),
-        (2, 1, 2)
+        (2, 1, 1 + u64::from(after_reply))
     );
     assert_eq!(status.metric_errors, 0);
     assert_zero_ttl_samples(&h, 2);
     if !after_reply {
-        assert_eq!(observation_metric_samples(&h, total), 2.into());
+        assert_eq!(observation_metric_samples(&h, total), 1.into());
     }
     assert!(within(running.shutdown()).await.unwrap().status().joined);
     assert!(monitor.status().statistics.joined && monitor.status().joined);

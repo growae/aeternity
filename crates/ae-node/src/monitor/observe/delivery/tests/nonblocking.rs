@@ -841,3 +841,98 @@ fn pos_ready_counts_use_native_selection_and_accept_fresh_revision() {
         (2, 2, 0)
     );
 }
+
+#[test]
+fn statistics_retirement_preserves_the_next_ordinal_with_a_removed_application_filter() {
+    use crate::configuration::{
+        Configuration,
+        monitor::statistics_account,
+        resolution::{Context, Directories},
+    };
+    let mut context = Context::new(Directories {
+        home: "release".into(),
+        data: "data".into(),
+        log: "log".into(),
+    })
+    .unwrap();
+    context
+        .set(
+            "aemon".into(),
+            "publisher_pubkey".into(),
+            serde_json::json!(ae_codec::api::encode(
+                ae_codec::api::ApiType::AccountPubkey,
+                &public().0
+            )),
+        )
+        .unwrap();
+    let config = Configuration::empty();
+    assert_eq!(
+        statistics_account(&config.resolve(&context).unwrap()),
+        Ok(Some(public()))
+    );
+    // One event closes two generations. The worker owns the first cast only.
+    let (view, blocks) = journal_view(&["key11"]);
+    let mut rig = Rig::new();
+    let mut state = Observing::default();
+    rig.probe.retire_next(StatisticsPoint::BeforeAcquisition);
+    assert!(
+        cycle(&mut rig, &mut state, &view, |_| Ok(()), None)
+            .error
+            .is_none()
+    );
+    assert_eq!(rig.owner.status().requests, 1);
+    context.remove("aemon", "publisher_pubkey");
+    let end = Instant::now() + Duration::from_secs(5);
+    while !rig.owner.poll_supervised(&mut rig.budget, Instant::now) {
+        assert!(Instant::now() < end);
+        std::thread::yield_now();
+    }
+    let (query, error) = rig.owner.take_error().unwrap();
+    assert_eq!(query, request(&view, blocks["key11"].hash().unwrap()));
+    assert_eq!(error, Error::StatisticsChildExited);
+    assert!(!state.window.statistics_error(
+        Request {
+            ordinal: 1,
+            ..query
+        },
+        error.clone()
+    ));
+    assert!(state.window.statistics_error(query, error));
+    // Keep registration pending while independent lanes settle both
+    // generations. Nothing may be sent with an old or partial filter.
+    for _ in 0..3 {
+        assert!(
+            cycle(&mut rig, &mut state, &view, |_| Ok(()), None)
+                .error
+                .is_none()
+        );
+        assert!(rig.owner.status().registering);
+        assert_eq!(rig.owner.status().requests, 1);
+        assert_eq!(samples(&state.output), 0);
+    }
+    assert_eq!(state.output.generations, 1);
+    let filter = statistics_account(&config.resolve(&context).unwrap()).unwrap();
+    assert_eq!(filter, None);
+    rig.owner.registration_done(Ok(filter));
+    finish(&mut rig, &mut state, &view);
+    assert_eq!(state.output.generations, 2);
+    assert_eq!(state.revision, Some(1));
+    let status = rig.owner.status();
+    assert_eq!(
+        (
+            status.requests,
+            status.completed,
+            status.interrupted,
+            status.restarts
+        ),
+        (2, 1, 1, 1)
+    );
+    assert_eq!(
+        lane_effects(&state.output, 1),
+        [
+            &calculations::Effect::Metric("gen_stats.tx.total", 3.into()),
+            &calculations::Effect::Metric("gen_stats.tx.monitoring", 0.into()),
+            &calculations::Effect::Metric("gen_stats.microblocks.total", 2.into()),
+        ]
+    );
+}

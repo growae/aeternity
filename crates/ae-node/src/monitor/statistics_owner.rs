@@ -31,6 +31,8 @@ pub struct Status {
     pub requests: u64,
     pub completed: u64,
     pub restarts: u64,
+    pub interrupted: u64,
+    pub registering: bool,
     pub acquisition_snapshot: Option<u64>,
     pub validation_snapshot: Option<u64>,
 }
@@ -187,7 +189,13 @@ struct Child<S> {
     replies: mpsc::Receiver<Reply>,
     thread: thread::JoinHandle<()>,
 }
+#[derive(Clone, Copy)]
+enum Filter {
+    Launch,
+    Restarted(Option<AccountPublicKey>),
+}
 pub(super) struct Owner<S> {
+    filter: Filter,
     child: Option<Child<S>>,
     active: Option<Active>,
     closing: Arc<AtomicBool>,
@@ -209,6 +217,7 @@ impl<S> Owner<S> {
         #[cfg(feature = "test-support")] probe: super::test_support::StatisticsProbe,
     ) -> Self {
         let owner = Self {
+            filter: Filter::Launch,
             child: None,
             active: None,
             closing,
@@ -291,15 +300,35 @@ impl<S> Owner<S> {
             let _ = child.thread.join();
         }
         self.active = None;
+        self.status.registering = false;
         self.status.running = false;
         self.status.in_flight = false;
         self.status.joined = true;
         self.publish();
     }
+    pub(super) fn registration_done(&mut self, account: Result<Option<AccountPublicKey>, Error>) {
+        self.status.registering = false;
+        match account {
+            Ok(account) => self.filter = Filter::Restarted(account),
+            Err(error) => {
+                self.terminal(error);
+            }
+        }
+        self.publish();
+    }
+
+    #[cfg(all(test, feature = "test-support"))]
+    pub(super) fn poll(&mut self, budget: &mut RestartBudget, now: impl FnOnce() -> Instant) {
+        if self.poll_supervised(budget, now) {
+            // Isolated acquisition tests have no registry or live settings.
+            self.status.registering = false;
+            self.publish();
+        }
+    }
     // Called once per coordinator tick, even when no fresh snapshot is available.
     // No blocking receive/send/join of a still-running thread is permitted here.
     // True reports one supervisor-approved restart to the effects owner.
-    pub(super) fn poll(
+    pub(super) fn poll_supervised(
         &mut self,
         budget: &mut RestartBudget,
         now: impl FnOnce() -> Instant,
@@ -329,6 +358,7 @@ impl<S> Owner<S> {
             } else if self.failure.is_none() {
                 let error = if budget.allow(now()) {
                     restart = true;
+                    self.status.registering = true;
                     self.status.restarts = self.status.restarts.saturating_add(1);
                     Error::StatisticsChildExited
                 } else {
@@ -340,7 +370,12 @@ impl<S> Owner<S> {
                         self.active = None;
                         self.notice = Some(error);
                     }
-                    Some(a) if a.result.is_none() => a.result = Some(Err(error)),
+                    Some(a) if a.result.is_none() => {
+                        if restart {
+                            self.status.interrupted = self.status.interrupted.saturating_add(1);
+                        }
+                        a.result = Some(Err(error));
+                    }
                     _ => self.notice = Some(error),
                 }
             }
@@ -384,6 +419,7 @@ impl<S> Owner<S> {
     }
     fn can_admit(&self) -> bool {
         self.active.is_none()
+            && !self.status.registering
             && !self.deferred
             && self.failure.is_none()
             && !self.closing.load(Ordering::Acquire)
@@ -409,6 +445,7 @@ impl<S: repo::Read + Send + 'static> Owner<S> {
         let (reply, replies) = mpsc::sync_channel(1);
         #[cfg(feature = "test-support")]
         let probe = self.probe.clone();
+        let filter = self.filter;
         let thread = thread::Builder::new()
             .name("aemon-statistics-read".into())
             .spawn(move || {
@@ -420,7 +457,7 @@ impl<S: repo::Read + Send + 'static> Owner<S> {
                     let identity = request.identity;
                     // All inputs, including the shared Reader's final join, are
                     // dropped before a scalar completion is exposed to the parent.
-                    let result = evaluate(request.input, identity.query);
+                    let result = evaluate(request.input, identity.query, filter);
                     if reply.send(Reply { identity, result }).is_err() {
                         return;
                     }
@@ -495,6 +532,9 @@ impl<S: repo::Read + Send + 'static> Owner<S> {
         }
         if let Some(error) = &self.failure {
             return Poll::Ready(Err(error.clone()));
+        }
+        if self.status.registering {
+            return Poll::Pending;
         }
         if let Some(active) = &self.active {
             if active.obsolete || active.identity.query != query {
@@ -588,11 +628,19 @@ impl<S: repo::Read + Send + 'static> Owner<S> {
         }
     }
 }
-fn evaluate<S: repo::Read>(input: Input<S>, query: Query) -> Result<Acquired, Error> {
+fn evaluate<S: repo::Read>(
+    input: Input<S>,
+    query: Query,
+    filter: Filter,
+) -> Result<Acquired, Error> {
     let Input { view, shared } = input;
     let micros = shared.map_or_else(|| query.generation.read(&view), Ok)?;
     let witness = Witness::read(&view, query)?;
-    let counts = calculations::Counts::of(&micros, query.public_key);
+    let account = match filter {
+        Filter::Launch => Some(query.public_key),
+        Filter::Restarted(account) => account,
+    };
+    let counts = calculations::Counts::of(&micros, account);
     Ok(Acquired { counts, witness })
 }
 pub(super) struct Adapter<'a, S> {

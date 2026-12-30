@@ -84,6 +84,7 @@ pub(in crate::monitor) struct Delivery {
     height: u64,
     on_chain_completed: u64,
     statistics_completed: u64,
+    pub(super) interrupted_statistics: bool,
     acknowledged_generations: u64,
 }
 impl Delivery {
@@ -103,6 +104,7 @@ impl Delivery {
             height,
             on_chain_completed: 0,
             statistics_completed: 0,
+            interrupted_statistics: false,
             acknowledged_generations: 0,
         }
     }
@@ -469,32 +471,47 @@ impl Delivery {
             if statistics && units < max_units && self.statistics_completed == ordinal {
                 units += 1;
                 attempted[2] = true;
-                // This callback gate can refuse even a shared bundle; that is
-                // distinct from a separately attempted backend read failure.
-                let query = StatisticsQuery {
-                    event_revision: self.progress.revision,
-                    event: self.progress.block,
-                    ordinal,
-                    generation: Generation::of(block, view.config().mode, height),
-                    public_key,
-                };
-                let result = if acquisition.new_attempt() {
-                    match before_query(Query::StatisticsGeneration(height)) {
-                        Ok(()) => acquisition.acquire(view, query, shared.take()),
-                        Err(error) => Poll::Ready(Err(error)),
-                    }
+                // A cast owned by a retired child isn't sent again. Settle
+                // only that ordinal, without manufacturing zero samples.
+                let settled = if std::mem::take(&mut self.interrupted_statistics) {
+                    true
                 } else {
-                    acquisition.acquire(view, query, None)
-                };
-                match result {
-                    Poll::Ready(Ok(counts)) => {
-                        counts.emit(|effect| effects.emit(effect));
-                        self.statistics_completed += 1;
-                        self.progress.statistics_stage =
-                            self.generation_stage(self.statistics_completed, count);
+                    // This callback gate can refuse even a shared bundle; that is
+                    // distinct from a separately attempted backend read failure.
+                    let query = StatisticsQuery {
+                        event_revision: self.progress.revision,
+                        event: self.progress.block,
+                        ordinal,
+                        generation: Generation::of(block, view.config().mode, height),
+                        public_key,
+                    };
+                    let result = if acquisition.new_attempt() {
+                        match before_query(Query::StatisticsGeneration(height)) {
+                            Ok(()) => acquisition.acquire(view, query, shared.take()),
+                            Err(error) => Poll::Ready(Err(error)),
+                        }
+                    } else {
+                        acquisition.acquire(view, query, None)
+                    };
+                    match result {
+                        Poll::Ready(Ok(counts)) => {
+                            counts.emit(|effect| effects.emit(effect));
+                            true
+                        }
+                        Poll::Ready(Err(error)) => {
+                            statistics_error = Some(error);
+                            false
+                        }
+                        Poll::Pending => {
+                            statistics_pending = true;
+                            false
+                        }
                     }
-                    Poll::Ready(Err(error)) => statistics_error = Some(error),
-                    Poll::Pending => statistics_pending = true,
+                };
+                if settled {
+                    self.statistics_completed += 1;
+                    self.progress.statistics_stage =
+                        self.generation_stage(self.statistics_completed, count);
                 }
             }
             // Each failed callback stops for this resume, while its peer may

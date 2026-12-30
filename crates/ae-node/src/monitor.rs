@@ -296,6 +296,7 @@ impl Owner {
                                 parent: parent.clone(),
                                 state: worker.clone(),
                                 metrics: metrics::Metrics::default(),
+                                registration: None,
                                 observation: checkpoint.state,
                                 restarts: checkpoint.restarts,
                                 statistics: statistics_owner::Owner::new(
@@ -441,6 +442,7 @@ struct Engine {
     parent: runtime::Handle,
     state: Handle,
     metrics: metrics::Metrics,
+    registration: Option<metrics::Registration>,
     observation: continuity::State,
     restarts: publisher_owner::RestartBudget,
     statistics: statistics_owner::Owner<ae_storage::snapshots::Reader>,
@@ -529,10 +531,26 @@ impl Engine {
     fn poll_statistics(&mut self) {
         self.statistics
             .retain(|query| self.observation.window.accepts_statistics(query));
-        if self.statistics.poll(&mut self.restarts, Instant::now) {
-            // The supervised statistics observer recreates its own group
-            // on restart, even if it already delivered the last reply.
-            self.metrics.start_statistics();
+        if self
+            .statistics
+            .poll_supervised(&mut self.restarts, Instant::now)
+        {
+            self.registration = Some(Default::default());
+        }
+        if !self.state.closing.load(Ordering::Acquire)
+            && let Some(pending) = &mut self.registration
+            && self.metrics.poll_registration(pending)
+        {
+            // aemon_mon_gen_stats:init/1 captures the public filter AFTER
+            // recreating the metric group. Other observers keep their filters.
+            self.registration = None;
+            let account = match &self.parent.information.configuration {
+                Some(source) => source
+                    .monitoring_statistics_account()
+                    .map_err(Error::Configuration),
+                None => Ok(Some(self.settings.public_key)),
+            };
+            self.statistics.registration_done(account);
         }
         if let Some((query, error)) = self.statistics.take_error()
             && self

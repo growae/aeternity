@@ -82,14 +82,19 @@ pub(in crate::monitor) struct Counts {
     pub microblocks: usize,
 }
 impl Counts {
-    pub(in crate::monitor) fn of(micros: &[MicroBlock], public_key: AccountPublicKey) -> Self {
+    pub(in crate::monitor) fn of(
+        micros: &[MicroBlock],
+        public_key: impl Into<Option<AccountPublicKey>>,
+    ) -> Self {
         Self {
             total: micros.iter().map(|m| m.transactions.len()).sum(),
-            monitoring: micros
-                .iter()
-                .flat_map(|m| &m.transactions)
-                .filter(|signed| signed.transaction().view().origin().ok() == Some(public_key))
-                .count(),
+            monitoring: public_key.into().map_or(0, |public_key| {
+                micros
+                    .iter()
+                    .flat_map(|m| &m.transactions)
+                    .filter(|signed| signed.transaction().view().origin().ok() == Some(public_key))
+                    .count()
+            }),
             microblocks: micros.len(),
         }
     }

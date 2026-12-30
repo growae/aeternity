@@ -12,6 +12,18 @@ pub(super) fn project(
     Ok(Arc::new(Policy::resolve(&resolved)))
 }
 impl Client {
+    pub(crate) fn monitoring_statistics_account(
+        &self,
+    ) -> Result<Option<ae_types::AccountPublicKey>, Error> {
+        let shared = self.0.upgrade().ok_or(Error::Closed)?;
+        let state = shared.lock()?;
+        state
+            .configuration
+            .resolve(&state.context)
+            .and_then(|resolved| crate::configuration::monitor::statistics_account(&resolved))
+            .map_err(|e| Error::Publication(PublishError::Resolution(e)))
+    }
+
     pub(crate) fn monitoring_identity(&self) -> Result<Arc<PublisherIdentity>, Error> {
         let shared = self.0.upgrade().ok_or(Error::Closed)?;
         let state = shared.lock()?;

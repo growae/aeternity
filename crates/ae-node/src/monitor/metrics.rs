@@ -5,6 +5,18 @@ use ae_sync::{
 };
 use num_bigint::BigInt;
 
+const STATISTICS: [(&str, u64); 3] = [
+    ("gen_stats.tx.total", 3_600_000),
+    ("gen_stats.tx.monitoring", 3_600_000),
+    ("gen_stats.microblocks.total", 3_600_000),
+];
+
+#[derive(Default)]
+pub(super) struct Registration {
+    next: usize,
+    ticket: Option<registry::Ticket<()>>,
+}
+
 #[derive(Default)]
 pub(super) struct Metrics {
     client: Option<registry::Client>,
@@ -70,20 +82,50 @@ impl Metrics {
             ("block.gas.per_tx.micro", 120_000),
             ("block.size.per_tx.micro", 120_000),
         ]);
-        out.start_statistics();
+        out.ensure_histograms(&STATISTICS);
         out.ensure_histograms(&[
             ("publisher.queue.size", 0),
             ("publisher.queue.ttl_expired", 0),
         ]);
         out
     }
-    // One-for-one restart preserves other observers and existing samples.
-    pub(super) fn start_statistics(&mut self) {
-        self.ensure_histograms(&[
-            ("gen_stats.tx.total", 3_600_000),
-            ("gen_stats.tx.monitoring", 3_600_000),
-            ("gen_stats.microblocks.total", 3_600_000),
-        ]);
+    // On one-for-one restart, ensure in order but never wait on a registry
+    // reply in the coordinator. Retain at most one credit across ticks.
+    pub(super) fn poll_registration(&mut self, pending: &mut Registration) -> bool {
+        use std::{
+            future::Future,
+            pin::Pin,
+            task::{Context, Poll, Waker},
+        };
+        let Some(client) = self.client.clone() else {
+            return true;
+        };
+        let mut cx = Context::from_waker(Waker::noop());
+        while let Some(&(suffix, span)) = STATISTICS.get(pending.next) {
+            let ticket = match pending.ticket.take() {
+                Some(ticket) => Ok(ticket),
+                None => {
+                    let mut options = registry::HistogramOptions::default();
+                    options.config.time_span_ms = span;
+                    client.ensure_histogram(&name(suffix), &options)
+                }
+            };
+            let result = match ticket {
+                Ok(mut ticket) => match Pin::new(&mut ticket).poll(&mut cx) {
+                    Poll::Ready(result) => result,
+                    Poll::Pending => {
+                        pending.ticket = Some(ticket);
+                        return false;
+                    }
+                },
+                Err(error) => Err(error),
+            };
+            if let Err(error) = result {
+                self.failure("create", suffix, error);
+            }
+            pending.next += 1;
+        }
+        true
     }
     fn ensure_histograms(&mut self, metrics: &[(&str, u64)]) {
         if let Some(c) = self.client.clone() {

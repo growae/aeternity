@@ -217,8 +217,17 @@ impl Window {
         query: StatisticsQuery,
         error: Error,
     ) -> bool {
-        if !self.accepts_statistics(query) {
+        let Some(delivery) = self
+            .entries
+            .iter_mut()
+            .filter(|e| e.removed.is_none())
+            .filter_map(|e| e.delivery.as_mut())
+            .find(|d| d.accepts_statistics(query))
+        else {
             return false;
+        };
+        if error == Error::StatisticsChildExited {
+            delivery.interrupted_statistics = true;
         }
         self.errors[3] = Some(error);
         true
