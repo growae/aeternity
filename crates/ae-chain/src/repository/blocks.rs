@@ -6,6 +6,53 @@ mod header;
 mod stream;
 pub(super) use header::decode as header;
 
+type Signed = ae_tx::SignedTransaction<ae_tx::Transaction>;
+
+// Keep the canonical transport used for the identity check until the caller
+// has charged this transaction. Only one encoded transaction is live at a time.
+pub(super) struct RecordTransaction {
+    signed: Signed,
+    wire: Vec<u8>,
+    hash: Hash256,
+}
+impl RecordTransaction {
+    pub(super) fn checked(
+        signed: Signed,
+        expected: Hash256,
+        mismatch: &'static str,
+        legacy: Option<&[u8]>,
+    ) -> Result<Self, Error> {
+        let wire = signed.encode();
+        if legacy.is_some_and(|bytes| bytes != wire) {
+            return Err(Error::Corrupt("legacy transaction encoding"));
+        }
+        let hash = blake2b_256(&wire);
+        if hash != expected {
+            return Err(Error::Corrupt(mismatch));
+        }
+        Ok(Self { signed, wire, hash })
+    }
+
+    pub(super) fn into_signed(self) -> Signed {
+        self.signed
+    }
+}
+#[derive(Default)]
+struct CompactBody {
+    hashes: Vec<Value>,
+    payload: usize,
+}
+impl CompactBody {
+    fn push(&mut self, hash: Hash256, wire: &[u8]) -> Result<(), Error> {
+        self.payload = self
+            .payload
+            .checked_add(binary_size(wire)?)
+            .ok_or(Error::ResourceLimit)?;
+        self.hashes.push(binary(hash.0));
+        Ok(())
+    }
+}
+
 const MAGIC: &[u8] = b"\0aeblock\x01";
 const PRESENT_MAGIC: &[u8] = b"\0aeblock\x02";
 fn payload(bytes: &[u8]) -> Result<(&[u8], bool), Error> {
@@ -74,41 +121,45 @@ pub(super) fn encode_with_presence(
     config: &ReadConfig,
     present: bool,
 ) -> Result<Vec<u8>, Error> {
-    encode_record(block, config, present).map(|(record, _)| record)
-}
-fn encode_record(
-    block: &Block,
-    config: &ReadConfig,
-    present: bool,
-) -> Result<(Vec<u8>, usize), Error> {
-    let present = present && matches!(block, Block::Key(k) if k.seal == [0; 42]);
     let header = block
         .header()
         .encode()
         .map_err(|_| Error::UnsupportedBlock)?;
-    let mut hashes = Vec::new();
+    let mut body = CompactBody::default();
+    if let Block::Micro(m) = block {
+        if m.transactions.len() > config.max_transactions {
+            return Err(Error::ResourceLimit);
+        }
+        for tx in &m.transactions {
+            let wire = tx.encode();
+            body.push(blake2b_256(&wire), &wire)?;
+            if body.payload > config.max_block_bytes.saturating_sub(header.len()) {
+                return Err(Error::ResourceLimit);
+            }
+        }
+    }
+    assemble(block, config, present, header, body).map(|(record, _)| record)
+}
+
+// Both writers and readers reconstruct the full compact record. On reads the
+// transaction hashes and sizes come from the checked signed records, never
+// from the unverified list in the block envelope.
+fn assemble(
+    block: &Block,
+    config: &ReadConfig,
+    present: bool,
+    header: Vec<u8>,
+    body: CompactBody,
+) -> Result<(Vec<u8>, usize), Error> {
+    let present = present && matches!(block, Block::Key(k) if k.seal == [0; 42]);
     let mut proof = Vec::new();
     let wire_size = match block {
         Block::Key(_) => header.len(),
         Block::Micro(m) => {
-            if m.transactions.len() > config.max_transactions {
-                return Err(Error::ResourceLimit);
-            }
-            let mut payload = 0usize;
-            for tx in &m.transactions {
-                let encoded = tx.encode();
-                payload = payload
-                    .checked_add(binary_size(&encoded)?)
-                    .ok_or(Error::ResourceLimit)?;
-                if payload > config.max_block_bytes.saturating_sub(header.len()) {
-                    return Err(Error::ResourceLimit);
-                }
-                hashes.push(binary(blake2b_256(&encoded).0));
-            }
             if let Some(p) = &m.proof {
                 proof = p.encode().map_err(|_| Error::UnsupportedBlock)?;
             }
-            micro_size(header.len(), m.header.common.version, payload, &proof)?
+            micro_size(header.len(), m.header.common.version, body.payload, &proof)?
         }
     };
     if wire_size > config.max_block_bytes {
@@ -125,7 +176,7 @@ fn encode_record(
     {
         return Err(Error::UnsupportedBlock);
     }
-    let mut fields = vec![binary(header), list(hashes), binary(proof)];
+    let mut fields = vec![binary(header), list(body.hashes), binary(proof)];
     if present {
         fields.push(binary([1]));
     }
@@ -139,17 +190,13 @@ fn encode_record(
     Ok((out, wire_size))
 }
 pub(super) fn decode<S: Read>(view: &View<S>, bytes: &[u8]) -> Result<(Block, usize), Error> {
-    decode_with_transactions(view, bytes, |hash| view.transaction(hash))
+    decode_with_transactions(view.config(), bytes, |hash| view.record_transaction(hash))
 }
-pub(super) fn decode_with_transactions<S: Read>(
-    view: &View<S>,
+pub(super) fn decode_with_transactions(
+    config: &ReadConfig,
     bytes: &[u8],
-    mut transaction: impl FnMut(
-        Hash256,
-    )
-        -> Result<Option<ae_tx::SignedTransaction<ae_tx::Transaction>>, Error>,
+    mut transaction: impl FnMut(Hash256) -> Result<Option<RecordTransaction>, Error>,
 ) -> Result<(Block, usize), Error> {
-    let config = view.config();
     if bytes.len() > config.max_block_bytes {
         return Err(Error::ResourceLimit);
     }
@@ -164,12 +211,13 @@ pub(super) fn decode_with_transactions<S: Read>(
         }
         if let Block::Micro(m) = &mut block {
             for tx in &mut m.transactions {
-                let latest =
-                    transaction(tx.hash())?.ok_or(Error::Corrupt("missing transaction"))?;
-                if latest.encode() != tx.encode() {
+                let wire = tx.encode();
+                let latest = transaction(blake2b_256(&wire))?
+                    .ok_or(Error::Corrupt("missing transaction"))?;
+                if latest.wire != wire {
                     return Err(Error::Corrupt("legacy transaction binding"));
                 }
-                *tx = latest;
+                *tx = latest.signed;
             }
         }
         return Ok((block, bytes.len()));
@@ -195,6 +243,7 @@ pub(super) fn decode_with_transactions<S: Read>(
         return Err(Error::ResourceLimit);
     }
     let proof = blob(&f[2])?;
+    let mut body = CompactBody::default();
     let block = match header {
         Header::Key(k) => {
             if !hashes.is_empty() || !proof.is_empty() {
@@ -208,12 +257,13 @@ pub(super) fn decode_with_transactions<S: Read>(
             for h in hashes {
                 let tx = transaction(hash(h)?)?.ok_or(Error::Corrupt("missing transaction"))?;
                 used = used
-                    .checked_add(tx.encode().len())
+                    .checked_add(tx.wire.len())
                     .ok_or(Error::ResourceLimit)?;
                 if used > config.max_block_bytes {
                     return Err(Error::ResourceLimit);
                 }
-                transactions.push(tx);
+                body.push(tx.hash, &tx.wire)?;
+                transactions.push(tx.signed);
             }
             let proof = if proof.is_empty() {
                 None
@@ -229,7 +279,11 @@ pub(super) fn decode_with_transactions<S: Read>(
             })
         }
     };
-    let (record, wire_size) = encode_record(&block, config, present)?;
+    let header = block
+        .header()
+        .encode()
+        .map_err(|_| Error::UnsupportedBlock)?;
+    let (record, wire_size) = assemble(&block, config, present, header, body)?;
     if record != bytes {
         return Err(Error::Corrupt("block record encoding"));
     }
@@ -260,6 +314,95 @@ fn read_error(error: crate::block::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_and_legacy_reads_preserve_native_micros_and_exact_wire_limits() {
+        let data: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/erlang_light_blocks.json"
+        ))
+        .unwrap();
+        let rows = data["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 352);
+        let mut charges = 0;
+        for row in rows {
+            let input = hex::decode(row["input"].as_str().unwrap()).unwrap();
+            let block = Block::decode(&input, Default::default()).unwrap();
+            let Block::Micro(micro) = &block else {
+                panic!("expected microblock")
+            };
+            let wire = block.encode().unwrap();
+            let compact = encode(&block, &ReadConfig::default()).unwrap();
+            let load = |raw: &[u8], cap: usize| {
+                let config = ReadConfig {
+                    max_block_bytes: cap,
+                    ..Default::default()
+                };
+                let mut txs = micro.transactions.iter();
+                let out = decode_with_transactions(&config, raw, |id| {
+                    let tx = txs.next().expect("one lookup per transaction");
+                    let bytes = ae_tx::storage::encode(tx, config.transaction_record())?;
+                    let signed = ae_tx::storage::decode(&bytes, config.transaction_record())?;
+                    RecordTransaction::checked(signed, id, "transaction hash", None).map(Some)
+                })?;
+                assert!(txs.next().is_none());
+                Ok::<_, Error>(out)
+            };
+            for raw in [&compact, &wire] {
+                let cap = wire.len().max(raw.len());
+                let (loaded, size) = load(raw, cap).unwrap();
+                assert_eq!(loaded, block);
+                assert_eq!(size, wire.len());
+                assert!(matches!(load(raw, cap - 1), Err(Error::ResourceLimit)));
+            }
+            if compact.len() < wire.len() {
+                charges += 1;
+            }
+        }
+        assert_eq!(charges, 272);
+    }
+
+    #[test]
+    fn compact_reads_bind_each_record_to_its_position_even_when_sizes_match() {
+        let data: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/erlang_light_blocks.json"
+        ))
+        .unwrap();
+        let raw = hex::decode(data["rows"][1]["input"].as_str().unwrap()).unwrap();
+        let block = Block::decode(&raw, Default::default()).unwrap();
+        let Block::Micro(m) = &block else { panic!() };
+        let config = ReadConfig::default();
+        let compact = encode(&block, &config).unwrap();
+        let original = m.transactions[0].clone();
+        let mut changed = original.clone();
+        changed.add_signatures([ae_types::Signature([37; 64])]);
+        assert_ne!(changed.hash(), original.hash());
+        assert!(matches!(
+            RecordTransaction::checked(changed, original.hash(), "staged transaction hash", None),
+            Err(Error::Corrupt("staged transaction hash"))
+        ));
+        assert!(matches!(
+            RecordTransaction::checked(
+                original.clone(),
+                original.hash(),
+                "transaction hash",
+                Some(&[])
+            ),
+            Err(Error::Corrupt("legacy transaction encoding"))
+        ));
+        assert!(matches!(
+            decode_with_transactions(&config, &compact, |_| Ok(None)),
+            Err(Error::Corrupt("missing transaction"))
+        ));
+        // Individually valid records in a different order must fail the
+        // independent comparison against the original compact envelope.
+        let mut txs = m.transactions.iter().rev();
+        let res = decode_with_transactions(&config, &compact, |_| {
+            let tx = txs.next().unwrap().clone();
+            let hash = tx.hash();
+            RecordTransaction::checked(tx, hash, "transaction hash", None).map(Some)
+        });
+        assert!(matches!(res, Err(Error::Corrupt("block record encoding"))));
+    }
 
     #[test]
     fn transport_size_matches_rlp_at_prefix_boundaries() {
