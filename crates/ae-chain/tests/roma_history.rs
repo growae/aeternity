@@ -439,6 +439,7 @@ fn roma_continuous_execution_carries_roots_and_delayed_fees_between_windows() {
         include_bytes!("fixtures/roma_33588_33768.rlp"),
         include_bytes!("fixtures/roma_33768_33948.rlp"),
         include_bytes!("fixtures/roma_33948_34128.rlp"),
+        include_bytes!("fixtures/roma_34128_34308.rlp"),
     ];
     let r = replay_windows(
         fixtures,
@@ -446,10 +447,10 @@ fn roma_continuous_execution_carries_roots_and_delayed_fees_between_windows() {
         "2b06698bf09ef1f27b4b81f4e5b34d00b66cb1055dca0285f49f456a641df587",
         4483,
     );
-    assert_eq!((r.micros, r.signed), (7_192, 37_254));
+    assert_eq!((r.micros, r.signed), (8_112, 39_314));
     assert_eq!(
         r.closing,
-        "b5489fe58c951464f2567b17325f942281e7b7f2c0bd802b9e1185ee8e03c2b9"
+        "50c899c72db873a8d4066fdd31e8558991d52ac72dc16054aecc82983318b608"
     );
 }
 
@@ -488,6 +489,46 @@ fn roma_spends_preserve_each_nonce_and_mature_prior_creation_fees() {
     assert_eq!(
         r.closing,
         "b5489fe58c951464f2567b17325f942281e7b7f2c0bd802b9e1185ee8e03c2b9"
+    );
+}
+
+#[test]
+fn roma_credits_individual_spends_and_expires_five_spent_preclaims() {
+    let fixture = include_bytes!("fixtures/roma_34128_34308.rlp");
+    assert_eq!(
+        hex::encode(blake2b_256(fixture).0),
+        "23fef9b238414b43b1295c09ce6cb97b5f32fd41075bb30057a47880122a2ba1"
+    );
+    let r = replay(
+        fixture,
+        34_128,
+        "b5489fe58c951464f2567b17325f942281e7b7f2c0bd802b9e1185ee8e03c2b9",
+        4_472,
+    );
+    assert_eq!((r.micros, r.signed, r.events), (920, 2_060, 4_120));
+    assert_eq!(r.closed, BigInt::from(15_004_000_042_514_190u64));
+    assert_eq!(r.payments.count, 1);
+    assert_eq!(r.peak, (835_860, 34_168, 48));
+    assert_eq!(r.gas_total, 35_517_040);
+    assert_eq!((r.finite, r.wide, r.high_fee), (205, 3, 6));
+    assert_eq!(
+        r.budget_hash,
+        "16e356c26ff4951f4e22b19a1190c9dc4774ea826776141980db8e2e35ce1498"
+    );
+    // The scheduled drop at 34,231 first affects payouts at 34,411.
+    assert_eq!(r.reward_changes, 78);
+    assert!(r.name_changes.is_empty());
+    assert_eq!(
+        r.expiry_only,
+        [(
+            34_147,
+            "2c30d537bd3e3e7eabcbcef605c185e611bac8a5a57a7997b613abc695db7921".to_owned()
+        )]
+    );
+    assert_eq!(r.cache_hash, r.expiry_only[0].1);
+    assert_eq!(
+        r.closing,
+        "50c899c72db873a8d4066fdd31e8558991d52ac72dc16054aecc82983318b608"
     );
 }
 
@@ -673,7 +714,7 @@ fn replay_windows(
                     closed += BigInt::from(amount.to_u64().unwrap());
                     gas_fees = 0;
                     assert!(trees.calls.root_hash().is_none());
-                    // The reward drops at earning height 32,993 and is first paid at 33,173.
+                    // Check the current schedule separately from the delayed credit.
                     let earning = k.common.height - ae_protocol::coinbase::REWARD_DELAY;
                     let source = keys[(earning - first_header) as usize].hash().unwrap();
                     let earned_fees = history[&source].fees.as_ref().unwrap().to_u64().unwrap();
@@ -683,8 +724,10 @@ fn replay_windows(
                             435u64
                         } else if height < 33_612 {
                             434
-                        } else {
+                        } else if height < 34_231 {
                             433
+                        } else {
+                            432
                         };
                         ae_types::Unsigned::from(ae).mul_u64(1_000_000_000_000_000_000)
                     };
@@ -809,9 +852,9 @@ fn replay_windows(
                         expiry.push(ttl);
                         charged += tx.declared_deep_fee().to_u64().unwrap();
                     }
-                    // Check the mixed block too. Net balances at its end alone cannot
-                    // show whether every self-payment advanced its sender's nonce.
-                    if fixtures.len() == 1 && (33_948..34_128).contains(&height) {
+                    // Check the spend-only windows after each signed transaction.
+                    // The final block balance alone can hide an incorrect intermediate credit.
+                    if fixtures.len() == 1 && (33_948..34_308).contains(&height) {
                         let ctx =
                             ae_execution::Context::transaction(height, ae_protocol::Protocol::Roma);
                         let mut partial = trees.clone();
@@ -824,6 +867,9 @@ fn replay_windows(
                             };
                             let key = spend.sender();
                             let before = partial.accounts.lookup(key).unwrap().unwrap();
+                            assert_eq!(spend.recipient().tag, ae_types::IdTag::Account);
+                            let recipient = AccountPublicKey(spend.recipient().value);
+                            let receiver = partial.accounts.lookup(recipient).unwrap();
                             let tx = transactions::batch::apply_micro(
                                 std::slice::from_ref(signed_tx),
                                 &mut partial,
@@ -838,10 +884,19 @@ fn replay_windows(
                             let after = partial.accounts.lookup(key).unwrap().unwrap();
                             assert_eq!(before.nonce().add(&1u64.into()), *after.nonce());
                             assert_eq!(spend.nonce(), after.nonce());
-                            if spend.recipient()
-                                == ae_types::Id::new(ae_types::IdTag::Account, key.0)
-                            {
+                            if recipient == key {
                                 assert_eq!(after.balance().add(spend.fee()), *before.balance());
+                            } else {
+                                let credited = partial.accounts.lookup(recipient).unwrap().unwrap();
+                                let (balance, nonce) = receiver
+                                    .map(|r| (r.balance().clone(), r.nonce().clone()))
+                                    .unwrap_or_else(|| (0u64.into(), 0u64.into()));
+                                assert_eq!(*credited.balance(), balance.add(spend.amount()));
+                                assert_eq!(*credited.nonce(), nonce);
+                                assert_eq!(
+                                    after.balance().add(spend.fee()).add(spend.amount()),
+                                    *before.balance()
+                                );
                             }
                             // Fixed-width fields in the original node's transaction order.
                             spend_prefixes.extend_from_slice(&signed_tx.hash().0);
@@ -975,11 +1030,19 @@ fn replay_windows(
         assert_eq!(gas_fees, 0);
     }
     if !spend_prefixes.is_empty() {
-        assert_eq!(spend_prefixes.len(), 9_455 * 72);
-        assert_eq!(
-            hex::encode(ae_crypto::sha256(&spend_prefixes).0),
-            "91a33a1187b4bb7f8d771160b9ad1fd15a7595530c3a9c5c8e5ff3d742624a64"
-        );
+        let (count, digest) = match first_header + ae_protocol::coinbase::REWARD_DELAY {
+            33_948 => (
+                9_455,
+                "91a33a1187b4bb7f8d771160b9ad1fd15a7595530c3a9c5c8e5ff3d742624a64",
+            ),
+            34_128 => (
+                2_060,
+                "f02fb9e8f5e81f5d8b4dde6247dd6a0f2a1ffae5be2011696ea2a7ad780e1d29",
+            ),
+            _ => panic!("unexpected spend window"),
+        };
+        assert_eq!(spend_prefixes.len(), count * 72);
+        assert_eq!(hex::encode(ae_crypto::sha256(&spend_prefixes).0), digest);
     }
     Replay {
         payments,
