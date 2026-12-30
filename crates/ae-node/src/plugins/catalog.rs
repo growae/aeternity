@@ -96,6 +96,7 @@ impl Package {
 enum Candidate {
     Loaded(Arc<Package>),
     Indexed(Identity),
+    Legacy,
 }
 
 pub struct Catalog {
@@ -147,13 +148,20 @@ impl Catalog {
         }
         paths.sort();
         let mut identities = BTreeSet::new();
+        let mut legacy = Vec::new();
         for directory in paths {
             let manifest = directory.join("plugin.json");
             if !manifest.is_file() {
-                if directory.extension().is_some_and(|e| e == "ez")
-                    || directory.join("ebin").is_dir()
-                {
-                    return Err(Error::LegacyRuntimeUnsupported);
+                let archive = directory.extension().is_some_and(|e| e == "ez");
+                if archive || directory.join("ebin").is_dir() {
+                    if eager {
+                        return Err(Error::LegacyRuntimeUnsupported);
+                    }
+                    // Keep an unsupported bundle visible to selection without
+                    // consulting its descriptor or opening an archive.
+                    if let Some((name, version)) = legacy_bundle(&directory, archive) {
+                        legacy.push((name, version, archive));
+                    }
                 }
                 continue;
             }
@@ -202,6 +210,23 @@ impl Catalog {
                 Candidate::Indexed(manifest)
             };
             versions.insert(version, package);
+        }
+        for (name, version, archive) in legacy {
+            let versions = packages.entry(name).or_default();
+            // setup:choose_bundles ranks unversioned directories as [0].
+            // At a numeric tie an unpacked bundle wins over an archive,
+            // then the full spelling breaks ties between directories.
+            let unversioned = version.is_none();
+            let version = match version {
+                Some(version) => version,
+                None => Version::parse("0")?,
+            };
+            if let Some((installed, _)) = versions.get_key_value(&version)
+                && (archive || unversioned || installed.spelling > version.spelling)
+            {
+                continue;
+            }
+            versions.insert(version, Candidate::Legacy);
         }
         Ok(Self { packages })
     }
@@ -362,6 +387,7 @@ impl Catalog {
                 .ok_or_else(|| Error::Missing(name.into()))?,
         };
         match candidate {
+            Candidate::Legacy => Err(Error::LegacyRuntimeUnsupported),
             Candidate::Loaded(package) => Ok(Arc::clone(package)),
             Candidate::Indexed(manifest) => {
                 // Keep only a bounded identity for unused versions. Recheck
@@ -488,6 +514,21 @@ impl Catalog {
         Ok(())
     }
 }
+fn legacy_bundle(path: &Path, archive: bool) -> Option<(String, Option<Version>)> {
+    let file = path.file_name()?.to_str()?;
+    let stem = if archive {
+        file.strip_suffix(".ez")?
+    } else {
+        file
+    };
+    if let Some((app, suffix)) = stem.rsplit_once('-')
+        && let Ok(version) = Version::parse(suffix)
+    {
+        return Some((name(app).ok()?, Some(version)));
+    }
+    Some((name(stem).ok()?, None))
+}
+
 fn identity(path: PathBuf, bytes: &[u8], limit: usize) -> Identity {
     Identity {
         path,

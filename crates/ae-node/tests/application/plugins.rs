@@ -2309,3 +2309,53 @@ async fn plugin_runtime_config_development_flag_is_independent_of_offline_mode()
     }
     assert!(within(running.shutdown()).await.unwrap().status().joined);
 }
+
+#[tokio::test]
+async fn plugin_mixed_catalog_starts_selected_workers_alongside_legacy_bundles() {
+    let lab = lab();
+    package(&lab, "main", "01.10", true, json!([]));
+    package(&lab, "worker", "1", true, json!([{"name":"main"}]));
+    select(&lab, &["worker"]);
+    let root = lab.0.join("plugins");
+    for dir in ["unused-3/ebin", "main-1.2/ebin"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    for file in ["archived-4.ez", "main-1.10.ez"] {
+        std::fs::write(root.join(file), b"opaque archive").unwrap();
+    }
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    active(&handle, "worker").await;
+    let snapshot = handle.status();
+    assert_eq!(snapshot.packages.len(), 2);
+    assert!(snapshot.packages.iter().all(|p| p.phase == Phase::Active));
+    assert_eq!(
+        call(&handle, "main", "state", json!({})).await["version"],
+        "01.10"
+    );
+    assert_eq!(
+        call(&handle, "worker", "increment", json!({})).await["counter"],
+        1
+    );
+    assert!(running.handle().status().ready);
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+    assert!(
+        handle
+            .status()
+            .packages
+            .iter()
+            .all(|p| p.joined && p.failure.is_none())
+    );
+    let log = events(&lab);
+    assert_eq!(log.len(), 3);
+    for (line, event) in log
+        .iter()
+        .zip(["start:worker:", "call:worker:", "stop:worker:"])
+    {
+        assert!(line.starts_with(event));
+    }
+    assert_eq!(
+        std::fs::read(root.join("main-1.10.ez")).unwrap(),
+        b"opaque archive"
+    );
+}

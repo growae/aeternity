@@ -2032,3 +2032,90 @@ fn plugin_version_spelling_preserves_selected_text_and_numeric_pin_comparisons()
         Err(Error::Manifest("duplicate package version"))
     ));
 }
+
+#[test]
+fn plugin_mixed_catalog_selects_legacy_only_when_required() {
+    let temp = Temp::new();
+    let root = temp.0.join("plugins");
+    temp.package("healthy", "1", json!({}));
+    temp.package("consumer", "1", json!({"dependencies":[{"name":"old"}]}));
+    temp.package("client", "1", json!({"dependencies":[{"name":"archived"}]}));
+    std::fs::create_dir_all(root.join("old-3/ebin")).unwrap();
+    std::fs::create_dir_all(root.join("unversioned/ebin")).unwrap();
+    std::fs::write(root.join("archived-1.2.ez"), b"opaque archive").unwrap();
+    let limits = Limits::default();
+    let selected = |target: &str| Catalog::configured(&root, &[target.to_owned()], &limits);
+    assert_eq!(selected("healthy").unwrap()[0].name, "healthy");
+    assert!(selected("absent").unwrap().is_empty());
+    for target in ["old", "unversioned", "archived", "client", "consumer"] {
+        assert!(
+            matches!(selected(target), Err(Error::LegacyRuntimeUnsupported)),
+            "{target}"
+        );
+    }
+    assert!(matches!(
+        Catalog::discover(&root, &limits),
+        Err(Error::LegacyRuntimeUnsupported)
+    ));
+    let limited = Limits {
+        catalog_entries: 5,
+        active_packages: 5,
+        ..limits
+    };
+    assert!(matches!(
+        Catalog::configured(&root, &["healthy".into()], &limited),
+        Err(Error::Limit("catalog entries"))
+    ));
+}
+
+#[test]
+fn plugin_mixed_catalog_ranks_legacy_versions_and_explicit_pins() {
+    for archive in [false, true] {
+        let temp = Temp::new();
+        let root = temp.0.join("plugins");
+        temp.package(
+            "data-lib",
+            "1.10",
+            json!({"configuration":{"environment_prefix":"DATA_LIB"}}),
+        );
+        temp.package(
+            "automatic",
+            "1",
+            json!({"dependencies":[{"name":"data-lib"}]}),
+        );
+        temp.package(
+            "pinned",
+            "1",
+            json!({"dependencies":[{"name":"data-lib","version":"1.10"}]}),
+        );
+        let legacy = |version: &str| {
+            if archive {
+                std::fs::write(
+                    root.join(format!("data-lib-{version}.ez")),
+                    b"opaque archive",
+                )
+                .unwrap();
+            } else {
+                std::fs::create_dir_all(root.join(format!("data-lib-{version}/ebin"))).unwrap();
+            }
+        };
+        let selected =
+            |target: &str| Catalog::configured(&root, &[target.to_owned()], &Limits::default());
+        legacy("1.2");
+        legacy("01.10");
+        if archive {
+            legacy("1.10");
+        }
+        for name in ["data-lib", "automatic", "pinned"] {
+            assert_eq!(selected(name).unwrap()[0].version.to_string(), "1.10");
+        }
+        legacy("1.11");
+        for name in ["data-lib", "automatic"] {
+            assert!(matches!(
+                selected(name),
+                Err(Error::LegacyRuntimeUnsupported)
+            ));
+        }
+        assert_eq!(selected("pinned").unwrap()[0].version.to_string(), "1.10");
+    }
+}
