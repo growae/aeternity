@@ -22,11 +22,20 @@ fn native(reason: Option<&str>) -> serde_json::Value {
     .clone()
 }
 pub(super) async fn debug_on_restart(lease: &ae_node::channels::cache::Lease, error: bool) {
+    reports_on_restart(lease, error, true, true).await;
+}
+pub(super) async fn reports_on_restart(
+    lease: &ae_node::channels::cache::Lease,
+    error: bool,
+    info: bool,
+    debug: bool,
+) {
     let mut saved = lease.fetch(deadline()).await.unwrap();
     let mut policy = ae_channels::options::Cached::from_cache(&saved.options)
         .unwrap()
         .report;
-    policy.flags.set("debug", true).unwrap();
+    policy.flags.set("info", info).unwrap();
+    policy.flags.set("debug", debug).unwrap();
     policy.flags.set("error", error).unwrap();
     policy.log_keep = 64;
     policy.write_cache(&mut saved.options).unwrap();
@@ -34,6 +43,60 @@ pub(super) async fn debug_on_restart(lease: &ae_node::channels::cache::Lease, er
         .update_options_if_current(saved.state, saved.options, deadline())
         .await
         .unwrap();
+}
+
+// The original callback raises before close/2. The owner still invokes
+// terminate/3, reporting the exception and the unmodified history in order.
+pub(super) async fn ack_exception(
+    receiver: &mut Receiver,
+    channel: [u8; 32],
+    token: &Token,
+    info: bool,
+    debug: bool,
+) {
+    if info {
+        let died = receiver
+            .recv(deadline())
+            .await
+            .expect("missing callback death")
+            .message;
+        assert_eq!(died.channel, Some(channel));
+        assert_eq!(died.tag, "info");
+        let Payload::Died(reason) = &died.info else {
+            panic!("expected callback death")
+        };
+        let expected = native(None);
+        let fields = &expected["reason"]["tuple"];
+        let (tag, value, input, tail) =
+            reason.trailing_binary_term().expect("trailing binary term");
+        assert_eq!(fields[0]["atom"], tag);
+        for (part, index) in [(value, 1), (input, 2), (tail, 3)] {
+            assert_eq!(fields[index]["binary"], hex::encode(part));
+        }
+    }
+    if debug {
+        let snapshot = receiver.recv(deadline()).await.unwrap().message;
+        assert_eq!(snapshot.channel, Some(channel));
+        assert_eq!(snapshot.tag, "debug");
+        let Payload::Log(rows) = &snapshot.info else {
+            panic!("missing terminal snapshot")
+        };
+        let tags = rows
+            .iter()
+            .map(|r| (r.entry.operation.as_str(), r.entry.tag.as_str()))
+            .collect::<Vec<_>>();
+        let mut expected = vec![("snd", "channel_reestablish")];
+        if info {
+            expected.push(("rpt", "info"));
+        }
+        assert_eq!(tags, expected);
+        if info {
+            assert_eq!(
+                rows[1].entry.value.as_report().unwrap().info,
+                Payload::FsmUp(token.clone())
+            );
+        }
+    }
 }
 
 pub(super) async fn terminal(receiver: &mut Receiver, channel: [u8; 32], case: Case) {

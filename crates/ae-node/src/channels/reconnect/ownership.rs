@@ -1,5 +1,25 @@
 use super::*;
 impl Session {
+    pub(super) fn acknowledgement_exit(&self, cause: &reestablish::Error) -> client::ExitReason {
+        use ae_codec::{object::ObjectError, rlp::DecodeError};
+        use client::ExitReason;
+        match cause {
+            reestablish::Error::Decode(error) => {
+                if matches!(
+                    error,
+                    ae_tx::Error::Object(ObjectError::Rlp(DecodeError::TrailingBytes))
+                ) && let Some(codec::Message::ChannelReestablishAck(ack)) =
+                    self.frame.as_ref().and_then(|f| f.message().ok())
+                    && ack.tx.first().is_some_and(|b| *b < 0xc0)
+                {
+                    return ExitReason::TrailingBinary(Arc::from(ack.tx));
+                }
+                ExitReason::TransactionDecode(error.clone())
+            }
+            reestablish::Error::NativeException => ExitReason::Exception("badmatch".into()),
+            _ => unreachable!("only raised acknowledgement callbacks terminate here"),
+        }
+    }
     pub(in crate::channels) async fn terminate(
         mut self,
         reason: client::ExitReason,
@@ -29,9 +49,6 @@ impl Session {
             self.parent
                 .retire_channel_transport(transport.begin_shutdown())
                 .await;
-        }
-        if let Some(retiring) = self.retiring.take() {
-            retiring.await;
         }
     }
 }

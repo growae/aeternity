@@ -40,8 +40,44 @@ pub(super) enum Case {
     BadAckFullHistory,
     BadAckNoClient,
     DecodeAck,
+    DecodeAckPolicy { info: bool, debug: bool },
     BadRequest,
     Rollback,
+}
+
+impl Case {
+    fn ack_exception(self) -> Option<(bool, bool)> {
+        match self {
+            Self::DecodeAck => Some((true, false)),
+            Self::DecodeAckPolicy { info, debug } => Some((info, debug)),
+            _ => None,
+        }
+    }
+}
+
+#[tokio::test]
+async fn reconnect_malformed_ack_reports_death_before_the_original_history() {
+    super::run(super::Case::Reconnect(Case::DecodeAckPolicy {
+        info: true,
+        debug: true,
+    }))
+    .await;
+}
+#[tokio::test]
+async fn reconnect_malformed_ack_muted_info_keeps_the_debug_snapshot() {
+    super::run(super::Case::Reconnect(Case::DecodeAckPolicy {
+        info: false,
+        debug: true,
+    }))
+    .await;
+}
+#[tokio::test]
+async fn reconnect_malformed_ack_both_reports_muted_still_retires() {
+    super::run(super::Case::Reconnect(Case::DecodeAckPolicy {
+        info: false,
+        debug: false,
+    }))
+    .await;
 }
 
 #[tokio::test]
@@ -125,6 +161,9 @@ pub(super) async fn run(
     match case {
         Case::BadAck | Case::BadAckMutedError => {
             failure::debug_on_restart(a.channel.cache(), matches!(case, Case::BadAck)).await;
+        }
+        Case::DecodeAckPolicy { info, debug } => {
+            failure::reports_on_restart(a.channel.cache(), true, info, debug).await
         }
         Case::BadRequest => failure::debug_on_restart(b.channel.cache(), true).await,
         _ => (),
@@ -441,6 +480,7 @@ pub(super) async fn run(
             | Case::BadAckFullHistory
             | Case::BadAckNoClient
             | Case::DecodeAck
+            | Case::DecodeAckPolicy { .. }
     ) {
         boxed_case(|| async {
             if matches!(case, Case::BadAckSlow | Case::BadAckFullHistory) {
@@ -460,7 +500,10 @@ pub(super) async fn run(
                 .unwrap();
             if !matches!(
                 case,
-                Case::BadAckSlow | Case::BadAckFullHistory | Case::BadAckNoClient
+                Case::BadAckSlow
+                    | Case::BadAckFullHistory
+                    | Case::BadAckNoClient
+                    | Case::DecodeAckPolicy { info: false, .. }
             ) {
                 up(&mut ac, &at).await;
             }
@@ -475,7 +518,7 @@ pub(super) async fn run(
                     &codec::Message::ChannelReestablishAck(codec::Reestablish {
                         chain_hash: &[0xee; 32],
                         channel_id: &binding.channel,
-                        tx: if matches!(case, Case::DecodeAck) {
+                        tx: if case.ack_exception().is_some() {
                             b"malformed"
                         } else {
                             &raw
@@ -515,7 +558,7 @@ pub(super) async fn run(
                 }
                 up(&mut ac, &at).await;
             }
-            if !matches!(case, Case::DecodeAck | Case::BadAckFullHistory) {
+            if case.ack_exception().is_none() && !matches!(case, Case::BadAckFullHistory) {
                 if !matches!(case, Case::BadAckNoClient | Case::BadAckMutedError) {
                     failure::reported(&mut ac, "chain_hash_mismatch").await;
                 }
@@ -526,7 +569,7 @@ pub(super) async fn run(
             } else {
                 failure::failed(
                     &mut running,
-                    if matches!(case, Case::DecodeAck) {
+                    if case.ack_exception().is_some() {
                         None
                     } else {
                         Some("chain_hash_mismatch")
@@ -539,6 +582,9 @@ pub(super) async fn run(
                 Case::BadAck | Case::BadAckSlow | Case::BadAckMutedError
             ) {
                 failure::terminal(&mut ac, binding.channel, case).await;
+            }
+            if let Some((info, debug)) = case.ack_exception() {
+                failure::ack_exception(&mut ac, binding.channel, &at, info, debug).await;
             }
             failure::retired(&mut transport, &mut ac).await;
             let (restored, _) = handle

@@ -147,14 +147,12 @@ enum Stage {
     Gap,
     Done,
     Close,
-    Retire,
     Failed,
     TimeoutReport,
 }
 pub(super) type Connecting =
     Pin<Box<dyn Future<Output = Result<(Transport, Option<Received>), opening::Error>> + Send>>;
 type Sending = Pin<Box<dyn Future<Output = Result<(), ae_channels::noise::session::Error>> + Send>>;
-type Retiring = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub struct Session {
     parent: runtime::Handle,
     importer: Weak<chain::Importer>,
@@ -166,7 +164,6 @@ pub struct Session {
     sending: Option<Sending>,
     failure: Option<Box<reestablish::Error>>,
     close: Option<client::PeerClose>,
-    retiring: Option<Retiring>,
     token: cache::Token,
     config: Config,
     binding: Binding,
@@ -352,7 +349,6 @@ impl runtime::Handle {
             sending: None,
             failure: None,
             close: None,
-            retiring: None,
             token,
             config,
             binding,
@@ -464,10 +460,7 @@ impl Session {
         if deadline <= Instant::now() {
             return Err(Error::Timeout);
         }
-        if !matches!(
-            self.stage,
-            Stage::Close | Stage::Retire | Stage::TimeoutReport
-        ) {
+        if !matches!(self.stage, Stage::Close | Stage::TimeoutReport) {
             self.check(deadline)?;
         }
         Ok(())
@@ -532,6 +525,20 @@ impl Session {
                     self.terminate(client::ExitReason::Error(reason.into()), limit.deadline())
                         .await;
                     Outcome::Failed(error)
+                }
+                // A raised acknowledgement callback never enters close/2.
+                // Its owner still runs terminate/3 with the pre-callback log.
+                Err(Error::Validation(cause))
+                    if self.stage == Stage::Validate
+                        && self.role == Role::Initiator
+                        && matches!(
+                            cause.as_ref(),
+                            reestablish::Error::Decode(_) | reestablish::Error::NativeException
+                        ) =>
+                {
+                    let reason = self.acknowledgement_exit(&cause);
+                    self.terminate(reason, limit.deadline()).await;
+                    Outcome::Failed(Error::Validation(cause))
                 }
                 Err(error) if Self::fatal_reason(&error).is_some() => {
                     let reason = Self::fatal_reason(&error).unwrap();
@@ -627,7 +634,7 @@ impl Session {
                 }
                 continue;
             }
-            if matches!(self.stage, Stage::Close | Stage::Retire) {
+            if matches!(self.stage, Stage::Close) {
                 // A terminal peer failure must still release the transport if
                 // its node/watch registration has since gone away.
                 if deadline <= Instant::now() {
@@ -745,17 +752,6 @@ impl Session {
                             self.failure = Some(Box::new(reestablish::Error::Native(reason)));
                             self.frame = None;
                             self.stage = Stage::Close;
-                            continue;
-                        }
-                        Err(
-                            error @ (reestablish::Error::Decode(_)
-                            | reestablish::Error::NativeException),
-                        ) => {
-                            // Native ACK decode/match exceptions terminate the
-                            // callback without fabricating a generic error.
-                            self.failure = Some(Box::new(error));
-                            self.frame = None;
-                            self.stage = Stage::Retire;
                             continue;
                         }
                         Err(error) => return Err(Error::Validation(Box::new(error))),
@@ -930,29 +926,6 @@ impl Session {
                             delivery: Box::new(delivery),
                         },
                     });
-                }
-                Stage::Retire => {
-                    if self.retiring.is_none() {
-                        let transport = self.transport.take().ok_or(Error::Binding)?;
-                        self.frame = None;
-                        self.recovered
-                            .as_mut()
-                            .unwrap()
-                            .restored
-                            .inbox
-                            .retire_peers();
-                        self.retiring = Some(
-                            self.parent
-                                .retire_channel_transport(transport.begin_shutdown()),
-                        );
-                    }
-                    timeout_at(deadline, self.retiring.as_mut().unwrap())
-                        .await
-                        .map_err(|_| Error::Timeout)?;
-                    self.retiring = None;
-                    self.recovered = None;
-                    self.stage = Stage::Failed;
-                    return Err(Error::Validation(self.failure.take().unwrap()));
                 }
                 Stage::TimeoutReport => self.timeout_report(deadline).await?,
                 Stage::Failed => return Err(Error::Terminal),

@@ -20,12 +20,30 @@ pub enum ExitReason {
     // Native exception reason; the Erlang stack is not fabricated. Public
     // channel notifications project all Died reasons to the same event.
     Exception(String),
+    // aeser_rlp keeps the decoded binary, input and unused suffix in
+    // {trailing, Value, Input, Rest}. Keep just one copy of the input.
+    TrailingBinary(Arc<[u8]>),
+    // Retain the decoder's typed cause when no native term is available.
+    TransactionDecode(ae_tx::Error),
     IllegalField { field: &'static str, value: BigInt },
     IllegalTemplateOrValues(Arc<UpdateFieldMismatch>),
     // Operational Rust failures have no equivalent Erlang exit term.
     Local(String),
 }
 impl ExitReason {
+    pub fn trailing_binary_term(&self) -> Option<(&'static str, &[u8], &[u8], &[u8])> {
+        let Self::TrailingBinary(input) = self else {
+            return None;
+        };
+        if input.first().is_none_or(|b| *b >= 0xc0) {
+            return None;
+        }
+        let (ae_codec::rlp::Rlp::Bytes(value), rest) = ae_codec::rlp::decode_one(input).ok()?
+        else {
+            return None;
+        };
+        (!rest.is_empty()).then_some(("trailing", value, input, rest))
+    }
     pub fn illegal_field_term(&self) -> Option<IllegalFieldTerm<'_>> {
         match self {
             Self::IllegalField { field, value } => {
@@ -37,7 +55,11 @@ impl ExitReason {
     pub(in crate::channels) fn is_exception(&self) -> bool {
         matches!(
             self,
-            Self::Exception(_) | Self::IllegalField { .. } | Self::IllegalTemplateOrValues(_)
+            Self::Exception(_)
+                | Self::TrailingBinary(_)
+                | Self::TransactionDecode(_)
+                | Self::IllegalField { .. }
+                | Self::IllegalTemplateOrValues(_)
         )
     }
     pub(super) fn bytes(&self) -> usize {
@@ -45,6 +67,8 @@ impl ExitReason {
             Self::Atom(s) | Self::Error(s) | Self::Exception(s) | Self::Local(s) => {
                 s.len().saturating_add(64)
             }
+            Self::TrailingBinary(bytes) => bytes.len().saturating_add(64),
+            Self::TransactionDecode(_) => std::mem::size_of::<ae_tx::Error>().saturating_add(64),
             Self::IllegalTemplateOrValues(fields) => match fields.as_ref() {
                 UpdateFieldMismatch::ExtraBinary(bytes) => 64usize.saturating_add(bytes.len()),
                 UpdateFieldMismatch::Missing(template) => {
