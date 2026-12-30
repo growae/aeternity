@@ -1791,3 +1791,259 @@ async fn observer_cache_wait_on_chain_keeps_registration_order() {
         (0, 0)
     );
 }
+
+// A manual Start reads the current publisher settings. While a write is
+// deciding whether to commit, independent observers and shutdown can run.
+async fn start_waiting_for_cache(
+    monitor: &Handle,
+    node: &Node,
+) -> (
+    std::sync::mpsc::Sender<()>,
+    tokio::task::JoinHandle<()>,
+    bool,
+) {
+    let mut before = monitor.observation_probe().hold_next();
+    within(before.entered()).await.unwrap();
+    let (release, update) = hold_observer_update(node).await;
+    let mut next = monitor.observation_probe().hold_next();
+    monitor.start_publishing().unwrap();
+    before.release().unwrap();
+    // The next observer turn follows the drain that handles this Start.
+    let advanced = matches!(
+        tokio::time::timeout(Duration::from_secs(3), next.entered()).await,
+        Ok(Ok(()))
+    );
+    drop(next);
+    (release, update, advanced)
+}
+
+#[tokio::test]
+async fn publisher_cache_wait_explicit_start_allows_observation_and_stop() {
+    let node = Node::start_with_cache(false, true, Some(false)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    owner.bind(node.handle.clone());
+    until(|| monitor.status().revision.is_some()).await;
+    let (release, update, advanced) = start_waiting_for_cache(&monitor, &node).await;
+    let reserved = monitor.timer_slots.load(Ordering::Acquire);
+    monitor.stop_publishing().unwrap();
+    let stopped = tokio::time::timeout(
+        Duration::from_secs(3),
+        until(|| {
+            monitor.status().outstanding_commands == 0
+                && monitor.timer_slots.load(Ordering::Acquire) == 0
+        }),
+    )
+    .await
+    .is_ok();
+    let stopped_status = monitor.status();
+    release.send(()).unwrap();
+    within(update).await.unwrap();
+    within(owner.finish()).await.unwrap();
+    node.stop().await;
+    assert!(advanced, "a waiting Start blocked the next observation");
+    assert!(
+        stopped,
+        "Stop could not retire the waiting Start before the update"
+    );
+    assert_eq!(reserved, 1);
+    let status = monitor.status();
+    assert!(status.joined && status.statistics.joined);
+    assert_eq!(
+        (
+            status.publication_attempts,
+            status.submitted,
+            status.publisher_restarts
+        ),
+        (0, 0, 0)
+    );
+    assert!(stopped_status.last_error.is_none());
+}
+
+#[tokio::test]
+async fn publisher_cache_wait_explicit_start_joins_without_update_reply() {
+    let node = Node::start_with_cache(false, true, Some(false)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    owner.bind(node.handle.clone());
+    until(|| monitor.status().revision.is_some()).await;
+    let (release, update, advanced) = start_waiting_for_cache(&monitor, &node).await;
+    let mut closing = Box::pin(owner.finish());
+    let result = tokio::time::timeout(Duration::from_secs(3), &mut closing).await;
+    let joined = monitor.status();
+    release.send(()).unwrap();
+    within(update).await.unwrap();
+    match result {
+        Ok(v) => v.unwrap(),
+        Err(_) => within(closing).await.unwrap(),
+    }
+    node.stop().await;
+    assert!(
+        joined.joined && joined.statistics.joined,
+        "a waiting Start held shutdown behind an update"
+    );
+    assert!(advanced);
+    assert_eq!(
+        (
+            joined.publication_attempts,
+            joined.submitted,
+            joined.publisher_restarts
+        ),
+        (0, 0, 0)
+    );
+    assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 0);
+}
+
+#[tokio::test]
+async fn publisher_cache_wait_explicit_start_keeps_single_ahead_of_self_post() {
+    use ae_sync::observe::registry;
+    let node = Node::start_with_cache(false, true, Some(false)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    owner.bind(node.handle.clone());
+    until(|| monitor.status().revision.is_some()).await;
+    let mut before = monitor.observation_probe().hold_next();
+    within(before.entered()).await.unwrap();
+    // This update leaves the publisher enabled and changes only its interval.
+    let live = node.configuration.as_ref().unwrap().client();
+    let (entered, blocked) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let update = tokio::task::spawn_blocking(move || {
+        let patch = Configuration::from_value(json!({"monitoring":{"publisher":{
+            "interval":3_600_001
+        }}}))
+        .unwrap();
+        live.update(patch, false, None, || {
+            entered.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(30)).is_ok()
+        })
+        .unwrap();
+    });
+    within(blocked).await.unwrap();
+    let registry = node.handle.metrics().unwrap().registry().unwrap();
+    let mut registration = monitor.hold_next_publisher_registration();
+    let mut job = monitor
+        .publication_probe()
+        .hold_next(PublicationPoint::BeforePreparation);
+    let mut next = monitor.observation_probe().hold_next();
+    monitor.start_publishing().unwrap();
+    let mut single = Box::pin(monitor.single_transaction());
+    poll_fn(|cx| {
+        assert!(single.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    before.release().unwrap();
+    within(next.entered()).await.unwrap();
+    assert_eq!(monitor.status().publication_attempts, 0);
+    assert_eq!(
+        registry.metric_info(&balance_metric()),
+        Err(registry::Error::NotFound)
+    );
+    next.release().unwrap();
+    until(|| monitor.status().publishing).await;
+    assert!(!monitor.status().publisher_registering);
+    assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 1);
+    release.send(()).unwrap();
+    within(update).await.unwrap();
+    within(registration.entered()).await.unwrap();
+    assert!(registry.metric_info(&balance_metric()).is_ok());
+    assert_eq!(monitor.status().publication_attempts, 0);
+    registration.release().unwrap();
+    within(job.entered()).await.unwrap();
+    // Start registered first. Its self-post still follows the queued Single.
+    monitor.stop_publishing().unwrap();
+    until(|| monitor.timer_slots.load(Ordering::Acquire) == 0).await;
+    job.release().unwrap();
+    let hash = within(single).await.unwrap();
+    let pool = within(node.pool().peek(10, None, None).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(pool.len(), 1);
+    assert_eq!(pool[0].hash(), hash);
+    within(owner.finish()).await.unwrap();
+    node.stop().await;
+    let status = monitor.status();
+    assert_eq!(
+        (
+            status.publication_attempts,
+            status.submitted,
+            status.metric_errors
+        ),
+        (1, 1, 0)
+    );
+}
+
+#[tokio::test]
+async fn publisher_cache_wait_explicit_start_reads_accepted_settings() {
+    use ae_sync::observe::registry;
+    let node = Node::start_with_cache(false, true, Some(false)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    owner.bind(node.handle.clone());
+    until(|| monitor.status().revision.is_some()).await;
+    let (release, update, advanced) = start_waiting_for_cache(&monitor, &node).await;
+    release.send(()).unwrap();
+    within(update).await.unwrap();
+    until(|| monitor.timer_slots.load(Ordering::Acquire) == 0).await;
+    let registry = node.handle.metrics().unwrap().registry().unwrap();
+    assert_eq!(
+        registry.metric_info(&balance_metric()),
+        Err(registry::Error::NotFound)
+    );
+    let status = monitor.status();
+    within(owner.finish()).await.unwrap();
+    node.stop().await;
+    assert!(advanced);
+    assert!(monitor.status().joined);
+    assert_eq!(
+        (
+            status.publication_attempts,
+            status.submitted,
+            status.publisher_restarts
+        ),
+        (0, 0, 0)
+    );
+    assert!(matches!(status.last_error, Some(Error::Configuration(_))));
+}
+
+#[tokio::test]
+async fn publisher_cache_wait_immediate_start_then_stop_records_errors() {
+    for cached in [false, true] {
+        let node = Node::start_with_cache(false, true, cached.then_some(false)).await;
+        let parent = continuity::Parent::default();
+        let mut owner = node.owner(settings(false, cached), Permit::immediate(), &parent);
+        let monitor = owner.handle();
+        owner.bind(node.handle.clone());
+        until(|| monitor.status().revision.is_some()).await;
+        let mut turn = monitor.observation_probe().hold_next();
+        within(turn.entered()).await.unwrap();
+        if cached {
+            set_observer_filter(&node, AccountPublicKey([42; 32]));
+        }
+        monitor.start_publishing().unwrap();
+        monitor.stop_publishing().unwrap();
+        // Inspect this command drain before shutdown can record Closed
+        // on a later observation.
+        let mut next = monitor.observation_probe().hold_next();
+        turn.release().unwrap();
+        within(next.entered()).await.unwrap();
+        let state = monitor.status();
+        assert_eq!(state.outstanding_commands, 0);
+        next.release().unwrap();
+        within(owner.finish()).await.unwrap();
+        node.stop().await;
+        assert!(monitor.status().joined);
+        if cached {
+            assert!(matches!(state.last_error, Some(Error::Configuration(_))));
+        } else {
+            assert_eq!(state.last_error, Some(Error::NoSigningKey));
+        }
+        assert_eq!((state.publication_attempts, state.submitted), (0, 0));
+        assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 0);
+    }
+}

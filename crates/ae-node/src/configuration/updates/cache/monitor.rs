@@ -33,6 +33,17 @@ impl Client {
     pub(crate) fn poll_monitoring_statistics_account(
         &self,
     ) -> std::task::Poll<Result<Option<ae_types::AccountPublicKey>, Error>> {
+        self.poll_monitor(Self::statistics_account)
+    }
+
+    pub(crate) fn poll_monitoring_publisher_ready(&self) -> std::task::Poll<Result<bool, Error>> {
+        self.poll_monitor(|state| Ok(Self::publisher_identity(state)?.secret.is_some()))
+    }
+
+    fn poll_monitor<T>(
+        &self,
+        read: impl FnOnce(&State) -> Result<T, Error>,
+    ) -> std::task::Poll<Result<T, Error>> {
         use std::{sync::TryLockError, task::Poll};
         let shared = self.0.upgrade().ok_or(Error::Closed)?;
         let state = match shared.state.try_lock() {
@@ -40,7 +51,7 @@ impl Client {
             Err(TryLockError::WouldBlock) => return Poll::Pending,
             Ok(_) | Err(TryLockError::Poisoned(_)) => return Poll::Ready(Err(Error::Closed)),
         };
-        Poll::Ready(Self::statistics_account(&state))
+        Poll::Ready(read(&state))
     }
 
     #[cfg(all(test, feature = "test-support"))]
@@ -63,6 +74,10 @@ impl Client {
     pub(crate) fn monitoring_identity(&self) -> Result<Arc<PublisherIdentity>, Error> {
         let shared = self.0.upgrade().ok_or(Error::Closed)?;
         let state = shared.lock()?;
+        Self::publisher_identity(&state).map(Arc::new)
+    }
+
+    fn publisher_identity(state: &State) -> Result<PublisherIdentity, Error> {
         // Resolve both fields under one accepted cache revision. Intermediate
         // key patches remain stored; validation errors belong to the next job,
         // not to the general configuration-update API. No wait crosses this lock.
@@ -71,7 +86,6 @@ impl Client {
             .resolve(&state.context)
             .map_err(|e| Error::Publication(PublishError::Resolution(e)))?;
         PublisherIdentity::resolve(&resolved)
-            .map(Arc::new)
             .map_err(|e| Error::Publication(PublishError::Resolution(e)))
     }
 

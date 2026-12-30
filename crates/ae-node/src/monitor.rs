@@ -500,6 +500,32 @@ impl Engine {
     fn observation_initialized(&self) -> bool {
         self.observation.revision.is_some() && self.observation.last_height.is_some()
     }
+    fn poll_manual_start(&self) -> std::task::Poll<Result<bool, Error>> {
+        self.state.publication_active()?;
+        match &self.parent.information.configuration {
+            Some(source) => source
+                .poll_monitoring_publisher_ready()
+                .map_err(Error::Configuration),
+            None => std::task::Poll::Ready(Ok(self.settings.secret.is_some())),
+        }
+    }
+    fn drain_manual_starts(
+        &self,
+        timers: &mut publisher_owner::Timers,
+        manual: &mut std::collections::VecDeque<(Instant, publisher_owner::TimerSlot)>,
+    ) {
+        while !manual.is_empty() && !self.state.closing.load(Ordering::Acquire) {
+            let std::task::Poll::Ready(result) = self.poll_manual_start() else {
+                break;
+            };
+            let (arrived, slot) = manual.pop_front().expect("queued Start");
+            match result {
+                Ok(true) => timers.start(arrived, slot),
+                Ok(false) => self.record(Error::NoSigningKey),
+                Err(error) => self.record(error),
+            }
+        }
+    }
     fn enqueue_autostart(
         &self,
         timers: &mut publisher_owner::Timers,
@@ -746,6 +772,10 @@ impl Engine {
         let mut publisher = publisher_owner::Publisher::new(self);
         // Every queued/in-flight Single retains a shared capacity-eight credit.
         let mut pending = VecDeque::<publisher_owner::Reply>::new();
+        // An admitted manual Start already owns a timer slot. Retain its
+        // original arrival while the cache is busy, without holding up Stop
+        // or tying up a command credit. MAX_PUBLISHER_TIMERS bounds this queue.
+        let mut manual = VecDeque::new();
         let mut first = None;
         loop {
             self.poll_statistics();
@@ -759,19 +789,17 @@ impl Engine {
                 };
                 match request {
                     Request::Start(arrived, slot) => {
-                        match self.state.publication_active().and_then(|()| {
-                            publish::publisher_identity(&self.parent, &self.settings)
-                        }) {
-                            Ok(identity) if identity.secret.is_some() => {
-                                timers.start(arrived, slot);
-                            }
-                            Ok(_) => self.record(Error::NoSigningKey),
-                            Err(error) => self.record(error),
+                        manual.push_back((arrived, slot));
+                        // An available setting still takes effect before a
+                        // following Stop, including any configuration error.
+                        if manual.len() == 1 {
+                            self.drain_manual_starts(&mut timers, &mut manual);
                         }
                     }
                     Request::Stop => {
                         initializing_publisher = false;
                         reserved = None;
+                        manual.clear();
                         timers.stop();
                     }
                     Request::Single(arrived, sender) => {
@@ -785,6 +813,9 @@ impl Engine {
                 }
                 drop(credit);
             }
+            // Validate in mailbox order. While a setting is unavailable no
+            // following Single or self-post can pass the waiting Start.
+            self.drain_manual_starts(&mut timers, &mut manual);
             if let Some(completion) = publisher.poll(&mut self.restarts) {
                 #[cfg(feature = "test-support")]
                 self.state.publisher_completion.before_observation();
@@ -795,6 +826,7 @@ impl Engine {
             }
             let closing = self.state.closing.load(Ordering::Acquire);
             if closing {
+                manual.clear();
                 timers.stop();
                 for reply in pending.drain(..) {
                     let _ = reply.sender.send(Err(Error::Closed));
@@ -805,7 +837,7 @@ impl Engine {
             } else {
                 let ready = self.active().is_ok();
                 let single = pending.front().map(|r| r.arrived);
-                let mut more_starts = timers.registering();
+                let mut more_starts = !manual.is_empty() || timers.registering();
                 if ready && !attached {
                     self.metrics = metrics::Metrics::attach(
                         self.parent.metrics().and_then(|c| c.registry()),
@@ -827,7 +859,7 @@ impl Engine {
                 if ready && startup.is_none() {
                     // Finish any earlier publication before processing the
                     // start's metric creation, as in the serial publisher.
-                    if !initializing_publisher && !publisher.busy() {
+                    if !initializing_publisher && !publisher.busy() && manual.is_empty() {
                         more_starts = match timers.try_activate(Instant::now, single, |pending| {
                             let result = self.metrics.poll_publisher(
                                 pending,
@@ -871,6 +903,7 @@ impl Engine {
                     // its top key height. A replacement also needs committed
                     // inputs before consulting the live configuration.
                     if initializing_publisher
+                        && manual.is_empty()
                         && self.observation_initialized()
                         && self.state.publication_active().is_ok()
                     {
@@ -927,7 +960,7 @@ impl Engine {
             }
             {
                 let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
-                status.publishing = reserved.is_some() || timers.running();
+                status.publishing = reserved.is_some() || !manual.is_empty() || timers.running();
                 status.publisher_registering = timers.registering();
                 status.publication_in_flight = publisher.busy();
                 status.queued = self.observation.queue.len();
@@ -938,7 +971,7 @@ impl Engine {
                     self.observation.window.status(self.observation.revision);
                 status.metric_errors = self.metrics.errors;
             }
-            let pause = if startup.is_some() {
+            let pause = if startup.is_some() || !manual.is_empty() {
                 Duration::from_millis(2)
             } else if publisher.busy()
                 || !timers.running()
