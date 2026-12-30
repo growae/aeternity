@@ -336,3 +336,100 @@ fn roma_reverts_keep_receipts_and_charge_only_fees_and_used_gas() {
         }
     }
 }
+
+#[test]
+fn roma_token_name_and_symbol_keep_their_receipts_and_charge_separate_call_costs() {
+    let row: Value =
+        serde_json::from_str(include_str!("fixtures/roma_token_metadata.json")).unwrap();
+    let (context, vm, signed) = decode_micro(&row, 31_520, 2);
+    let network = NetworkProfile::mainnet();
+    let mut config = transactions::Config::primitives(&network);
+    config.aevm = Some(&vm);
+    let limit = network.fixed_block_gas_limit().unwrap();
+    let apply = |txs: &[SignedTransaction<Transaction>], trees: &mut Trees| {
+        batch::apply_micro(txs, trees, &context, &config, limit.into(), 0.into())
+    };
+    let initial = state(&row);
+    let mut previous = initial.clone();
+    // This is the first microblock in the generation. The two accounts and
+    // token store are isolated, but the call roots cover the entire chain view.
+    for (i, (name, used)) in [("AEBet Token", 7_751u64), ("AEB", 8_021)]
+        .into_iter()
+        .enumerate()
+    {
+        let prefix = &row["prefixes"][i];
+        let mut trees = initial.clone();
+        let applied = apply(&signed[..=i], &mut trees).unwrap();
+        assert!(applied.transactions.rejected.is_empty());
+        assert_eq!(applied.transactions.accepted.len(), i + 1);
+        assert_eq!(applied.fees, num_bigint::BigInt::from((i + 1) * 2_032_740));
+        assert_eq!(trees.roots().contracts, initial.roots().contracts);
+        assert_eq!(hex::encode(trees.roots().calls.unwrap().0), prefix["calls"]);
+        for (j, (index, entry)) in applied.transactions.accepted.iter().enumerate() {
+            let expected = &row["prefixes"][j];
+            let call = expected_call(&expected["receipt"]);
+            assert_eq!(*index, j);
+            assert_eq!(entry.transaction_hash, Some(signed[j].hash()));
+            assert_eq!(entry.call.as_ref(), Some(&call));
+            let stored = trees
+                .calls
+                .lookup(&call.contract, call.id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.serialize().unwrap(), bytes(&expected["encoded"]));
+        }
+        let call = applied.transactions.accepted[i].1.call.as_ref().unwrap();
+        assert_eq!(call.return_type, ReturnType::Ok);
+        assert_eq!(call.gas_used, Unsigned::from(used));
+        let mut value = [0u8; 96];
+        value[31] = 32;
+        value[63] = u8::try_from(name.len()).unwrap();
+        value[64..64 + name.len()].copy_from_slice(name.as_bytes());
+        assert_eq!(call.return_value.as_slice(), value.as_slice());
+
+        let caller = AccountPublicKey(call.caller.value);
+        let contract = AccountPublicKey(call.contract);
+        for (key, raw) in prefix["after"].as_object().unwrap() {
+            let account = trees
+                .accounts
+                .lookup(AccountPublicKey(id(key)))
+                .unwrap()
+                .unwrap();
+            assert_eq!(account.serialize().unwrap(), bytes(raw));
+        }
+        let old = previous.accounts.lookup(caller).unwrap().unwrap();
+        let new = trees.accounts.lookup(caller).unwrap().unwrap();
+        assert_eq!(*new.nonce(), old.nonce().add(&1.into()));
+        // The metadata getters each transfer one aetto, in addition to fees and gas.
+        assert_eq!(
+            new.balance().add(&(2_032_740 + used + 1).into()),
+            *old.balance()
+        );
+        let token = previous.accounts.lookup(contract).unwrap().unwrap();
+        assert_eq!(
+            *trees.accounts.lookup(contract).unwrap().unwrap().balance(),
+            token.balance().add(&1.into())
+        );
+        previous = trees;
+    }
+
+    // A strict batch must discard the first transfer and receipt when the
+    // second transaction repeats its nonce.
+    for (order, index, reason) in [
+        ([1, 0], 0, "tx_nonce_too_high_for_account"),
+        ([0, 0], 1, "tx_nonce_already_used_for_account"),
+    ] {
+        let mut trees = initial.clone();
+        let invalid = order.map(|i: usize| signed[i].clone());
+        let err = apply(&invalid, &mut trees).unwrap_err();
+        assert_eq!(err.index, index);
+        let batch::Failure::Transaction(failure) = err.failure else {
+            panic!("expected transaction failure");
+        };
+        assert_eq!(
+            transactions::reasons::transaction(&failure).unwrap().tag,
+            reason
+        );
+        assert_eq!(trees.roots(), initial.roots());
+    }
+}
