@@ -26,39 +26,53 @@ pub(super) struct Control {
     pub sender: mpsc::Sender<Input>,
     pub receiver: mpsc::Receiver<Input>,
     pub bytes: Arc<Semaphore>,
-    pub command_slots: Option<Arc<Semaphore>>,
-    ordered_client: Option<super::client::ClientId>,
+    pub command_slots: Arc<Semaphore>,
+    ordered_client: Option<(super::client::ClientId, Arc<super::client::Down>)>,
 }
 impl Default for Control {
     fn default() -> Self {
-        let (sender, receiver) = mpsc::channel(MAILBOX);
+        // Ordinary funding and update calls share MAILBOX admission
+        // credits. One additional slot belongs only to a client monitor.
+        let (sender, receiver) = mpsc::channel(MAILBOX + 1);
         Self {
             sender,
             receiver,
             bytes: Arc::new(Semaphore::new(BYTES)),
-            command_slots: None,
+            command_slots: Arc::new(Semaphore::new(MAILBOX)),
             ordered_client: None,
         }
     }
 }
 
 impl Control {
-    // Native client DOWN and gen_statem calls share a FIFO. Reserve one
-    // slot for the original restored receiver before exposing its commands.
-    // The ordinary bound remains MAILBOX even after a frontend replacement.
     pub fn restored(client: &mut super::client::Receiver) -> Self {
-        let (sender, receiver) = mpsc::channel(MAILBOX + 1);
-        client.order_down(sender.clone().try_reserve_owned().expect("fresh mailbox"));
-        Self {
-            sender,
-            receiver,
-            bytes: Arc::new(Semaphore::new(BYTES)),
-            command_slots: Some(Arc::new(Semaphore::new(MAILBOX))),
-            ordered_client: Some(client.id()),
+        let mut control = Self::default();
+        let slot = control
+            .sender
+            .clone()
+            .try_reserve_owned()
+            .expect("fresh mailbox");
+        control.ordered_client = Some((client.id(), client.order_down(slot)));
+        control
+    }
+    // Only the committed attachment receives a monitor. Keep it across
+    // dispatcher handoffs until its DOWN is consumed by this owner.
+    pub fn monitor(&mut self, reports: &super::client::Session) {
+        if self.ordered_client.is_none()
+            && let Some(id) = reports.client_id()
+        {
+            let slot = self
+                .sender
+                .clone()
+                .try_reserve_owned()
+                .expect("reserved client monitor slot");
+            self.ordered_client = Some((id, reports.order_down(slot)));
         }
     }
     pub fn orders_down(&self, id: Option<super::client::ClientId>) -> bool {
-        self.ordered_client.is_some() && self.ordered_client == id
+        self.ordered_client
+            .as_ref()
+            .is_some_and(|(client, _)| Some(*client) == id)
     }
     pub async fn receive(&mut self, id: Option<super::client::ClientId>) -> Option<Input> {
         loop {
@@ -67,11 +81,12 @@ impl Control {
                 Input::Down => {
                     // A settlement handoff may already have detached this
                     // receiver. Its queued DOWN must never affect a successor.
-                    if self.ordered_client.take() != id || id.is_none() {
+                    if self.ordered_client.take().map(|(client, _)| client) != id || id.is_none() {
                         continue;
                     }
                 }
                 Input::Command(command) => drop(command.mailbox_slot.take()),
+                Input::FundingSignature(command) => drop(command.mailbox_slot.take()),
                 _ => (),
             }
             return Some(input);

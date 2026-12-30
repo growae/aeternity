@@ -182,17 +182,47 @@ pub struct Received {
     pub message: Arc<Report<Payload>>,
     _bytes: OwnedSemaphorePermit,
 }
-pub struct Receiver(
-    mpsc::Receiver<Received>,
-    ClientId,
-    Option<mpsc::OwnedPermit<super::inbox::Input>>,
-);
+// A single frontend can monitor multiple owners. Keep only weak references
+// here so an abandoned owner releases its mailbox and its reserved slot.
+type LossSlot = mpsc::OwnedPermit<super::inbox::Input>;
+pub(super) struct Down(std::sync::Mutex<Option<LossSlot>>);
+impl Down {
+    fn send(&self) {
+        let permit = self.0.lock().expect("client monitor").take();
+        if let Some(permit) = permit {
+            permit.send(super::inbox::Input::Down);
+        }
+    }
+}
+#[derive(Clone)]
+struct Monitors(Arc<std::sync::Mutex<Option<Vec<std::sync::Weak<Down>>>>>);
+impl Monitors {
+    fn new() -> Self {
+        Self(Arc::new(std::sync::Mutex::new(Some(vec![]))))
+    }
+    fn register(&self, slot: LossSlot) -> Arc<Down> {
+        let down = Arc::new(Down(std::sync::Mutex::new(Some(slot))));
+        let mut listeners = self.0.lock().expect("client monitors");
+        if let Some(active) = listeners.as_mut() {
+            active.retain(|entry| entry.strong_count() != 0);
+            active.push(Arc::downgrade(&down));
+        } else {
+            // Monitoring a client that has already exited still produces DOWN.
+            down.send();
+        }
+        down
+    }
+}
+pub struct Receiver(mpsc::Receiver<Received>, ClientId, Monitors);
 impl Drop for Receiver {
     fn drop(&mut self) {
-        // Publish the monitored loss before closing the report receiver.
-        // The reserved slot cannot block behind a full command mailbox.
-        if let Some(permit) = self.2.take() {
-            permit.send(super::inbox::Input::Down);
+        let listeners = self.2.0.lock().expect("client monitors").take();
+        for listener in listeners
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.upgrade())
+        {
+            listener.send();
         }
     }
 }
@@ -224,9 +254,8 @@ async fn reserve_delivery(
     Ok(slot.ok().map(|slot| (slot, bytes)))
 }
 impl Receiver {
-    pub(super) fn order_down(&mut self, permit: mpsc::OwnedPermit<super::inbox::Input>) {
-        debug_assert!(self.2.is_none());
-        self.2 = Some(permit);
+    pub(super) fn order_down(&self, permit: LossSlot) -> Arc<Down> {
+        self.2.register(permit)
     }
 
     pub fn id(&self) -> ClientId {
@@ -281,6 +310,7 @@ pub struct Session {
     exit_slots: Box<[mpsc::OwnedPermit<Received>]>,
     connected: bool,
     client_id: ClientId,
+    monitors: Monitors,
     bytes: Arc<Semaphore>,
     history_bytes: Arc<Semaphore>,
     log: Window<Logged>,
@@ -337,6 +367,9 @@ impl Session {
         // reports needs space in the retained diagnostic window.
         self.report_inner(tag, info, None, deadline, ReportHistory::Transient)
             .await
+    }
+    pub(super) fn order_down(&self, permit: LossSlot) -> Arc<Down> {
+        self.monitors.register(permit)
     }
     pub(super) fn monitor(&self) -> Monitor {
         Monitor(self.sender.clone())
@@ -488,6 +521,7 @@ impl Session {
                 exit_slots,
                 connected: true,
                 client_id,
+                monitors: attachment.monitors,
                 registration: None,
                 bytes: Arc::new(Semaphore::new(BYTES)),
                 history_bytes: Arc::new(Semaphore::new(BYTES)),

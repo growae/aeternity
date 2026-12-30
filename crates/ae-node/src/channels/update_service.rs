@@ -183,7 +183,7 @@ pub struct Commands {
     sender: mpsc::Sender<Input>,
     bytes: Arc<Semaphore>,
     call_bytes: usize,
-    command_slots: Option<Arc<Semaphore>>,
+    pub(super) command_slots: Option<Arc<Semaphore>>,
 }
 impl Commands {
     pub fn assume_minimum_depth(
@@ -210,7 +210,7 @@ impl Commands {
             sender: control.sender.clone(),
             bytes: control.bytes.clone(),
             call_bytes,
-            command_slots: control.command_slots.clone(),
+            command_slots: Some(control.command_slots.clone()),
         }
     }
     pub fn message(
@@ -696,7 +696,7 @@ impl runtime::Handle {
         let Continuation {
             status,
             clock,
-            mut client_down,
+            client_down,
             transfer_settlement,
             rejection,
         } = match continuation {
@@ -714,12 +714,19 @@ impl runtime::Handle {
         };
         // Explicit handoff can outlive the retiring frontend. Preserve a
         // signed unlock watch only if it was already detached on resume.
-        if transfer_settlement && !client_down && !session.reports().connected() {
-            session.reports().observe_client_down(true);
-            client_down = true;
-        }
+        // Preserve the exception at resume, but process it at its ordered
+        // DOWN. A call already ahead of that event still sees the old client.
+        let retain_settlement =
+            transfer_settlement && !client_down && !session.reports().connected();
         status.send_replace(initial_status);
         let control = inbox.control.get_or_insert_with(Default::default);
+        // A standalone owner can resume a validated peer proposal after
+        // losing its signer, before this dispatcher ever monitored it. Let
+        // settle_internal detach that client before retrying preparation.
+        // An existing ordered monitor survives handoff unchanged.
+        if session.reports().connected() {
+            control.monitor(session.reports());
+        }
         let handle = Handle {
             commands: Commands::for_control(
                 control,
@@ -736,6 +743,7 @@ impl runtime::Handle {
             status,
             monitor,
             client_down,
+            retain_settlement,
             role,
             keep_running,
             timeouts,
@@ -853,6 +861,7 @@ struct Driver {
     config: Config,
     status: signal::Sender<Status>,
     monitor: client::Monitor,
+    retain_settlement: bool,
     client_down: bool,
     role: Role,
     keep_running: bool,
@@ -1132,7 +1141,8 @@ impl Driver {
         }
     }
     fn client_disconnected(&mut self) -> Result<(), Error> {
-        let may_disconnect = self.session.retain_after_client_loss();
+        let may_disconnect =
+            std::mem::take(&mut self.retain_settlement) || self.session.retain_after_client_loss();
         self.session.reports().observe_client_down(may_disconnect);
         if !may_disconnect {
             return Err(Error::ClientDisconnected);
@@ -1516,6 +1526,11 @@ impl Driver {
                             .map(|()| Reply::Done)
                             .map_err(|e| CommandError::Client(Box::new(e)));
                         if result.is_ok() {
+                            self.inbox
+                                .control
+                                .as_mut()
+                                .expect("command owner")
+                                .monitor(self.session.reports());
                             self.monitor = self.session.reports().monitor();
                             self.client_down = false;
                         }

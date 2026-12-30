@@ -165,7 +165,7 @@ impl Driver {
                     self.clock.on_event();
                     return result.map_err(Error::Opening);
                 },
-                command=self.inbox.control.as_mut().expect("command owner").receiver.recv()=>{
+                command=self.inbox.control.as_mut().expect("command owner").receive(None)=>{
                     self.clock.on_event();
                     self.opening_input(state, command.ok_or(Error::Closed)?).await?;
                 },
@@ -401,7 +401,7 @@ impl Driver {
                         Some(frame)=>Queued::Peer(frame),
                         None=>return Err(self.stop_opening(state, Stop::PeerDisconnected).await),
                     },
-                    command=self.inbox.control.as_mut().expect("command owner").receiver.recv()=>command.ok_or(Error::Closed)?,
+                    command=self.inbox.control.as_mut().expect("command owner").receive(None)=>command.ok_or(Error::Closed)?,
                     _=self.reports.client_closed()=>return Err(self.stop_opening(state, Stop::ClientDisconnected).await),
                     _=self.clock.wait()=>{
                         self.clock.on_event();

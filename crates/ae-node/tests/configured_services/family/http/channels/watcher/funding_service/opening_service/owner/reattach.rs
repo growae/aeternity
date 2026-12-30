@@ -8,6 +8,7 @@ pub enum Case {
     Flow,
     Abandoned,
     Handoff,
+    Ordered(usize),
 }
 async fn run(which: Case) {
     super::super::super::run(super::super::super::Case::Opening(
@@ -149,4 +150,78 @@ pub(super) async fn resume(
         .session
         .shutdown()
         .await;
+}
+
+#[tokio::test]
+async fn successor_client_order_earlier_competitor_cannot_replace_the_parked_owner() {
+    run(Case::Ordered(1)).await;
+}
+#[tokio::test]
+async fn successor_client_order_full_mailbox_keeps_the_monitor_across_handoffs() {
+    run(Case::Ordered(31)).await;
+}
+
+pub(super) async fn ordered(
+    node: &ae_node::runtime::Handle,
+    mut handoff: updates::Handoff,
+    commands: &updates::Commands,
+    mut active: Receiver,
+    token: &Token,
+    count: usize,
+) {
+    use ae_channels::query::{Reply, Request};
+    use updates::{CommandError, Reply as Answer};
+    for _ in 0..2 {
+        let id = active.id();
+        let (first, _rejected) = Attachment::new().unwrap();
+        let (next, mut accepted) = Attachment::new().unwrap();
+        // Keep this competitor and all queries ahead of the current
+        // receiver's monitor, even while the driver is parked.
+        let mut early = commands
+            .reconnect_client(first, token.clone(), deadline())
+            .unwrap();
+        let mut queries: Vec<_> = (0..count)
+            .map(|_| commands.query(Request::Round, 1024, deadline()).unwrap())
+            .collect();
+        drop(active);
+        let attach = || commands.reconnect_client(next.clone(), token.clone(), deadline());
+        let late = match attach() {
+            Err(CommandError::Capacity) if count == 31 => None,
+            Ok(ticket) if count < 31 => Some(ticket),
+            _ => panic!("unexpected command mailbox capacity"),
+        };
+        let mut resumed = node
+            .resume_channel_updates(handoff, Default::default())
+            .unwrap();
+        let answer = early.wait(deadline()).await;
+        assert!(
+            matches!(&answer,Err(CommandError::Client(e)) if matches!(e.as_ref(),ClientError::ExistingClient(old) if *old==id)),
+            "{answer:?}"
+        );
+        for ticket in &mut queries {
+            assert!(
+                matches!(ticket.wait(deadline()).await.unwrap(), Answer::Query(Reply::Round(round)) if round==2u64.into())
+            );
+        }
+        let mut late = late.unwrap_or_else(|| attach().unwrap());
+        assert!(matches!(late.wait(deadline()).await, Ok(Answer::Done)));
+        assert!(up(&mut accepted).await.matches(token));
+        existing(commands, accepted.id(), token).await;
+        resumed
+            .handle
+            .handoff(deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap();
+        handoff = resumed
+            .finish(deadline())
+            .await
+            .ok()
+            .unwrap()
+            .into_handoff()
+            .unwrap();
+        active = accepted;
+    }
+    handoff.session.shutdown().await;
 }

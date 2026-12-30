@@ -20,6 +20,7 @@ impl ClientId {
 pub struct Attachment {
     id: ClientId,
     pub(super) sender: mpsc::Sender<Received>,
+    pub(super) monitors: Monitors,
 }
 impl Attachment {
     pub fn new() -> Result<(Self, Receiver), Error> {
@@ -28,7 +29,15 @@ impl Attachment {
     pub(super) fn with_capacity(slots: usize) -> Result<(Self, Receiver), Error> {
         let id = ClientId::next()?;
         let (sender, receiver) = mpsc::channel(slots);
-        Ok((Self { id, sender }, Receiver(receiver, id, None)))
+        let monitors = Monitors::new();
+        Ok((
+            Self {
+                id,
+                sender,
+                monitors: monitors.clone(),
+            },
+            Receiver(receiver, id, monitors),
+        ))
     }
     pub fn id(&self) -> ClientId {
         self.id
@@ -146,6 +155,7 @@ impl Session {
         // the same commit point as the old endpoint.
         self.exit_slots = Box::default();
         self.sender = attachment.sender;
+        self.monitors = attachment.monitors;
         self.client_id = attachment.id;
         self.connected = true;
         if let Some(log) = logged {

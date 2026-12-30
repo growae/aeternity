@@ -510,7 +510,10 @@ pub(super) async fn run(
         final_round.into()
     );
     assert!(matches!(ao.reason, updates::Reason::Requested));
-    if matches!(case, Case::Reattach(reattach::Case::Handoff)) {
+    if let Case::Reattach(reattach::Case::Ordered(count)) = case {
+        boxed_case(|| reattach::ordered(node, ao, a.handle.commands(), ac, &a_token, count)).await;
+        bo.session.shutdown().await;
+    } else if matches!(case, Case::Reattach(reattach::Case::Handoff)) {
         reattach::resume(node, ao, a.handle.commands(), &mut ac, &a_token).await;
         bo.session.shutdown().await;
     } else {

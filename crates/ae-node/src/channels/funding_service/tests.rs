@@ -11,6 +11,7 @@ async fn command_mailbox_bounds_owned_work_and_releases_credits() {
     let (sender, mut commands) = mpsc::channel(MAILBOX);
     let bytes = Arc::new(Semaphore::new(COMMAND_BYTES));
     let handle = Handle {
+        command_slots: Arc::new(Semaphore::new(sender.max_capacity())),
         sender,
         bytes: bytes.clone(),
     };
@@ -52,6 +53,7 @@ async fn command_bytes_are_reserved_before_queue_admission() {
     let (sender, mut commands) = mpsc::channel(MAILBOX);
     let bytes = Arc::new(Semaphore::new(weight - 1));
     let handle = Handle {
+        command_slots: Arc::new(Semaphore::new(sender.max_capacity())),
         sender,
         bytes: bytes.clone(),
     };
@@ -91,6 +93,7 @@ fn signed_replays_unmatched_watches_in_arrival_order_across_the_peer_lock() {
     Driver::unmatched_watch(Phase::Signed, depth_event(1), &mut inbox, &mut reports).unwrap();
     let (sender, mut receiver) = mpsc::channel(1);
     let handle = Handle {
+        command_slots: Arc::new(Semaphore::new(sender.max_capacity())),
         sender,
         bytes: Arc::new(Semaphore::new(COMMAND_BYTES)),
     };
@@ -464,4 +467,83 @@ async fn funding_stop_with_full_mailbox(reason: ae_channels::lifecycle::Stop) {
         receiver.recv(deadline).await,
         Err(client::Error::Closed)
     ));
+}
+
+#[tokio::test]
+async fn successor_client_order_funding_and_update_admissions_share_the_bound() {
+    let (reports, client) = client::Session::new(Default::default(), None).unwrap();
+    let mut control = inbox::Control::default();
+    control.monitor(&reports);
+    let handle = Handle {
+        sender: control.sender.clone(),
+        bytes: control.bytes.clone(),
+        command_slots: control.command_slots.clone(),
+    };
+    let tx = signed();
+    let commands = handle.commands(1024);
+    let end = Instant::now() + Duration::from_secs(5);
+    for i in 0..MAILBOX {
+        if i % 2 == 0 {
+            drop(
+                handle
+                    .submit_signature(SignTag::Create, tx.clone(), end)
+                    .unwrap(),
+            );
+        } else {
+            drop(commands.prune_local_calls(end).unwrap());
+        }
+    }
+    assert!(matches!(
+        handle.submit_signature(SignTag::Create, tx, end),
+        Err(CommandError::Capacity)
+    ));
+    assert!(matches!(
+        commands.prune_local_calls(end),
+        Err(super::super::update_service::CommandError::Capacity)
+    ));
+    let id = reports.client_id();
+    drop(client);
+    assert_eq!(control.receiver.len(), MAILBOX + 1);
+    for i in 0..MAILBOX {
+        let event = timeout_at(end, control.receive(id)).await.unwrap().unwrap();
+        assert!(matches!(
+            (i % 2, event),
+            (0, Input::FundingSignature(_)) | (1, Input::Command(_))
+        ));
+        assert_eq!(handle.command_slots.available_permits(), i + 1);
+    }
+    assert!(matches!(
+        timeout_at(end, control.receive(id)).await.unwrap(),
+        Some(Input::Down)
+    ));
+    assert_eq!(handle.bytes.available_permits(), COMMAND_BYTES);
+}
+#[tokio::test]
+async fn successor_client_order_monitor_releases_abandoned_owners_and_handles_early_exit() {
+    let (reports, client) = client::Session::new(Default::default(), None).unwrap();
+    let mut abandoned = inbox::Control::default();
+    abandoned.monitor(&reports);
+    let sender = abandoned.sender.clone();
+    drop(abandoned);
+    assert_eq!(sender.capacity(), sender.max_capacity());
+    let mut one = inbox::Control::default();
+    let mut two = inbox::Control::default();
+    one.monitor(&reports);
+    one.monitor(&reports);
+    two.monitor(&reports);
+    drop(client);
+    let mut late = inbox::Control::default();
+    late.monitor(&reports);
+    for mut control in [one, two, late] {
+        let id = reports.client_id();
+        assert!(control.orders_down(id));
+        assert_eq!(control.receiver.len(), 1);
+        let end = Instant::now() + Duration::from_secs(5);
+        assert!(matches!(
+            timeout_at(end, control.receive(id)).await.unwrap(),
+            Some(Input::Down)
+        ));
+        assert!(!control.orders_down(id));
+        assert_eq!(control.receiver.len(), 0);
+    }
 }

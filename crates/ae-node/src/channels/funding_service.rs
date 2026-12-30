@@ -107,11 +107,13 @@ pub(super) struct Command {
     pub(super) deadline: Instant,
     pub(super) reply: oneshot::Sender<Result<(), CommandError>>,
     pub(super) _bytes: OwnedSemaphorePermit,
+    pub(super) mailbox_slot: Option<OwnedSemaphorePermit>,
 }
 #[derive(Clone)]
 pub struct Handle {
     sender: mpsc::Sender<Input>,
     bytes: Arc<Semaphore>,
+    command_slots: Arc<Semaphore>,
 }
 pub struct Ticket(Option<oneshot::Receiver<Result<(), CommandError>>>);
 impl Ticket {
@@ -128,7 +130,13 @@ impl Ticket {
 }
 impl Handle {
     pub(super) fn commands(&self, call_bytes: usize) -> super::update_service::Commands {
-        super::update_service::Commands::new(self.sender.clone(), self.bytes.clone(), call_bytes)
+        let mut commands = super::update_service::Commands::new(
+            self.sender.clone(),
+            self.bytes.clone(),
+            call_bytes,
+        );
+        commands.command_slots = Some(self.command_slots.clone());
+        commands
     }
 
     pub fn submit_signature(
@@ -155,6 +163,12 @@ impl Handle {
                 deadline,
                 reply,
                 _bytes: bytes,
+                mailbox_slot: Some(
+                    self.command_slots
+                        .clone()
+                        .try_acquire_owned()
+                        .map_err(|_| CommandError::Capacity)?,
+                ),
             }))
             .map_err(|e| match e {
                 mpsc::error::TrySendError::Full(_) => CommandError::Capacity,
@@ -300,6 +314,7 @@ impl runtime::Handle {
         let handle = Handle {
             sender: control.sender.clone(),
             bytes: control.bytes.clone(),
+            command_slots: control.command_slots.clone(),
         };
         let registration = parent
             .information
@@ -863,7 +878,7 @@ impl Driver {
                 Input::Timeout(state.into())
             } else {
                 tokio::select! {
-                    command=self.inbox.control.as_mut().expect("command owner").receiver.recv()=>command.ok_or(Error::Closed)?,
+                    command=self.inbox.control.as_mut().expect("command owner").receive(None)=>command.ok_or(Error::Closed)?,
                     _=self.reports.client_closed(),if !self.client_down=>Input::Down,
                     peer=exchange.receive()=>match peer {
                         Some(frame)=>Input::Peer(frame),
@@ -1090,7 +1105,7 @@ impl Driver {
                         },
                         Err(error)=>return Err(Error::Funding(Box::new(error))),
                     },
-                    command=self.inbox.control.as_mut().expect("command owner").receiver.recv()=>command.ok_or(Error::Closed)?,
+                    command=self.inbox.control.as_mut().expect("command owner").receive(None)=>command.ok_or(Error::Closed)?,
                     _=self.reports.client_closed(),if !self.client_down=>Input::Down,
                 }
             };
