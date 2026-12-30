@@ -28,6 +28,7 @@ pub(super) enum Case {
     Pair,
     SocketPressure(bool),
     AttachedMessages(u8),
+    AttachedSolo(Solo),
     #[cfg(feature = "test-support")]
     Pressure(ae_channels::noise::Role),
     ConflictBeforeAck,
@@ -398,9 +399,9 @@ pub(super) async fn run(
         return;
     }
     let raw = a.restored.state.latest_signed().unwrap().1.encode();
-    if let Case::AttachedMessages(count) = case {
+    if matches!(case, Case::AttachedMessages(_) | Case::AttachedSolo(_)) {
         drop((a, ac));
-        boxed_case(|| attached_messages(handle, binding, b, bc, raw, count)).await;
+        boxed_case(|| attached_messages(handle, binding, b, bc, raw, case)).await;
         return;
     }
     let before = a.restored.state.serialize(Default::default()).unwrap();
@@ -1418,13 +1419,33 @@ async fn restored_attached_message_full_queue_preserves_order() {
     super::run(super::Case::Reconnect(Case::AttachedMessages(32))).await;
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Solo {
+    Signing,
+    SingleSlot,
+    Shutdown,
+}
+
+#[tokio::test]
+async fn restored_attached_solo_preserves_messages_on_both_sides_of_signing() {
+    super::run(super::Case::Reconnect(Case::AttachedSolo(Solo::Signing))).await;
+}
+#[tokio::test]
+async fn restored_attached_solo_drains_on_a_single_transport_slot() {
+    super::run(super::Case::Reconnect(Case::AttachedSolo(Solo::SingleSlot))).await;
+}
+#[tokio::test]
+async fn restored_attached_solo_shutdown_finishes_prior_messages_without_ack() {
+    super::run(super::Case::Reconnect(Case::AttachedSolo(Solo::Shutdown))).await;
+}
+
 async fn attached_messages(
     handle: &node::Handle,
     binding: Binding,
     recovered: Box<replay::Recovered>,
     mut client: Receiver,
     raw: Vec<u8>,
-    count: u8,
+    case: Case,
 ) {
     use ae_channels::{
         noise::{Role, connection::Connection, session::Session},
@@ -1434,6 +1455,11 @@ async fn attached_messages(
     use tokio::{
         net::{TcpListener, TcpStream},
         time::timeout_at,
+    };
+    let (count, solo) = match case {
+        Case::AttachedMessages(n) => (n, None),
+        Case::AttachedSolo(s) => (3, Some(s)),
+        _ => unreachable!(),
     };
     let commands = recovered.restored.commands(1 << 20);
     let initiator = recovered.channel.initiator.0;
@@ -1512,7 +1538,11 @@ async fn attached_messages(
         )
     );
     let mut peer = peer.unwrap();
-    let mut local = Session::spawn(local.unwrap(), budget.clone(), Default::default()).unwrap();
+    let mut config = ae_channels::noise::session::Config::default();
+    if matches!(solo, Some(Solo::SingleSlot | Solo::Shutdown)) {
+        config.queued_messages = 1;
+    }
+    let mut local = Session::spawn(local.unwrap(), budget.clone(), config).unwrap();
     let request = codec::Reestablish {
         chain_hash: &binding.chain,
         channel_id: &binding.channel,
@@ -1552,8 +1582,50 @@ async fn attached_messages(
     for n in 0..count {
         assert!(matches!(send(n).wait(deadline()).await, Ok(Reply::Done)));
     }
-    route.await.unwrap();
-    for n in 0..count {
+    let mut live = None;
+    let mut expected = count;
+    if let Some(mode) = solo {
+        use ae_node::channels::update_service as updates;
+        commands
+            .unilateral(
+                ae_channels::unilateral::Kind::CloseSolo,
+                Default::default(),
+                ae_node::channels::updates::Block::Hash(ae_types::Hash256::ZERO),
+                deadline(),
+            )
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap();
+        let session = connected(&mut running).await;
+        if matches!(mode, Solo::Shutdown) {
+            // Begin retirement before the router can hand over the transport.
+            let ((), attached) = tokio::join!(biased; session.shutdown(), route.as_mut());
+            attached.unwrap();
+        } else {
+            let resumed = handle
+                .resume_channel_updates(
+                    updates::Handoff {
+                        session: *session,
+                        reason: updates::Reason::Requested,
+                    },
+                    Default::default(),
+                )
+                .unwrap();
+            signing(&mut client, Tag::CloseSolo).await;
+            if matches!(mode, Solo::Signing) {
+                for n in count..count + 2 {
+                    assert!(matches!(send(n).wait(deadline()).await, Ok(Reply::Done)));
+                }
+                expected += 2;
+            }
+            live = Some(resumed);
+            route.await.unwrap();
+        }
+    } else {
+        route.await.unwrap();
+    }
+    for n in 0..expected {
         let frame = peer.receive(deadline()).await.unwrap();
         let message = frame.message().unwrap();
         assert!(
@@ -1561,6 +1633,28 @@ async fn attached_messages(
             if channel_id==binding.channel && from==responder && to==initiator && info==[n]),
             "missing attached message {n} before acknowledgement"
         );
+    }
+    if solo.is_some() {
+        if let Some(mut resumed) = live {
+            assert_eq!(
+                resumed.handle.status().phase,
+                ae_node::channels::update_session::Phase::AwaitingSignature
+            );
+            resumed.stop();
+            assert!(matches!(
+                resumed.finish(deadline()).await,
+                Err(ae_node::channels::update_service::Error::Stopped)
+            ));
+        }
+        // No duplicate, ACK or other frame can overtake shutdown. A read
+        // timeout is not evidence that the peer actually closed.
+        assert!(matches!(
+            peer.receive(deadline()).await,
+            Err(ae_channels::noise::connection::Error::Io(_))
+        ));
+        drop(peer);
+        manager.shutdown().await;
+        return;
     }
     let ack = peer.receive(deadline()).await.unwrap();
     assert!(

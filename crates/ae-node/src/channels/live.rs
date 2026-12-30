@@ -179,17 +179,27 @@ impl Channel {
             frame=timeout_at(deadline,incoming)=>frame.map_err(|_|funding::Error::Timeout)?,
         }
     }
-    pub async fn shutdown(self) {
+    // The closing path can own a pending attachment, the active transport
+    // and queued deliveries. Keep those out of the many parent futures
+    // which can terminate a channel. Resources stay owned until polled.
+    pub fn shutdown(self) -> impl Future<Output = ()> + Send {
+        Box::pin(self.finish_shutdown())
+    }
+
+    async fn finish_shutdown(self) {
         let Self {
             retiring,
-            transport,
+            mut transport,
             cache,
             watcher,
             pending,
             parent,
             ..
         } = self;
-        drop((cache, watcher, pending));
+        drop((cache, watcher));
+        if let Some(mut pending) = pending {
+            pending.retire_messages(&mut transport).await;
+        }
         if let Some(retiring) = retiring {
             retiring.await;
         }

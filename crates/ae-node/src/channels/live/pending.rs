@@ -76,14 +76,36 @@ fn opening_error(error: opening::Error) -> funding::Error {
     funding::Error::Opening(Box::new(error))
 }
 impl Pending {
+    pub(super) async fn retire_messages(&mut self, transport: &mut Option<Transport>) {
+        if self.role != Role::Responder || self.outgoing.is_empty() {
+            return;
+        }
+        // Only finish an already accepted attachment. Do not accept another
+        // request or dispatch the retained first frame during shutdown.
+        let deadline = Instant::now() + session::Config::default().frame_timeout;
+        if transport.is_none()
+            && let Some(transfer) = self.connecting.take()
+            && let Ok(Ok((peer, _))) = timeout_at(deadline, transfer).await
+        {
+            *transport = Some(peer);
+        }
+        if let Some(peer) = transport {
+            let _ = self.flush_ready(peer.sender(), deadline).await;
+        }
+    }
+
     pub(super) async fn receive(
         &mut self,
         transport: &mut Option<Transport>,
         deadline: Instant,
     ) -> Result<funding::Event, funding::Error> {
         loop {
-            if let Some(peer) = transport.as_ref() {
-                self.flush(&peer.sender(), deadline)
+            if !self.outgoing.is_empty()
+                && let Some(peer) = transport.as_ref()
+            {
+                // Keep the admission wait out of the common receive future.
+                Box::pin(self.flush_ready(peer.sender(), deadline))
+                    .await
                     .map_err(|error| match error {
                         session::Error::Timeout => funding::Error::Timeout,
                         session::Error::Codec(_) => funding::Error::Configuration,

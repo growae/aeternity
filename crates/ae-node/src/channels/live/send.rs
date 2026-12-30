@@ -18,6 +18,38 @@ impl Outgoing {
     }
 }
 impl Pending {
+    // A connecting responder already owns an accepted session. A listener
+    // alone has no session to receive a cast.
+    pub(super) async fn flush_ready(
+        &mut self,
+        sender: session::Sender,
+        deadline: Instant,
+    ) -> Result<(), session::Error> {
+        loop {
+            match self.flush(&sender, deadline) {
+                Err(session::Error::Capacity) => (),
+                result => return result,
+            }
+            let Some((Outgoing::Message(message), bytes)) = self.outgoing.front() else {
+                return Err(session::Error::Capacity);
+            };
+            // A cancelled wait leaves the head and byte credit intact.
+            // After admission the driver owns the cast, even across shutdown.
+            match sender.post_when_ready(&message.message()?, deadline).await {
+                Ok(()) => {
+                    self.outgoing_bytes -= bytes;
+                    self.outgoing.pop_front();
+                }
+                Err(session::Error::Closed) => {
+                    self.outgoing.clear();
+                    self.outgoing_bytes = 0;
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     pub(super) fn flush(
         &mut self,
         sender: &session::Sender,
@@ -62,7 +94,6 @@ impl Channel {
             };
         }
         if let Some(pending) = &mut self.pending
-            && pending.role == Role::Initiator
             && pending.connecting.is_some()
         {
             if pending.outgoing.len() >= crate::channels::inbox::MAILBOX {
@@ -100,7 +131,6 @@ impl Channel {
             };
         }
         if let Some(pending) = &mut self.pending
-            && pending.role == Role::Initiator
             && pending.connecting.is_some()
         {
             let bytes = 256;
