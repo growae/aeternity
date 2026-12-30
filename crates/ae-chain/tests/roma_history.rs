@@ -354,6 +354,80 @@ fn roma_spent_preclaim_expiry_and_delayed_rewards_across_the_next_subsidy_change
     );
 }
 
+#[test]
+fn roma_delayed_subsidy_name_updates_and_contract_deposits() {
+    let fixture = include_bytes!("fixtures/roma_33768_33948.rlp");
+    assert_eq!(
+        hex::encode(blake2b_256(fixture).0),
+        "be536c21bf05912c80f0d138c715eeb02730a3024d3dcbd210657e545cbaa943"
+    );
+    let r = replay(
+        fixture,
+        33_768,
+        "10332b254b002f60ed6592cbdeb7ccd4d7408e9ae11f27ba10239dfeeeba0789",
+        242,
+    );
+    assert_eq!((r.micros, r.signed, r.events), (1_295, 8_963, 17_921));
+    assert_eq!(r.creations, [(33_852, 5), (33_854, 6), (33_940, 7)]);
+    assert_eq!(
+        r.receipts,
+        [
+            (
+                33_852,
+                5,
+                193,
+                "38713fbfe3b0271e55b547c21f9a6d2a09f5b7d9234cf17a4e7dfdc16c18c3d8".to_owned()
+            ),
+            (
+                33_854,
+                6,
+                193,
+                "65314e3a136ef70c2b493428369cc81b17199a7d782a69c108495875bcda2b6b".to_owned()
+            ),
+            (
+                33_940,
+                7,
+                193,
+                "18e1761210331ef0cebc8fb8e299a9184fc0c7c32b8b1d64fa64bf9d4a75e723".to_owned()
+            )
+        ]
+    );
+    assert_eq!(r.closed, BigInt::from(5_000_000_178_780_526u64 + 3 * 193));
+    assert_eq!(r.payments.count, 8_917);
+    assert_eq!(r.payments.isolated_blocks, 1_251);
+    assert_eq!(r.payments.isolated_txs, 8_414);
+    assert_eq!(r.payments.isolated_fees, 163_074_700);
+    assert_eq!(r.peak, (2_907_300, 33_794, 150));
+    assert_eq!(r.gas_total, 178_582_220);
+    assert_eq!((r.finite, r.wide, r.high_fee), (8_948, 5, 1));
+    assert_eq!(
+        r.budget_hash,
+        "26a86da4a8f60b4d17b62cb63324c450dcfeda16ed4439a871574eda2e953034"
+    );
+    // The last 434 AE award matures at 33,791. The others pay 433 AE.
+    assert_eq!(r.reward_changes, 23);
+    assert!(r.expiry_only.is_empty());
+    // Updating a new claim in the same generation keeps its expiry key.
+    assert_eq!(
+        r.name_changes,
+        [
+            vec![(33_840, true); 3],
+            vec![(33_846, true); 5],
+            vec![(33_847, true); 4],
+            vec![(33_847, false); 5]
+        ]
+        .concat()
+    );
+    assert_eq!(
+        r.cache_hash,
+        "f40ad867282fee8242bc579cd25dec549a5f73bcfe50b3948e9cebe95d3bec16"
+    );
+    assert_eq!(
+        r.closing,
+        "3530a18c85b649789b13a97ea6d52e8038dbfa1ee2443417145b73fe3b6b933d"
+    );
+}
+
 fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -> Replay {
     let first_header = opening - ae_protocol::coinbase::REWARD_DELAY;
     let Rlp::List(parts) = rlp::decode(fixture).unwrap() else {
@@ -529,6 +603,16 @@ fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -
                     33_594 => assert_eq!(earned_fees, 4_066_760 + 21_586 + 1_353),
                     33_684 => assert_eq!(earned_fees, 5_000_000_003_897_270),
                     33_690 => assert_eq!(earned_fees, 1_000_002_501_660),
+                    33_822 => assert_eq!(earned_fees, 5_000_000_000_000_000),
+                    33_866 => assert_eq!(earned_fees, 1_000_000_693_000),
+                    33_867 => assert_eq!(earned_fees, 1_000_002_016_000),
+                    33_884 => {
+                        // Three large fees and 55 ordinary spends matured together.
+                        assert_eq!(earned_fees, 5_002_000_000_000_000 + 1_100_000);
+                        assert_eq!(award.first.to_u64(), Ok(2_000_800_000_440_000));
+                        let predecessor = &keys[(earning - first_header - 1) as usize];
+                        assert_ne!(predecessor.beneficiary, history[&source].header.beneficiary);
+                    }
                     33_494 => {
                         // These three fees mature together. Both shares go to one beneficiary.
                         assert_eq!(earned_fees, 17_000 + 5_000_000_000_000_000 + 17_870);
@@ -643,6 +727,23 @@ fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -
                             hex::encode(owner.0),
                             "947fda5e12d4bd42322437ffda972a4219a03fbbba7a1f9b303d2b959e5d80fe"
                         );
+                    }
+                    if matches!(height, 33_852 | 33_854 | 33_940) {
+                        assert_eq!(call.return_type, calls::ReturnType::Ok);
+                        assert!(call.return_value.is_empty() && call.log.is_empty());
+                        assert_eq!(call.gas_price.to_u64(), Ok(1));
+                        assert_eq!(gas, 193);
+                        let deployed = trees.contracts.record(contract).unwrap().unwrap();
+                        let funded = height != 33_940;
+                        assert_eq!(deployed.deposit.to_u64(), Ok(if funded { 4 } else { 0 }));
+                        // Even the zero-amount deployment creates an account.
+                        let account = trees
+                            .accounts
+                            .lookup(ae_types::AccountPublicKey(contract))
+                            .unwrap()
+                            .unwrap();
+                        assert_eq!(account.balance().to_u64(), Ok(u64::from(funded)));
+                        assert_eq!(account.nonce().to_u64(), Ok(0));
                     }
                     if height == 33_413 {
                         // The two calls extract the day and year from 2018-11-28 UTC.
