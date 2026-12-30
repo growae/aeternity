@@ -1934,3 +1934,215 @@ async fn plugin_activation_path_allows_consumers_with_healthy_data_dependencies(
             .all(|p| p.joined && p.failure.is_none())
     );
 }
+
+async fn launch_reporting_plugins(
+    lab: &Lab,
+) -> (application::Running, ae_node::operational_log::Owner) {
+    let logger = ae_node::operational_log::Owner::open(
+        ae_node::operational_log::Settings {
+            root: lab.0.join("output"),
+            level: Some(ae_node::operational_log::Level::Info),
+            hwm: None,
+            history_layout: None,
+        },
+        ae_node::operational_log::Limits {
+            console: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut prepared = plan(lab, Default::default()).open().unwrap();
+    prepared.configure_plugin_logging(Some(logger.handle()));
+    let mut running = prepared.launch().unwrap();
+    within(running.start_http()).await.unwrap();
+    (running, logger)
+}
+
+async fn plugin_report_log(
+    lab: &Lab,
+    running: application::Running,
+    logger: ae_node::operational_log::Owner,
+) -> String {
+    let handle = running.plugins();
+    assert!(within(running.shutdown()).await.is_err());
+    assert!(handle.status().joined && handle.status().packages.iter().all(|p| p.joined));
+    within(logger.shutdown()).await.unwrap();
+    std::fs::read_to_string(lab.0.join("output/aeternity.log")).unwrap()
+}
+
+#[tokio::test]
+async fn plugin_lifecycle_report_missing_dependency_reaches_admin_and_log() {
+    let lab = lab();
+    package(&lab, "library", "1", false, json!([{"name":"missing"}]));
+    package(&lab, "main", "1", true, json!([{"name":"library"}]));
+    package(&lab, "healthy", "1", true, json!([]));
+    select(&lab, &["main", "library", "missing", "healthy"]);
+    let (running, logger) = launch_reporting_plugins(&lab).await;
+    let handle = running.plugins();
+    active(&handle, "healthy").await;
+    let directory = super::admin::socket::Directory::new();
+    let socket = directory.path();
+    let server = ae_node::admin::Listener::bind(&socket)
+        .unwrap()
+        .start_with_plugins(
+            running.handle(),
+            running.storage().configuration(),
+            handle.clone(),
+        );
+    let args = ae_node::admin::Arguments::parse([
+        "--socket".into(),
+        socket.as_os_str().to_owned(),
+        "plugins".into(),
+        "list".into(),
+    ])
+    .unwrap();
+    let response = within(ae_node::admin::execute(args)).await.unwrap();
+    assert!(response.success, "{}", response.text);
+    let status: Value = serde_json::from_str(&response.text).unwrap();
+    assert_eq!(
+        status["failure"],
+        plugins::Error::DependencyFailed("missing".into()).to_string()
+    );
+    assert_eq!(status["joined"], false);
+    assert_eq!(status["closing"], false);
+    assert_eq!(status["packages"][2]["failure"], status["failure"]);
+    assert_eq!(status["packages"][1]["phase"], "Data");
+    assert!(running.handle().status().ready);
+    server.stop_accepting();
+    within(server.join()).await.unwrap();
+    let log = plugin_report_log(&lab, running, logger).await;
+    assert_eq!(log.matches("plugin main failed:").count(), 1);
+    assert!(
+        log.lines()
+            .any(|line| line.contains("plugin main failed:") && line.contains("missing"))
+    );
+    assert_eq!(log.matches("plugin healthy started").count(), 1);
+    assert!(!log.contains("plugin library ") && !log.contains("plugin missing "));
+}
+
+#[tokio::test]
+async fn plugin_lifecycle_report_declined_start_keeps_original_failure_and_logs_consumers() {
+    let lab = lab();
+    package(&lab, "bad", "1", true, json!([]));
+    package(&lab, "worker", "1", true, json!([{"name":"bad"}]));
+    package(&lab, "main", "1", true, json!([{"name":"worker"}]));
+    select_with_declined_worker(&lab, &["main", "bad"]);
+    let (running, logger) = launch_reporting_plugins(&lab).await;
+    let handle = running.plugins();
+    until(|| handle.status().packages.iter().all(|p| p.joined)).await;
+    let status = handle.status();
+    assert_eq!(status.failure, Some(plugins::Error::StartFailed));
+    assert!(!status.joined && !status.closing && running.handle().status().ready);
+    let log = plugin_report_log(&lab, running, logger).await;
+    assert_eq!(handle.status().failure, status.failure);
+    assert_eq!(log.matches("plugin bad failed:").count(), 1);
+    for name in ["main", "worker"] {
+        assert_eq!(
+            log.lines()
+                .filter(|line| line.contains(&format!("plugin {name} failed:"))
+                    && line.contains("DependencyFailed")
+                    && line.contains("bad"))
+                .count(),
+            1
+        );
+    }
+    assert!(events(&lab).is_empty());
+}
+
+#[tokio::test]
+async fn plugin_lifecycle_report_worker_exit_preserves_ready_consumer() {
+    let lab = lab();
+    package(&lab, "worker", "1", true, json!([]));
+    package(&lab, "main", "1", true, json!([{"name":"worker"}]));
+    select(&lab, &["main", "worker"]);
+    let (running, logger) = launch_reporting_plugins(&lab).await;
+    let handle = running.plugins();
+    active(&handle, "main").await;
+    assert!(handle.status().failure.is_none());
+    let reply = within(handle.call("worker", "exit", json!({})).unwrap().wait())
+        .await
+        .unwrap();
+    assert_eq!(reply.result, Err(plugins::Error::UnknownOutcome));
+    until(|| {
+        handle
+            .status()
+            .packages
+            .iter()
+            .any(|p| p.name == "worker" && p.joined)
+    })
+    .await;
+    let status = handle.status();
+    assert!(status.failure.is_some() && !status.joined && !status.closing);
+    assert_eq!(status.failure, status.packages[1].failure);
+    assert_eq!(status.packages[0].phase, Phase::Active);
+    assert_eq!(
+        call(&handle, "main", "increment", json!({})).await["counter"],
+        1
+    );
+    assert!(running.handle().status().ready);
+    let log = plugin_report_log(&lab, running, logger).await;
+    assert_eq!(log.matches("plugin worker started").count(), 1);
+    assert_eq!(log.matches("plugin worker failed:").count(), 1);
+    assert_eq!(log.matches("plugin main started").count(), 1);
+    assert!(!log.contains("plugin main failed:"));
+}
+
+#[tokio::test]
+async fn plugin_lifecycle_report_first_failure_survives_reverse_shutdown() {
+    let lab = lab();
+    package(&lab, "worker", "1", true, json!([]));
+    package(&lab, "main", "1", true, json!([{"name":"worker"}]));
+    select(&lab, &["main", "worker"]);
+    let limits = plugins::Limits {
+        call: Duration::from_secs(1),
+        ..Default::default()
+    };
+    let running = launch(plan(&lab, limits).open().unwrap()).await;
+    let handle = running.plugins();
+    active(&handle, "main").await;
+    // The dependency fails first, but shutdown joins its consumer first.
+    let gate = lab.0.join("never_released");
+    let held = handle
+        .call("worker", "hold_increment", json!({"gate":gate}))
+        .unwrap();
+    until(|| gate.with_extension("entered").exists()).await;
+    assert_eq!(
+        within(held.wait()).await.unwrap().result,
+        Err(plugins::Error::UnknownOutcome)
+    );
+    until(|| {
+        handle
+            .status()
+            .packages
+            .iter()
+            .any(|p| p.name == "worker" && p.joined)
+    })
+    .await;
+    let first = Some(plugins::Error::Timeout);
+    assert_eq!(handle.status().failure, first);
+    let later = handle.call("main", "exit", json!({})).unwrap();
+    assert_eq!(
+        within(later.wait()).await.unwrap().result,
+        Err(plugins::Error::UnknownOutcome)
+    );
+    until(|| handle.status().packages.iter().all(|p| p.joined)).await;
+    let status = handle.status();
+    assert_eq!(status.failure, first);
+    let consumer = status.packages.iter().find(|p| p.name == "main").unwrap();
+    assert!(consumer.failure.is_some() && consumer.failure != first);
+    let error = within(running.shutdown()).await.err().unwrap();
+    assert_eq!(error.phase, "plugin shutdown");
+    assert!(format!("{error:?}").contains("Timeout"), "{error}");
+    let final_status = handle.status();
+    assert!(final_status.joined && final_status.closing);
+    assert_eq!(final_status.failure, first);
+    assert_eq!(
+        final_status
+            .packages
+            .iter()
+            .find(|p| p.name == "main")
+            .unwrap()
+            .failure,
+        consumer.failure
+    );
+}

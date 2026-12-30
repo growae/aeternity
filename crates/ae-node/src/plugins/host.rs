@@ -251,13 +251,13 @@ impl Host {
             _ => Err(Error::Unsupported("host operation")),
         }
     }
-    pub fn failure(&self, error: &Error) {
-        if let Some(log) = &self.logging {
-            let _ = log.record(
-                Sink::General,
-                Level::Error,
-                &format!("plugin {} failed: {error}", self.package.name),
-            );
+    pub fn report(logging: Option<&Log>, name: &str, result: Result<(), &Error>) {
+        if let Some(log) = logging {
+            let (level, message) = match result {
+                Ok(()) => (Level::Info, format!("plugin {name} started")),
+                Err(error) => (Level::Error, format!("plugin {name} failed: {error}")),
+            };
+            let _ = log.record(Sink::General, level, &message);
         }
     }
 }

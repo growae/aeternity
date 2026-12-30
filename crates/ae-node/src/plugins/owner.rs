@@ -73,14 +73,14 @@ impl Shared {
             && self.parent.status().ready
     }
     fn update(&self, name: &str, update: impl FnOnce(&mut PackageStatus)) {
-        if let Some(status) = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .packages
-            .get_mut(name)
-        {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(status) = state.packages.get_mut(name) {
             update(status);
+            // Admin status must expose failures while the owner continues
+            // serving independent plugins, including after a worker exits.
+            if let Some(error) = status.failure.clone() {
+                state.failure.get_or_insert(error);
+            }
         }
     }
 }
@@ -427,6 +427,8 @@ async fn supervise(
             // still report the original failing application through them.
             if package.executable.is_some() {
                 let error = Error::DependencyFailed(name);
+                // A blocked consumer has no process to report its failure.
+                Host::report(logging.as_ref(), &package.name, Err(&error));
                 shared.update(&package.name, |s| {
                     s.phase = Phase::Failed;
                     s.failure = Some(error.clone());
@@ -499,7 +501,10 @@ async fn supervise(
             }
         });
     }
-    first_error.map_or(Ok(()), Err)
+    // Join order is the reverse of startup order. Keep the first error
+    // already visible in live status as the cause of a failed shutdown.
+    let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+    state.failure.clone().or(first_error).map_or(Ok(()), Err)
 }
 
 struct Incoming {
@@ -556,7 +561,7 @@ async fn process(
                 s.failure = Some(error.clone());
                 s.joined = true;
             });
-            host.failure(&error);
+            Host::report(host.logging.as_ref(), &name, Err(&error));
             let _ = ready.send(Err(error.clone()));
             return Err(error);
         }
@@ -586,8 +591,16 @@ async fn process(
     .await
     .unwrap_or(Err(Error::Timeout));
     let mut result = started.clone();
-    if started.is_ok() {
-        shared.update(&name, |s| s.phase = Phase::Active);
+    match &started {
+        Ok(()) => {
+            Host::report(host.logging.as_ref(), &name, Ok(()));
+            shared.update(&name, |s| s.phase = Phase::Active);
+        }
+        Err(error) => {
+            // Announce the original startup error before any blocked
+            // consumer can report a secondary dependency failure.
+            shared.update(&name, |s| s.failure = Some(error.clone()));
+        }
     }
     let _ = ready.send(started);
     while result.is_ok() && !*stop.borrow() {
@@ -663,7 +676,7 @@ async fn process(
         s.failure = result.as_ref().err().cloned();
     });
     if let Err(error) = &result {
-        host.failure(error);
+        Host::report(host.logging.as_ref(), &name, Err(error));
     }
     result
 }
