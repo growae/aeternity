@@ -4,6 +4,8 @@ use super::{Config, internal, post, response::Response, transaction};
 use crate::runtime;
 use ae_storage::pool::worker;
 
+const REQUEST_BYTES: usize = 128 << 20;
+
 #[cfg(test)]
 mod tests;
 
@@ -60,7 +62,7 @@ pub(super) async fn query(
     let update = internal::admit(parent.status().ready, posts.updates())?;
     // Cover the complete pool snapshot, serialization, integer conversion,
     // validation and retained output before accepting any owner work.
-    let reservation = posts.reserve_query(128 << 20)?;
+    let reservation = posts.reserve_query(REQUEST_BYTES)?;
     let deadline = tokio::time::Instant::now() + config.timeout;
     let pool = parent
         .worker_bindings()

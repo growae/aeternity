@@ -51,17 +51,24 @@ pub enum Location {
     Mined { height: u64, block: Hash256 },
 }
 
+#[derive(Default)]
+struct PendingBudget {
+    remaining: Cell<usize>,
+    escape_bytes: Cell<usize>,
+    peak_row_work: Cell<usize>,
+}
+
 struct Budget {
     json: Cell<usize>,
     work: Cell<usize>,
-    escape_bytes: Option<Cell<usize>>,
+    pending: Option<PendingBudget>,
 }
 impl Budget {
     fn strict(json: usize, work: usize) -> Self {
         Self {
             json: Cell::new(json),
             work: Cell::new(work),
-            escape_bytes: None,
+            pending: None,
         }
     }
     fn new(tx: TransactionRef<'_>, limits: Limits) -> Result<Self, Error> {
@@ -86,9 +93,17 @@ impl Budget {
         Ok(())
     }
     fn work(&self, n: usize) -> Result<(), Error> {
+        if let Some(pending) = &self.pending {
+            Self::take(&pending.remaining, n)?;
+        }
         Self::take(&self.work, n)
     }
     fn charge(&self, n: usize) -> Result<(), Error> {
+        if let Some(pending) = &self.pending {
+            // Account for tree storage and growth before allocating a field.
+            let cost = n.checked_mul(2).ok_or(Error::ResourceLimit)?;
+            Self::take(&pending.remaining, cost)?;
+        }
         Self::take(&self.json, n)
     }
     fn string(&self, raw: &[u8]) -> Result<Value, Error> {
@@ -101,7 +116,8 @@ impl Budget {
         } else {
             self.work(raw.len())?;
             let (text, extra) = super::text::json_widths(raw);
-            if let Some(escapes) = &self.escape_bytes {
+            if let Some(pending) = &self.pending {
+                let escapes = &pending.escape_bytes;
                 escapes.set(
                     escapes
                         .get()
@@ -304,8 +320,16 @@ fn list_with<T: std::borrow::Borrow<SignedTransaction<Transaction>>>(
         "transactions",
         budget.array(txs, |tx| {
             let tx = tx.borrow();
+            let before = budget.work.get();
             budget.input(tx.transaction().view(), limits)?;
-            signed_with(tx, location, budget, block_hash.as_ref())
+            let row = signed_with(tx, location, budget, block_hash.as_ref())?;
+            if let Some(pending) = &budget.pending {
+                let work = before - budget.work.get();
+                pending
+                    .peak_row_work
+                    .set(pending.peak_row_work.get().max(work));
+            }
+            Ok(row)
         })?,
     )?;
     Ok(out.finish())

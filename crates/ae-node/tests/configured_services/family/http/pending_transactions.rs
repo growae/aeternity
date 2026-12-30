@@ -244,8 +244,26 @@ async fn pending_oracle_large_escaped_pages_match_complete_native_responses() {
 }
 
 #[tokio::test]
+async fn pending_oracle_full_half_megabyte_queries_match_original_responses() {
+    pending_oracle_listeners(
+        512,
+        Some([
+            (
+                46_146_766,
+                "a9e718193bd62e399fe08fe650ed6d3e315ec99d8681c9c846f5ac6fffcb09a1",
+            ),
+            (
+                46_146_934,
+                "0f2a08131b5842712120ce45b7c986832ad18d77a326e53f268363a1c9384872",
+            ),
+        ]),
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn pending_oracle_over_budget_returns_an_error_without_a_partial_page() {
-    pending_oracle_listeners(512, None).await;
+    pending_oracle_listeners(640, None).await;
 }
 
 async fn pending_oracle_listeners(kib: usize, expected: Option<[(usize, &str); 2]>) {
@@ -275,6 +293,8 @@ async fn pending_oracle_listeners(kib: usize, expected: Option<[(usize, &str); 2
     let mut external = config();
     external.groups.insert("account".into());
     let mut private = internal();
+    #[cfg(feature = "test-support")]
+    let output = external.output_probe.clone();
     external.timeout = Duration::from_secs(10);
     private.timeout = external.timeout;
     let listeners = running
@@ -284,6 +304,35 @@ async fn pending_oracle_listeners(kib: usize, expected: Option<[(usize, &str); 2
     let [public, debug] = listeners.as_slice() else {
         panic!("expected both pending transaction listeners");
     };
+    #[cfg(feature = "test-support")]
+    if kib == 512 {
+        let mut writing = output.hold_next();
+        let address = public.status().address;
+        let get = format!(
+            "GET /v3/accounts/{account}/transactions/pending HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        );
+        let first_request = get.clone();
+        let pending = tokio::spawn(async move { request(address, &first_request).await });
+        assert_eq!(within(writing.entered()).await.unwrap(), 200);
+        // The read job has ended, but the pending reply still owns its
+        // pool credits and the external listener's single large read slot.
+        let retained = pool.account_query_usage();
+        assert!(retained.0 > 0 && retained.1 > 0);
+        assert_eq!(request(address, &get).await.0, 503);
+        assert_eq!(pool.account_query_usage(), retained);
+        assert!(!pending.is_finished());
+        assert!(writing.release());
+        let (status, _, body) = within(pending).await.unwrap();
+        let (length, digest) = expected.unwrap()[0];
+        assert_eq!((status, body.len()), (200, length));
+        assert_eq!(hex::encode(ae_crypto::sha256(&body).0), digest);
+        within(async {
+            while pool.account_query_usage() != (0, 0) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
     // Compare the complete wire bodies from the original handlers, including
     // encoded_tx, escaped query bytes and the integer formatting of each API.
     for (address, route) in [

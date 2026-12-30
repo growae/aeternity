@@ -148,3 +148,47 @@ fn pending_oracle_pool_preserves_complete_native_pages() {
         (response.status, response.body)
     });
 }
+
+#[tokio::test]
+async fn pending_list_retains_submission_capacity_until_response_release() {
+    let config = Config::default();
+    let jobs =
+        crate::http::jobs::Owner::new(crate::http::jobs::Policy::default(), Default::default())
+            .unwrap();
+    let service = post::Service::new(&config, jobs.handle()).unwrap();
+    let capacity = config.submissions.work_bytes / REQUEST_BYTES;
+    assert_eq!(capacity, 4);
+    let mut jobs_pending = Vec::new();
+    for i in 0..capacity {
+        let tx = oracle_pages::oracle(ae_types::AccountPublicKey([1; 32]), &[0; 4096], 1);
+        let ticket = service
+            .reserve_query(REQUEST_BYTES)
+            .unwrap()
+            .submit(move |_| finish(render(&[tx]), true, i % 2 == 0))
+            .unwrap();
+        jobs_pending.push(ticket);
+    }
+    // Both queued requests and unread results retain their reservations.
+    assert_eq!(
+        service.reserve_query(REQUEST_BYTES).err().unwrap().status,
+        503
+    );
+    let mut replies = Vec::new();
+    for ticket in jobs_pending {
+        let held = ticket.retained().await.unwrap();
+        assert_eq!(held.value.status, 200);
+        replies.push(held);
+    }
+    assert_eq!(
+        service.reserve_query(REQUEST_BYTES).err().unwrap().status,
+        503
+    );
+    drop(replies.pop().unwrap());
+    let replacement = service.reserve_query(REQUEST_BYTES).unwrap();
+    assert_eq!(
+        service.reserve_query(REQUEST_BYTES).err().unwrap().status,
+        503
+    );
+    drop((replacement, replies));
+    service.finish().await;
+}

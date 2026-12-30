@@ -2,9 +2,15 @@ use super::super::{
     model,
     response::{self, Response},
 };
-use super::{Budget, Error, Limits, Location, SignedTransaction, Transaction, list_with};
+use super::{
+    Budget, Error, Limits, Location, PendingBudget, SignedTransaction, Transaction, list_with,
+};
 use serde_json::Value;
-use std::{borrow::Borrow, cell::Cell};
+use std::{
+    borrow::Borrow,
+    cell::Cell,
+    io::{self, Write},
+};
 
 #[derive(Debug, PartialEq)]
 pub struct PendingPage {
@@ -16,27 +22,34 @@ pub fn pending_list<T: Borrow<SignedTransaction<Transaction>>>(
     txs: &[T],
     limits: Limits,
 ) -> Result<PendingPage, Error> {
-    // Both endpoints reserve at least 2 * json_bytes + work_bytes. Charge
-    // twice the tree estimate for growth and one fixed output buffer. JSON
-    // escapes occupy space only in that buffer, never in the Value strings.
-    let available = |work| limits.json_bytes.saturating_mul(2).saturating_add(work);
-    let ceiling = limits.json_bytes.max(available(limits.work_bytes) / 3);
+    // Both endpoints reserve at least this amount. During construction
+    // charge the full cumulative work plus twice the growing Value tree.
+    let reserved = limits
+        .json_bytes
+        .saturating_mul(2)
+        .saturating_add(limits.work_bytes);
+    let ceiling = limits.json_bytes.max(reserved / 3);
     let budget = Budget {
-        escape_bytes: Some(Cell::new(0)),
+        pending: Some(PendingBudget {
+            remaining: Cell::new(reserved),
+            ..Default::default()
+        }),
         ..Budget::strict(ceiling, limits.work_bytes)
     };
     let body = list_with(txs, Location::Pending, limits, &budget)?;
     let tree = ceiling - budget.json.get();
-    let extra = budget.escape_bytes.unwrap().get();
-    let output_limit = tree.checked_add(extra).ok_or(Error::ResourceLimit)?;
-    // Keep the original JSON allowance even when work is exhausted. For
-    // larger pages deduct actual work before allocating the response.
-    if output_limit > limits.json_bytes
-        && tree
-            .checked_mul(2)
-            .and_then(|n| n.checked_add(output_limit))
-            .is_none_or(|cost| cost > available(budget.work.get()))
-    {
+    let pending = budget.pending.unwrap();
+    let output_limit = tree
+        .checked_add(pending.escape_bytes.get())
+        .ok_or(Error::ResourceLimit)?;
+
+    // The wire and encoding temporaries for different transactions never
+    // coexist. Keep the largest row's work allowance alongside the entire
+    // tree and output. No work credit is restored to the renderer.
+    let work = limits.work_bytes - budget.work.get();
+    let released = work - pending.peak_row_work.get();
+    let room = pending.remaining.get().saturating_add(released);
+    if output_limit > limits.json_bytes.max(room) {
         return Err(Error::ResourceLimit);
     }
     Ok(PendingPage { body, output_limit })
@@ -50,33 +63,70 @@ impl PendingPage {
         if !model::valid(operation, &self.body, v3) {
             return Response::invalid_response();
         }
-        match encode(&self.body, self.output_limit) {
+        match encode(self.body, self.output_limit) {
             Some(bytes) => Response::raw_json(200, bytes),
             None => Response::unavailable(true),
         }
     }
 }
 
-// A slice writer cannot grow or expose a partial response. Write serde's
-// compact representation once, then expand JSX separators from the end so
-// even an input containing both kinds never needs a second output buffer.
-fn encode(value: &Value, limit: usize) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(limit).ok()?;
-    bytes.resize(limit, 0);
-    let mut rest = bytes.as_mut_slice();
-    serde_json::to_writer(&mut rest, value).ok()?;
-    let mut read = limit - rest.len();
-    if bytes[..read].is_ascii() {
-        bytes.truncate(read);
+// Reserve once. Append only initialized bytes, without zeroing an entire
+// large response up front or allowing serde to grow the allocation.
+struct Output {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+impl Write for Output {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() > self.limit - self.bytes.len() {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode(value: Value, limit: usize) -> Option<Vec<u8>> {
+    let Value::Object(mut page) = value else {
+        return None;
+    };
+    let Value::Array(rows) = page.remove("transactions")? else {
+        return None;
+    };
+    if !page.is_empty() {
+        return None;
+    }
+    let mut output = Output {
+        bytes: Vec::new(),
+        limit,
+    };
+    output.bytes.try_reserve_exact(limit).ok()?;
+    output.write_all(br#"{"transactions":["#).ok()?;
+    // Validate the complete page before encoding. Release each row once
+    // written, and only publish a response after the final delimiter fits.
+    for (index, row) in rows.into_iter().enumerate() {
+        if index > 0 {
+            output.write_all(b",").ok()?;
+        }
+        serde_json::to_writer(&mut output, &row).ok()?;
+    }
+    output.write_all(b"]}").ok()?;
+    let mut bytes = output.bytes;
+    if bytes.is_ascii() {
         return Some(bytes);
     }
+    // Expand JSX separators backwards inside the same capped buffer.
+    let mut read = bytes.len();
     let text = std::str::from_utf8(&bytes[..read]).ok()?;
     let separators = text.matches(['\u{2028}', '\u{2029}']).count();
     let size = read.checked_add(separators.checked_mul(3)?)?;
     if size > limit {
         return None;
     }
+    bytes.resize(size, 0);
     let mut write = size;
     while write > read {
         let escape = match bytes[..read].last_chunk::<3>() {
@@ -93,7 +143,6 @@ fn encode(value: &Value, limit: usize) -> Option<Vec<u8>> {
         read -= 3;
         bytes[write..write + escape.len()].copy_from_slice(escape);
     }
-    bytes.truncate(size);
     Some(bytes)
 }
 
@@ -109,12 +158,80 @@ mod tests {
             "\u{2028}\u{2029}\\u2028",
             "前\u{2029}𐀀\0\u{2028}\u{2028}後",
         ] {
-            let value = serde_json::json!({"tx": [text, 123]});
+            let value =
+                serde_json::json!({"transactions":[{"tx": [text, 123]}, {"tx": [456, text]}]});
             let expected = response::escape_separators(value.to_string()).into_bytes();
             let required = expected.len();
-            assert_eq!(encode(&value, required).unwrap(), expected);
-            assert_eq!(encode(&value, required - 1), None);
-            assert_eq!(encode(&value, usize::MAX), None);
+            assert_eq!(encode(value.clone(), required).unwrap(), expected);
+            assert_eq!(encode(value.clone(), required - 1), None);
+            assert_eq!(encode(value, usize::MAX), None);
         }
+    }
+
+    #[test]
+    fn pending_list_charges_cumulative_construction_and_peak_output() {
+        use ae_tx::{Spend, TransactionLeaf};
+        use ae_types::{AccountPublicKey, Id, IdTag, Signature};
+
+        let make = |length| {
+            let mut spend =
+                Spend::new(AccountPublicKey([1; 32]), Id::new(IdTag::Account, [2; 32])).unwrap();
+            spend.set_payload(vec![b'Q'; length]);
+            SignedTransaction::new(
+                Transaction::new(TransactionLeaf::Spend(spend)),
+                (1..=4).map(|i| Signature([i; 64])).collect(),
+            )
+        };
+        // Signature conversions dominate the first page. On the second,
+        // the widest transaction is neither the first nor the last.
+        for size in [0, 64 << 10] {
+            let txs = [make(0), make(size), make(7)];
+            let limits = Limits::default();
+            let strict = || Budget::strict(limits.json_bytes, limits.work_bytes);
+            let budget = strict();
+            let expected = list_with(&txs, Location::Pending, limits, &budget).unwrap();
+            let tree = limits.json_bytes - budget.json.get();
+            let work = limits.work_bytes - budget.work.get();
+            let peak = txs
+                .iter()
+                .map(|tx| {
+                    let row = strict();
+                    list_with(std::slice::from_ref(tx), Location::Pending, limits, &row).unwrap();
+                    limits.work_bytes - row.work.get()
+                })
+                .max()
+                .unwrap();
+            assert_eq!(work > peak + tree, size == 0);
+            let reserved = 2 * tree + work.max(peak + tree);
+            let base = tree - 1;
+            let exact = Limits {
+                json_bytes: base,
+                work_bytes: reserved - 2 * base,
+                ..limits
+            };
+            assert_eq!(pending_list(&txs, exact).unwrap().body, expected);
+            for short in [
+                Limits {
+                    work_bytes: exact.work_bytes - 1,
+                    ..exact
+                },
+                Limits {
+                    work_bytes: work - 1,
+                    ..limits
+                },
+            ] {
+                assert_eq!(pending_list(&txs, short), Err(Error::ResourceLimit));
+            }
+        }
+    }
+
+    #[test]
+    fn pending_list_encoding_preserves_empty_pages_and_rejects_extra_fields() {
+        let empty = serde_json::json!({"transactions":[]});
+        let wire = empty.to_string().into_bytes();
+        assert_eq!(encode(empty.clone(), wire.len()).unwrap(), wire);
+        assert_eq!(encode(empty, wire.len() - 1), None);
+        let extra = serde_json::json!({"transactions":[], "extra":true});
+        assert_eq!(encode(extra, 256), None);
     }
 }
