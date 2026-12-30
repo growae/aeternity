@@ -96,6 +96,7 @@ impl Package {
 enum Candidate {
     Loaded(Arc<Package>),
     Indexed(Identity),
+    Malformed(Error),
     Legacy,
 }
 
@@ -121,8 +122,9 @@ impl Catalog {
         limits: &Limits,
     ) -> Result<Vec<Arc<Package>>, Error> {
         // setup:choose_bundles/1 and aeu_plugins:select_dirs/2 choose the
-        // version and application before consulting its descriptor. Rust
-        // needs the manifest header to identify the package, even when idle.
+        // version and application before consulting its descriptor. Keep
+        // identifiable broken bundles in the ranking so a damaged winning
+        // version still fails startup instead of silently downgrading.
         Self::scan(root, limits, false)?.resolve_configured(names, limits)
     }
     fn scan(root: &Path, limits: &Limits, eager: bool) -> Result<Self, Error> {
@@ -166,23 +168,23 @@ impl Catalog {
                 continue;
             }
             let bytes = read(&manifest, limits.manifest_bytes)?;
-            let value: Value =
-                serde_json::from_slice(&bytes).map_err(|_| Error::Manifest("JSON"))?;
-            if value.get("format").and_then(Value::as_str) != Some("aeternity-rust-plugin-v1") {
-                return Err(Error::Manifest("format"));
-            }
-            let name = name(
-                value
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .ok_or(Error::Manifest("name"))?,
-            )?;
-            let version = Version::parse(
-                value
-                    .get("version")
-                    .and_then(Value::as_str)
-                    .ok_or(Error::Manifest("version"))?,
-            )?;
+            let value =
+                serde_json::from_slice::<Value>(&bytes).map_err(|_| Error::Manifest("JSON"));
+            let header = value
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(manifest_header);
+            let (name, version, descriptor) = match header {
+                Ok((name, version)) => (name, version, value),
+                Err(error) if !eager => {
+                    let Some((name, version)) = damaged_bundle(&directory, value.as_ref().ok())
+                    else {
+                        return Err(error);
+                    };
+                    (name, version, Err(error))
+                }
+                Err(error) => return Err(error),
+            };
             // Two manifests with the same identity have no unambiguous
             // bundle equivalent, even if a different spelling outranks both.
             if !identities.insert((name.clone(), version.spelling.clone())) {
@@ -203,11 +205,16 @@ impl Catalog {
                 // as well so the loaded version matches its manifest.
                 versions.remove(&version);
             }
-            let manifest = identity(manifest, &bytes, limits.manifest_bytes);
-            let package = if eager {
-                Candidate::Loaded(Self::load(&name, &version, manifest, value, limits)?)
-            } else {
-                Candidate::Indexed(manifest)
+            let package = match descriptor {
+                Err(error) => Candidate::Malformed(error),
+                Ok(value) => {
+                    let manifest = identity(manifest, &bytes, limits.manifest_bytes);
+                    if eager {
+                        Candidate::Loaded(Self::load(&name, &version, manifest, value, limits)?)
+                    } else {
+                        Candidate::Indexed(manifest)
+                    }
+                }
             };
             versions.insert(version, package);
         }
@@ -390,6 +397,7 @@ impl Catalog {
         };
         match candidate {
             Candidate::Legacy => Err(Error::LegacyRuntimeUnsupported),
+            Candidate::Malformed(error) => Err(error.clone()),
             Candidate::Loaded(package) => Ok(Arc::clone(package)),
             Candidate::Indexed(manifest) => {
                 // Keep only a bounded identity for unused versions. Recheck
@@ -516,6 +524,52 @@ impl Catalog {
         Ok(())
     }
 }
+fn manifest_header(value: &Value) -> Result<(String, Version), Error> {
+    if value.get("format").and_then(Value::as_str) != Some("aeternity-rust-plugin-v1") {
+        return Err(Error::Manifest("format"));
+    }
+    let name = name(
+        value
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or(Error::Manifest("name"))?,
+    )?;
+    let version = Version::parse(
+        value
+            .get("version")
+            .and_then(Value::as_str)
+            .ok_or(Error::Manifest("version"))?,
+    )?;
+    Ok((name, version))
+}
+
+// A fully readable Rust manifest can live in an arbitrary directory. For a
+// broken one only a conventional name-version directory supplies a rank, and
+// any usable part of the declared identity must agree with that directory.
+fn damaged_bundle(path: &Path, value: Option<&Value>) -> Option<(String, Version)> {
+    let (app, version) = legacy_bundle(path, false)?;
+    let version = version?;
+    if let Some(value) = value {
+        if let Some(declared) = value
+            .get("name")
+            .and_then(Value::as_str)
+            .and_then(|s| name(s).ok())
+            && declared != app
+        {
+            return None;
+        }
+        if let Some(declared) = value
+            .get("version")
+            .and_then(Value::as_str)
+            .and_then(|s| Version::parse(s).ok())
+            && declared.spelling != version.spelling
+        {
+            return None;
+        }
+    }
+    Some((app, version))
+}
+
 fn legacy_bundle(path: &Path, archive: bool) -> Option<(String, Option<Version>)> {
     let file = path.file_name()?.to_str()?;
     let stem = if archive {

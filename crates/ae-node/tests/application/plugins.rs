@@ -2573,3 +2573,58 @@ fn plugin_operator_environment_foreground_retains_release_snapshot_until_reopen(
         expected.map(|value| json!({"found":true,"value":value}))
     );
 }
+
+#[tokio::test]
+async fn plugin_descriptor_selection_activates_the_latest_dependency_and_serves_all_roots() {
+    let lab = lab();
+    package(&lab, "main", "1.10", true, json!([]));
+    package(&lab, "worker", "1", true, json!([{"name":"main"}]));
+    package(&lab, "other", "1", true, json!([]));
+    select(&lab, &["worker", "other"]);
+    let root = lab.0.join("plugins");
+    let damaged = [("main-1.010", ""), ("main-1.2", "{"), ("unused-1", "{} {}")];
+    for (name, bytes) in damaged {
+        let directory = root.join(name);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("plugin.json"), bytes).unwrap();
+    }
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    for name in ["worker", "other"] {
+        active(&handle, name).await;
+        assert_eq!(
+            call(&handle, name, "increment", json!({})).await["counter"],
+            1
+        );
+    }
+    assert_eq!(
+        call(&handle, "main", "state", json!({})).await["version"],
+        "1.10"
+    );
+    assert_eq!(handle.status().packages.len(), 3);
+    assert!(
+        handle
+            .status()
+            .packages
+            .iter()
+            .all(|p| p.phase == Phase::Active)
+    );
+    assert!(
+        matches!(handle.call("unused","state",json!({})),Err(plugins::Error::Missing(name)) if name=="unused")
+    );
+    assert!(running.handle().status().ready);
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+    assert!(
+        handle
+            .status()
+            .packages
+            .iter()
+            .all(|p| p.joined && p.failure.is_none())
+    );
+    for (name, bytes) in damaged {
+        assert_eq!(
+            std::fs::read_to_string(root.join(name).join("plugin.json")).unwrap(),
+            bytes
+        );
+    }
+}

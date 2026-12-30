@@ -2432,3 +2432,140 @@ fn plugin_operator_environment_unrepresentable_terms_are_errors_when_selected() 
         Ok(Some(json!(42)))
     );
 }
+
+fn write_plugin_descriptor(temp: &Temp, directory: &str, contents: &str) {
+    let path = temp.0.join("plugins").join(directory);
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("plugin.json"), contents).unwrap();
+}
+
+#[test]
+fn plugin_descriptor_selection_defers_only_identifiable_inactive_errors() {
+    let temp = Temp::new();
+    temp.package("main", "1.10", json!({}));
+    temp.package("other", "1", json!({}));
+    let root = temp.0.join("plugins");
+    let limits = Limits::default();
+    for (broken, error) in [
+        ("{", "JSON"),
+        ("", "JSON"),
+        ("{} {}", "JSON"),
+        ("null", "format"),
+        (
+            r#"{"name":"unused","version":"1","format":"unknown"}"#,
+            "format",
+        ),
+        (
+            r#"{"format":"aeternity-rust-plugin-v1","version":"1"}"#,
+            "name",
+        ),
+        (
+            r#"{"format":"aeternity-rust-plugin-v1","name":"unused"}"#,
+            "version",
+        ),
+        (
+            r#"{"format":"aeternity-rust-plugin-v1","name":"unused","version":"bad"}"#,
+            "numeric version",
+        ),
+    ] {
+        write_plugin_descriptor(&temp, "unused-1", broken);
+        let selected =
+            Catalog::configured(&root, &["main".into(), "other".into()], &limits).unwrap();
+        assert_eq!(
+            selected.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["main", "other"]
+        );
+        assert!(
+            Catalog::configured(&root, &["absent".into()], &limits)
+                .unwrap()
+                .is_empty()
+        );
+        for names in [vec!["unused".into()], vec!["main".into(), "unused".into()]] {
+            assert!(
+                matches!(Catalog::configured(&root,&names,&limits),Err(Error::Manifest(reason)) if reason==error)
+            );
+        }
+        assert!(
+            matches!(Catalog::discover(&root,&limits),Err(Error::Manifest(reason)) if reason==error)
+        );
+    }
+}
+
+#[test]
+fn plugin_descriptor_selection_follows_numeric_rank_and_dependency_pins() {
+    let temp = Temp::new();
+    temp.package("main", "1.10", json!({}));
+    temp.package("worker", "1", json!({"dependencies":[{"name":"main"}]}));
+    temp.package(
+        "pinned",
+        "1",
+        json!({"dependencies":[{"name":"main","version":"1.10"}]}),
+    );
+    temp.package(
+        "old",
+        "1",
+        json!({"dependencies":[{"name":"main","version":"1.2"}]}),
+    );
+    let root = temp.0.join("plugins");
+    let selected = |name: &str| Catalog::configured(&root, &[name.to_owned()], &Limits::default());
+    write_plugin_descriptor(&temp, "main-1.2", "{");
+    write_plugin_descriptor(&temp, "main-1.010", "");
+    write_plugin_descriptor(&temp, "unused-1", "{} {}");
+    for name in ["main", "worker", "pinned"] {
+        let packages = selected(name).unwrap();
+        assert_eq!(packages[0].version.to_string(), "1.10");
+        assert_eq!(packages.last().unwrap().name, name);
+        packages[0].verify().unwrap();
+    }
+    assert!(matches!(selected("old"), Err(Error::Manifest("JSON"))));
+    write_plugin_descriptor(&temp, "main-1.11", "{}");
+    for name in ["main", "worker"] {
+        assert!(matches!(selected(name), Err(Error::Manifest("format"))));
+    }
+    assert_eq!(selected("pinned").unwrap()[0].version.to_string(), "1.10");
+    // Repairing the next version re-enables automatic selection on a fresh scan.
+    temp.package("main", "1.11", json!({}));
+    assert_eq!(selected("worker").unwrap()[0].version.to_string(), "1.11");
+}
+
+#[test]
+fn plugin_descriptor_selection_preserves_ties_limits_and_ambiguity_errors() {
+    let temp = Temp::new();
+    temp.package("warm", "1", json!({}));
+    temp.package("main", "1.010", json!({}));
+    temp.package("worker", "1", json!({"dependencies":[{"name":"main"}]}));
+    write_plugin_descriptor(&temp, "main-1.10", "{");
+    let root = temp.0.join("plugins");
+    let limits = Limits::default();
+    let selected = |name: &str| Catalog::configured(&root, &[name.to_owned()], &limits);
+    assert_eq!(selected("warm").unwrap().len(), 1);
+    for name in ["worker", "main"] {
+        assert!(matches!(selected(name), Err(Error::Manifest("JSON"))));
+    }
+    let bounded = Limits {
+        manifest_bytes: 256,
+        ..Default::default()
+    };
+    write_plugin_descriptor(&temp, "unused-2", &"x".repeat(257));
+    assert!(matches!(
+        Catalog::configured(&root, &["warm".into()], &bounded),
+        Err(Error::Limit("package file bytes"))
+    ));
+    write_plugin_descriptor(&temp, "unused-2", r#"{"name":"different"}"#);
+    assert!(matches!(selected("warm"), Err(Error::Manifest("format"))));
+    write_plugin_descriptor(&temp, "unused-2", r#"{"version":"02"}"#);
+    assert!(matches!(selected("warm"), Err(Error::Manifest("format"))));
+    write_plugin_descriptor(&temp, "unused-2", "{}");
+    write_plugin_descriptor(&temp, "unversioned", "[");
+    assert!(matches!(selected("warm"), Err(Error::Manifest("JSON"))));
+    // A second valid descriptor claiming the same exact identity is ambiguous.
+    write_plugin_descriptor(
+        &temp,
+        "unversioned",
+        r#"{"format":"aeternity-rust-plugin-v1","name":"main","version":"1.10"}"#,
+    );
+    assert!(matches!(
+        selected("warm"),
+        Err(Error::Manifest("duplicate package version"))
+    ));
+}
