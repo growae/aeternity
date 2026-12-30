@@ -756,3 +756,20 @@ async fn reconnect_raised_ack_tracks_nested_rlp_boundaries_and_list_terms() {
 async fn reconnect_raised_ack_preserves_missing_channel_after_rollback() {
     super::run(super::Case::Reconnect(Case::LostChannel)).await;
 }
+
+#[tokio::test]
+async fn reconnect_nested_ack_signature_size_preserves_the_first_mismatch() {
+    for (case, bytes) in failure::NESTED_ACKS.iter() {
+        if case.contains("signature") || case == "payer_ga" {
+            super::run(super::Case::Reconnect(Case::DecodeBytes(bytes))).await;
+        }
+    }
+}
+#[tokio::test]
+async fn reconnect_nested_ack_transaction_uses_the_failing_payload() {
+    for (case, bytes) in failure::NESTED_ACKS.iter() {
+        if !case.contains("signature") && case != "payer_ga" {
+            super::run(super::Case::Reconnect(Case::DecodeBytes(bytes))).await;
+        }
+    }
+}

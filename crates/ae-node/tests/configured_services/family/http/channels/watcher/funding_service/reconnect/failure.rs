@@ -347,6 +347,9 @@ pub(super) async fn lost_channel(running: &mut owner::Running) {
 fn decode_term(reason: &ae_node::channels::client::ExitReason, bytes: &[u8]) {
     use ae_codec::rlp::Rlp::{Bytes, List};
     use ae_node::channels::client::ExitReason;
+    if let Some((name, _)) = NESTED_ACKS.iter().find(|(_, input)| input == bytes) {
+        return check_nested(reason, name);
+    }
     match bytes {
         [0xc4, ..] => {
             let (tag, value, input, tail) = reason.trailing_list_term().expect("trailing list");
@@ -369,6 +372,66 @@ fn decode_term(reason: &ae_node::channels::client::ExitReason, bytes: &[u8]) {
                 _ => panic!("unexpected packet"),
             };
             assert_eq!(reason.badmatch_binary_term(), Some(("badmatch", expected)));
+        }
+    }
+}
+
+// OTP 26, aetx_sign and aesc_fsm at fa2a6d7. Each input is the complete
+// acknowledgement transaction, including all signed wrappers.
+pub(super) static NESTED_ACKS: std::sync::LazyLock<Vec<(String, Vec<u8>)>> =
+    std::sync::LazyLock::new(|| {
+        let entries: Vec<(String, String)> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/reestablish_nested_ack.json"
+        )))
+        .unwrap();
+        assert_eq!(entries.len(), 12);
+        entries
+            .into_iter()
+            .map(|(name, bytes)| (name, hex::decode(bytes).unwrap()))
+            .collect()
+    });
+fn check_nested(reason: &ae_node::channels::client::ExitReason, name: &str) {
+    use ae_codec::rlp::Rlp::{Bytes, List};
+    use ae_node::channels::client::ExitReason;
+    match name {
+        "inner_binary" => assert_eq!(
+            reason.trailing_binary_term(),
+            Some(("trailing", &[1u8][..], &[1u8, 2][..], &[2u8][..]))
+        ),
+        "inner_list" | "ga_both_list" => assert_eq!(
+            reason.trailing_list_term(),
+            Some((
+                "trailing",
+                vec![Bytes(&[1]), List(vec![Bytes(&[2]), Bytes(&[3])])],
+                &[0xc4, 1, 0xc2, 2, 3, 5][..],
+                &[5u8][..]
+            ))
+        ),
+        "inner_empty" => assert_eq!(*reason, ExitReason::Exception("function_clause".into())),
+        "ga2_length" => assert_eq!(
+            *reason,
+            ExitReason::Exception("leading_zeroes_in_size".into())
+        ),
+        "inner_tx" | "payer_inner" => assert_eq!(
+            reason.badmatch_binary_term(),
+            Some(("badmatch", &[4u8, 2][..]))
+        ),
+        _ => {
+            let expected: &[u8] = match name {
+                "short_signature" | "ga1_signature" | "payer_ga" => &[3, 4],
+                "empty_signature" => &[],
+                "long_signature" => &[6; 65],
+                _ => panic!("unexpected case {name}"),
+            };
+            assert!(
+                !matches!(reason, ExitReason::TransactionDecode(_)),
+                "lost the signed transaction match for {name}"
+            );
+            assert_eq!(
+                reason.badmatch_signature_term(),
+                Some(("badmatch", (expected.len(), expected)))
+            );
         }
     }
 }

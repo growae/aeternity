@@ -26,6 +26,8 @@ pub enum ExitReason {
     // Keep the encoded list once. Decode only when the caller inspects it.
     TrailingList(Arc<[u8]>),
     BadmatchBinary(Arc<[u8]>),
+    // aetx_sign:assert_sigs_size/1 matches {Size, Signature} in wire order.
+    BadmatchSignature(Arc<[u8]>),
     MissingChannel,
     // A raised callback for which the backend did not return a native term.
     UnclassifiedException,
@@ -70,6 +72,12 @@ impl ExitReason {
         };
         Some(("badmatch", bytes))
     }
+    pub fn badmatch_signature_term(&self) -> Option<(&'static str, (usize, &[u8]))> {
+        let Self::BadmatchSignature(signature) = self else {
+            return None;
+        };
+        Some(("badmatch", (signature.len(), signature)))
+    }
     pub fn missing_channel_term(&self) -> Option<(&'static str, (&'static str, &'static str))> {
         matches!(self, Self::MissingChannel).then_some(("badmatch", ("error", "not_found")))
     }
@@ -88,6 +96,7 @@ impl ExitReason {
                 | Self::TrailingBinary(_)
                 | Self::TrailingList(_)
                 | Self::BadmatchBinary(_)
+                | Self::BadmatchSignature(_)
                 | Self::MissingChannel
                 | Self::UnclassifiedException
                 | Self::TransactionDecode(_)
@@ -103,6 +112,7 @@ impl ExitReason {
             Self::MissingChannel | Self::UnclassifiedException => 64,
             Self::TrailingList(bytes)
             | Self::BadmatchBinary(bytes)
+            | Self::BadmatchSignature(bytes)
             | Self::TrailingBinary(bytes) => bytes.len().saturating_add(64),
             Self::TransactionDecode(_) => std::mem::size_of::<ae_tx::Error>().saturating_add(64),
             Self::IllegalTemplateOrValues(fields) => match fields.as_ref() {
