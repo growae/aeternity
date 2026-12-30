@@ -4,27 +4,31 @@ use ae_tx::{OracleOperation, OracleTransaction, Transaction, TransactionLeaf};
 use ae_types::{AccountPublicKey, Id, IdTag, Signature};
 use std::sync::Arc;
 
+pub(super) fn oracle(sender: AccountPublicKey, query: &[u8], nonce: u8) -> Arc<Signed> {
+    let mut tx = OracleTransaction::new(
+        sender,
+        OracleOperation::Query {
+            oracle: Id::new(IdTag::Oracle, [2; 32]),
+            query: query.to_vec(),
+            query_fee: 7.into(),
+            query_ttl: Ttl::Delta(10.into()),
+            response_ttl: 20.into(),
+        },
+    )
+    .unwrap();
+    tx.set_nonce(u64::from(nonce).into());
+    tx.set_fee(4_000_000_000_000_000u64.into());
+    let signed = Signed::new(
+        Transaction::new(TransactionLeaf::Oracle(tx)),
+        vec![Signature([nonce; 64])],
+    );
+    Arc::new(signed)
+}
+
 fn pool(sender: AccountPublicKey, query: &[u8]) -> Pool {
     let mut pool = Pool::new(Default::default(), Default::default(), 0);
     for nonce in 1..=12u8 {
-        let mut tx = OracleTransaction::new(
-            sender,
-            OracleOperation::Query {
-                oracle: Id::new(IdTag::Oracle, [2; 32]),
-                query: query.to_vec(),
-                query_fee: 7.into(),
-                query_ttl: Ttl::Delta(10.into()),
-                response_ttl: 20.into(),
-            },
-        )
-        .unwrap();
-        tx.set_nonce(u64::from(nonce).into());
-        tx.set_fee(4_000_000_000_000_000u64.into());
-        let signed = Signed::new(
-            Transaction::new(TransactionLeaf::Oracle(tx)),
-            vec![Signature([nonce; 64])],
-        );
-        pool.force_push(Arc::new(signed), Default::default())
+        pool.force_push(oracle(sender, query, nonce), Default::default())
             .unwrap();
     }
     pool
@@ -45,6 +49,11 @@ pub(super) fn check(request: impl Fn(&Pool, AccountPublicKey, bool, bool) -> (u1
             "b681839d4d901625d2543ea036f3c5d75da10950431b34ae51834e5354e8207c",
             "df4fa78f86b9f0c6aa498fc0b9a8c14860962a5fd4e08ad56d42232f130bd5d2",
         ),
+        (
+            vec![0; 128 << 10],
+            "7bc3c84220a250c873262ca5c5ee088260dfa3436f48a1b23105f0fb44371ee7",
+            "f53dfbddbe887d55cc0caa4554558a54c560ee7d0adc4f58223eee0735d988bb",
+        ),
     ] {
         assert_eq!(query.len(), 128 << 10);
         let pool = pool(sender, &query);
@@ -55,11 +64,15 @@ pub(super) fn check(request: impl Fn(&Pool, AccountPublicKey, bool, bool) -> (u1
         ] {
             let (status, body) = request(&pool, sender, v3, as_strings);
             assert_eq!(status, 200);
-            assert!(body.len() < 8 << 20);
             assert_eq!(hex::encode(ae_crypto::sha256(&body).0), expected);
         }
     }
-    // The same size in NULs expands past 8 MiB. Never return a partial page.
-    let pool = pool(sender, &vec![0; 128 << 10]);
-    assert_eq!(request(&pool, sender, true, false).0, 503);
+    // This larger snapshot fits the pool read but exceeds the combined
+    // response and work allowance. Never return a truncated success.
+    let pool = pool(sender, &vec![0; 256 << 10]);
+    for (v3, strings) in [(false, false), (true, false), (true, true)] {
+        let (status, body) = request(&pool, sender, v3, strings);
+        assert_eq!(status, 503);
+        assert_eq!(body, br#"{"reason":"Temporary overload"}"#);
+    }
 }

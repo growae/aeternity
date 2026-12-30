@@ -202,3 +202,73 @@ async fn pending_transactions_http_respects_debug_gate_and_cuckoo_owner_without_
         assert!(within(running.shutdown()).await.unwrap().status().joined);
     }
 }
+
+#[allow(dead_code)]
+#[path = "../../../common/pending_oracle.rs"]
+mod pending_oracle;
+
+#[tokio::test]
+async fn pending_oracle_escaped_pages_reach_both_listeners_intact() {
+    let lab = Lab::new();
+    let sender = ae_types::AccountPublicKey([1; 32]);
+    let account = api::encode(ApiType::AccountPubkey, sender.as_ref());
+    // The account endpoint checks chain state before consulting the pool.
+    lab.write(
+        "alloc.json",
+        serde_json::to_vec(&json!({ (account.clone()): 1_000_000_000_000_000_000u64 })).unwrap(),
+    );
+    let p = super::internal::prepared(&lab, false, true);
+    let db = p.configured().chain().database().clone();
+    let mut running = p.launch(commands(&lab), || Ok(Default::default())).unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let workers = h.pow().unwrap().workers().unwrap();
+    let pool = workers.bindings().admission.current().unwrap().client;
+    let query = vec![0; 128 << 10];
+    for nonce in 1..=12 {
+        pool.force_push(pending_oracle::oracle(sender, &query, nonce))
+            .unwrap()
+            .await
+            .unwrap();
+    }
+    let revision = db.pool_view().unwrap().revision();
+    let mut external = config();
+    external.groups.insert("account".into());
+    let mut private = internal();
+    external.timeout = Duration::from_secs(10);
+    private.timeout = external.timeout;
+    let listeners = running
+        .listen_http_group(vec![external, private], None)
+        .await
+        .unwrap();
+    let [public, debug] = listeners.as_slice() else {
+        panic!("expected both pending transaction listeners");
+    };
+    // Compare the complete wire bodies from the original handlers, including
+    // encoded_tx, escaped query bytes and the integer formatting of each API.
+    let numbers = "7bc3c84220a250c873262ca5c5ee088260dfa3436f48a1b23105f0fb44371ee7";
+    let strings = "f53dfbddbe887d55cc0caa4554558a54c560ee7d0adc4f58223eee0735d988bb";
+    for (address, route) in [
+        (public.status().address, format!("accounts/{account}")),
+        (debug.status().address, "debug".into()),
+    ] {
+        for (version, as_strings, length, expected) in [
+            ("v2", false, 11_543_758, numbers),
+            ("v3", false, 11_543_758, numbers),
+            ("v3", true, 11_543_926, strings),
+        ] {
+            let path =
+                format!("/{version}/{route}/transactions/pending?int-as-string={as_strings}");
+            let (status, _, body) = request(
+                address,
+                &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
+            assert_eq!(status, 200, "{path}");
+            assert_eq!(body.len(), length, "{path}");
+            assert_eq!(hex::encode(ae_crypto::sha256(&body).0), expected, "{path}");
+            assert_eq!(db.pool_view().unwrap().revision(), revision);
+        }
+    }
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+}

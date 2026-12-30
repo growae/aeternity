@@ -25,9 +25,8 @@ fn failure(error: worker::Error) -> Response {
     }
 }
 fn render(txs: &[std::sync::Arc<ae_mempool::pool::Signed>]) -> Response {
-    match transaction::list(
+    match transaction::pending_list(
         txs,
-        transaction::Location::Pending,
         transaction::Limits {
             json_bytes: 8 << 20,
             work_bytes: 64 << 20,

@@ -307,3 +307,50 @@ fn pending_oracle_text_charges_normalized_json_before_emission() {
         assert_eq!(render(width, work - 1), Err(Error::ResourceLimit));
     }
 }
+
+#[test]
+fn pending_list_shares_only_unused_reservation_after_work() {
+    let spend = Spend::new(AccountPublicKey([1; 32]), Id::new(IdTag::Account, [2; 32])).unwrap();
+    let txs = [SignedTransaction::new(
+        Transaction::new(TransactionLeaf::Spend(spend)),
+        vec![],
+    )];
+    let limits = Limits::default();
+    let budget = Budget {
+        json: Cell::new(limits.json_bytes),
+        work: Cell::new(limits.work_bytes),
+    };
+    let expected = list_with(&txs, Location::Pending, limits, &budget).unwrap();
+    let json = limits.json_bytes - budget.json.get();
+    let work = limits.work_bytes - budget.work.get();
+    let original = Limits {
+        json_bytes: json,
+        work_bytes: work,
+        ..limits
+    };
+    // A previously accepted request can still use every byte of both credits.
+    assert_eq!(pending_list(&txs, original).unwrap(), expected);
+    let short = Limits {
+        work_bytes: work - 1,
+        ..limits
+    };
+    assert_eq!(pending_list(&txs, short), Err(Error::ResourceLimit));
+
+    // One less JSON credit requires the full three growing buffers to fit.
+    let base = json - 1;
+    let pooled = Limits {
+        json_bytes: base,
+        work_bytes: work + 6 * json - 2 * base,
+        ..limits
+    };
+    assert_eq!(
+        list(&txs, Location::Pending, pooled),
+        Err(Error::ResourceLimit)
+    );
+    assert_eq!(pending_list(&txs, pooled).unwrap(), expected);
+    let short = Limits {
+        work_bytes: pooled.work_bytes - 1,
+        ..pooled
+    };
+    assert_eq!(pending_list(&txs, short), Err(Error::ResourceLimit));
+}

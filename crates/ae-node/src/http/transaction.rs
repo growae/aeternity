@@ -273,15 +273,52 @@ pub(super) fn list<T: std::borrow::Borrow<SignedTransaction<Transaction>>>(
         json: Cell::new(limits.json_bytes),
         work: Cell::new(limits.work_bytes),
     };
+    list_with(txs, location, limits, &budget)
+}
+
+// Both pending endpoints reserve at least work_bytes + 2 * json_bytes.
+// Keep the original JSON allowance even if all work was spent. A larger
+// page must fit the unused reservation, including capacity for the Value
+// tree, serde buffer and overlapping separator replacement buffer. Allow
+// growth to twice the charged size for each. These are operational credits,
+// not a measurement of allocator overhead.
+pub(super) fn pending_list<T: std::borrow::Borrow<SignedTransaction<Transaction>>>(
+    txs: &[T],
+    limits: Limits,
+) -> Result<Value, Error> {
+    let allowance = |work| {
+        let available = limits.json_bytes.saturating_mul(2).saturating_add(work);
+        limits.json_bytes.max(available / (3 * 2))
+    };
+    // Bound every field before allocation. Check again with actual work
+    // deducted before handing the complete page to the JSON serializer.
+    let ceiling = allowance(limits.work_bytes);
+    let budget = Budget {
+        json: Cell::new(ceiling),
+        work: Cell::new(limits.work_bytes),
+    };
+    let body = list_with(txs, Location::Pending, limits, &budget)?;
+    if ceiling - budget.json.get() > allowance(budget.work.get()) {
+        return Err(Error::ResourceLimit);
+    }
+    Ok(body)
+}
+
+fn list_with<T: std::borrow::Borrow<SignedTransaction<Transaction>>>(
+    txs: &[T],
+    location: Location,
+    limits: Limits,
+    budget: &Budget,
+) -> Result<Value, Error> {
     // All mined entries in this response refer to the same microblock.
     let block_hash = (txs.len() > 1).then(OnceCell::new);
-    let mut out = Object::new(&budget)?;
+    let mut out = Object::new(budget)?;
     out.insert(
         "transactions",
         budget.array(txs, |tx| {
             let tx = tx.borrow();
             budget.input(tx.transaction().view(), limits)?;
-            signed_with(tx, location, &budget, block_hash.as_ref())
+            signed_with(tx, location, budget, block_hash.as_ref())
         })?,
     )?;
     Ok(out.finish())

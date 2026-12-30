@@ -262,14 +262,13 @@ fn body(operation: &Operation, reply: Reply) -> Result<Value, Response> {
     match reply {
         Reply::Account(info) => account_body(info),
         Reply::Nonce(n) => number(&n).map(|n| json!({"next_nonce":n})),
-        Reply::Pending(txs) => transaction::list(&txs, transaction::Location::Pending, limits())
-            .map_err(|e| {
-                if e == transaction::Error::ResourceLimit {
-                    Response::unavailable(true)
-                } else {
-                    Response::internal()
-                }
-            }),
+        Reply::Pending(txs) => transaction::pending_list(&txs, limits()).map_err(|e| {
+            if e == transaction::Error::ResourceLimit {
+                Response::unavailable(true)
+            } else {
+                Response::internal()
+            }
+        }),
         Reply::StateError(e) => Err(state_error(operation, e)),
         Reply::PoolError(e) => Err(pool_error(e)),
     }
