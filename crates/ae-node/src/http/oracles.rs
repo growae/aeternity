@@ -15,6 +15,11 @@ use std::sync::Arc;
 
 const JSON_BYTES: usize = 8 << 20;
 const INTEGER_WORK: usize = 64 << 20;
+// A retained 8 MiB page expands to at most 11 MiB of padded Base64.
+// Reserve room for 1,000 row envelopes and decimal conversion under the
+// existing integer work limit. Both the model and the final output fit
+// within the worker's existing 48 MiB rendering reservation.
+const PAGE_BYTES: usize = 14 << 20;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Selection {
     Metadata,
@@ -272,9 +277,14 @@ fn query_body(q: Query) -> Result<Value, Response> {
         json!({"id":api::encode(ApiType::OracleQueryId,&q.id),"sender_id":api::encode_id(q.sender),"sender_nonce":super::accounts::number(&q.sender_nonce)?,"oracle_id":api::encode_id(q.oracle),"query":api::encode(ApiType::OracleQuery,&q.query),"response":api::encode(ApiType::OracleResponse,q.response.as_deref().unwrap_or_default()),"ttl":super::accounts::number(&q.expires_by)?,"response_ttl":{"type":"delta","value":super::accounts::number(&q.response_ttl)?},"fee":super::accounts::number(&q.fee)?}),
     )
 }
-fn body(reply: Reply) -> Result<Value, Response> {
+fn prepare(reply: Reply) -> Result<(Value, usize), Response> {
+    let limit = if matches!(reply, Reply::Queries(_)) {
+        PAGE_BYTES
+    } else {
+        JSON_BYTES
+    };
     let mut budget = Budget {
-        json: JSON_BYTES,
+        json: limit,
         integers: INTEGER_WORK,
     };
     // Charge the whole response before any decimal/Base64/text conversion.
@@ -282,16 +292,25 @@ fn body(reply: Reply) -> Result<Value, Response> {
         Reply::Metadata(o) => budget.oracle(o)?,
         Reply::Query(q) => budget.query(q)?,
         Reply::Queries(qs) => {
-            if qs.len() > 1000 {
+            let limits = ae_chain::oracle::Limits::default();
+            if qs.len() > limits.returned_items {
                 return Err(Response::unavailable(true));
             }
+            // Keep raw payloads within the reader's admission limit, independently
+            // of their expanded wire representation. The reader also charges
+            // serialized metadata and the storage for each Query.
+            let mut remaining = limits.retained_bytes;
             budget.charge(64)?;
             for q in qs {
+                remaining = remaining
+                    .checked_sub(q.query.len())
+                    .and_then(|r| r.checked_sub(q.response.as_ref().map_or(0, Vec::len)))
+                    .ok_or_else(|| Response::unavailable(true))?;
                 budget.query(q)?;
             }
         }
     }
-    match reply {
+    let value = match reply {
         Reply::Metadata(o) => {
             let format = |raw: &[u8]| {
                 if o.abi_version == 1.into() || o.abi_version == 3.into() {
@@ -305,20 +324,54 @@ fn body(reply: Reply) -> Result<Value, Response> {
             )
         }
         Reply::Query(q) => query_body(q),
-        Reply::Queries(qs) => Ok(
-            json!({"oracle_queries":qs.into_iter().map(query_body).collect::<Result<Vec<_>,_>>()?}),
-        ),
-    }
+        Reply::Queries(qs) => {
+            // Move rows into the page. json! on the complete Vec would
+            // serialize all values into a second tree.
+            let rows = qs
+                .into_iter()
+                .map(query_body)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Value::Object(serde_json::Map::from_iter([(
+                "oracle_queries".to_owned(),
+                Value::Array(rows),
+            )])))
+        }
+    }?;
+    Ok((value, limit - budget.json))
 }
-pub(super) fn finish(op: &Operation, mut value: Value, v3: bool, strings: bool) -> Response {
+
+#[cfg(test)]
+fn body(reply: Reply) -> Result<Value, Response> {
+    prepare(reply).map(|(value, _)| value)
+}
+pub(super) fn finish(op: &Operation, value: Value, v3: bool, strings: bool) -> Response {
+    finish_with_limit(op, value, v3, strings, None)
+}
+fn finish_with_limit(
+    op: &Operation,
+    mut value: Value,
+    v3: bool,
+    strings: bool,
+    page_limit: Option<usize>,
+) -> Response {
     if strings {
         response::integers_as_strings(&mut value);
     }
-    if super::model::valid(op.name(), &value, v3) {
-        Response::json(200, value)
-    } else {
-        Response::invalid_response()
+    if !super::model::valid(op.name(), &value, v3) {
+        return Response::invalid_response();
     }
+    let Some(limit) = page_limit else {
+        return Response::json(200, value);
+    };
+    // Serialize only a fully validated page. A failed reservation or write
+    // discards the entire response rather than publishing a partial list.
+    let Some(mut output) = response::PageOutput::new(limit) else {
+        return Response::unavailable(true);
+    };
+    if serde_json::to_writer(&mut output, &value).is_err() {
+        return Response::unavailable(true);
+    }
+    Response::raw_json(200, output.into_bytes())
 }
 fn render(op: &Operation, result: Result<Reply, Error>, v3: bool, strings: bool) -> Response {
     // Absence of state is a successful empty list only for the list operation.
@@ -328,8 +381,14 @@ fn render(op: &Operation, result: Result<Reply, Error>, v3: bool, strings: bool)
         }
         result => result,
     };
-    match result.map_err(|e| failure(&op.selection, e)).and_then(body) {
-        Ok(value) => finish(op, value, v3, strings),
+    match result
+        .map_err(|e| failure(&op.selection, e))
+        .and_then(prepare)
+    {
+        Ok((value, limit)) => {
+            let page_limit = matches!(op.selection, Selection::Queries { .. }).then_some(limit);
+            finish_with_limit(op, value, v3, strings, page_limit)
+        }
         Err(r) => r,
     }
 }

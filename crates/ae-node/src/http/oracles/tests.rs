@@ -144,7 +144,7 @@ fn oracle_query_pages_charge_padded_base64_for_both_fields() {
 #[test]
 fn oracle_response_budgets_reject_whole_pages_and_sum_decimal_work_before_rendering() {
     let mut q = query_record();
-    q.query = vec![0; 6144];
+    q.query = vec![0; ae_chain::oracle::Limits::default().retained_bytes / 1000 + 1];
     assert_eq!(body(Reply::Queries(vec![q; 1000])).unwrap_err().status, 503);
     let mut q = query_record();
     q.fee = Unsigned::from_field_bytes(&vec![255; 6000]).unwrap();
@@ -431,4 +431,160 @@ fn cowboy_parameter_oracle_pages_match_cursor_filter_and_string_mode() {
             assert_eq!(hex::encode(ae_crypto::sha256(&response.body).0), digest);
         }
     }
+}
+
+fn large_oracle_rows() -> Vec<Query> {
+    let key = |n: u8| {
+        let mut bytes = [0; 32];
+        bytes[31] = n;
+        bytes
+    };
+    // The original listener served 1,000 queries, half of them answered,
+    // in trie order. Include serialized metadata in the reader budget.
+    let mut retained = 0;
+    let mut rows: Vec<_> = (1..=1000u16)
+        .map(|n| {
+            let closed = n % 2 == 0;
+            let mut row = Query::new(
+                ae_types::Id::new(ae_types::IdTag::Oracle, key(1)),
+                ae_types::AccountPublicKey(key(9)),
+                u64::from(n).into(),
+                n.to_be_bytes().repeat(if closed { 1792 } else { 3584 }),
+                7.into(),
+                101.into(),
+                9.into(),
+            )
+            .unwrap();
+            if closed {
+                row.response = Some([42, 255].repeat(1792));
+            }
+            retained += row.serialize().unwrap().len() + std::mem::size_of::<Query>();
+            row
+        })
+        .collect();
+    assert!(retained <= ae_chain::oracle::Limits::default().retained_bytes);
+    rows.sort_unstable_by_key(|row| row.id);
+    rows
+}
+
+fn large_oracle_operation() -> Operation {
+    route(&[
+        b"oracles",
+        b"ok_11111111111111111111111111111118qjnEr",
+        b"queries",
+    ])
+    .unwrap()
+}
+
+#[test]
+fn native_large_oracle_page_preserves_every_encoded_query() {
+    let rows = large_oracle_rows();
+    for (v3, query, len, expected) in [
+        (
+            false,
+            "limit=1000",
+            9853369,
+            "79c80942067075a5a4748a0ef5ef7c8e74067d7ad85a8c1fb002503b9dcdfafd",
+        ),
+        (
+            true,
+            "limit=1000",
+            9853369,
+            "79c80942067075a5a4748a0ef5ef7c8e74067d7ad85a8c1fb002503b9dcdfafd",
+        ),
+        (
+            true,
+            "limit=1000&int-as-string=true",
+            9861369,
+            "47384bc686c687eb9f11067d7e4a77ecb3f409a30a93767a90ca5396ea58231c",
+        ),
+    ] {
+        let mut op = large_oracle_operation();
+        op.validate(query).unwrap();
+        let strings = v3 && super::super::transport::strings(query).unwrap();
+        let response = render(&op, Ok(Reply::Queries(rows.clone())), v3, strings);
+        assert_eq!(response.status, 200, "{v3} {query}");
+        assert_eq!(response.body.len(), len);
+        assert_eq!(hex::encode(ae_crypto::sha256(&response.body).0), expected);
+    }
+}
+
+#[test]
+fn native_large_oracle_page_keeps_the_page_boundary_and_filter() {
+    let rows = large_oracle_rows();
+    for (query, len, expected) in [
+        (
+            "type=all",
+            197062,
+            "bad7a69a35a55f8b3e20ab6ad87e5f9d67410a988fdd1033bf2cc3b27d4befd7",
+        ),
+        (
+            "limit=1000&type=open",
+            4927701,
+            "7fa4ca5cf80232157e317b74f143ec31fa68d710ba5aec162d8824c10d705b86",
+        ),
+        (
+            "limit=1000&type=closed",
+            4925688,
+            "15934bbaba181327e43cab7b4821d832b8d20550f9a48934fd1bee84ee27410e",
+        ),
+        (
+            "limit=800",
+            7882581,
+            "b1f3bf7addbdcc26dbbf78c7d3315be05738f73c967b0910c1ff552d0341c85e",
+        ),
+    ] {
+        let mut op = large_oracle_operation();
+        op.validate(query).unwrap();
+        let (_, Kind::Queries { filter, limit, .. }) = op.decode().unwrap() else {
+            panic!("expected query page")
+        };
+        let subset = rows
+            .iter()
+            .filter(|q| filter == QueryFilter::All || q.is_open() == (filter == QueryFilter::Open))
+            .take(limit)
+            .cloned()
+            .collect();
+        let response = render(&op, Ok(Reply::Queries(subset)), true, false);
+        assert_eq!(response.status, 200, "{query}");
+        assert_eq!(response.body.len(), len);
+        assert_eq!(hex::encode(ae_crypto::sha256(&response.body).0), expected);
+    }
+}
+
+#[test]
+fn native_large_oracle_page_rejects_errors_without_a_prefix() {
+    for (query, expected) in [
+        (
+            "limit=1001",
+            "6d11d3304fcb34b6daca20670ffbe9fe8b9cae53d124a6462830de17674ff06f",
+        ),
+        (
+            "limit=1000&type=other",
+            "8e49f16db9ceb49efc24c4101eb12519c3c7fbe6dbe43a15bbe6a46edb643d5b",
+        ),
+        (
+            "limit=abc",
+            "d18a5b2e6c7bd14cb59dbaa5220727ddccfb1feb90b294feb065711c5e964146",
+        ),
+    ] {
+        let response = large_oracle_operation().validate(query).unwrap_err();
+        assert_eq!(response.status, 400);
+        assert_eq!(hex::encode(ae_crypto::sha256(&response.body).0), expected);
+    }
+    let mut op = large_oracle_operation();
+    op.validate("limit=1000").unwrap();
+    let mut rows = vec![query_record(); 1000];
+    rows[999].sender_nonce = Unsigned::from_field_bytes(&[255; 9]).unwrap();
+    let invalid = render(&op, Ok(Reply::Queries(rows)), false, false);
+    assert_eq!(invalid.status, 500);
+    assert!(invalid.body.is_empty());
+    let mut rows = vec![query_record(); 3];
+    for q in &mut rows {
+        q.response = Some(vec![5; 3 << 20]);
+    }
+    let busy = render(&op, Ok(Reply::Queries(rows)), true, false);
+    assert_eq!(busy.status, 503);
+    assert_eq!(busy.headers["retry-after"], "3");
+    assert_eq!(busy.body, Response::unavailable(true).body);
 }

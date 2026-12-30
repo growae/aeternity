@@ -6,11 +6,7 @@ use super::{
     Budget, Error, Limits, Location, PendingBudget, SignedTransaction, Transaction, list_with,
 };
 use serde_json::Value;
-use std::{
-    borrow::Borrow,
-    cell::Cell,
-    io::{self, Write},
-};
+use std::{borrow::Borrow, cell::Cell, io::Write};
 
 #[derive(Debug, PartialEq)]
 pub struct PendingPage {
@@ -89,49 +85,6 @@ impl PendingPage {
     }
 }
 
-// Reserve once. Append only initialized bytes, without zeroing an entire
-// large response up front or allowing serde to grow the allocation.
-struct Output {
-    bytes: Vec<u8>,
-    limit: usize,
-}
-impl Write for Output {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if buf.len() > self.limit - self.bytes.len() {
-            return Err(io::ErrorKind::WriteZero.into());
-        }
-        if buf.is_ascii() {
-            self.bytes.extend_from_slice(buf);
-            return Ok(buf.len());
-        }
-        // Escape JSX line and paragraph separators while writing. Inspect
-        // the output suffix so a UTF-8 character can span several writes.
-        // Already escaped ASCII (including literal backslashes) is unchanged.
-        for (i, &byte) in buf.iter().enumerate() {
-            let separator = matches!(byte, 0xa8 | 0xa9) && self.bytes.ends_with(&[0xe2, 0x80]);
-            let required = if separator { 4 } else { 1 };
-            if required > self.limit - self.bytes.len() {
-                return if i == 0 {
-                    Err(io::ErrorKind::WriteZero.into())
-                } else {
-                    Ok(i)
-                };
-            }
-            if separator {
-                self.bytes.truncate(self.bytes.len() - 2);
-                self.bytes
-                    .extend_from_slice(if byte == 0xa8 { br"\u2028" } else { br"\u2029" });
-            } else {
-                self.bytes.push(byte);
-            }
-        }
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 fn encode(value: Value, limit: usize) -> Option<Vec<u8>> {
     let Value::Object(mut page) = value else {
         return None;
@@ -142,11 +95,7 @@ fn encode(value: Value, limit: usize) -> Option<Vec<u8>> {
     if !page.is_empty() {
         return None;
     }
-    let mut output = Output {
-        bytes: Vec::new(),
-        limit,
-    };
-    output.bytes.try_reserve_exact(limit).ok()?;
+    let mut output = response::PageOutput::new(limit)?;
     output.write_all(br#"{"transactions":["#).ok()?;
     // Validate the complete page before encoding. Release each row once
     // written, and only publish a response after the final delimiter fits.
@@ -157,7 +106,7 @@ fn encode(value: Value, limit: usize) -> Option<Vec<u8>> {
         serde_json::to_writer(&mut output, &row).ok()?;
     }
     output.write_all(b"]}").ok()?;
-    Some(output.bytes)
+    Some(output.into_bytes())
 }
 
 #[cfg(test)]
@@ -289,17 +238,14 @@ mod tests {
         for split in 0..=raw.len() {
             let (a, b) = raw.as_bytes().split_at(split);
             for limit in [expected.len(), expected.len() - 1] {
-                let mut out = Output {
-                    bytes: Vec::with_capacity(limit),
-                    limit,
-                };
+                let mut out = response::PageOutput::new(limit).unwrap();
                 let result = out.write_all(a).and_then(|_| out.write_all(b));
                 if limit == expected.len() {
                     result.unwrap();
-                    assert_eq!(out.bytes, expected);
+                    assert_eq!(out.into_bytes(), expected);
                 } else {
                     assert!(result.is_err());
-                    assert!(out.bytes.len() <= limit);
+                    assert!(out.into_bytes().len() <= limit);
                 }
             }
         }

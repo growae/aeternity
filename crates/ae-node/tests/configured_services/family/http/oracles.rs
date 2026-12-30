@@ -13,9 +13,17 @@ fn signed(
     nonce: u64,
     operation: OracleOperation,
 ) -> Arc<SignedTransaction<Transaction>> {
+    signed_with_fee(open, nonce, operation, 100_000_000_000_000)
+}
+fn signed_with_fee(
+    open: &configured::Open,
+    nonce: u64,
+    operation: OracleOperation,
+    fee: u64,
+) -> Arc<SignedTransaction<Transaction>> {
     let mut tx = OracleTransaction::new(payer().public_key(), operation).unwrap();
     tx.set_nonce(nonce.into());
-    tx.set_fee(100_000_000_000_000u64.into());
+    tx.set_fee(fee.into());
     let mut bytes = open.chain().settings().profile().signing_prefix(false);
     bytes.extend(tx.encode());
     Arc::new(SignedTransaction::new(
@@ -450,6 +458,91 @@ async fn cowboy_header_fields_preserve_oracle_negotiation_and_preconditions() {
             } else {
                 assert_eq!(headers["content-length"], body.len().to_string().as_bytes());
             }
+        }
+    }
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+}
+
+// These 27 signed queries fit the retained page budget. Encoding their raw
+// bytes alone produces over 8 MiB, even before the per-query JSON fields.
+#[tokio::test]
+async fn committed_oracle_page_survives_base64_expansion_on_both_api_versions() {
+    let lab = Lab::new();
+    let prepared = prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()));
+    let db = prepared.configured().chain().database().clone();
+    let oracle = Id::new(IdTag::Oracle, payer().public_key().0);
+    let key = api::encode(ApiType::OraclePubkey, &oracle.value);
+    let register = signed(
+        prepared.configured(),
+        1,
+        OracleOperation::Register {
+            query_format: b"question".to_vec(),
+            response_format: b"answer".to_vec(),
+            query_fee: 7.into(),
+            oracle_ttl: Ttl::Delta(100.into()),
+            abi_version: 0.into(),
+        },
+    );
+    let mut queries = Vec::new();
+    let mut ids = Vec::new();
+    const SIZE: usize = 240 * 1024;
+    for nonce in 2..=28u64 {
+        queries.push(signed_with_fee(
+            prepared.configured(),
+            nonce,
+            OracleOperation::Query {
+                oracle,
+                query: vec![nonce as u8; SIZE],
+                query_fee: 7.into(),
+                query_ttl: Ttl::Delta(30.into()),
+                response_ttl: 10.into(),
+            },
+            6_000_000_000_000_000,
+        ));
+        ids.push((
+            ae_state::oracles::query_id(payer().public_key(), &nonce.into(), oracle.value).0,
+            nonce,
+        ));
+    }
+    ids.sort_unstable();
+    let mut running = prepared
+        .launch(commands(&lab), || Ok(Default::default()))
+        .unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let mut cfg = config();
+    cfg.groups = ["oracle".into()].into();
+    cfg.timeout = Duration::from_secs(10);
+    let http = running.listen_http(cfg).await.unwrap();
+    let address = http.status().address;
+    lifecycle::mine(&h, Kind::Key).await;
+    for tx in std::iter::once(register).chain(queries) {
+        let hash = tx.hash();
+        admit(&h, tx).await;
+        lifecycle::mine(&h, Kind::Micro).await;
+        assert!(db.view().unwrap().location(hash).unwrap().is_some());
+    }
+    for version in ["v2", "v3"] {
+        let path = format!("/{version}/oracles/{key}/queries?limit=1000&int-as-string=true");
+        let (status, headers, body) = get(address, &path).await;
+        assert_eq!(status, 200, "{version}");
+        assert!(headers["content-length"].parse::<usize>().unwrap() > 8 << 20);
+        let rows = body["oracle_queries"].as_array().unwrap();
+        assert_eq!(rows.len(), ids.len());
+        for (row, (id, nonce)) in rows.iter().zip(&ids) {
+            assert_eq!(row["id"], api::encode(ApiType::OracleQueryId, id));
+            assert_eq!(
+                row["sender_nonce"],
+                if version == "v3" {
+                    json!(nonce.to_string())
+                } else {
+                    json!(nonce)
+                }
+            );
+            let payload =
+                api::decode_as(ApiType::OracleQuery, row["query"].as_str().unwrap()).unwrap();
+            assert_eq!(payload.len(), SIZE);
+            assert!(payload.iter().all(|b| *b == *nonce as u8));
         }
     }
     assert!(within(running.shutdown()).await.unwrap().status().joined);

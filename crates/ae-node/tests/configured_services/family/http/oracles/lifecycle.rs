@@ -120,7 +120,7 @@ fn registration(owner: &Ed25519SecretKey, ttl: u64) -> Value {
         "oracle_ttl":{"type":"delta","value":ttl},"fee":FEE,"abi_version":0})
 }
 
-async fn mine(h: &node::Handle, kind: Kind) {
+pub(super) async fn mine(h: &node::Handle, kind: Kind) {
     let commands = h.commands().unwrap();
     let client = commands.client;
     let ticket = client.submit(Command::Blocks { count: 1, kind }).unwrap();

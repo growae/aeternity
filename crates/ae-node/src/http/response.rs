@@ -4,7 +4,10 @@ use super::{Config, Target};
 use ae_codec::api::{self, ApiType};
 use ae_sync::chain::query::Current;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    io::{self, Write},
+};
 
 pub(super) type Headers = BTreeMap<String, String>;
 #[derive(Debug, Clone)]
@@ -93,6 +96,61 @@ pub(super) fn escape_separators(mut encoded: String) -> String {
         }
     }
     encoded
+}
+
+// Reserve once. Append only initialized bytes, without zeroing an entire
+// large response up front or allowing serde to grow the allocation.
+pub(super) struct PageOutput {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+impl Write for PageOutput {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() > self.limit - self.bytes.len() {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        if buf.is_ascii() {
+            self.bytes.extend_from_slice(buf);
+            return Ok(buf.len());
+        }
+        // Escape JSX line and paragraph separators while writing. Inspect
+        // the output suffix so a UTF-8 character can span several writes.
+        // Already escaped ASCII (including literal backslashes) is unchanged.
+        for (i, &byte) in buf.iter().enumerate() {
+            let separator = matches!(byte, 0xa8 | 0xa9) && self.bytes.ends_with(&[0xe2, 0x80]);
+            let required = if separator { 4 } else { 1 };
+            if required > self.limit - self.bytes.len() {
+                return if i == 0 {
+                    Err(io::ErrorKind::WriteZero.into())
+                } else {
+                    Ok(i)
+                };
+            }
+            if separator {
+                self.bytes.truncate(self.bytes.len() - 2);
+                self.bytes
+                    .extend_from_slice(if byte == 0xa8 { br"\u2028" } else { br"\u2029" });
+            } else {
+                self.bytes.push(byte);
+            }
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl PageOutput {
+    pub(super) fn new(limit: usize) -> Option<Self> {
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(limit).ok()?;
+        Some(Self { bytes, limit })
+    }
+
+    pub(super) fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
 }
 
 impl Response {
