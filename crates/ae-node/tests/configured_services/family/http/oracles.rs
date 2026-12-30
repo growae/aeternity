@@ -362,3 +362,95 @@ async fn oracle_http_registers_queries_answers_paginates_and_tracks_replacement_
     assert!(running.shutdown().await.unwrap().status().joined);
     assert!(http.status().joined);
 }
+
+#[tokio::test]
+async fn cowboy_header_fields_preserve_oracle_negotiation_and_preconditions() {
+    let lab = Lab::new();
+    let prepared = prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()));
+    let mut running = prepared
+        .launch(commands(&lab), || Ok(Default::default()))
+        .unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let mut cfg = config();
+    cfg.groups = ["oracle".into()].into();
+    let server = running.listen_http(cfg).await.unwrap();
+    let address = server.status().address;
+    let extra = |count: usize| {
+        (1..=count)
+            .map(|i| format!("X-{i}: 1\r\n"))
+            .collect::<String>()
+    };
+    let many = "Accept: text/plain\r\n".repeat(128);
+    for version in ["v2", "v3"] {
+        for (fields, status, application) in [
+            (extra(63), 200, true),
+            (extra(98), 200, true),
+            (extra(99), 431, false),
+            (format!("{many}ACCEPT: application/json\r\n"), 200, true),
+            (many.clone(), 406, true),
+            (
+                format!("{many}Accept: application/json;q=bad\r\n"),
+                400,
+                true,
+            ),
+            (
+                format!("{}If-None-Match: \"tag\"\r\n", extra(97)),
+                412,
+                true,
+            ),
+            (format!("{}If-None-Match: *\r\n", extra(97)), 304, true),
+            (
+                format!("{}If-None-Match: invalid\r\n", extra(97)),
+                400,
+                false,
+            ),
+            (
+                format!("{}Accept: text/plain\r\nIf-None-Match: *\r\n", extra(96)),
+                406,
+                true,
+            ),
+        ] {
+            let path = format!(
+                "/{version}/oracles/ok_1111111111111111111111111111111uwumEe/queries?limit=1"
+            );
+            let raw = format!(
+                "GET {path} HTTP/1.1\r\nHost: localhost\r\n{fields}Connection: close\r\n\r\n"
+            );
+            let wire = within(async {
+                let mut socket = TcpStream::connect(address).await.unwrap();
+                socket.write_all(raw.as_bytes()).await.unwrap();
+                let mut wire = Vec::new();
+                socket.read_to_end(&mut wire).await.unwrap();
+                wire
+            })
+            .await;
+            let mut slots = [httparse::EMPTY_HEADER; 32];
+            let mut response = httparse::Response::new(&mut slots);
+            let end = response.parse(&wire).unwrap().unwrap();
+            assert_eq!(response.code, Some(status), "{version}");
+            let headers = response
+                .headers
+                .iter()
+                .map(|h| (h.name, h.value))
+                .collect::<std::collections::BTreeMap<_, _>>();
+            assert_eq!(headers["connection"], b"close");
+            for name in ["date", "server", "x-ae-height"] {
+                assert_eq!(headers.contains_key(name), application, "{status} {name}");
+            }
+            let body = if status == 200 {
+                br#"{"oracle_queries":[]}"#.as_slice()
+            } else {
+                b"".as_slice()
+            };
+            assert_eq!(&wire[end..], body);
+            assert_eq!(headers.contains_key("content-type"), status == 200);
+            if status == 304 {
+                assert!(!headers.contains_key("content-length"));
+            } else {
+                assert_eq!(headers["content-length"], body.len().to_string().as_bytes());
+            }
+        }
+    }
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+}

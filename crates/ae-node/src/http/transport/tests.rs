@@ -2088,3 +2088,71 @@ fn cowboy_parameter_height_stream_errors_have_no_application_headers() {
         }
     }
 }
+
+#[test]
+fn cowboy_header_fields_count_distinct_names_in_arrival_order() {
+    let config = Config::default();
+    let parse = |count: usize, extra: &str| {
+        let mut wire = "GET /v3/status HTTP/1.1\r\nHost: localhost\r\n".to_string();
+        for n in 1..=count {
+            wire.push_str(&format!("X-{n}: 1\r\n"));
+        }
+        wire.push_str(extra);
+        wire.push_str("\r\n");
+        parse_head(wire.as_bytes(), &config)
+    };
+    for total in [64, 65, 99, 100] {
+        let head = parse(total - 1, "").unwrap().unwrap();
+        assert_eq!(head.request.headers.len(), total);
+    }
+    let original = "Accept: text/plain\r\nACCEPT: application/json\r\n";
+    // Host, 97 other names and Accept leave one slot. The second
+    // Accept is folded before the final distinct field arrives.
+    let head = parse(97, &format!("{original}X-Final: 1\r\n"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(head.request.headers.len(), 100);
+    assert_eq!(
+        head.request.headers["accept"],
+        "text/plain, application/json"
+    );
+    assert!(matches!(parse(98, original), Err(431)));
+    assert!(matches!(parse(99, original), Err(431)));
+    // Once a hundred names have been seen Cowboy rejects the next
+    // field before looking at its name, even if it would be a duplicate.
+    assert!(matches!(parse(99, "X-99: 2\r\n"), Err(431)));
+}
+
+#[test]
+fn cowboy_header_fields_keep_split_and_pipelined_heads_separate() {
+    let fields = "Accept: text/plain\r\n".repeat(128);
+    let wire = format!(
+        "\r\nPOST /v3/transactions HTTP/1.1\r\nHost: localhost\r\n{fields}ACCEPT: application/json\r\nContent-Length: 4\r\n\r\n"
+    );
+    let mut config = Config::default();
+    config.header_bytes = wire.len();
+    for end in [1, 1100, 2200, wire.len() - 2, wire.len() - 1] {
+        assert!(
+            parse_head(&wire.as_bytes()[..end], &config)
+                .unwrap()
+                .is_none()
+        );
+    }
+    let packed = format!("{wire}bodyGET /v3/status HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let head = parse_head(packed.as_bytes(), &config).unwrap().unwrap();
+    assert_eq!(head.end, wire.len());
+    assert_eq!(head.next, Some(wire.len() + 4));
+    assert_eq!(
+        head.request.headers["accept"],
+        format!("{}application/json", "text/plain, ".repeat(128))
+    );
+    let mut pipeline = Pipeline::default();
+    pipeline
+        .parse_buffer(packed.as_bytes(), &config, 2)
+        .unwrap();
+    assert_eq!(pipeline.ready.len(), 2);
+    assert_eq!(pipeline.ready[1].request.path, "/v3/status");
+    assert_eq!(pipeline.ready[1].request.headers.len(), 1);
+    config.header_bytes -= 1;
+    assert!(matches!(parse_head(packed.as_bytes(), &config), Err(431)));
+}

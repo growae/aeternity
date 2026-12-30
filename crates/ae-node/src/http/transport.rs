@@ -51,79 +51,148 @@ fn parse_head(bytes: &[u8], config: &Config) -> Result<Option<Head>, u16> {
             if end > config.header_bytes {
                 return Err(431);
             }
-            let method = request.method.ok_or(400u16)?.to_owned();
-            if matches!(method.as_str(), "CONNECT" | "TRACE") {
-                return Err(501);
-            }
-            let uri = request.path.ok_or(400u16)?;
             let mut fields = Headers::new();
-            for header in request.headers {
-                let key = header.name.to_ascii_lowercase();
-                let value = std::str::from_utf8(header.value)
-                    .map_err(|_| 400u16)?
-                    .to_owned();
-                if let Some(previous) = fields.get_mut(&key) {
-                    if matches!(
-                        key.as_str(),
-                        "host" | "content-length" | "transfer-encoding"
-                    ) {
-                        return Err(400);
-                    }
-                    previous.push_str(", ");
-                    previous.push_str(&value);
-                } else {
-                    fields.insert(key, value);
-                }
+            for header in request.headers.iter() {
+                insert_field(&mut fields, header)?;
             }
-            if request.version == Some(1) && fields.get("host").is_none_or(String::is_empty) {
-                return Err(400);
-            }
-            let (path, query) =
-                target::split(&method, uri, fields.get("host").map(String::as_str))?;
-            if fields.contains_key("transfer-encoding") {
-                if fields.contains_key("content-length") {
-                    return Err(400);
-                }
-                if !fields["transfer-encoding"].eq_ignore_ascii_case("chunked") {
-                    return Err(400);
-                }
-            }
-            let length = if let Some(length) = fields.get("content-length") {
-                if length.is_empty() || !length.bytes().all(|b| b.is_ascii_digit()) {
-                    return Err(400);
-                }
-                let length = length.parse::<u64>().map_err(|_| 413u16)?;
-                if length > config.body_bytes as u64 {
-                    return Err(413);
-                }
-                length as usize
-            } else {
-                0
-            };
-            let http11 = request.version == Some(1);
-            let next = if persistent(&fields, http11)? && !fields.contains_key("transfer-encoding")
-            {
-                end.checked_add(length)
-            } else {
-                None
-            };
-            Ok(Some(Head {
-                request: Request {
-                    method,
-                    path: path.into(),
-                    query: query.into(),
-                    headers: fields,
-                },
-                end,
-                http11,
-                next,
-            }))
+            finish_head(&request, fields, end, config)
         }
         Ok(httparse::Status::Partial) if bytes.len() >= config.header_bytes => Err(431),
         Ok(httparse::Status::Partial) => Ok(None),
-        Err(httparse::Error::TooManyHeaders) => Err(431),
+        Err(httparse::Error::TooManyHeaders) => parse_many_fields(bytes, config),
         Err(_) => Err(400),
     }
+}
+
+// Cowboy checks the current number of distinct field names before each
+// line. Repeated fields can therefore exceed the parser's stack capacity.
+const MAX_FIELD_NAMES: usize = 100;
+
+fn insert_field(fields: &mut Headers, header: &httparse::Header<'_>) -> Result<(), u16> {
+    if fields.len() >= MAX_FIELD_NAMES {
+        return Err(431);
+    }
+    let key = header.name.to_ascii_lowercase();
+    let value = std::str::from_utf8(header.value).map_err(|_| 400u16)?;
+    if let Some(previous) = fields.get_mut(&key) {
+        if matches!(
+            key.as_str(),
+            "host" | "content-length" | "transfer-encoding"
+        ) {
+            return Err(400);
+        }
+        previous.push_str(", ");
+        previous.push_str(value);
+    } else {
+        fields.insert(key, value.to_owned());
+    }
+    Ok(())
+}
+
+// Keep the normal request path on the stack. For a larger field list use
+// one reusable line buffer and the same httparse grammar and field rules.
+// Stop at the original terminator so body and pipeline offsets stay intact.
+fn parse_many_fields(bytes: &[u8], config: &Config) -> Result<Option<Head>, u16> {
+    let bounded = &bytes[..bytes.len().min(config.header_bytes)];
+    let mut lines = bounded.split_inclusive(|b| *b == b'\n');
+    let blank = |line: &[u8]| line == b"\r\n" || line == b"\n";
+    let mut end = 0usize;
+    let Some(start) = lines.find(|line| {
+        end += line.len();
+        !blank(line)
+    }) else {
+        return Err(400);
+    };
+    // Wait for the full head before allocating or folding any fields.
+    if !lines.clone().any(blank) {
+        return if bytes.len() >= config.header_bytes {
+            Err(431)
+        } else {
+            Ok(None)
+        };
+    }
+    let mut start = start.to_vec();
+    start.extend_from_slice(b"\r\n");
+    let mut request = httparse::Request::new(&mut []);
+    if !request.parse(&start).map_err(|_| 400u16)?.is_complete() {
+        return Err(400);
+    }
+    let mut fields = Headers::new();
+    let mut scratch = Vec::new();
+    for line in lines {
+        end += line.len();
+        if blank(line) {
+            return finish_head(&request, fields, end, config);
+        }
+        scratch.clear();
+        scratch.extend_from_slice(line);
+        scratch.extend_from_slice(b"\r\n");
+        let mut slot = [httparse::EMPTY_HEADER; 1];
+        let Ok(httparse::Status::Complete((used, [field]))) =
+            httparse::parse_headers(&scratch, &mut slot)
+        else {
+            return Err(400);
+        };
+        if used != scratch.len() {
+            return Err(400);
+        }
+        insert_field(&mut fields, field)?;
+    }
+    Err(400)
+}
+
+fn finish_head(
+    request: &httparse::Request<'_, '_>,
+    fields: Headers,
+    end: usize,
+    config: &Config,
+) -> Result<Option<Head>, u16> {
+    let method = request.method.ok_or(400u16)?.to_owned();
+    if matches!(method.as_str(), "CONNECT" | "TRACE") {
+        return Err(501);
+    }
+    let uri = request.path.ok_or(400u16)?;
+    if request.version == Some(1) && fields.get("host").is_none_or(String::is_empty) {
+        return Err(400);
+    }
+    let (path, query) = target::split(&method, uri, fields.get("host").map(String::as_str))?;
+    if fields.contains_key("transfer-encoding") {
+        if fields.contains_key("content-length") {
+            return Err(400);
+        }
+        if !fields["transfer-encoding"].eq_ignore_ascii_case("chunked") {
+            return Err(400);
+        }
+    }
+    let length = if let Some(length) = fields.get("content-length") {
+        if length.is_empty() || !length.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(400);
+        }
+        let length = length.parse::<u64>().map_err(|_| 413u16)?;
+        if length > config.body_bytes as u64 {
+            return Err(413);
+        }
+        length as usize
+    } else {
+        0
+    };
+    let http11 = request.version == Some(1);
+    let next = if persistent(&fields, http11)? && !fields.contains_key("transfer-encoding") {
+        end.checked_add(length)
+    } else {
+        None
+    };
+    Ok(Some(Head {
+        request: Request {
+            method,
+            path: path.into(),
+            query: query.into(),
+            headers: fields,
+        },
+        end,
+        http11,
+        next,
+    }))
 }
 
 #[derive(Default)]
