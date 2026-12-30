@@ -26,15 +26,6 @@ fn wait<T>(ticket: Result<worker::Ticket<T>, worker::Error>) -> Result<T, Error>
         .and_then(|ticket| ticket.wait_timeout(Duration::from_secs(2)))
         .map_err(Error::Pool)
 }
-pub(super) fn publisher_identity(
-    parent: &runtime::Handle,
-    settings: &Settings,
-) -> Result<Arc<PublisherIdentity>, Error> {
-    match &parent.information.configuration {
-        Some(source) => source.monitoring_identity().map_err(Error::Configuration),
-        None => Ok(Arc::new(settings.publisher_identity())),
-    }
-}
 fn raw_transaction(
     public_key: ae_types::AccountPublicKey,
     height: u64,
@@ -242,8 +233,23 @@ impl Context {
         }
     }
     fn publisher_policy(&self) -> Result<Arc<crate::configuration::monitor::Policy>, Error> {
+        #[cfg(all(test, feature = "test-support"))]
+        self.state
+            .publication
+            .at(test_support::PublicationPoint::BeforePolicy);
         match &self.parent.information.configuration {
-            Some(source) => source.monitoring_policy().map_err(Error::Configuration),
+            Some(source) => loop {
+                match source.poll_monitoring_policy() {
+                    std::task::Poll::Ready(result) => break result.map_err(Error::Configuration),
+                    std::task::Poll::Pending => {
+                        // This dedicated child holds no snapshot or receipt while
+                        // constructing the next candidate. Allow shutdown to join
+                        // it even if a settings callback has not returned.
+                        self.active()?;
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                }
+            },
             None => Ok(Arc::new(crate::configuration::monitor::Policy::fixed(
                 &self.settings,
             ))),

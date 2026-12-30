@@ -78,6 +78,8 @@ impl ObservationHold {
 // pool result, modify a signed transaction, or cancel an admitted receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PublicationPoint {
+    #[cfg(test)]
+    BeforePolicy,
     BeforePreparation,
     BeforeAdmission,
     BeforeReceipt,

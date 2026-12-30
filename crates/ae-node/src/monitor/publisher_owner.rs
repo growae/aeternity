@@ -1,4 +1,5 @@
 use super::*;
+use crate::configuration::monitor::PublisherIdentity;
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy)]
@@ -277,8 +278,18 @@ impl Publisher {
         status.publisher_joined = false;
         Ok((child, notification))
     }
+    pub fn poll_identity(&self) -> std::task::Poll<Result<Arc<PublisherIdentity>, Error>> {
+        self.state.publication_active()?;
+        match &self.parent.information.configuration {
+            Some(source) => source
+                .poll_monitoring_identity()
+                .map_err(Error::Configuration),
+            None => std::task::Poll::Ready(Ok(Arc::new(self.settings.publisher_identity()))),
+        }
+    }
     pub fn start(
         &mut self,
+        identity: Arc<PublisherIdentity>,
         periodic: bool,
         reply: Option<Reply>,
         baselined: bool,
@@ -289,12 +300,6 @@ impl Publisher {
         if let Err(error) = self.state.publication_active() {
             return Err((error, reply));
         }
-        // Capture exactly once before the child can query nonce/balance or
-        // construct a candidate. Custody/recovery retains this same job identity.
-        let identity = match publish::publisher_identity(&self.parent, &self.settings) {
-            Ok(identity) => identity,
-            Err(error) => return Err((error, reply)),
-        };
         if !baselined {
             // Preserve permit/configuration errors above and the existing
             // ready-parent missing-key result before refusing this new job.

@@ -362,3 +362,81 @@ fn monitor_and_publisher_flags_have_independent_snapshot_precedence() {
     }
     assert_eq!(flags(&empty, &captured), (true, true));
 }
+
+#[cfg(feature = "test-support")]
+fn live_autostart(input: &str) -> Result<bool, crate::configuration::updates::CacheError> {
+    let (ctx, _) = context(&format!("[{{aemon,[{input}]}}]."));
+    let db = ae_storage::Database::open_in_memory(
+        ae_chain::repository::Identity::new(
+            &ae_protocol::NetworkProfile::mainnet(),
+            ae_types::Hash256::ZERO,
+            ae_types::Hash256::ZERO,
+        ),
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+    let parent = ae_sync::resilience::Parent::new(Arc::new(db), Default::default()).unwrap();
+    let cache = crate::configuration::updates::Owner::new(
+        Configuration::empty(),
+        Arc::new(ctx),
+        parent.source(),
+    )
+    .unwrap();
+    cache.client().monitoring_publisher_autostart()
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn live_autostart_skips_unusable_flag_without_a_signing_setting() {
+    let empty = api::encode(ApiType::Bytearray, &[]);
+    for setting in [
+        String::new(),
+        ",{publisher_privkey,<<>>}".into(),
+        format!(",{{publisher_privkey,<<\"{empty}\">>}}"),
+    ] {
+        let input = format!(
+            "{{active,true}},{{publisher_pubkey,<<\"{}\">>}},{{publisher_autostart,unused}}{setting}",
+            public()
+        );
+        assert_eq!(live_autostart(&input), Ok(false));
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn live_autostart_reads_the_signing_setting_before_a_disabled_flag() {
+    use crate::configuration::updates::{CacheError, PublishError};
+
+    assert_eq!(
+        live_autostart("{publisher_privkey,not_binary},{publisher_autostart,false}"),
+        Err(CacheError::Publication(PublishError::Resolution(
+            Error::Field("monitoring_publisher_privkey")
+        )))
+    );
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn live_autostart_checks_the_selected_flag_and_only_validates_an_enabled_pair() {
+    use crate::configuration::updates::{CacheError, PublishError};
+    let check = |account: String, flag: &str| {
+        live_autostart(&format!(
+            "{{publisher_pubkey,<<\"{account}\">>}},{{publisher_privkey,<<\"{}\">>}},{{publisher_autostart,{flag}}}",
+            private()
+        ))
+    };
+    let error = |key| {
+        Err(CacheError::Publication(PublishError::Resolution(
+            Error::Field(key),
+        )))
+    };
+    assert_eq!(check(public(), "true"), Ok(true));
+    assert_eq!(
+        check(public(), "unused"),
+        error("monitoring_publisher_autostart")
+    );
+    let other = api::encode(ApiType::AccountPubkey, &[0; 32]);
+    assert_eq!(check(other.clone(), "false"), Ok(false));
+    assert_eq!(check(other, "true"), error("monitoring_publisher_key_pair"));
+}

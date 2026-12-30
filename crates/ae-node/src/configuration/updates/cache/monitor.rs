@@ -12,18 +12,24 @@ pub(super) fn project(
     Ok(Arc::new(Policy::resolve(&resolved)))
 }
 impl Client {
+    pub(crate) fn poll_monitoring_publisher_autostart(
+        &self,
+    ) -> std::task::Poll<Result<bool, Error>> {
+        self.poll_monitor(Self::publisher_autostart)
+    }
+
+    #[cfg(all(test, feature = "test-support"))]
     pub(crate) fn monitoring_publisher_autostart(&self) -> Result<bool, Error> {
         let shared = self.0.upgrade().ok_or(Error::Closed)?;
         let state = shared.lock()?;
+        Self::publisher_autostart(&state)
+    }
+
+    fn publisher_autostart(state: &State) -> Result<bool, Error> {
         state
             .configuration
             .resolve(&state.context)
-            .and_then(|resolved| {
-                Ok(
-                    crate::configuration::monitor::publisher_autostart(&resolved)?
-                        && PublisherIdentity::resolve(&resolved)?.secret.is_some(),
-                )
-            })
+            .and_then(|resolved| PublisherIdentity::autostart(&resolved))
             .map_err(|e| Error::Publication(PublishError::Resolution(e)))
     }
 
@@ -71,10 +77,10 @@ impl Client {
             .map_err(|e| Error::Publication(PublishError::Resolution(e)))
     }
 
-    pub(crate) fn monitoring_identity(&self) -> Result<Arc<PublisherIdentity>, Error> {
-        let shared = self.0.upgrade().ok_or(Error::Closed)?;
-        let state = shared.lock()?;
-        Self::publisher_identity(&state).map(Arc::new)
+    pub(crate) fn poll_monitoring_identity(
+        &self,
+    ) -> std::task::Poll<Result<Arc<PublisherIdentity>, Error>> {
+        self.poll_monitor(|state| Self::publisher_identity(state).map(Arc::new))
     }
 
     fn publisher_identity(state: &State) -> Result<PublisherIdentity, Error> {
@@ -91,11 +97,5 @@ impl Client {
 
     pub(crate) fn poll_monitoring_policy(&self) -> std::task::Poll<Result<Arc<Policy>, Error>> {
         self.poll_monitor(|state| Ok(state.monitoring.clone()))
-    }
-
-    pub(crate) fn monitoring_policy(&self) -> Result<Arc<Policy>, Error> {
-        let shared = self.0.upgrade().ok_or(Error::Closed)?;
-        let state = shared.lock()?;
-        Ok(state.monitoring.clone())
     }
 }

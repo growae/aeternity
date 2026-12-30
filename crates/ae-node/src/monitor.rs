@@ -526,18 +526,31 @@ impl Engine {
             }
         }
     }
+    fn poll_autostart(
+        &self,
+        timers: &mut publisher_owner::Timers,
+        reserved: &mut Option<publisher_owner::TimerSlot>,
+    ) -> std::task::Poll<()> {
+        let enabled = match &self.parent.information.configuration {
+            Some(source) => std::task::ready!(source.poll_monitoring_publisher_autostart())
+                .map_err(Error::Configuration),
+            None => Ok(self.settings.autostart),
+        };
+        // Keep the reservation across contention. Once the read completes,
+        // consume it on every outcome, including a disabled or failed setting.
+        let reserved = reserved.take();
+        if let Err(error) = self.enqueue_autostart(timers, reserved, enabled) {
+            self.record(error);
+        }
+        std::task::Poll::Ready(())
+    }
     fn enqueue_autostart(
         &self,
         timers: &mut publisher_owner::Timers,
         reserved: Option<publisher_owner::TimerSlot>,
+        enabled: Result<bool, Error>,
     ) -> Result<(), Error> {
-        let enabled = match &self.parent.information.configuration {
-            Some(source) => source
-                .monitoring_publisher_autostart()
-                .map_err(Error::Configuration)?,
-            None => self.settings.autostart,
-        };
-        if enabled {
+        if enabled? {
             // A reservation protects capacity only. aemon_publisher:init/1
             // self-sends Start after reading the flag, behind commands already
             // admitted during setup or while the replacement was initializing.
@@ -633,15 +646,54 @@ impl Engine {
             }
         }
     }
+    fn poll_dispatch(
+        &mut self,
+        publisher: &mut publisher_owner::Publisher,
+        timers: &mut publisher_owner::Timers,
+        pending: &mut std::collections::VecDeque<publisher_owner::Reply>,
+        due_at: Option<Instant>,
+        baselined: bool,
+    ) -> std::task::Poll<()> {
+        use std::task::{Poll, ready};
+        // Leave the deadline or Single in place while settings are locked.
+        // Stop can still cancel a due post. Singles keep their original arrival
+        // and command credit until the identity is known or the owner closes.
+        let identity = if self.observation.queue.len() >= 16_384 {
+            Err(Error::Capacity)
+        } else {
+            ready!(publisher.poll_identity())
+        };
+        let periodic = due_at.is_some_and(|now| timers.take_due(now));
+        let reply = if periodic { None } else { pending.pop_front() };
+        if !periodic && reply.is_none() {
+            return Poll::Ready(());
+        }
+        let attempt = match identity {
+            Ok(identity) => publisher.start(identity, periodic, reply, baselined),
+            Err(error) => Err((error, reply)),
+        };
+        if let Err((error, reply)) = attempt {
+            self.complete(publisher_owner::Completion {
+                result: Err(error),
+                reply,
+                metric_errors: 0,
+                confirmation: None,
+            });
+            // If only renewal is pending, the next tick resumes that read.
+            if self.renewal_pending(timers) {
+                return Poll::Pending;
+            }
+        }
+        Poll::Ready(())
+    }
     fn replace_publisher(
         &mut self,
         publisher: &publisher_owner::Publisher,
-        timers: &mut publisher_owner::Timers,
         pending: &mut std::collections::VecDeque<publisher_owner::Reply>,
         receiver: &mpsc::Receiver<Command>,
         error: Error,
         slot: publisher_owner::TimerSlot,
-    ) {
+    ) -> Option<publisher_owner::TimerSlot> {
         debug_assert!(!publisher.busy());
         #[cfg(feature = "test-support")]
         self.state.publisher_replacement.before_observation();
@@ -670,19 +722,15 @@ impl Engine {
             let _ = reply.sender.send(Err(reason.clone()));
         }
         if closing {
-            return;
+            return None;
         }
         self.record(error);
         if !publisher.allowed_restart(&mut self.restarts) {
             self.fail(Error::RestartExhausted);
-            return;
+            return None;
         }
-        if stopped {
-            return;
-        }
-        if let Err(error) = self.enqueue_autostart(timers, Some(slot)) {
-            self.record(error);
-        }
+        // The replacement owns this slot until its own autostart decision.
+        (!stopped).then_some(slot)
     }
     fn poll_observers(
         &mut self,
@@ -773,7 +821,13 @@ impl Engine {
         // Preparation reserves capacity, not the decision to start. A late
         // enable has no reservation and competes for a free timer slot.
         let mut reserved = autostart;
-        let mut initializing_publisher = true;
+        #[derive(PartialEq)]
+        enum PublisherInit {
+            AwaitingWatcher,
+            ReadingAutostart,
+            Ready,
+        }
+        let mut initialization = PublisherInit::AwaitingWatcher;
         let mut attached = false;
         let mut startup = None;
         let mut publisher = publisher_owner::Publisher::new(self);
@@ -804,7 +858,7 @@ impl Engine {
                         }
                     }
                     Request::Stop => {
-                        initializing_publisher = false;
+                        initialization = PublisherInit::Ready;
                         reserved = None;
                         manual.clear();
                         timers.stop();
@@ -829,8 +883,10 @@ impl Engine {
                 self.complete(completion);
             }
             let mut renewing = false;
+            let mut dispatch_pending = false;
             let closing = self.state.closing.load(Ordering::Acquire);
             if closing {
+                reserved = None;
                 manual.clear();
                 timers.stop();
                 for reply in pending.drain(..) {
@@ -847,7 +903,9 @@ impl Engine {
                 let publisher_busy = publisher.busy() || renewing;
                 let ready = self.active().is_ok();
                 let single = pending.front().map(|r| r.arrived);
-                let mut more_starts = !manual.is_empty() || timers.registering();
+                let mut more_starts = !manual.is_empty()
+                    || timers.registering()
+                    || initialization == PublisherInit::ReadingAutostart;
                 if ready && !attached {
                     self.metrics = metrics::Metrics::attach(
                         self.parent.metrics().and_then(|c| c.registry()),
@@ -869,7 +927,10 @@ impl Engine {
                 if ready && startup.is_none() {
                     // Finish any earlier publication before processing the
                     // start's metric creation, as in the serial publisher.
-                    if !initializing_publisher && !publisher_busy && manual.is_empty() {
+                    if initialization == PublisherInit::Ready
+                        && !publisher_busy
+                        && manual.is_empty()
+                    {
                         more_starts = match timers.try_activate(Instant::now, single, |pending| {
                             let result = self.metrics.poll_publisher(
                                 pending,
@@ -888,20 +949,32 @@ impl Engine {
                         }) {
                             Ok(more) => more,
                             Err((error, slot)) => {
-                                self.replace_publisher(
+                                reserved = self.replace_publisher(
                                     &publisher,
-                                    &mut timers,
                                     &mut pending,
                                     &receiver,
                                     error,
                                     slot,
                                 );
+                                if reserved.is_some() {
+                                    initialization = PublisherInit::ReadingAutostart;
+                                }
                                 if self.state.closing.load(Ordering::Acquire) {
                                     continue;
                                 }
                                 true
                             }
                         };
+                    }
+                    // A replacement can read immediately. A pending read
+                    // keeps the publisher mailbox parked without delaying
+                    // the next observation or another command drain.
+                    if initialization == PublisherInit::ReadingAutostart
+                        && manual.is_empty()
+                        && self.state.publication_active().is_ok()
+                        && self.poll_autostart(&mut timers, &mut reserved).is_ready()
+                    {
+                        initialization = PublisherInit::Ready;
                     }
                     #[cfg(feature = "test-support")]
                     self.state.observation.before_observation();
@@ -912,18 +985,21 @@ impl Engine {
                     // aemon_sup starts the publisher after the watcher has
                     // its top key height. A replacement also needs committed
                     // inputs before consulting the live configuration.
-                    if initializing_publisher
+                    if initialization == PublisherInit::AwaitingWatcher
                         && manual.is_empty()
                         && self.observation_initialized()
                         && self.state.publication_active().is_ok()
                     {
-                        initializing_publisher = false;
-                        if let Err(error) = self.enqueue_autostart(&mut timers, reserved.take()) {
-                            self.record(error);
-                        }
+                        initialization =
+                            if self.poll_autostart(&mut timers, &mut reserved).is_ready() {
+                                PublisherInit::Ready
+                            } else {
+                                PublisherInit::ReadingAutostart
+                            };
                         // First process the resulting mailbox in order, including
                         // any Single or explicit Start accepted during startup.
-                        more_starts = timers.running();
+                        more_starts =
+                            initialization == PublisherInit::ReadingAutostart || timers.running();
                     }
                 }
                 if startup.is_none() && !publisher_busy && !more_starts {
@@ -942,27 +1018,17 @@ impl Engine {
                     let defer = candidate
                         && self.state.command_credits.load(Ordering::Acquire) > pending.len()
                         && timers.became_due(drain_started, now);
-                    let periodic = candidate && !defer && timers.take_due(now);
-                    let reply = if periodic || defer {
-                        None
-                    } else {
-                        pending.pop_front()
-                    };
-                    if reply.is_some() || periodic {
-                        let attempt = if self.observation.queue.len() >= 16_384 {
-                            Err((Error::Capacity, reply))
-                        } else {
-                            publisher.start(periodic, reply, baselined)
-                        };
-                        if let Err((error, reply)) = attempt {
-                            self.complete(publisher_owner::Completion {
-                                result: Err(error),
-                                reply,
-                                metric_errors: 0,
-                                confirmation: None,
-                            });
-                            renewing = self.renewal_pending(&mut timers);
-                        }
+                    let periodic = candidate && timers.next().is_some_and(|due| due <= now);
+                    if !defer && (periodic || !pending.is_empty()) {
+                        dispatch_pending = self
+                            .poll_dispatch(
+                                &mut publisher,
+                                &mut timers,
+                                &mut pending,
+                                periodic.then_some(now),
+                                baselined,
+                            )
+                            .is_pending();
                     }
                 }
             }
@@ -979,7 +1045,12 @@ impl Engine {
                     self.observation.window.status(self.observation.revision);
                 status.metric_errors = self.metrics.errors;
             }
-            let pause = if startup.is_some() || !manual.is_empty() || renewing {
+            let pause = if startup.is_some()
+                || !manual.is_empty()
+                || renewing
+                || dispatch_pending
+                || initialization == PublisherInit::ReadingAutostart
+            {
                 Duration::from_millis(2)
             } else if publisher.busy()
                 || !timers.running()

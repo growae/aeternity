@@ -166,7 +166,7 @@ pub(crate) fn statistics_account(
 
 // Replacement publishers consult the active autostart setting without
 // evaluating unrelated amounts, fees or timers.
-pub(crate) fn publisher_autostart(resolved: &Resolved<'_>) -> Result<bool, Error> {
+fn publisher_autostart(resolved: &Resolved<'_>) -> Result<bool, Error> {
     Input::select(resolved, Field::Autostart).boolean("monitoring_publisher_autostart")
 }
 
@@ -176,20 +176,38 @@ pub(crate) struct PublisherIdentity {
     pub secret: Option<Arc<Ed25519SecretKey>>,
 }
 impl PublisherIdentity {
+    // aemon_config:autostart/0 reads the signing setting first. A missing
+    // or decoded-empty value suppresses even an unusable application flag.
+    pub(crate) fn autostart(resolved: &Resolved<'_>) -> Result<bool, Error> {
+        let bytes = Self::private_bytes(resolved)?;
+        if bytes.is_empty() || !publisher_autostart(resolved)? {
+            return Ok(false);
+        }
+        // Keep pair validation local to an enabled publisher. A disabled
+        // observer may have received only the public half of a live update.
+        Self::from_bytes(Self::public_key(resolved)?, &bytes)?;
+        Ok(true)
+    }
     pub(crate) fn resolve(resolved: &Resolved<'_>) -> Result<Self, Error> {
-        let public_key = AccountPublicKey(
+        Self::with_public(resolved, Self::public_key(resolved)?)
+    }
+    fn public_key(resolved: &Resolved<'_>) -> Result<AccountPublicKey, Error> {
+        Ok(AccountPublicKey(
             Input::select(resolved, Field::Public)
                 .key(ApiType::AccountPubkey, "monitoring_publisher_pubkey")?
                 .try_into()
                 .map_err(|_| Error::Field("monitoring_publisher_pubkey"))?,
-        );
-        Self::with_public(resolved, public_key)
+        ))
+    }
+    fn private_bytes(resolved: &Resolved<'_>) -> Result<Zeroizing<Vec<u8>>, Error> {
+        Input::select(resolved, Field::Private)
+            .key(ApiType::Signature, "monitoring_publisher_privkey")
+            .map(Zeroizing::new)
     }
     fn with_public(resolved: &Resolved<'_>, public_key: AccountPublicKey) -> Result<Self, Error> {
-        let bytes = Zeroizing::new(
-            Input::select(resolved, Field::Private)
-                .key(ApiType::Signature, "monitoring_publisher_privkey")?,
-        );
+        Self::from_bytes(public_key, &Self::private_bytes(resolved)?)
+    }
+    fn from_bytes(public_key: AccountPublicKey, bytes: &[u8]) -> Result<Self, Error> {
         let secret = if bytes.is_empty() {
             None
         } else {
