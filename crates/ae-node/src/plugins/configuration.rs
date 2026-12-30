@@ -40,7 +40,7 @@ impl Checked {
                 Step::User => None,
                 Step::SchemaDefault => schema_default(&self.schema, path).cloned(),
                 Step::Application { app, path } => context
-                    .application_path(app, path)
+                    .plugin_application_path(app, path)
                     .map_err(|_| Error::Resolution)?,
                 Step::Value(value) => Some((*value).clone()),
             };

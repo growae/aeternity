@@ -2252,3 +2252,183 @@ fn plugin_environment_alias_hyphenated_package_and_manifest_prefixes() {
         ));
     }
 }
+
+fn captured_plugin_input(source: &str) -> Context {
+    let temp = Temp::new();
+    let path = temp.0.join("operator.config");
+    std::fs::write(&path, source).unwrap();
+    let snapshot = crate::configuration::application_input::Snapshot::capture(
+        &[path],
+        &temp.0,
+        &temp.0,
+        &Default::default(),
+    )
+    .unwrap();
+    let mut context = (*temp.context()).clone();
+    snapshot.apply(&mut context).unwrap();
+    context
+}
+
+fn lookup_plugin_input(
+    context: &Context,
+    app: &str,
+    path: &[&str],
+) -> Result<Option<Value>, Error> {
+    use configuration::Step;
+    configuration::Checked {
+        raw_user: json!({"request":101}),
+        os_checked: json!({"request":101}),
+        schema: json!({}),
+    }
+    .find(
+        &["request"],
+        &[
+            Step::User,
+            Step::Application { app, path },
+            Step::Value(&json!(88)),
+        ],
+        context,
+    )
+}
+
+#[test]
+fn plugin_operator_environment_preserves_values_instead_of_falling_through() {
+    let context = captured_plugin_input(
+        r#"[{main, [{base_delay,13},{enabled,false},{label,<<"alpha">>},
+        {scaling,0.25},{mode,passive},{nothing,null},{empty,[]},{windows,[1,2,3]},
+        {mapping,#{tick=>9}},{missing_ref,{'$value',"$env(no_such)"}}]},
+        {aecore,[{network_id,<<"ae_dev">>},{persist,false},{block_gas_limit,6000000}]}]."#,
+    );
+    for (app, key, expected) in [
+        ("main", "base_delay", json!(13)),
+        ("main", "enabled", json!(false)),
+        ("main", "label", json!("alpha")),
+        ("main", "scaling", json!(0.25)),
+        ("main", "mode", json!("passive")),
+        ("main", "nothing", Value::Null),
+        ("main", "empty", json!([])),
+        ("main", "windows", json!([1, 2, 3])),
+        ("main", "mapping", json!({"tick":9})),
+        ("main", "missing_ref", json!("undefined")),
+        ("main", "other", json!(88)),
+        ("aecore", "network_id", json!("ae_dev")),
+        ("aecore", "persist", json!(false)),
+        ("aecore", "block_gas_limit", json!(6000000)),
+    ] {
+        assert_eq!(
+            lookup_plugin_input(&context, app, &[key]),
+            Ok(Some(expected)),
+            "{app}.{key}"
+        );
+    }
+}
+
+#[test]
+fn plugin_operator_environment_expands_then_selects_ordered_properties() {
+    use configuration::Step;
+    let context = captured_plugin_input(
+        r#"[{main,[{base_delay,13},{label,<<"alpha">>},
+        {policy,[{tick,{'$value',"$env(base_delay)"}},{tick,42},{sub,[{floor,0}]}]},
+        {alias,{'$value',"$env(policy)"}},{fragment,<<"prefix-$env(label)">>},
+        {mapping,#{tick=>9}},{tuple_mismatch,[{tick,1,2},{tick,3}]},
+        {unordered,[ignored,{<<"tick">>,99},{tick,7}]}]}]."#,
+    );
+    for (path, expected) in [
+        (vec!["policy", "tick"], json!(13)),
+        (vec!["policy", "sub", "floor"], json!(0)),
+        (vec!["alias", "tick"], json!(13)),
+        (vec!["fragment"], json!("prefix-alpha")),
+        (vec!["mapping", "tick"], json!(88)),
+        (vec!["policy", "other"], json!(88)),
+        (vec!["unordered", "tick"], json!(7)),
+    ] {
+        assert_eq!(
+            lookup_plugin_input(&context, "main", &path),
+            Ok(Some(expected)),
+            "{path:?}"
+        );
+    }
+    assert_eq!(
+        lookup_plugin_input(&context, "main", &["tuple_mismatch", "tick"]),
+        Err(Error::Resolution)
+    );
+    let checked = configuration::Checked {
+        raw_user: json!({}),
+        os_checked: json!({}),
+        schema: json!({}),
+    };
+    assert_eq!(
+        checked.find(
+            &["request"],
+            &[
+                Step::Value(&json!(91)),
+                Step::Application {
+                    app: "main",
+                    path: &["tuple_mismatch", "tick"]
+                }
+            ],
+            &context
+        ),
+        Ok(Some(json!(91)))
+    );
+    assert_eq!(
+        checked.find(
+            &["request"],
+            &[
+                Step::Application {
+                    app: "main",
+                    path: &["no_such"]
+                },
+                Step::Application {
+                    app: "main",
+                    path: &["base_delay"]
+                }
+            ],
+            &context
+        ),
+        Ok(Some(json!(13)))
+    );
+}
+
+#[test]
+fn plugin_operator_environment_explicit_replacement_masks_the_whole_top_key() {
+    let mut context = captured_plugin_input("[{main,[{policy,[{tick,13},{keep,7}]},{other,25}]}].");
+    assert_eq!(
+        lookup_plugin_input(&context, "main", &["policy"]),
+        Ok(Some(json!([["tick", 13], ["keep", 7]])))
+    );
+    context
+        .set("main".into(), "policy".into(), json!([["tick", 19]]))
+        .unwrap();
+    assert_eq!(
+        lookup_plugin_input(&context, "main", &["policy", "tick"]),
+        Ok(Some(json!(19)))
+    );
+    assert_eq!(
+        lookup_plugin_input(&context, "main", &["policy", "keep"]),
+        Ok(Some(json!(88)))
+    );
+    assert_eq!(
+        lookup_plugin_input(&context, "main", &["other"]),
+        Ok(Some(json!(25)))
+    );
+}
+
+#[test]
+fn plugin_operator_environment_unrepresentable_terms_are_errors_when_selected() {
+    let context = captured_plugin_input(
+        r#"[{main,[{collision,#{tick=>1,<<"tick">>=>2}},
+        {nontext,<<255>>},{improper,[1|tail]},{ok_value,42}]}]."#,
+    );
+    for key in ["collision", "nontext", "improper"] {
+        assert_eq!(
+            lookup_plugin_input(&context, "main", &[key]),
+            Err(Error::Resolution),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        lookup_plugin_input(&context, "main", &["ok_value"]),
+        Ok(Some(json!(42)))
+    );
+}

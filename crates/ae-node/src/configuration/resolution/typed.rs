@@ -85,6 +85,42 @@ pub(super) fn monitoring_value(context: &Context, key: &str) -> Result<Term, Err
     State::new(context)?.expand("aemon", raw, &[], 0)
 }
 
+// Select the native leaf before encoding. In particular a map, a tuple and
+// a property list have distinct path traversal even when encoded as JSON.
+pub(super) fn plugin_input_value(term: &Term) -> Result<Value, Error> {
+    match term {
+        Term::Atom(atom) => Ok(match atom.as_str() {
+            "true" => Value::Bool(true),
+            "false" => Value::Bool(false),
+            "null" => Value::Null,
+            _ => Value::String(atom.clone()),
+        }),
+        Term::List(items) | Term::Tuple(items) => items
+            .iter()
+            .map(plugin_input_value)
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array),
+        Term::Map(rows) => {
+            let mut values = serde_json::Map::new();
+            for (key, item) in rows {
+                let name = key
+                    .atom()
+                    .or_else(|| std::str::from_utf8(key.binary()?).ok())
+                    .ok_or(Error::Encoding)?;
+                if values
+                    .insert(name.to_owned(), plugin_input_value(item)?)
+                    .is_some()
+                {
+                    return Err(Error::Encoding);
+                }
+            }
+            Ok(Value::Object(values))
+        }
+        Term::Integer(_) | Term::Float(_) | Term::Bits { .. } => value::getter(term),
+        Term::Improper(..) | Term::ExternalFun { .. } => Err(Error::Encoding),
+    }
+}
+
 pub(super) fn connection_input_value(term: &Term) -> Result<Value, Error> {
     value::getter(term)
 }

@@ -316,6 +316,33 @@ impl Context {
     pub(crate) fn mine_rate_value(&self) -> Result<Option<super::application_input::Term>, Error> {
         typed::application_term(self, "aecore", &["expected_mine_rate"])
     }
+    // aeu_plugins delegates {env, App, Key} to setup through aeu_env.
+    // Preserve an embedding's explicit top-level replacement, even when a
+    // nested key is absent. Otherwise expand the captured OTP term first.
+    pub(crate) fn plugin_application_path(
+        &self,
+        app: &str,
+        path: &[&str],
+    ) -> Result<Option<Value>, Error> {
+        let key = *path.first().ok_or(Error::Lookup)?;
+        if self
+            .applications
+            .get(app)
+            .is_some_and(|values| values.contains_key(key))
+            || self
+                .operator_environment()
+                .and_then(|env| env.get(app, key))
+                .is_none()
+        {
+            return self.application_path(app, path);
+        }
+        let Some(term) = typed::application_term(self, app, path)? else {
+            return Ok(None);
+        };
+        let value = typed::plugin_input_value(&term)?;
+        budget(&value).map_err(|_| Error::Limit)?;
+        Ok(Some(value))
+    }
     pub fn application(&self, app: &str, key: &str) -> Result<Option<Value>, Error> {
         self.validate()?;
         let Some(value) = self.applications.get(app).and_then(|m| m.get(key)) else {

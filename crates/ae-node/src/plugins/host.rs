@@ -159,15 +159,25 @@ impl Host {
                                 .iter()
                                 .map(String::as_str)
                                 .collect::<Vec<_>>();
-                            self.plan
-                                .context
-                                .application_path(
-                                    step.get("application")
-                                        .and_then(Value::as_str)
-                                        .ok_or(Error::Protocol)?,
-                                    &application_refs,
+                            let app = step
+                                .get("application")
+                                .and_then(Value::as_str)
+                                .ok_or(Error::Protocol)?;
+                            let context = &self.plan.context;
+                            // A worker can read its own release settings and
+                            // ordinary node parameters. Keep other applications
+                            // on the specific projections already published.
+                            if app == self.package.name
+                                || matches!(
+                                    (app, application_refs.as_slice()),
+                                    ("aecore", ["network_id" | "persist" | "block_gas_limit"])
                                 )
-                                .map_err(|_| Error::Resolution)?
+                            {
+                                context.plugin_application_path(app, &application_refs)
+                            } else {
+                                context.application_path(app, &application_refs)
+                            }
+                            .map_err(|_| Error::Resolution)?
                         }
                         None if step.get("value").is_some() => step.get("value").cloned(),
                         _ => return Err(Error::Protocol),

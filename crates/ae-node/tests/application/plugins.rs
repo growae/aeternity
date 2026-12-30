@@ -2494,3 +2494,82 @@ fn plugin_environment_alias_foreground_uses_declared_prefix_across_reload() {
         assert_eq!(worker["configuration"]["log_level"], "019");
     }
 }
+
+#[test]
+fn plugin_operator_environment_foreground_retains_release_snapshot_until_reopen() {
+    let lab = lab();
+    package(&lab, "main", "1", true, json!([]));
+    select(&lab, &["main"]);
+    let write_operator = |delay: u32| {
+        std::fs::write(lab.0.join("startup.config"),
+            r#"[{main,[{base_delay,DELAY},{policy,[{tick,{'$value',"$env(base_delay)"}},{tick,42}]},
+             {enabled,false},{windows,[1,2,3]}]},
+             {aecore,[{network_id,<<"ae_dev">>}]},{other,[{extra,9}]}]."#.replace("DELAY",&delay.to_string())).unwrap();
+    };
+    write_operator(13);
+    let directory = super::admin::socket::Directory::new();
+    let socket = directory.path();
+    let control = socket.with_file_name("control");
+    let read = |app: &str, path: &[&str]| {
+        let input = json!({"operation":"find_config","arguments":{
+            "path":["value"],"steps":["user",{"application":app,"path":path},{"value":88}]
+        }});
+        command(
+            &socket,
+            &["plugins", "call", "main", "host", &input.to_string()],
+        )["result"]
+            .clone()
+    };
+    let mut results = Vec::new();
+    for round in 0..2 {
+        let mut cmd = lab.command();
+        cmd.arg("--release-home")
+            .arg(&lab.0)
+            .args(["-config", "startup", "--admin-socket"])
+            .arg(&socket)
+            .arg("--control-socket")
+            .arg(&control);
+        let mut process = Process::spawn(&lab, cmd, "plugin-operator");
+        process.event("ready");
+        active_cli(&socket);
+        results.push(read("main", &["policy", "tick"]));
+        if round == 0 {
+            results.push(read("main", &["enabled"]));
+            results.push(read("main", &["windows"]));
+            results.push(read("main", &["missing"]));
+            results.push(read("aecore", &["network_id"]));
+            results.push(read("other", &["extra"]));
+            write_operator(27);
+            let mut config = lab.config();
+            config["system"]["plugins"][0]["config"]["value"] = json!(9);
+            lab.write("node.json", &config);
+            assert_eq!(
+                super::reload::control(&control, "reload")["result"],
+                "applied"
+            );
+            super::reload::ready(&process);
+            active_cli(&socket);
+            results.push(read("main", &["policy", "tick"]));
+        }
+        process.signal(rustix::process::Signal::TERM);
+        assert_eq!(
+            process.event("stopped"),
+            json!({"event":"stopped","joined":true,"failed":false})
+        );
+        process.wait(true);
+    }
+    let expected = [
+        json!(13),
+        json!(false),
+        json!([1, 2, 3]),
+        json!(88),
+        json!("ae_dev"),
+        json!(88),
+        json!(13),
+        json!(27),
+    ];
+    assert_eq!(
+        results,
+        expected.map(|value| json!({"found":true,"value":value}))
+    );
+}
