@@ -1586,3 +1586,208 @@ async fn startup_observer_restart_recovery_uses_staged_filter() {
 async fn startup_observer_restart_active_reads_published_filter() {
     observer_restart_at(PublicationState::Active, false).await;
 }
+
+// Hold a real cache update during the final observer configuration read.
+// The owner must continue draining commands and delivering independent casts.
+async fn hold_observer_update(
+    node: &Node,
+) -> (std::sync::mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
+    let live = node.configuration.as_ref().unwrap().client();
+    let (entered, blocked) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let update = tokio::task::spawn_blocking(move || {
+        let patch = Configuration::from_value(json!({"monitoring":{"publisher":{
+            "pubkey":api::encode(ApiType::AccountPubkey,&[42;32]),
+            "autostart":false
+        }}}))
+        .unwrap();
+        live.update(patch, false, None, || {
+            entered.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(30)).is_ok()
+        })
+        .unwrap();
+    });
+    within(blocked).await.unwrap();
+    (release, update)
+}
+
+#[tokio::test]
+async fn observer_cache_wait_startup_drains_stop_before_filter_reply() {
+    let node = Node::start_with_cache(false, true, Some(true)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(true, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    let mut reading = monitor.hold_next_statistics_initialization();
+    owner.bind(node.handle.clone());
+    within(reading.entered()).await.unwrap();
+    let (release, update) = hold_observer_update(&node).await;
+    monitor.stop_publishing().unwrap();
+    assert_eq!(monitor.status().outstanding_commands, 1);
+    reading.release().unwrap();
+    let drained = tokio::time::timeout(
+        Duration::from_secs(3),
+        until(|| monitor.status().outstanding_commands == 0),
+    )
+    .await
+    .is_ok();
+    let waiting = monitor.status();
+    release.send(()).unwrap();
+    within(update).await.unwrap();
+    until(|| monitor.status().revision.is_some()).await;
+    within(owner.finish()).await.unwrap();
+    node.stop().await;
+    assert!(monitor.status().joined);
+    assert!(drained, "Stop was held behind an observer setting read");
+    assert_eq!((waiting.revision, waiting.submitted), (None, 0));
+    assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 0);
+}
+
+#[tokio::test]
+async fn observer_cache_wait_restart_preserves_confirmation_and_queued_statistics() {
+    use test_support::StatisticsPoint;
+    let node = Node::start_with_cache(false, true, Some(false)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    owner.bind(node.handle.clone());
+    until(|| monitor.status().revision.is_some()).await;
+    let hash = within(monitor.single_transaction()).await.unwrap();
+    let mut reading = monitor.hold_next_statistics_initialization();
+    monitor
+        .statistics_probe()
+        .retire_next(StatisticsPoint::BeforeAcquisition);
+    node.block(Kind::Key).await;
+    within(reading.entered()).await.unwrap();
+    node.block(Kind::Micro).await;
+    node.block(Kind::Key).await;
+    let revision = node.database.view().unwrap().status().revision;
+    assert!(
+        node.database
+            .view()
+            .unwrap()
+            .location(hash)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(monitor.status().queued, 1);
+    let (release, update) = hold_observer_update(&node).await;
+    reading.release().unwrap();
+    let observed = tokio::time::timeout(
+        Duration::from_secs(3),
+        until(|| {
+            let status = monitor.status();
+            status.confirmed == 1 && status.queued == 0
+        }),
+    )
+    .await
+    .is_ok();
+    let waiting = monitor.status();
+    release.send(()).unwrap();
+    within(update).await.unwrap();
+    until(|| monitor.status().revision == Some(revision)).await;
+    let total = generation_max(&node, "total");
+    let matching = generation_max(&node, "monitoring");
+    within(owner.finish()).await.unwrap();
+    node.stop().await;
+    let done = monitor.status();
+    assert!(done.joined && done.statistics.joined);
+    assert!(
+        observed,
+        "an initializing statistics child blocked on-chain confirmation"
+    );
+    assert!(waiting.statistics.registering);
+    assert_eq!(
+        (waiting.queued, waiting.expired, waiting.confirmed),
+        (0, 0, 1)
+    );
+    assert_eq!(
+        (
+            done.statistics.restarts,
+            done.statistics.initialization_failures
+        ),
+        (1, 0)
+    );
+    assert_eq!((done.submitted, done.queued, done.confirmed), (1, 0, 1));
+    assert_eq!((total, matching), (1.into(), 0.into()));
+}
+
+#[tokio::test]
+async fn observer_cache_wait_restart_joins_without_an_update_reply() {
+    use test_support::StatisticsPoint;
+    let node = Node::start_with_cache(false, true, Some(false)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    owner.bind(node.handle.clone());
+    until(|| monitor.status().revision.is_some()).await;
+    let mut reading = monitor.hold_next_statistics_initialization();
+    monitor
+        .statistics_probe()
+        .retire_next(StatisticsPoint::BeforeAcquisition);
+    node.block(Kind::Key).await;
+    within(reading.entered()).await.unwrap();
+    let (release, update) = hold_observer_update(&node).await;
+    let mut turn = monitor.observation_probe().hold_next();
+    reading.release().unwrap();
+    within(turn.entered()).await.unwrap();
+    assert!(monitor.status().statistics.registering);
+    turn.release().unwrap();
+    within(owner.finish()).await.unwrap();
+    let closing = monitor.status();
+    release.send(()).unwrap();
+    within(update).await.unwrap();
+    node.stop().await;
+    assert!(closing.joined && closing.statistics.joined && !closing.statistics.registering);
+    assert_eq!(
+        (
+            closing.statistics.restarts,
+            closing.statistics.initialization_failures
+        ),
+        (1, 0)
+    );
+}
+
+#[tokio::test]
+async fn observer_cache_wait_on_chain_keeps_registration_order() {
+    use ae_sync::{
+        observe::registry,
+        routing::{Name, Part},
+    };
+    let node = Node::start_with_cache(false, true, Some(true)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(true, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    let client = node.handle.metrics().unwrap().registry().unwrap();
+    let credits = occupy_registry(&client).await;
+    owner.bind(node.handle.clone());
+    until(|| monitor.status().publishing).await;
+    let (release, update) = hold_observer_update(&node).await;
+    drop(credits);
+    let metric = |suffix: &str| -> Name {
+        ["ae", "epoch", "aemon"]
+            .into_iter()
+            .chain(suffix.split('.'))
+            .map(Part::atom)
+            .collect()
+    };
+    let difficulty = metric("chain.top.difficulty");
+    let statistics = metric("gen_stats.tx.total");
+    until(|| client.metric_info(&difficulty).is_ok()).await;
+    monitor.stop_publishing().unwrap();
+    until(|| monitor.status().outstanding_commands == 0).await;
+    assert_eq!(
+        client.histogram_options(&statistics),
+        Err(registry::Error::NotFound)
+    );
+    assert!(monitor.status().revision.is_none());
+    release.send(()).unwrap();
+    within(update).await.unwrap();
+    until(|| monitor.status().revision.is_some()).await;
+    assert!(client.histogram_options(&statistics).is_ok());
+    within(owner.finish()).await.unwrap();
+    node.stop().await;
+    assert_eq!(
+        (monitor.status().submitted, monitor.status().metric_errors),
+        (0, 0)
+    );
+}

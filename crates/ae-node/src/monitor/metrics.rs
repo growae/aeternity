@@ -15,6 +15,8 @@ const STATISTICS: [(&str, u64); 3] = [
 pub(super) struct Registration {
     next: usize,
     on_chain_ready: bool,
+    #[cfg(feature = "test-support")]
+    pub(super) filter_started: bool,
     started: Option<std::time::Instant>,
     ticket: Option<registry::Ticket<()>>,
     #[cfg(feature = "test-support")]
@@ -70,7 +72,7 @@ impl Metrics {
     pub(super) fn poll_observers(
         &mut self,
         pending: &mut Registration,
-        on_chain: impl FnOnce() -> Result<(), super::Error>,
+        on_chain: impl FnOnce() -> std::task::Poll<Result<(), super::Error>>,
     ) -> std::task::Poll<Result<(), super::Error>> {
         #[derive(Clone, Copy)]
         enum Entry {
@@ -105,7 +107,7 @@ impl Metrics {
                 },
                 super::Error::StartupMetricConflict,
             ))?;
-            on_chain()?;
+            std::task::ready!(on_chain())?;
             pending.on_chain_ready = true;
             pending.next = 0;
         }
@@ -123,7 +125,7 @@ impl Metrics {
         &mut self,
         pending: &mut Registration,
     ) -> std::task::Poll<Result<(), super::Error>> {
-        self.poll_observers(pending, || Ok(()))
+        self.poll_observers(pending, || std::task::Poll::Ready(Ok(())))
     }
 
     #[cfg(test)]

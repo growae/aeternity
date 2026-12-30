@@ -192,15 +192,15 @@ impl Handle {
         &self,
         parent: &runtime::Handle,
         staged: ae_types::AccountPublicKey,
-    ) -> Result<Option<ae_types::AccountPublicKey>, Error> {
+    ) -> std::task::Poll<Result<Option<ae_types::AccountPublicKey>, Error>> {
         match (
             &parent.information.configuration,
             self.publication_permit.state(),
         ) {
             (Some(source), PublicationState::Active) => source
-                .monitoring_statistics_account()
+                .poll_monitoring_statistics_account()
                 .map_err(Error::Configuration),
-            _ => Ok(Some(staged)),
+            _ => std::task::Poll::Ready(Ok(Some(staged))),
         }
     }
     fn publication_active(&self) -> Result<(), Error> {
@@ -662,12 +662,14 @@ impl Engine {
                 .observer_account(&self.parent, self.settings.public_key)
         };
         std::task::ready!(self.metrics.poll_observers(pending, || {
-            self.accounts.on_chain = account()?;
-            Ok(())
+            self.accounts.on_chain = std::task::ready!(account())?;
+            std::task::Poll::Ready(Ok(()))
         }))?;
         #[cfg(feature = "test-support")]
-        self.state.statistics_initialization.before_observation();
-        self.accounts.statistics = account()?;
+        if !std::mem::replace(&mut pending.filter_started, true) {
+            self.state.statistics_initialization.before_observation();
+        }
+        self.accounts.statistics = std::task::ready!(account())?;
         std::task::Poll::Ready(Ok(()))
     }
     fn poll_statistics(&mut self) {
@@ -685,18 +687,23 @@ impl Engine {
         {
             // aemon_mon_gen_stats:init/1 captures the public filter AFTER
             // recreating the metric group. Other observers keep their filters.
-            self.registration = None;
             #[cfg(feature = "test-support")]
-            self.state.statistics_initialization.before_observation();
-            let account = registration.and_then(|()| {
-                self.state
-                    .observer_account(&self.parent, self.settings.public_key)
-            });
-            if self
-                .statistics
-                .registration_done(account, &mut self.restarts, Instant::now)
-            {
-                self.registration = Some(Default::default());
+            if !std::mem::replace(&mut pending.filter_started, true) {
+                self.state.statistics_initialization.before_observation();
+            }
+            // Keep the completed registration cursor on contention. Do not
+            // reissue its ensures or spend a restart while waiting for input.
+            let account = match registration {
+                Ok(()) => self
+                    .state
+                    .observer_account(&self.parent, self.settings.public_key),
+                Err(error) => std::task::Poll::Ready(Err(error)),
+            };
+            if let std::task::Poll::Ready(account) = account {
+                self.registration = self
+                    .statistics
+                    .registration_done(account, &mut self.restarts, Instant::now)
+                    .then(Default::default);
             }
         }
         if let Some((query, error)) = self.statistics.take_error()

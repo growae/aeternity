@@ -27,11 +27,32 @@ impl Client {
             .map_err(|e| Error::Publication(PublishError::Resolution(e)))
     }
 
+    // An observer shares a coordinator with independent workers. A cache
+    // commit can run a callback under its lock. Retry on a later owner tick
+    // without retaining the lock or resolving a stale configuration.
+    pub(crate) fn poll_monitoring_statistics_account(
+        &self,
+    ) -> std::task::Poll<Result<Option<ae_types::AccountPublicKey>, Error>> {
+        use std::{sync::TryLockError, task::Poll};
+        let shared = self.0.upgrade().ok_or(Error::Closed)?;
+        let state = match shared.state.try_lock() {
+            Ok(state) if !state.closed => state,
+            Err(TryLockError::WouldBlock) => return Poll::Pending,
+            Ok(_) | Err(TryLockError::Poisoned(_)) => return Poll::Ready(Err(Error::Closed)),
+        };
+        Poll::Ready(Self::statistics_account(&state))
+    }
+
+    #[cfg(all(test, feature = "test-support"))]
     pub(crate) fn monitoring_statistics_account(
         &self,
     ) -> Result<Option<ae_types::AccountPublicKey>, Error> {
         let shared = self.0.upgrade().ok_or(Error::Closed)?;
         let state = shared.lock()?;
+        Self::statistics_account(&state)
+    }
+
+    fn statistics_account(state: &State) -> Result<Option<ae_types::AccountPublicKey>, Error> {
         state
             .configuration
             .resolve(&state.context)
