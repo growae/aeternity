@@ -1075,6 +1075,223 @@ impl Observing {
     }
 }
 
+// A synthetic canonical key range, exposed to the monitor by one tip event.
+// Exercise repository codecs and the real per-poll scheduler without mining.
+#[test]
+fn long_pow_jump_drains_both_generation_cursors_and_retries_only_the_last_statistic() {
+    const FROM: u64 = 11;
+    const END: u64 = FROM + 4097;
+    let (initial, blocks) = journal_view(&["key11"]);
+    let Block::Key(template) = &blocks["key11"] else {
+        unreachable!()
+    };
+    let event = repo::key(repo::EVENTS, 1u64.to_be_bytes());
+    let view = revised_view(&initial, |values| {
+        let mut change = repo::Change::decode(&values[&event]).unwrap();
+        let mut previous = blocks["key11"].hash().unwrap();
+        change.old_tip = Some(previous);
+        change.ancestor = Some(previous);
+        change.attached.clear();
+        for height in FROM + 1..=END {
+            let mut key = template.clone();
+            key.common.height = height;
+            key.common.previous_hash = previous.0;
+            key.common.previous_key_hash = previous.0;
+            key.time += height - FROM;
+            let block = Block::Key(key);
+            previous = block.hash().unwrap();
+            values.insert(repo::key(repo::BLOCKS, previous.0), block.encode().unwrap());
+            values.insert(
+                repo::key(repo::KEYS, height.to_be_bytes()),
+                previous.0.to_vec(),
+            );
+            let mut index = height.to_be_bytes().to_vec();
+            index.extend(previous.0);
+            values.insert(repo::key(repo::HEIGHTS, index), vec![]);
+            change.attached.push(previous);
+        }
+        change.new_tip = previous;
+        change.inserted = Some(previous);
+        values.insert(event.clone(), change.encode());
+        values.insert(
+            repo::STATUS.to_vec(),
+            repo::Status {
+                revision: 1,
+                tip: Some(previous),
+            }
+            .encode(),
+        );
+    });
+    let mut actual = Observing {
+        height: Some(FROM),
+        ..Default::default()
+    };
+    actual
+        .output
+        .queue
+        .insert(FROM, Hash256([1; 32]), (END - 2).into());
+    actual
+        .output
+        .queue
+        .insert(FROM, Hash256([2; 32]), (END - 1).into());
+    let mut statistics = FROM;
+    for poll in 1..=256 {
+        let result = actual.poll(
+            &view,
+            |q| {
+                if let Query::StatisticsGeneration(height) = q {
+                    assert_eq!(height, statistics);
+                    statistics += 1;
+                    if height == END - 1 {
+                        return Err(Error::Unavailable);
+                    }
+                }
+                Ok(())
+            },
+            WORK_QUANTUM,
+        );
+        let status = actual.window.status(actual.revision);
+        assert_eq!(
+            result.error,
+            (statistics == END).then_some(Error::Unavailable)
+        );
+        assert_eq!(status.work, Work::Pending);
+        assert_eq!(status.occupancy, 1);
+        assert!((1..=WORK_QUANTUM).contains(&status.last_work_units));
+        // One read at ingestion and one callback validation per immutable poll.
+        assert_eq!(reads(&view, &event), poll + 1);
+        if statistics == END {
+            assert_eq!(status.frontiers[0].completed_revision, Some(1));
+            assert_eq!(
+                status.frontiers[2].pending.unwrap().statistics_stage,
+                Stage::Generation(END - 1)
+            );
+            break;
+        }
+    }
+    assert_eq!(statistics, END);
+    assert_eq!(actual.output.generations, 4096);
+    assert_eq!((actual.output.expired, actual.output.queue.len()), (1, 1));
+    let mut retry = Vec::new();
+    assert_eq!(
+        actual
+            .poll(
+                &view,
+                |q| {
+                    retry.push(q);
+                    Ok(())
+                },
+                1
+            )
+            .error,
+        None
+    );
+    assert_eq!(retry, [Query::StatisticsGeneration(END - 1)]);
+    assert_eq!(actual.window.status(actual.revision).work, Work::Idle);
+    assert_eq!((actual.revision, actual.height), (Some(1), Some(END)));
+    assert_eq!(actual.output.generations, 4097);
+    assert!(
+        actual
+            .output
+            .effects
+            .iter()
+            .filter_map(|effect| match effect {
+                calculations::Effect::Expire(height) => Some(*height),
+                _ => None,
+            })
+            .eq(FROM..END)
+    );
+    let rows = lane_effects(&actual.output, 1);
+    assert_eq!(rows.len(), 3 * 4097);
+    for row in rows.chunks_exact(3) {
+        assert_eq!(
+            row,
+            [
+                &calculations::Effect::Metric("gen_stats.tx.total", 0.into()),
+                &calculations::Effect::Metric("gen_stats.tx.monitoring", 0.into()),
+                &calculations::Effect::Metric("gen_stats.microblocks.total", 0.into()),
+            ]
+        );
+    }
+}
+
+#[test]
+fn pending_key_event_is_revalidated_after_yield_even_at_the_same_revision() {
+    let (view, blocks) = journal_view(&["key11"]);
+    let event = repo::key(repo::EVENTS, 1u64.to_be_bytes());
+    let mut actual = Observing::default();
+    // Ingest, on-chain block and watcher. Both generation lanes remain pending.
+    assert_eq!(actual.poll(&view, |_| Ok(()), 3).error, None);
+    assert_eq!(reads(&view, &event), 2);
+    let emitted = actual.output.effects.len();
+    let edited = revised_view(&view, |values| {
+        let mut changed = repo::Change::decode(&values[&event]).unwrap();
+        changed.new_tip = blocks["key10"].hash().unwrap();
+        values.insert(event.clone(), changed.encode());
+    });
+    assert_eq!(
+        actual.poll(&edited, |_| Ok(()), WORK_QUANTUM).error,
+        Some(Error::Data("monitor pending event changed"))
+    );
+    assert_eq!(actual.output.effects.len(), emitted);
+    assert_eq!(actual.revision, Some(0));
+    // A failed validation must not satisfy the next subscriber's read.
+    view.source().fail_once(event.clone());
+    let before = reads(&view, &event);
+    assert_eq!(
+        actual.poll(&view, |_| Ok(()), WORK_QUANTUM).error,
+        Some(Error::Data("monitor chain query"))
+    );
+    assert_eq!(reads(&view, &event), before + 2);
+    assert!(actual.output.effects.len() > emitted);
+    actual.finish(&view);
+    let mut control = Observing::default();
+    control.finish(&view);
+    same_lane_effects(&actual.output, &control.output);
+    assert_eq!(actual.output.generations, 2);
+}
+
+#[test]
+fn maximum_pow_jump_advances_only_one_paired_generation_per_step() {
+    let (view, blocks) = fixture();
+    let mut tip = blocks["key11"].clone();
+    let Block::Key(key) = &mut tip else {
+        unreachable!()
+    };
+    key.common.height = u64::MAX;
+    let mut delivery = Delivery::new(12, tip.hash().unwrap(), 9, u64::MAX);
+    let mut out = Output::default();
+    let mut seen = vec![];
+    delivery
+        .resume_block(&view, &tip, &mut seen, &mut out)
+        .unwrap();
+    let mut queries = vec![];
+    let step = delivery.step(
+        Subscriber::OnChain,
+        true,
+        &view,
+        &tip,
+        &mut seen,
+        public(),
+        &mut || Ok(100_000),
+        &mut |q| {
+            queries.push(q);
+            Ok(())
+        },
+        &mut out,
+        &mut crate::monitor::statistics_owner::Inline,
+    );
+    assert_eq!(step.errors, [None, None, None]);
+    assert_eq!(step.units, 2);
+    assert_eq!(
+        queries,
+        [Query::Generation(9), Query::StatisticsGeneration(9)]
+    );
+    assert_eq!(out.generations, 1);
+    assert_eq!(delivery.progress.on_chain_stage, Stage::Generation(10));
+    assert_eq!(delivery.progress.statistics_stage, Stage::Generation(10));
+}
+
 #[test]
 fn cross_event_failed_subscriber_preserves_other_frontiers_and_exact_lane_order() {
     let (view, blocks) = journal_view(&["key10", "micro1", "micro2", "key11"]);

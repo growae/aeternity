@@ -6,7 +6,7 @@ use super::{
 use crate::monitor::statistics_owner::{Acquisition, Query as StatisticsQuery};
 use ae_chain::repository as repo;
 use ae_types::{AccountPublicKey, Hash256};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 pub const WINDOW_CAPACITY: usize = 64;
 pub const WORK_QUANTUM: usize = 64;
@@ -288,6 +288,7 @@ impl Window {
         blocked: &mut [bool; 5],
         statistics_pending: &mut bool,
         remaining: usize,
+        validated: &mut BTreeSet<u64>,
     ) {
         let index = self.frontier(lane).expect("eligible frontier");
         let paired = statistics.can_share()
@@ -303,12 +304,17 @@ impl Window {
                 .is_some_and(Delivery::pair_ready);
         let e = &mut self.entries[index];
         let read = (|| {
-            let change = view
-                .event(e.revision)
-                .map_err(data)?
-                .ok_or(Error::Data("missing pending monitor journal event"))?;
-            if change.new_tip != e.hash || change.old_tip == Some(change.new_tip) {
-                return Err(Error::Data("monitor pending event changed"));
+            // A single event can carry thousands of attached hashes. Decode
+            // that path once per immutable poll, never caching a failed read.
+            if !validated.contains(&e.revision) {
+                let change = view
+                    .event(e.revision)
+                    .map_err(data)?
+                    .ok_or(Error::Data("missing pending monitor journal event"))?;
+                if change.new_tip != e.hash || change.old_tip == Some(change.new_tip) {
+                    return Err(Error::Data("monitor pending event changed"));
+                }
+                validated.insert(e.revision);
             }
             view.block(e.hash).map_err(data)
         })();
@@ -531,6 +537,9 @@ impl Window {
             out.error = Some(Error::Data("monitor dispatch revision regressed"));
             return out;
         }
+        // At most one entry per work unit. Every new poll revalidates
+        // pending journal events, even when the revision has not advanced.
+        let mut validated = BTreeSet::new();
         let mut blocked = [false; 5];
         let mut statistics_pending = false;
         let mut idle = 0;
@@ -576,6 +585,7 @@ impl Window {
                     &mut blocked,
                     &mut statistics_pending,
                     budget - self.units.iter().sum::<usize>(),
+                    &mut validated,
                 ),
                 4 => {
                     self.units[4] += 1;

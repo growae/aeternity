@@ -359,18 +359,14 @@ impl Delivery {
             }
         }
     }
-    fn generation_count(&self, block: &Block, mode: HeaderMode) -> Result<u64, Error> {
-        if !matches!(block, Block::Key(_)) {
-            return Ok(0);
-        }
-        if mode == HeaderMode::Hyperchain {
-            return Ok(1);
-        }
-        let count = self.height.saturating_sub(self.from);
-        if count > 4096 {
-            Err(Error::Capacity)
-        } else {
-            Ok(count)
+    fn generation_count(&self, block: &Block, mode: HeaderMode) -> u64 {
+        // aemon_mon sends every completed PoW generation in [from, height).
+        // These are scalar cursors. The poll budget bounds actual reads and
+        // effects, even for a jump spanning many more than one poll.
+        match (block, mode) {
+            (Block::Micro(_), _) => 0,
+            (Block::Key(_), HeaderMode::Hyperchain) => 1,
+            (Block::Key(_), HeaderMode::ProofOfWork) => self.height.saturating_sub(self.from),
         }
     }
     fn generation_stage(&self, completed: u64, count: u64) -> Stage {
@@ -408,17 +404,7 @@ impl Delivery {
     ) -> Step {
         let mut units = 0;
         let mut attempted = [false; 3];
-        let count = match self.generation_count(block, view.config().mode) {
-            Ok(count) => count,
-            Err(error) => {
-                let lane = if on_chain_ready {
-                    Subscriber::OnChain
-                } else {
-                    Subscriber::Statistics
-                };
-                return Step::one(lane, Err(error));
-            }
-        };
+        let count = self.generation_count(block, view.config().mode);
         if count == 0 {
             // A zero-height span / ignored non-key message has no statistics
             // samples. Completion alone must not create partial-effect evidence.
