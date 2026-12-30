@@ -32,6 +32,7 @@ pub struct Status {
     pub completed: u64,
     pub restarts: u64,
     pub interrupted: u64,
+    pub initialization_failures: u64,
     pub registering: bool,
     pub acquisition_snapshot: Option<u64>,
     pub validation_snapshot: Option<u64>,
@@ -306,15 +307,47 @@ impl<S> Owner<S> {
         self.status.joined = true;
         self.publish();
     }
-    pub(super) fn registration_done(&mut self, account: Result<Option<AccountPublicKey>, Error>) {
+    fn begin_restart(&mut self, budget: &mut RestartBudget, now: impl FnOnce() -> Instant) -> bool {
+        if !budget.allow(now()) {
+            self.status.registering = false;
+            self.terminal(Error::RestartExhausted);
+            return false;
+        }
+        self.status.registering = true;
+        self.status.restarts = self.status.restarts.saturating_add(1);
+        true
+    }
+
+    // Failed child initialization is another permanent-child restart. Share
+    // the publisher's allowance and repeat init on a later coordinator tick.
+    pub(super) fn registration_done(
+        &mut self,
+        account: Result<Option<AccountPublicKey>, Error>,
+        budget: &mut RestartBudget,
+        now: impl FnOnce() -> Instant,
+    ) -> bool {
+        use crate::configuration::updates::{CacheError, PublishError};
         self.status.registering = false;
-        match account {
-            Ok(account) => self.filter = Filter::Restarted(account),
-            Err(error) => {
-                self.terminal(error);
+        if !self.closing.load(Ordering::Acquire) {
+            match account {
+                Ok(account) => self.filter = Filter::Restarted(account),
+                Err(
+                    error @ Error::Configuration(CacheError::Publication(PublishError::Resolution(
+                        _,
+                    ))),
+                ) => {
+                    self.status.initialization_failures =
+                        self.status.initialization_failures.saturating_add(1);
+                    self.notice = Some(error);
+                    self.begin_restart(budget, now);
+                }
+                Err(error) => {
+                    self.terminal(error);
+                }
             }
         }
         self.publish();
+        self.status.registering
     }
 
     #[cfg(all(test, feature = "test-support"))]
@@ -356,13 +389,11 @@ impl<S> Owner<S> {
             if closing {
                 self.active = None;
             } else if self.failure.is_none() {
-                let error = if budget.allow(now()) {
-                    restart = true;
-                    self.status.registering = true;
-                    self.status.restarts = self.status.restarts.saturating_add(1);
+                restart = self.begin_restart(budget, now);
+                let error = if restart {
                     Error::StatisticsChildExited
                 } else {
-                    self.terminal(Error::RestartExhausted)
+                    Error::RestartExhausted
                 };
                 self.deferred = true;
                 match &mut self.active {

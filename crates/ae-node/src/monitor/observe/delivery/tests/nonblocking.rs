@@ -913,7 +913,10 @@ fn statistics_retirement_preserves_the_next_ordinal_with_a_removed_application_f
     assert_eq!(state.output.generations, 1);
     let filter = statistics_account(&config.resolve(&context).unwrap()).unwrap();
     assert_eq!(filter, None);
-    rig.owner.registration_done(Ok(filter));
+    assert!(
+        !rig.owner
+            .registration_done(Ok(filter), &mut rig.budget, Instant::now)
+    );
     finish(&mut rig, &mut state, &view);
     assert_eq!(state.output.generations, 2);
     assert_eq!(state.revision, Some(1));

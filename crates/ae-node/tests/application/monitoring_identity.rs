@@ -611,6 +611,186 @@ async fn restarted_statistics_filter(include_b: bool) {
 }
 
 #[cfg(feature = "test-support")]
+#[tokio::test]
+async fn statistics_initialization_exhausts_five_permanent_child_attempts() {
+    statistics_initialization_failure(false).await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn statistics_initialization_shares_the_publisher_restart_limit() {
+    statistics_initialization_failure(true).await;
+}
+
+#[cfg(feature = "test-support")]
+async fn statistics_initialization_failure(restart_publisher: bool) {
+    use ae_sync::chain::on_demand::control::Kind;
+    use monitor::test_support::{PublicationPoint, StatisticsPoint};
+    let lab = lab(restart_publisher, true);
+    let running = launch(&lab).await;
+    let monitor = running.handle().monitoring().unwrap();
+    if restart_publisher {
+        monitor
+            .publication_probe()
+            .exit_next(PublicationPoint::BeforeReceipt);
+        publish(&running, A, 1).await;
+        assert_eq!(monitor.status().publisher_restarts, 1);
+    }
+    let stats = monitor.statistics_probe();
+    let mut held = stats.hold_next(StatisticsPoint::AfterReply);
+    stats.retire_next(StatisticsPoint::AfterReply);
+    blocks(&running, 1, Kind::Key).await;
+    within(held.entered()).await.unwrap();
+    let first = statistics_observed(&running).await;
+    assert_eq!(first.statistics.completed, 1);
+    // The schema accepts this partial setting. Initialization is where the
+    // observer resolves it. The previous observer has already replied.
+    patch(&running, json!({"pubkey":"ak_1"}));
+    assert!(monitor.status().failure.is_none());
+    held.release().unwrap();
+    until(|| monitor.status().failure.is_some()).await;
+    assert!(within(running.shutdown()).await.is_err());
+    let state = monitor.status();
+    assert!(state.joined && state.publisher_joined && state.statistics.joined);
+    assert_eq!(state.publisher_restarts, u64::from(restart_publisher));
+    assert_eq!(state.statistics.restarts, 5 - state.publisher_restarts);
+    assert_eq!(state.failure, Some(monitor::Error::RestartExhausted));
+    assert_eq!(
+        state.statistics.initialization_failures,
+        state.statistics.restarts
+    );
+    assert_eq!(state.statistics.requests, 1);
+    assert_eq!(state.statistics.completed, 1);
+    assert_eq!(state.statistics.interrupted, 0);
+    assert_eq!(state.statistics.generation, 1);
+    assert!(!state.statistics.registering);
+    assert_eq!(state.generations, 1);
+    assert_eq!(state.metric_errors, first.metric_errors);
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn statistics_initialization_repeats_registration_and_reads_the_corrected_setting() {
+    use ae_node::configuration::{
+        resolution::Error as Field,
+        updates::{CacheError, PublishError},
+    };
+    use ae_sync::{chain::on_demand::control::Kind, observe::registry, routing::Part};
+    use monitor::test_support::StatisticsPoint;
+    let lab = lab(false, true);
+    let running = launch(&lab).await;
+    let monitor = running.handle().monitoring().unwrap();
+    let probe = monitor.statistics_probe();
+    let mut held = probe.hold_next(StatisticsPoint::AfterReply);
+    probe.retire_next(StatisticsPoint::AfterReply);
+    blocks(&running, 1, Kind::Key).await;
+    within(held.entered()).await.unwrap();
+    let first = statistics_observed(&running).await;
+    assert_eq!(first.statistics.completed, 1);
+    patch(&running, json!({"pubkey":"ak_1"}));
+    let registry = running.handle().metrics().unwrap().registry().unwrap();
+    let name = ["ae", "epoch", "aemon", "gen_stats", "tx", "monitoring"]
+        .into_iter()
+        .map(Part::atom)
+        .collect();
+    let expected = registry.histogram_options(&name).unwrap();
+    let mut next = Some(held);
+    // Each attempt must restore this histogram BEFORE resolving its filter.
+    // Repair the partial setting only on the third attempt.
+    for attempt in 1..=3 {
+        within(registry.delete(&name).unwrap()).await.unwrap();
+        assert_eq!(
+            registry.histogram_options(&name),
+            Err(registry::Error::NotFound)
+        );
+        let mut pending = monitor.hold_next_statistics_initialization();
+        next.take().unwrap().release().unwrap();
+        within(pending.entered()).await.unwrap();
+        assert_eq!(registry.histogram_options(&name), Ok(expected.clone()));
+        let state = monitor.status();
+        assert!(state.failure.is_none());
+        assert!(state.statistics.joined && state.statistics.registering);
+        assert_eq!(state.statistics.restarts, attempt);
+        assert_eq!(state.statistics.initialization_failures, attempt - 1);
+        assert_eq!(state.statistics.requests, 1);
+        assert_eq!(state.statistics.completed, 1);
+        assert_eq!(state.generations, 1);
+        if attempt > 1 {
+            assert_eq!(
+                state.last_error,
+                Some(monitor::Error::Configuration(CacheError::Publication(
+                    PublishError::Resolution(Field::Field("monitoring_publisher_pubkey"))
+                )))
+            );
+        }
+        next = Some(pending);
+    }
+    patch(&running, json!({"pubkey":public(B)}));
+    next.take().unwrap().release().unwrap();
+    until(|| !monitor.status().statistics.registering).await;
+    assert!(monitor.status().failure.is_none());
+    // Manual publication does not start the publisher metric group. Check
+    // registration errors separately, before any single-transaction jobs.
+    assert_eq!(monitor.status().metric_errors, first.metric_errors);
+    rotate(&running, B);
+    publish(&running, B, 1).await;
+    publish(&running, B, 2).await;
+    rotate(&running, A);
+    publish(&running, A, 1).await;
+    blocks(&running, 1, Kind::Micro).await;
+    blocks(&running, 1, Kind::Key).await;
+    let state = statistics_observed(&running).await;
+    assert_eq!(state.statistics.restarts, 3);
+    assert_eq!(state.statistics.initialization_failures, 2);
+    assert_eq!(state.statistics.requests, 2);
+    assert_eq!(state.statistics.completed, 2);
+    assert_eq!(state.statistics.generation, 2);
+    assert_eq!(state.statistics.interrupted, 0);
+    assert_eq!(state.generations, 2);
+    assert_eq!((state.confirmed, state.queued), (1, 2));
+    assert_eq!(metric_max(&running, "gen_stats.tx.total"), 3.into());
+    assert_eq!(metric_max(&running, "gen_stats.tx.monitoring"), 2.into());
+    stop(running).await;
+    assert!(monitor.status().statistics.joined && monitor.status().joined);
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn statistics_initialization_shutdown_does_not_spend_another_restart() {
+    use ae_sync::chain::on_demand::control::Kind;
+    use monitor::test_support::StatisticsPoint;
+    let lab = lab(false, true);
+    let running = launch(&lab).await;
+    let monitor = running.handle().monitoring().unwrap();
+    let probe = monitor.statistics_probe();
+    let mut held = probe.hold_next(StatisticsPoint::AfterReply);
+    probe.retire_next(StatisticsPoint::AfterReply);
+    blocks(&running, 1, Kind::Key).await;
+    within(held.entered()).await.unwrap();
+    statistics_observed(&running).await;
+    patch(&running, json!({"pubkey":"ak_1"}));
+    let mut first = monitor.hold_next_statistics_initialization();
+    held.release().unwrap();
+    within(first.entered()).await.unwrap();
+    let mut second = monitor.hold_next_statistics_initialization();
+    first.release().unwrap();
+    within(second.entered()).await.unwrap();
+    let closing = tokio::spawn(running.shutdown());
+    until(|| monitor.status().joining).await;
+    assert!(!closing.is_finished());
+    second.release().unwrap();
+    assert!(within(closing).await.unwrap().unwrap().status().joined);
+    let state = monitor.status();
+    assert!(state.failure.is_none());
+    assert!(state.joined && state.statistics.joined && state.publisher_joined);
+    assert!(!state.statistics.registering);
+    assert_eq!(state.statistics.restarts, 2);
+    assert_eq!(state.statistics.initialization_failures, 1);
+    assert_eq!(state.statistics.generation, 1);
+    assert_eq!(state.statistics.completed, 1);
+}
+
+#[cfg(feature = "test-support")]
 async fn poll_pending<F: std::future::Future>(mut future: std::pin::Pin<&mut F>) {
     std::future::poll_fn(|cx| {
         assert!(

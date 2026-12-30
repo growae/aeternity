@@ -127,12 +127,18 @@ pub struct Handle {
     #[cfg(feature = "test-support")]
     statistics: test_support::StatisticsProbe,
     #[cfg(feature = "test-support")]
+    statistics_initialization: test_support::ObservationProbe,
+    #[cfg(feature = "test-support")]
     publication: test_support::PublicationProbe,
 }
 impl Handle {
     #[cfg(feature = "test-support")]
     pub fn statistics_probe(&self) -> &test_support::StatisticsProbe {
         &self.statistics
+    }
+    #[cfg(feature = "test-support")]
+    pub fn hold_next_statistics_initialization(&self) -> test_support::ObservationHold {
+        self.statistics_initialization.hold_next()
     }
     #[cfg(feature = "test-support")]
     pub fn hold_next_publisher_completion(&self) -> test_support::ObservationHold {
@@ -256,6 +262,8 @@ impl Owner {
             publisher_completion: Default::default(),
             #[cfg(feature = "test-support")]
             statistics: Default::default(),
+            #[cfg(feature = "test-support")]
+            statistics_initialization: Default::default(),
             #[cfg(feature = "test-support")]
             publication: Default::default(),
         };
@@ -544,13 +552,20 @@ impl Engine {
             // aemon_mon_gen_stats:init/1 captures the public filter AFTER
             // recreating the metric group. Other observers keep their filters.
             self.registration = None;
+            #[cfg(feature = "test-support")]
+            self.state.statistics_initialization.before_observation();
             let account = match &self.parent.information.configuration {
                 Some(source) => source
                     .monitoring_statistics_account()
                     .map_err(Error::Configuration),
                 None => Ok(Some(self.settings.public_key)),
             };
-            self.statistics.registration_done(account);
+            if self
+                .statistics
+                .registration_done(account, &mut self.restarts, Instant::now)
+            {
+                self.registration = Some(Default::default());
+            }
         }
         if let Some((query, error)) = self.statistics.take_error()
             && self
