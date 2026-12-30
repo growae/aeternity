@@ -26,10 +26,10 @@ fn empty() -> Trees {
 }
 
 // Mainnet headers are contiguous. The original OTP run supplies the fee
-// closures and fraud flags through 30168. Only headers are needed after it.
+// closures through 30348 and the two later fraud reports needed for payout.
 fn headers() -> Vec<KeyHeader> {
     let raw = include_bytes!("fixtures/roma_maturity_headers.bin");
-    assert_eq!(raw.len(), 307 * 364);
+    assert_eq!(raw.len(), 495 * 364);
     let mut keys = Vec::new();
     let mut previous = None;
     for bytes in raw.chunks_exact(364) {
@@ -46,7 +46,7 @@ fn headers() -> Vec<KeyHeader> {
         previous = Some(h.hash().unwrap());
         keys.push(h);
     }
-    assert_eq!(keys.len(), 307);
+    assert_eq!(keys.len(), 495);
     keys
 }
 
@@ -100,7 +100,10 @@ fn expected_events(row: &Value) -> Vec<rosetta::BlockEvent> {
         let last = Account::deserialize(account, &bytes(&v["after"])).unwrap();
         assert_eq!(first.nonce(), last.nonce());
         let amount = last.balance().checked_sub(first.balance()).unwrap();
-        events.push((account, amount));
+        // A zero first share at 30496 leaves the old account unchanged.
+        if amount != 0.into() {
+            events.push((account, amount));
+        }
     }
     events.sort_by_key(|e| std::cmp::Reverse(e.0));
     events
@@ -113,6 +116,30 @@ fn expected_events(row: &Value) -> Vec<rosetta::BlockEvent> {
 fn roma_gas_closures_match_archived_beneficiary_changes_180_keys_later() {
     let rows: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/roma_gas_maturities.json")).unwrap();
+    assert_eq!(rows.len(), 17);
+    let (received, payees, remainder, reversions) = check_awards(&rows);
+    assert_eq!((received, payees, remainder), (59, 24, 16));
+    assert_eq!(reversions, [(30223, 1327), (30230, 1329), (30289, 248)]);
+}
+
+#[test]
+fn roma_pays_the_earning_subsidy_across_the_drop_to_438_ae() {
+    let rows: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/roma_subsidy_boundary.json")).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| r["paid_at"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [30495, 30496, 30497, 30520, 30527, 30528]
+    );
+    assert_eq!(rows[1]["closed"], 0);
+    assert_eq!(rows[4]["closed"], 1_000_007_730_000u64);
+    let (calls, payees, remainder, reverted) = check_awards(&rows);
+    assert_eq!((calls, payees, remainder), (2, 8, 1));
+    assert!(reverted.is_empty());
+}
+
+fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
     let headers = headers();
     let mut history = rewards::History::new();
     for h in &headers {
@@ -121,7 +148,7 @@ fn roma_gas_closures_match_archived_beneficiary_changes_180_keys_later() {
             rewards::Record {
                 header: h.clone(),
                 fees: None,
-                reported_fraud: (h.common.height <= 30168).then_some(false),
+                reported_fraud: (h.common.height <= 30350).then_some(false),
             },
         );
     }
@@ -131,15 +158,18 @@ fn roma_gas_closures_match_archived_beneficiary_changes_180_keys_later() {
     assert_eq!(delay, 180);
     let mut reversions = Vec::new();
     let (mut payees, mut received, mut remainder) = (0, 0, 0);
-    assert_eq!(rows.len(), 17);
-    for row in &rows {
+    for row in rows {
         let index = usize::try_from(row["height"].as_u64().unwrap() - 30034).unwrap();
         let closed = headers[index].hash().unwrap();
         let payment = &headers[index + delay as usize];
         assert_eq!(payment.common.height, row["paid_at"]);
         assert_eq!(hex::encode(payment.hash().unwrap().0), row["payment_hash"]);
         assert_eq!(hex::encode(payment.common.previous_hash), row["previous"]);
-        let (fees, reverted) = close(row);
+        let (fees, reverted) = if row["calls"].as_array().unwrap().is_empty() {
+            (Unsigned::from(row["closed"].as_u64().unwrap()), 0)
+        } else {
+            close(row)
+        };
         received += row["calls"].as_array().unwrap().len();
         remainder += usize::from(fees.to_u64().unwrap() % 5 != 0);
         let expected = accounts(row, "after").roots();
@@ -180,6 +210,22 @@ fn roma_gas_closures_match_archived_beneficiary_changes_180_keys_later() {
         let award = grant(&mut before, &history, 181).unwrap().unwrap();
         assert_eq!(award.first, headers[index - 1].hash().unwrap());
         assert_eq!(award.second, closed);
+        // The delayed subsidy belongs to the earning height. Payments from
+        // 30496 onward still include 439 AE while the new subsidy is 438.
+        let ae = |n: u64| Unsigned::from(n).mul_u64(1_000_000_000_000_000_000);
+        assert_eq!(
+            coinbase::mining_reward(&payment.common.height.into()),
+            ae(if payment.common.height < 30496 {
+                439
+            } else {
+                438
+            })
+        );
+        let total = award.distribution.first.add(&award.distribution.second);
+        assert_eq!(
+            total,
+            ae(439).add(&Unsigned::from(row["closed"].as_u64().unwrap()))
+        );
         assert_eq!(before.roots(), expected);
         let schedule = rewards::Schedule {
             history: &history,
@@ -192,6 +238,5 @@ fn roma_gas_closures_match_archived_beneficiary_changes_180_keys_later() {
         assert_eq!(events, expected_events(row));
         payees += events.len();
     }
-    assert_eq!((received, payees, remainder), (59, 24, 16));
-    assert_eq!(reversions, [(30223, 1327), (30230, 1329), (30289, 248)]);
+    (received, payees, remainder, reversions)
 }
