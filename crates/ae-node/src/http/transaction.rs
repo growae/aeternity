@@ -143,7 +143,18 @@ impl Budget {
             text.saturating_add(extra)
         };
         self.charge(width.saturating_add(64))?;
-        Ok(self.finalized(super::text::binary_sized(raw, text), text))
+        // Normalization has finished. The immutable string has a known
+        // capacity before we start the next field. Return only its unused
+        // growth allowance now, without also adding it to unused_growth
+        // for the final output pass. Keep metadata and work fully charged.
+        let value = super::text::binary_sized(raw, text);
+        if let Some(pending) = &self.pending {
+            let saved = text.saturating_mul(2).saturating_sub(value.capacity());
+            pending
+                .remaining
+                .set(pending.remaining.get().saturating_add(saved));
+        }
+        Ok(Value::String(value))
     }
     fn number_cost(&self, width: usize) -> Result<(), Error> {
         self.charge(width.saturating_mul(3).saturating_add(64))?;

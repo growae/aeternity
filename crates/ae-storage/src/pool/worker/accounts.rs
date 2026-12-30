@@ -25,10 +25,10 @@ impl Budget {
         used.0 += 1;
         used.1 = total;
         Ok(Credits {
-            _lease: Arc::new(Lease {
+            lease: Lease {
                 budget: self.clone(),
                 bytes,
-            }),
+            },
         })
     }
 }
@@ -46,7 +46,34 @@ impl Drop for Lease {
 // Credit survives queueing, execution, reply delivery and caller ownership.
 // Its budget survives worker retirement; a replacement has a distinct budget.
 pub struct Credits {
-    _lease: Arc<Lease>,
+    lease: Lease,
+}
+impl Credits {
+    fn cover_snapshot(&mut self, bytes: usize) -> Result<(), ae_mempool::pool::Error> {
+        use ae_mempool::pool::Error::ResourceLimit;
+        let bytes = BASE_WEIGHT.checked_add(bytes).ok_or(ResourceLimit)?;
+        let lease = &mut self.lease;
+        if bytes <= lease.bytes {
+            return Ok(());
+        }
+        let budget = &lease.budget;
+        if bytes > budget.settings.single_request_bytes {
+            return Err(ResourceLimit);
+        }
+        // Extend this same request in place. Either all of the difference
+        // fits or the original charge remains intact until the lease drops.
+        let mut used = budget.used.lock().unwrap_or_else(|e| e.into_inner());
+        let total = used
+            .1
+            .checked_add(bytes - lease.bytes)
+            .ok_or(ResourceLimit)?;
+        if total > budget.settings.request_bytes {
+            return Err(ResourceLimit);
+        }
+        used.1 = total;
+        lease.bytes = bytes;
+        Ok(())
+    }
 }
 pub struct Retained<T> {
     pub value: T,
@@ -62,6 +89,27 @@ impl Client {
             .used
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+    }
+    // HTTP needs an entire page. Keep the usual upfront reservation for
+    // queued work, and allow the owner to charge a larger snapshot against
+    // existing request limits before copying any entries. Explicitly bounded
+    // callers of pending and pending_account retain their original limits.
+    pub fn pending_snapshot(
+        &self,
+        owner: Option<AccountPublicKey>,
+    ) -> Result<Ticket<Retained<Vec<Arc<crate::pool::Signed>>>>, Error> {
+        let mut limits = Limits::default();
+        let settings = self.shared.settings;
+        if limits.items > settings.max_peek {
+            return Err(Error::RequestTooLarge);
+        }
+        let mut credits = self.shared.accounts.reserve(BASE_WEIGHT + limits.bytes)?;
+        limits.bytes = settings.single_request_bytes - BASE_WEIGHT;
+        self.submit(BASE_WEIGHT, move |service| {
+            let value =
+                service.pending_snapshot(owner, limits, |bytes| credits.cover_snapshot(bytes))?;
+            Ok(Retained { value, credits })
+        })
     }
     pub fn pending_account(
         &self,

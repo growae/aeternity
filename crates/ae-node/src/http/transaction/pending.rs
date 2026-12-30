@@ -100,7 +100,31 @@ impl Write for Output {
         if buf.len() > self.limit - self.bytes.len() {
             return Err(io::ErrorKind::WriteZero.into());
         }
-        self.bytes.extend_from_slice(buf);
+        if buf.is_ascii() {
+            self.bytes.extend_from_slice(buf);
+            return Ok(buf.len());
+        }
+        // Escape JSX line and paragraph separators while writing. Inspect
+        // the output suffix so a UTF-8 character can span several writes.
+        // Already escaped ASCII (including literal backslashes) is unchanged.
+        for (i, &byte) in buf.iter().enumerate() {
+            let separator = matches!(byte, 0xa8 | 0xa9) && self.bytes.ends_with(&[0xe2, 0x80]);
+            let required = if separator { 4 } else { 1 };
+            if required > self.limit - self.bytes.len() {
+                return if i == 0 {
+                    Err(io::ErrorKind::WriteZero.into())
+                } else {
+                    Ok(i)
+                };
+            }
+            if separator {
+                self.bytes.truncate(self.bytes.len() - 2);
+                self.bytes
+                    .extend_from_slice(if byte == 0xa8 { br"\u2028" } else { br"\u2029" });
+            } else {
+                self.bytes.push(byte);
+            }
+        }
         Ok(buf.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -133,36 +157,7 @@ fn encode(value: Value, limit: usize) -> Option<Vec<u8>> {
         serde_json::to_writer(&mut output, &row).ok()?;
     }
     output.write_all(b"]}").ok()?;
-    let mut bytes = output.bytes;
-    if bytes.is_ascii() {
-        return Some(bytes);
-    }
-    // Expand JSX separators backwards inside the same capped buffer.
-    let mut read = bytes.len();
-    let text = std::str::from_utf8(&bytes[..read]).ok()?;
-    let separators = text.matches(['\u{2028}', '\u{2029}']).count();
-    let size = read.checked_add(separators.checked_mul(3)?)?;
-    if size > limit {
-        return None;
-    }
-    bytes.resize(size, 0);
-    let mut write = size;
-    while write > read {
-        let escape = match bytes[..read].last_chunk::<3>() {
-            Some([0xe2, 0x80, 0xa8]) => br"\u2028",
-            Some([0xe2, 0x80, 0xa9]) => br"\u2029",
-            _ => {
-                read -= 1;
-                write -= 1;
-                bytes[write] = bytes[read];
-                continue;
-            }
-        };
-        write -= escape.len();
-        read -= 3;
-        bytes[write..write + escape.len()].copy_from_slice(escape);
-    }
-    Some(bytes)
+    Some(output.bytes)
 }
 
 #[cfg(test)]
@@ -285,5 +280,28 @@ mod tests {
             output_limit(pending, 200, 400, 1),
             Err(Error::ResourceLimit)
         );
+    }
+
+    #[test]
+    fn pending_oracle_separator_escapes_survive_each_writer_split() {
+        let raw = "α\\u2028x\u{2028}\u{2029}\u{2028}尾";
+        let expected = response::escape_separators(raw.to_owned()).into_bytes();
+        for split in 0..=raw.len() {
+            let (a, b) = raw.as_bytes().split_at(split);
+            for limit in [expected.len(), expected.len() - 1] {
+                let mut out = Output {
+                    bytes: Vec::with_capacity(limit),
+                    limit,
+                };
+                let result = out.write_all(a).and_then(|_| out.write_all(b));
+                if limit == expected.len() {
+                    result.unwrap();
+                    assert_eq!(out.bytes, expected);
+                } else {
+                    assert!(result.is_err());
+                    assert!(out.bytes.len() <= limit);
+                }
+            }
+        }
     }
 }

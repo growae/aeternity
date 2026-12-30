@@ -40,6 +40,19 @@ impl Pool {
     // after forced re-entry. Preflight the complete reply before cloning it;
     // a service limit must never silently turn this into a partial listing.
     pub fn pending(&self, limits: Limits) -> Result<Vec<Arc<Signed>>, Error> {
+        self.pending_snapshot(None, limits, |_| Ok(()))
+    }
+    // Both views preflight the exact retained weight against one immutable
+    // pool state. Give the caller a chance to reserve it before any Arc clone.
+    pub fn pending_snapshot(
+        &self,
+        owner: Option<AccountPublicKey>,
+        limits: Limits,
+        reserve: impl FnOnce(usize) -> Result<(), Error>,
+    ) -> Result<Vec<Arc<Signed>>, Error> {
+        if owner.is_some() {
+            return self.pending_prefix(owner, None, limits, reserve);
+        }
         if self.len() > limits.items {
             return Err(Error::ResourceLimit);
         }
@@ -53,6 +66,7 @@ impl Pool {
                 return Err(Error::ResourceLimit);
             }
         }
+        reserve(bytes)?;
         Ok(self.peek(self.len(), None, None))
     }
     pub fn pending_account(
@@ -60,7 +74,7 @@ impl Pool {
         owner: AccountPublicKey,
         limits: Limits,
     ) -> Result<Vec<Arc<Signed>>, Error> {
-        self.pending_prefix(Some(owner), None, limits)
+        self.pending_prefix(Some(owner), None, limits, |_| Ok(()))
     }
     pub fn pending_before(
         &self,
@@ -68,34 +82,39 @@ impl Pool {
         nonce: &Unsigned,
         limits: Limits,
     ) -> Result<Vec<Arc<Signed>>, Error> {
-        self.pending_prefix(owner, Some(nonce), limits)
+        self.pending_prefix(owner, Some(nonce), limits, |_| Ok(()))
     }
     fn pending_prefix(
         &self,
         owner: Option<AccountPublicKey>,
         before: Option<&Unsigned>,
         limits: Limits,
+        reserve: impl FnOnce(usize) -> Result<(), Error>,
     ) -> Result<Vec<Arc<Signed>>, Error> {
+        let entries = self
+            .nonces
+            .get(&owner)
+            .into_iter()
+            .flat_map(|nonces| nonces.iter())
+            .take_while(|(nonce, _)| before.is_none_or(|bound| *nonce < bound))
+            .flat_map(|(_, keys)| keys)
+            .filter_map(|key| self.entry(key).map(|(_, entry)| entry));
         let mut bytes = 0usize;
-        let mut result = Vec::new();
-        if let Some(nonces) = self.nonces.get(&owner) {
-            for key in nonces
-                .iter()
-                .take_while(|(nonce, _)| before.is_none_or(|bound| *nonce < bound))
-                .flat_map(|(_, keys)| keys)
-            {
-                let Some((_, entry)) = self.entry(key) else {
-                    continue;
-                };
-                bytes = bytes
-                    .checked_add(entry.bytes)
-                    .and_then(|n| n.checked_add(std::mem::size_of::<Arc<Signed>>()))
-                    .ok_or(Error::ResourceLimit)?;
-                if result.len() == limits.items || bytes > limits.bytes {
-                    return Err(Error::ResourceLimit);
-                }
-                result.push(entry.tx.clone());
+        let mut count = 0;
+        for entry in entries.clone() {
+            bytes = bytes
+                .checked_add(entry.bytes)
+                .and_then(|n| n.checked_add(std::mem::size_of::<Arc<Signed>>()))
+                .ok_or(Error::ResourceLimit)?;
+            if count == limits.items || bytes > limits.bytes {
+                return Err(Error::ResourceLimit);
             }
+            count += 1;
+        }
+        reserve(bytes)?;
+        let mut result = Vec::with_capacity(count);
+        for entry in entries {
+            result.push(entry.tx.clone());
         }
         Ok(result)
     }

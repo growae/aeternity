@@ -446,3 +446,86 @@ fn complete_pool_response_credits_survive_retirement_and_abandoned_work() {
     drop(next);
     replacement.shutdown().unwrap();
 }
+
+#[test]
+fn pending_snapshot_grows_one_lease_and_drops_abandoned_or_saturated_reads() {
+    let owner = ae_types::AccountPublicKey([1; 32]);
+    let make = |nonce: u64| {
+        let mut spend = Spend::new(owner, Id::new(IdTag::Account, [9; 32])).unwrap();
+        spend.set_nonce(nonce.into());
+        spend.set_fee(1_000_000_000_000u64.into());
+        spend.set_payload(vec![b'Q'; 4 << 20]);
+        Arc::new(SignedTransaction::new(
+            Transaction::new(TransactionLeaf::Spend(spend)),
+            vec![],
+        ))
+    };
+    let rows = [make(1), make(2)];
+    let floor = BASE_WEIGHT + Limits::default().bytes;
+    let exact = BASE_WEIGHT
+        + rows
+            .iter()
+            .map(|tx| {
+                ae_tx::storage::encode(tx, Default::default())
+                    .unwrap()
+                    .len()
+                    + std::mem::size_of::<Arc<SignedTransaction<Transaction>>>()
+            })
+            .sum::<usize>();
+    assert!(exact > floor);
+    let temp = Temp::new();
+    let db = database(&temp);
+    let worker = Worker::spawn(
+        db.clone(),
+        NetworkProfile::mainnet(),
+        config(),
+        Settings {
+            single_request_bytes: exact,
+            request_bytes: exact * 2 - 1,
+            ..settings()
+        },
+    )
+    .unwrap();
+    let client = worker.client();
+    for row in rows {
+        client.force_push(row).unwrap().wait().unwrap();
+    }
+    let revision = db.pool_view().unwrap().revision;
+    // A caller requesting the generic fixed-size read still gets its limit.
+    assert!(matches!(
+        client.pending(Limits::default()).unwrap().wait(),
+        Err(Error::Service(crate::pool::Failure::Policy(
+            policy::Error::ResourceLimit
+        )))
+    ));
+    for view in [None, Some(owner)] {
+        let held = client.pending_snapshot(view).unwrap().wait().unwrap();
+        assert_eq!(held.value.len(), 2);
+        assert_eq!(client.account_query_usage(), (1, exact));
+        // Initial admission fits. Growing a second page misses by one byte.
+        assert!(matches!(
+            client.pending_snapshot(view).unwrap().wait(),
+            Err(Error::Service(crate::pool::Failure::Policy(
+                policy::Error::ResourceLimit
+            )))
+        ));
+        assert_eq!(client.account_query_usage(), (1, exact));
+        drop(held);
+        let (release, gated) = gate(&client);
+        let pending = client.pending_snapshot(view).unwrap();
+        assert_eq!(client.account_query_usage(), (1, floor));
+        assert!(matches!(
+            pending.wait_timeout(Duration::ZERO),
+            Err(Error::Timeout)
+        ));
+        drop(pending);
+        assert_eq!(client.account_query_usage(), (1, floor));
+        release.send(()).unwrap();
+        gated.wait().unwrap();
+        // A barrier after the accepted read observes its abandoned reply released.
+        client.inspection().unwrap().wait().unwrap();
+        assert_eq!(client.account_query_usage(), (0, 0));
+    }
+    assert_eq!(db.pool_view().unwrap().revision, revision);
+    worker.shutdown().unwrap();
+}

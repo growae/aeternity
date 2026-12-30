@@ -149,7 +149,7 @@ impl<O: MapOrder + Send + Sync + 'static> Permit<'_, O> {
                         None => Reply::PoolError(worker::Error::Stopped),
                         Some(pool) => match request.kind {
                             Kind::Pending => match pool
-                                .pending_account(request.account, PoolLimits::default())
+                                .pending_snapshot(Some(request.account))
                                 .and_then(|t| t.wait_timeout(pool_timeout))
                             {
                                 Ok(held) => {

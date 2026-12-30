@@ -339,3 +339,34 @@ fn pending_list_shares_only_unused_reservation_after_work() {
     };
     assert_eq!(pending_list(&txs, short), Err(Error::ResourceLimit));
 }
+
+#[test]
+fn pending_oracle_text_releases_unused_capacity_only_once() {
+    for raw in [vec![b'Q'; 4096], vec![0; 4096], vec![0xff; 4096]] {
+        let (text, extra) = super::super::text::json_widths(&raw);
+        let work = 2 * raw.len();
+        let charge = 2 * (text + 64) + work;
+        let render = |reserved| Budget {
+            pending: Some(super::PendingBudget {
+                remaining: std::cell::Cell::new(reserved),
+                ..Default::default()
+            }),
+            ..Budget::strict(text + 64, work)
+        };
+        assert_eq!(render(charge - 1).string(&raw), Err(Error::ResourceLimit));
+        let budget = render(charge);
+        let Value::String(value) = budget.string(&raw).unwrap() else {
+            panic!()
+        };
+        let p = budget.pending.unwrap();
+        assert_eq!(
+            p.remaining.get(),
+            (2 * text).saturating_sub(value.capacity())
+        );
+        assert_eq!(p.escape_bytes.get(), extra);
+        assert_eq!(
+            (p.unused_growth.get(), budget.json.get(), budget.work.get()),
+            (0, 0, 0)
+        );
+    }
+}

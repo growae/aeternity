@@ -192,3 +192,50 @@ async fn pending_list_retains_submission_capacity_until_response_release() {
     drop((replacement, replies));
     service.finish().await;
 }
+
+#[test]
+fn pending_oracle_exact_snapshot_limit_and_one_byte_over() {
+    use ae_mempool::pool::{Pool, accounts::Limits};
+    let sender = ae_types::AccountPublicKey([1; 32]);
+    let limits = Limits::default();
+    for (extra, expected) in [
+        (
+            0,
+            "8deffb7cea3fc983222197e08b8e4d8972cdf5150647bc173a2ff330d2bfb6a5",
+        ),
+        (
+            1,
+            "f3eea165d13b65b9aa5984aa6f8a7450363ca4f03de03809b5393631a34a7d03",
+        ),
+    ] {
+        let mut pool = Pool::new(Default::default(), Default::default(), 0);
+        for nonce in 1..=12u8 {
+            let size = if nonce == 12 {
+                698_791 + extra
+            } else {
+                698_783
+            };
+            let tx = oracle_pages::oracle(sender, &vec![b'T'; size], nonce);
+            pool.force_push(tx, Default::default()).unwrap();
+        }
+        // The original 64-bit fixture counts one pointer per stored record.
+        let weight = limits.bytes + extra - 12 * 8 + 12 * std::mem::size_of::<Arc<Signed>>();
+        for owner in [None, Some(sender)] {
+            let read = |bytes| {
+                pool.pending_snapshot(owner, Limits { bytes, ..limits }, |n| {
+                    assert_eq!(n, weight);
+                    Ok(())
+                })
+            };
+            assert!(read(weight - 1).is_err());
+            let page = read(weight).unwrap();
+            assert_eq!(page.len(), 12);
+            assert_eq!(read(limits.bytes).is_ok(), weight <= limits.bytes);
+            if owner.is_none() {
+                let response = finish(render(&page), true, false);
+                assert_eq!(response.status, 200);
+                assert_eq!(hex::encode(ae_crypto::sha256(&response.body).0), expected);
+            }
+        }
+    }
+}

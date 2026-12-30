@@ -741,6 +741,17 @@ impl Service {
     pub fn pending(&self, limits: policy::accounts::Limits) -> Result<Vec<Arc<Signed>>, Failure> {
         self.live.pool.pending(limits).map_err(Into::into)
     }
+    pub(super) fn pending_snapshot(
+        &self,
+        owner: Option<AccountPublicKey>,
+        limits: policy::accounts::Limits,
+        reserve: impl FnOnce(usize) -> Result<(), policy::Error>,
+    ) -> Result<Vec<Arc<Signed>>, Failure> {
+        self.live
+            .pool
+            .pending_snapshot(owner, limits, reserve)
+            .map_err(Into::into)
+    }
     pub fn pending_account(
         &self,
         owner: AccountPublicKey,

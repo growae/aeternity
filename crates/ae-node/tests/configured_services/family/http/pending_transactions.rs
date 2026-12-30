@@ -312,9 +312,86 @@ async fn pending_oracle_mixed_lengths_and_js_separators_match_native_on_both_lis
     )
     .await;
 }
+// Twelve query transactions on either side of the default snapshot
+// allowance. On 64-bit targets each record and its Arc account for
+// 267 bytes beyond the large query itself. The last query controls
+// whether the complete snapshot weighs 8 MiB or one byte more.
+
+#[tokio::test]
+async fn pending_oracle_snapshot_zero_matches_both_original_endpoints() {
+    check_pending_oracle_listeners(
+        |_| vec![0; 704 << 10],
+        Some([
+            (
+                63_448_267,
+                "50748b110482e3c36850c9fd0431a61f27c9c736e1e5d2d10ea23ff923694389",
+            ),
+            (
+                63_448_435,
+                "d75d62a57c65d710db1ff8c1e9d8b654f9e824c148e4b2707946e55411c2ca72",
+            ),
+        ]),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn pending_oracle_snapshot_plain_matches_both_original_endpoints() {
+    check_pending_oracle_listeners(
+        |_| vec![b'Q'; 768 << 10],
+        Some([
+            (
+                22_029_548,
+                "b180178236ab0ddb04c84899e3d8286114d59441ee44b4defc6605a02708f790",
+            ),
+            (
+                22_029_716,
+                "0bca6899aef8737a0c3c67482ea3103cd5edec3d6a0dbd119b80253ecbe52290",
+            ),
+        ]),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn pending_oracle_snapshot_exact_matches_both_original_endpoints() {
+    check_pending_oracle_listeners(
+        |n| vec![b'T'; 698_783 + usize::from(n == 12) * 8],
+        Some([
+            (
+                19_575_363,
+                "8deffb7cea3fc983222197e08b8e4d8972cdf5150647bc173a2ff330d2bfb6a5",
+            ),
+            (
+                19_575_531,
+                "c68af016d7ada7149bf4c756a108287c9cec290cfd9ace62fe6c28f0a36d6341",
+            ),
+        ]),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn pending_oracle_snapshot_over_matches_both_original_endpoints() {
+    check_pending_oracle_listeners(
+        |n| vec![b'T'; 698_783 + usize::from(n == 12) * 9],
+        Some([
+            (
+                19_575_364,
+                "f3eea165d13b65b9aa5984aa6f8a7450363ca4f03de03809b5393631a34a7d03",
+            ),
+            (
+                19_575_532,
+                "d6c408b3f130aed6af3e669a8a5c6e50f660d31facd4cb9dddcc2c4cb48438ac",
+            ),
+        ]),
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn pending_oracle_over_budget_returns_an_error_without_a_partial_page() {
-    pending_oracle_listeners(704, None).await;
+    pending_oracle_listeners(800, None).await;
 }
 
 async fn pending_oracle_listeners(kib: usize, expected: Option<[(usize, &str); 2]>) {
@@ -374,7 +451,17 @@ async fn check_pending_oracle_listeners(
         // The read job has ended, but the pending reply still owns its
         // pool credits and the external listener's single large read slot.
         let retained = pool.account_query_usage();
-        assert!(retained.0 > 0 && retained.1 > 0);
+        assert_eq!(retained.0, 1);
+        // The output owns the full snapshot even while the write is paused.
+        let minimum = 8 << 20;
+        let needed: usize = (1..=12)
+            .map(|nonce| {
+                query(nonce).len()
+                    + 259
+                    + std::mem::size_of::<std::sync::Arc<ae_mempool::pool::Signed>>()
+            })
+            .sum();
+        assert_eq!(retained.1, minimum.max(needed) + 128);
         assert_eq!(request(address, &get).await.0, 503);
         assert_eq!(pool.account_query_usage(), retained);
         assert!(!pending.is_finished());
@@ -395,7 +482,7 @@ async fn check_pending_oracle_listeners(
         (public.status().address, format!("accounts/{account}")),
         (debug.status().address, "debug".into()),
     ] {
-        for (version, as_strings) in [("v2", false), ("v3", false), ("v3", true)] {
+        for (version, as_strings) in [("v2", false), ("v2", true), ("v3", false), ("v3", true)] {
             let path =
                 format!("/{version}/{route}/transactions/pending?int-as-string={as_strings}");
             let (status, _, body) = request(
@@ -404,7 +491,7 @@ async fn check_pending_oracle_listeners(
             )
             .await;
             if let Some(pages) = expected {
-                let (length, digest) = pages[usize::from(as_strings)];
+                let (length, digest) = pages[usize::from(as_strings && version == "v3")];
                 assert_eq!(status, 200, "{path}");
                 assert_eq!(body.len(), length, "{path}");
                 assert_eq!(hex::encode(ae_crypto::sha256(&body).0), digest, "{path}");

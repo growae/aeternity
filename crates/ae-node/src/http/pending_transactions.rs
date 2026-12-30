@@ -71,7 +71,7 @@ pub(super) async fn query(
     let result = match &pool {
         Some(pool) => {
             let read = async {
-                pool.pending(Default::default())
+                pool.pending_snapshot(None)
                     .map_err(failure)?
                     .await
                     .map_err(failure)
