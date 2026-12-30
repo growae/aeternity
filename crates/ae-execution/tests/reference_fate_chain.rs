@@ -78,7 +78,7 @@ fn events(events: &[TransferEvent]) -> J {
         TransferEvent::DeploymentCall { info }=>json!({"kind":"internal_call","info":info,"transaction":null,"type":"non_tx","tx_hash":""}),
         TransferEvent::NameCall { .. } | TransferEvent::NameDelta { .. } => panic!("unexpected name event"),
         TransferEvent::OracleCall {..} | TransferEvent::OracleDelta {..} => panic!("unexpected oracle event in transfer test"),
-        TransferEvent::InternalCall(tx) => json!({"kind":"internal_call","info":"Call.amount","transaction":hex::encode(tx.encode()),"type":"non_tx","tx_hash":""}),
+        TransferEvent::InternalCall(tx) => json!({"kind":"internal_call","info":std::str::from_utf8(tx.payload()).unwrap(),"transaction":hex::encode(tx.encode()),"type":"non_tx","tx_hash":""}),
         TransferEvent::Delta { account, debit, amount } => {
             let n = decimal(amount);
             let n = if *debit && *amount != 0.into() { format!("-{n}") } else { n };
@@ -543,4 +543,106 @@ fn spending_checks_payability_after_debit_and_rejection_rolls_back() {
         panic!()
     };
     assert_eq!(tx.payload(), b"Chain.spend");
+}
+
+#[test]
+fn fate_mixed_payment_trace_compares_roots_balances_and_newest_first_events() {
+    use ae_vm_fate::machine::program::remote::{
+        Host, HostFailure,
+        context::{AddressTest, Consensus, Environment},
+    };
+    use num_bigint::BigInt;
+
+    let trace: J =
+        serde_json::from_str(include_str!("fixtures/erlang_fate_mixed_payment.json")).unwrap();
+    let mut state: chain::remote::State = chain::remote::State {
+        accounts: accounts(&trace["initial"]),
+        contracts: Contracts::new(MemoryStore::default()),
+        height: 50,
+        events: Vec::new(),
+        contract_cache: Default::default(),
+        authentication: Default::default(),
+        auth_tx: None,
+        name_claim_bid_timeout: None,
+        name_base: None,
+        oracle_base: None,
+        name_cache: Default::default(),
+        names: Default::default(),
+        oracles: Default::default(),
+        oracle_reads: Default::default(),
+        onchain: None,
+        history: Default::default(),
+        environment: Environment {
+            auth_tx_hash: None,
+            origin: small(1),
+            gas_price: 0.into(),
+            fee: 0.into(),
+            beneficiary: small(0),
+            timestamp: 0.into(),
+            difficulty: 0.into(),
+            block_gas_limit: 6_000_000.into(),
+            network_id: b"ae_dev".to_vec(),
+            consensus: Consensus::Pow,
+            key_hash: small(0),
+        },
+    };
+    assert_eq!(snapshot(&state.accounts, &state.events), trace["initial"]);
+    let mut expected = Vec::<J>::new();
+    for (index, step) in rows(&trace["steps"]).iter().enumerate() {
+        let before = snapshot(&state.accounts, &state.events);
+        let from = small(u8::try_from(step["from"].as_u64().unwrap()).unwrap());
+        let to = small(u8::try_from(step["to"].as_u64().unwrap()).unwrap());
+        let amount = step["amount"].as_str().unwrap().parse::<BigInt>().unwrap();
+        let operation = step["op"].as_str().unwrap();
+        let outcome = match operation {
+            "spend" => state.spend(from, &to, &amount),
+            "transfer_value" => state.transfer(from, to, &amount),
+            _ => panic!("unexpected operation at step {index}"),
+        };
+        let result = match outcome {
+            Ok(()) => "ok",
+            Err(HostFailure::Primop {
+                operation: "spend",
+                reason,
+            }) if operation == "spend" => reason,
+            Err(HostFailure::Call(reason)) if operation == "transfer_value" => reason,
+            other => panic!("step {index} returned {other:?}"),
+        };
+        assert_eq!(step["result"], result, "step {index}");
+        let added = rows(&step["events"]);
+        let actual = snapshot(&state.accounts, &state.events);
+        if result == "ok" {
+            assert_eq!(added.len(), 3);
+            expected.splice(..0, added.iter().cloned());
+        } else {
+            assert!(added.is_empty());
+            assert_eq!(actual, before, "failed payment at step {index}");
+        }
+        assert_eq!(actual["root"], step["root"], "accounts at step {index}");
+        assert_eq!(
+            actual["tree_root"], step["tree_root"],
+            "state at step {index}"
+        );
+        assert_eq!(
+            rows(&actual["events"]),
+            expected.as_slice(),
+            "events at step {index}"
+        );
+        for n in 1..=5u8 {
+            let k = small(n);
+            let balance = state.balance(&k).unwrap().map(|amount| amount.to_string());
+            let payable = state.address_test(AddressTest::Payable, &k).unwrap();
+            let slot = usize::from(n - 1);
+            assert_eq!(
+                json!(balance),
+                step["balances"][slot],
+                "balance {n} at step {index}"
+            );
+            assert_eq!(
+                step["payable"][slot], payable,
+                "payability {n} at step {index}"
+            );
+        }
+    }
+    assert_eq!(expected.len(), 27);
 }
