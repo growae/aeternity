@@ -170,6 +170,14 @@ fn publisher_autostart(resolved: &Resolved<'_>) -> Result<bool, Error> {
     Input::select(resolved, Field::Autostart).boolean("monitoring_publisher_autostart")
 }
 
+// Native init reads only the signing setting and the autostart flag.
+// A later Rust pair check can reject an enabled Start without failing init.
+pub(crate) enum Autostart {
+    Disabled,
+    Enabled,
+    RejectedIdentity(Error),
+}
+
 // Publisher identity is captured once for a dispatched job.
 pub(crate) struct PublisherIdentity {
     pub public_key: AccountPublicKey,
@@ -178,15 +186,19 @@ pub(crate) struct PublisherIdentity {
 impl PublisherIdentity {
     // aemon_config:autostart/0 reads the signing setting first. A missing
     // or decoded-empty value suppresses even an unusable application flag.
-    pub(crate) fn autostart(resolved: &Resolved<'_>) -> Result<bool, Error> {
+    pub(crate) fn autostart(resolved: &Resolved<'_>) -> Result<Autostart, Error> {
         let bytes = Self::private_bytes(resolved)?;
         if bytes.is_empty() || !publisher_autostart(resolved)? {
-            return Ok(false);
+            return Ok(Autostart::Disabled);
         }
         // Keep pair validation local to an enabled publisher. A disabled
         // observer may have received only the public half of a live update.
-        Self::from_bytes(Self::public_key(resolved)?, &bytes)?;
-        Ok(true)
+        Ok(
+            match Self::public_key(resolved).and_then(|key| Self::from_bytes(key, &bytes)) {
+                Ok(_) => Autostart::Enabled,
+                Err(error) => Autostart::RejectedIdentity(error),
+            },
+        )
     }
     pub(crate) fn resolve(resolved: &Resolved<'_>) -> Result<Self, Error> {
         Self::with_public(resolved, Self::public_key(resolved)?)

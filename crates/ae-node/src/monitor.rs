@@ -530,19 +530,26 @@ impl Engine {
         &self,
         timers: &mut publisher_owner::Timers,
         reserved: &mut Option<publisher_owner::TimerSlot>,
-    ) -> std::task::Poll<()> {
+    ) -> std::task::Poll<Result<(), Error>> {
+        use crate::configuration::updates::CacheError;
+        use std::task::{Poll, ready};
         let enabled = match &self.parent.information.configuration {
-            Some(source) => std::task::ready!(source.poll_monitoring_publisher_autostart())
-                .map_err(Error::Configuration),
+            Some(source) => match ready!(source.poll_monitoring_publisher_autostart()) {
+                Ok(activation) => activation.enabled().map_err(Error::Configuration),
+                Err(error @ CacheError::Publication(_)) => {
+                    return Poll::Ready(Err(Error::Configuration(error)));
+                }
+                Err(error) => Err(Error::Configuration(error)),
+            },
             None => Ok(self.settings.autostart),
         };
-        // Keep the reservation across contention. Once the read completes,
-        // consume it on every outcome, including a disabled or failed setting.
+        // A failed replacement init retains its reservation for the next
+        // attempt. A disabled or rejected Start consumes the decision once.
         let reserved = reserved.take();
         if let Err(error) = self.enqueue_autostart(timers, reserved, enabled) {
             self.record(error);
         }
-        std::task::Poll::Ready(())
+        Poll::Ready(Ok(()))
     }
     fn enqueue_autostart(
         &self,
@@ -816,7 +823,7 @@ impl Engine {
         receiver: mpsc::Receiver<Command>,
         autostart: Option<publisher_owner::TimerSlot>,
     ) {
-        use std::collections::VecDeque;
+        use std::{collections::VecDeque, task::Poll};
         let mut timers = publisher_owner::Timers::default();
         // Preparation reserves capacity, not the decision to start. A late
         // enable has no reservation and competes for a free timer slot.
@@ -824,8 +831,14 @@ impl Engine {
         #[derive(PartialEq)]
         enum PublisherInit {
             AwaitingWatcher,
-            ReadingAutostart,
+            ReadingInitial,
+            ReadingReplacement,
             Ready,
+        }
+        impl PublisherInit {
+            fn reading(&self) -> bool {
+                matches!(self, Self::ReadingInitial | Self::ReadingReplacement)
+            }
         }
         let mut initialization = PublisherInit::AwaitingWatcher;
         let mut attached = false;
@@ -903,9 +916,8 @@ impl Engine {
                 let publisher_busy = publisher.busy() || renewing;
                 let ready = self.active().is_ok();
                 let single = pending.front().map(|r| r.arrived);
-                let mut more_starts = !manual.is_empty()
-                    || timers.registering()
-                    || initialization == PublisherInit::ReadingAutostart;
+                let mut more_starts =
+                    !manual.is_empty() || timers.registering() || initialization.reading();
                 if ready && !attached {
                     self.metrics = metrics::Metrics::attach(
                         self.parent.metrics().and_then(|c| c.registry()),
@@ -957,7 +969,7 @@ impl Engine {
                                     slot,
                                 );
                                 if reserved.is_some() {
-                                    initialization = PublisherInit::ReadingAutostart;
+                                    initialization = PublisherInit::ReadingReplacement;
                                 }
                                 if self.state.closing.load(Ordering::Acquire) {
                                     continue;
@@ -969,12 +981,37 @@ impl Engine {
                     // A replacement can read immediately. A pending read
                     // keeps the publisher mailbox parked without delaying
                     // the next observation or another command drain.
-                    if initialization == PublisherInit::ReadingAutostart
+                    if initialization.reading()
                         && manual.is_empty()
                         && self.state.publication_active().is_ok()
-                        && self.poll_autostart(&mut timers, &mut reserved).is_ready()
+                        && let Poll::Ready(result) = self.poll_autostart(&mut timers, &mut reserved)
                     {
-                        initialization = PublisherInit::Ready;
+                        match result {
+                            Ok(()) => initialization = PublisherInit::Ready,
+                            Err(error) if initialization == PublisherInit::ReadingInitial => {
+                                self.fail(error);
+                                continue;
+                            }
+                            Err(error) => {
+                                // A permanent child's failed init retires its own
+                                // mailbox and spends another supervisor restart.
+                                // Retry next tick so siblings and Stop still run.
+                                timers.stop();
+                                reserved = self.replace_publisher(
+                                    &publisher,
+                                    &mut pending,
+                                    &receiver,
+                                    error,
+                                    reserved.take().expect("replacement reservation"),
+                                );
+                                if self.state.closing.load(Ordering::Acquire) {
+                                    continue;
+                                }
+                                if reserved.is_none() {
+                                    initialization = PublisherInit::Ready;
+                                }
+                            }
+                        }
                     }
                     #[cfg(feature = "test-support")]
                     self.state.observation.before_observation();
@@ -990,16 +1027,18 @@ impl Engine {
                         && self.observation_initialized()
                         && self.state.publication_active().is_ok()
                     {
-                        initialization =
-                            if self.poll_autostart(&mut timers, &mut reserved).is_ready() {
-                                PublisherInit::Ready
-                            } else {
-                                PublisherInit::ReadingAutostart
-                            };
+                        initialization = match self.poll_autostart(&mut timers, &mut reserved) {
+                            Poll::Ready(Ok(())) => PublisherInit::Ready,
+                            Poll::Pending => PublisherInit::ReadingInitial,
+                            Poll::Ready(Err(error)) => {
+                                // aemon_sup cannot complete its first child list.
+                                self.fail(error);
+                                continue;
+                            }
+                        };
                         // First process the resulting mailbox in order, including
                         // any Single or explicit Start accepted during startup.
-                        more_starts =
-                            initialization == PublisherInit::ReadingAutostart || timers.running();
+                        more_starts = initialization.reading() || timers.running();
                     }
                 }
                 if startup.is_none() && !publisher_busy && !more_starts {
@@ -1049,7 +1088,7 @@ impl Engine {
                 || !manual.is_empty()
                 || renewing
                 || dispatch_pending
-                || initialization == PublisherInit::ReadingAutostart
+                || initialization.reading()
             {
                 Duration::from_millis(2)
             } else if publisher.busy()

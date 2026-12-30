@@ -1,5 +1,17 @@
 use super::*;
-use crate::configuration::monitor::{Policy, PublisherIdentity};
+use crate::configuration::monitor::{Autostart, Policy, PublisherIdentity};
+
+impl Autostart {
+    pub(crate) fn enabled(self) -> Result<bool, Error> {
+        match self {
+            Self::Disabled => Ok(false),
+            Self::Enabled => Ok(true),
+            Self::RejectedIdentity(error) => {
+                Err(Error::Publication(PublishError::Resolution(error)))
+            }
+        }
+    }
+}
 
 pub(super) fn project(
     configuration: &Configuration,
@@ -14,7 +26,7 @@ pub(super) fn project(
 impl Client {
     pub(crate) fn poll_monitoring_publisher_autostart(
         &self,
-    ) -> std::task::Poll<Result<bool, Error>> {
+    ) -> std::task::Poll<Result<Autostart, Error>> {
         self.poll_monitor(Self::publisher_autostart)
     }
 
@@ -22,10 +34,10 @@ impl Client {
     pub(crate) fn monitoring_publisher_autostart(&self) -> Result<bool, Error> {
         let shared = self.0.upgrade().ok_or(Error::Closed)?;
         let state = shared.lock()?;
-        Self::publisher_autostart(&state)
+        Self::publisher_autostart(&state)?.enabled()
     }
 
-    fn publisher_autostart(state: &State) -> Result<bool, Error> {
+    fn publisher_autostart(state: &State) -> Result<Autostart, Error> {
         state
             .configuration
             .resolve(&state.context)

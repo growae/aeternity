@@ -2630,3 +2630,256 @@ async fn autostart_cache_wait_startup_uses_committed_disable_once() {
 }
 
 mod dispatch;
+
+fn autostart_private_update(node: &Node, value: &str, autostart: bool) {
+    let patch = Configuration::from_value(json!({"monitoring":{"publisher":{
+        "privkey":value,"autostart":autostart
+    }}}))
+    .unwrap();
+    node.configuration
+        .as_ref()
+        .unwrap()
+        .client()
+        .update(patch, false, None, || true)
+        .unwrap();
+}
+
+fn autostart_private_error() -> Error {
+    use crate::configuration::{
+        resolution::Error::Field,
+        updates::{CacheError, PublishError},
+    };
+    Error::Configuration(CacheError::Publication(PublishError::Resolution(Field(
+        "monitoring_publisher_privkey",
+    ))))
+}
+
+#[tokio::test]
+async fn publisher_init_failure_first_child_closes_without_spending_restarts() {
+    let node = Node::start_with_cache(false, true, Some(false)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    let mut watcher = monitor.observation_probe().hold_next();
+    owner.bind(node.handle.clone());
+    within(watcher.entered()).await.unwrap();
+    // A valid launch configuration can change before publisher init.
+    autostart_private_update(&node, "sg_1", false);
+    let mut pending = Box::pin(monitor.single_transaction());
+    poll_fn(|cx| {
+        assert!(pending.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    watcher.release().unwrap();
+    let result = within(pending).await;
+    let joined = within(owner.finish()).await;
+    node.stop().await;
+    assert_eq!(joined, Err(autostart_private_error()));
+    assert_eq!(result, Err(Error::Closed));
+    let state = monitor.status();
+    assert_eq!(state.failure, Some(autostart_private_error()));
+    assert_eq!(
+        (state.publisher_restarts, state.publication_attempts),
+        (0, 0)
+    );
+    assert_eq!((state.outstanding_commands, state.submitted), (0, 0));
+    assert!(state.joined && state.statistics.joined);
+}
+
+#[tokio::test]
+async fn publisher_init_failure_repeated_replacement_exhausts_shared_allowance() {
+    let node = Node::start_with_cache(false, true, Some(false)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    owner.bind(node.handle.clone());
+    let failed = hold_autostart_replacement(&node, &monitor).await;
+    autostart_private_update(&node, "sg_1", false);
+    failed.release().unwrap();
+    until(|| {
+        let state = monitor.status();
+        state.failure.is_some()
+            || (state.publisher_restarts > 0
+                && !state.publishing
+                && monitor.timer_slots.load(Ordering::Acquire) == 0)
+    })
+    .await;
+    let joined = within(owner.finish()).await;
+    node.stop().await;
+    assert_eq!(joined, Err(Error::RestartExhausted));
+    let state = monitor.status();
+    assert_eq!(state.failure, Some(Error::RestartExhausted));
+    assert_eq!(state.last_error, Some(autostart_private_error()));
+    assert_eq!((state.publisher_restarts, state.metric_errors), (5, 1));
+    assert_eq!((state.publication_attempts, state.submitted), (0, 0));
+    assert_eq!(state.outstanding_commands, 0);
+    assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 0);
+    assert!(state.joined && state.statistics.joined);
+}
+
+#[tokio::test]
+async fn publisher_init_failure_repair_uses_fresh_setting_without_a_manual_start() {
+    let node = Node::start_with_cache(false, true, Some(false)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    owner.bind(node.handle.clone());
+    let failed = hold_autostart_replacement(&node, &monitor).await;
+    autostart_private_update(&node, "sg_1", false);
+    // The owner returns to the independent watcher between init attempts.
+    let mut observed = monitor.observation_probe().hold_next();
+    failed.release().unwrap();
+    within(observed.entered()).await.unwrap();
+    let after = monitor.status();
+    let mut bytes = vec![41; 32];
+    bytes.extend(signer().public_key().0);
+    autostart_private_update(&node, &api::encode(ApiType::Signature, &bytes), true);
+    observed.release().unwrap();
+    until(|| monitor.status().submitted > 0 || monitor.timer_slots.load(Ordering::Acquire) == 0)
+        .await;
+    let hash = monitor.status().last_transaction;
+    if let Some(hash) = hash {
+        node.check_spend_and_confirm(&monitor, hash).await;
+    }
+    within(owner.finish()).await.unwrap();
+    node.stop().await;
+    assert_eq!(after.last_error, Some(autostart_private_error()));
+    assert_eq!(after.publisher_restarts, 2);
+    let state = monitor.status();
+    assert_eq!(state.failure, None);
+    assert_eq!(
+        (state.publisher_restarts, state.statistics.restarts),
+        (2, 0)
+    );
+    assert_eq!((state.submitted, state.confirmed, state.queued), (1, 1, 0));
+    assert_eq!(state.publication_attempts, 1);
+    assert!(state.joined && state.statistics.joined);
+    assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 0);
+}
+
+#[tokio::test]
+async fn publisher_init_failure_partial_pair_remains_a_local_start_error() {
+    use crate::configuration::{
+        resolution::Error::Field,
+        updates::{CacheError, PublishError},
+    };
+    let node = Node::start_with_cache(false, true, Some(false)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    owner.bind(node.handle.clone());
+    let failed = hold_autostart_replacement(&node, &monitor).await;
+    autostart_private_update(&node, &api::encode(ApiType::Signature, &[0; 64]), true);
+    let mut observed = monitor.observation_probe().hold_next();
+    failed.release().unwrap();
+    within(observed.entered()).await.unwrap();
+    let state = monitor.status();
+    let slots = monitor.timer_slots.load(Ordering::Acquire);
+    observed.release().unwrap();
+    within(owner.finish()).await.unwrap();
+    node.stop().await;
+    assert_eq!(
+        state.last_error,
+        Some(Error::Configuration(CacheError::Publication(
+            PublishError::Resolution(Field("monitoring_publisher_key_pair"))
+        )))
+    );
+    assert_eq!(
+        (state.publisher_restarts, state.publication_attempts),
+        (1, 0)
+    );
+    assert_eq!(slots, 0);
+    assert!(monitor.status().joined && monitor.status().statistics.joined);
+}
+
+#[tokio::test]
+async fn publisher_init_failure_retry_clears_the_failed_mailbox_and_accepts_stop() {
+    let node = Node::start_with_cache(false, true, Some(false)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    owner.bind(node.handle.clone());
+    let failed = hold_autostart_replacement(&node, &monitor).await;
+    autostart_private_update(&node, "sg_1", false);
+    let mut second = monitor.hold_next_publisher_replacement();
+    failed.release().unwrap();
+    within(second.entered()).await.unwrap();
+    let mut pending = Box::pin(monitor.single_transaction());
+    poll_fn(|cx| {
+        assert!(pending.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    monitor.start_publishing().unwrap();
+    monitor.stop_publishing().unwrap();
+    second.release().unwrap();
+    assert_eq!(within(pending).await, Err(autostart_private_error()));
+    until(|| monitor.status().outstanding_commands == 0 && !monitor.status().publishing).await;
+    autostart_private_update(&node, "", true);
+    assert_eq!(
+        within(monitor.single_transaction()).await,
+        Err(Error::NoSigningKey)
+    );
+    within(owner.finish()).await.unwrap();
+    node.stop().await;
+    let state = monitor.status();
+    assert_eq!(state.failure, None);
+    assert_eq!((state.publisher_restarts, state.metric_errors), (2, 1));
+    assert_eq!((state.submitted, state.outstanding_commands), (0, 0));
+    assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 0);
+    assert!(state.joined && state.statistics.joined);
+}
+
+#[tokio::test]
+async fn publisher_init_failure_first_child_pending_read_still_fails_startup() {
+    let node = Node::start_with_cache(false, true, Some(true)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(true, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    let mut watcher = monitor.observation_probe().hold_next();
+    owner.bind(node.handle.clone());
+    within(watcher.entered()).await.unwrap();
+    let client = node.configuration.as_ref().unwrap().client();
+    let (entered, blocked) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let update = tokio::task::spawn_blocking(move || {
+        let patch = Configuration::from_value(json!({"monitoring":{"publisher":{
+            "privkey":"sg_1"
+        }}}))
+        .unwrap();
+        client
+            .update(patch, false, None, || {
+                entered.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(30)).is_ok()
+            })
+            .unwrap();
+    });
+    within(blocked).await.unwrap();
+    let mut retry = monitor.observation_probe().hold_next();
+    watcher.release().unwrap();
+    within(retry.entered()).await.unwrap();
+    assert!(monitor.status().revision.is_some());
+    assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 1);
+    let mut pending = Box::pin(monitor.single_transaction());
+    poll_fn(|cx| {
+        assert!(pending.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    release.send(()).unwrap();
+    within(update).await.unwrap();
+    retry.release().unwrap();
+    assert_eq!(within(pending).await, Err(Error::Closed));
+    assert_eq!(within(owner.finish()).await, Err(autostart_private_error()));
+    node.stop().await;
+    let state = monitor.status();
+    assert_eq!(state.failure, Some(autostart_private_error()));
+    assert_eq!(
+        (state.publisher_restarts, state.publication_attempts),
+        (0, 0)
+    );
+    assert_eq!(state.outstanding_commands, 0);
+    assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 0);
+    assert!(state.joined && state.statistics.joined);
+}
