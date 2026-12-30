@@ -817,11 +817,30 @@ impl Session {
         self.chain_pending.as_mut().unwrap().error_sent = true;
         Ok(())
     }
+    async fn publish_first_entry(&mut self, closing: bool, deadline: Instant) -> Result<(), Error> {
+        let next = self.state();
+        let Established {
+            channel, reports, ..
+        } = &mut self.established;
+        let previous = channel.cached_base.clone().ok_or(Error::Binding)?;
+        reports
+            .first_restored_phase(closing, deadline)
+            .await
+            .map_err(|e| Error::Client(Box::new(e)))?;
+        let saved = publish_commit(reports, channel.cache(), previous, next, deadline).await?;
+        channel.cached_base = Some(saved);
+        self.prepeer_entry = false;
+        Ok(())
+    }
+
     pub(super) async fn enter_lifecycle(
         &mut self,
         closing: bool,
         deadline: Instant,
     ) -> Result<(), Error> {
+        if self.prepeer_entry {
+            Box::pin(self.publish_first_entry(closing, deadline)).await?;
+        }
         self.established
             .reports
             .enter_phase(closing, deadline)

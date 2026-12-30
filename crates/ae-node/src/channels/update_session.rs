@@ -170,6 +170,9 @@ pub struct Session {
     chain_pending: Option<chain::Pending>,
     lifecycle: chain::Lifecycle,
     channel_closing: bool,
+    // A unilateral request can replace reconnect before its first
+    // lifecycle report. The transport can arrive at any later point.
+    prepeer_entry: bool,
     funded_here: bool,
     peer_disconnected: bool,
     inband: Option<history::Inband>,
@@ -267,6 +270,7 @@ impl Established {
             chain_pending: None,
             lifecycle: chain::Lifecycle::Open,
             channel_closing: false,
+            prepeer_entry: false,
             funded_here,
             peer_disconnected: false,
             inband: None,
@@ -275,6 +279,7 @@ impl Established {
 }
 impl Session {
     pub(super) fn prepeer_connected(&mut self, connected: bool) {
+        self.prepeer_entry = self.established.channel.pending.is_some();
         self.peer_disconnected = !connected;
     }
     pub(in crate::channels) fn begin_peer_attachment(
@@ -632,7 +637,17 @@ impl Session {
     pub async fn shutdown(self) {
         self.established.shutdown().await;
     }
-    pub(super) async fn terminate(self, reason: client::ExitReason, deadline: Instant) {
+    pub(super) async fn terminate(mut self, reason: client::ExitReason, deadline: Instant) {
+        // The initial reply commits the deferred sign message. A stop can
+        // win before the resumed service ever polls its driver. Use the
+        // retained recipient and the same bounded retirement deadline.
+        if self.prepeer_entry && self.phase() == Phase::AwaitingSignature {
+            let _ = self
+                .established
+                .reports
+                .deliver_signature_request(deadline)
+                .await;
+        }
         self.established.terminate(reason, deadline).await;
     }
     // The client can be slow after a native exit. Do not keep the peer,

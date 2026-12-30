@@ -825,6 +825,27 @@ async fn cached_responder_close_rejection_keeps_pending_attachment_and_reestabli
     world.stop().await;
 }
 
+// A solo submission can be the restored responder's first entry to
+// open. It reports the jointly signed ledger, even without a peer.
+// Read both frames strictly so duplicates also fail the next query.
+async fn first_restored_update(world: &mut World, before: &Value) {
+    assert_eq!(
+        next(&mut world.b).await,
+        json!({
+            "jsonrpc":"2.0","version":1,"method":"channels.info",
+            "params":{"channel_id":world.channel,"data":{"event":"open"}}
+        })
+    );
+    let saved = before["signed_tx"].as_str().unwrap();
+    assert_eq!(
+        next(&mut world.b).await,
+        json!({
+            "jsonrpc":"2.0","version":1,"method":"channels.update",
+            "params":{"channel_id":world.channel,"data":{"state":saved}}
+        })
+    );
+}
+
 #[tokio::test]
 async fn cached_responder_snapshot_submits_without_peer_and_keeps_restored_ledger() {
     let mut world = World::new(false).await;
@@ -850,6 +871,7 @@ async fn cached_responder_snapshot_submits_without_peer_and_keeps_restored_ledge
     let h = world.running.handle();
     until(|| h.channels().unwrap().admitted == 1).await;
     wait_for_pool(&h, signed.hash()).await;
+    first_restored_update(&mut world, &before).await;
     mine(&h, Kind::Micro).await;
     assert_eq!(state(&mut world.b).await, before);
     ping(&mut world.b).await;
@@ -876,6 +898,7 @@ async fn cached_responder_close_submits_without_peer_or_fabricated_watcher() {
     .await;
     let h = world.running.handle();
     wait_for_pool(&h, signed.hash()).await;
+    first_restored_update(&mut world, &before).await;
     mine(&h, Kind::Micro).await;
     assert_eq!(state(&mut world.b).await, before);
     ping(&mut world.b).await;

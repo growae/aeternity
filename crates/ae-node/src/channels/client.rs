@@ -850,6 +850,20 @@ impl Session {
         ae_channels::lifecycle::entry_report(self.reported_closing.unwrap_or(false), closing)
     }
 
+    // A restored unilateral request can reach open or closing without
+    // passing through restart_phase. Preserve the phase marker across
+    // retries of the following signed-state report and cache write.
+    pub(super) async fn first_restored_phase(
+        &mut self,
+        closing: bool,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        if self.reported_closing.is_none() {
+            self.report_phase(closing, deadline).await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn enter_phase(
         &mut self,
         closing: bool,

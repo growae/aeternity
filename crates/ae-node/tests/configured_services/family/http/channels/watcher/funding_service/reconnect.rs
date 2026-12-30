@@ -1421,6 +1421,9 @@ async fn restored_attached_message_full_queue_preserves_order() {
 
 #[derive(Clone, Copy)]
 pub(super) enum Solo {
+    StopBeforePoll,
+    AbortBeforeTransfer,
+    AbortAfterTransfer,
     Signing,
     SingleSlot,
     Shutdown,
@@ -1437,6 +1440,56 @@ async fn restored_attached_solo_drains_on_a_single_transport_slot() {
 #[tokio::test]
 async fn restored_attached_solo_shutdown_finishes_prior_messages_without_ack() {
     super::run(super::Case::Reconnect(Case::AttachedSolo(Solo::Shutdown))).await;
+}
+
+#[tokio::test]
+async fn restored_attached_solo_abort_before_transport_publishes_first_open_and_update() {
+    super::run(super::Case::Reconnect(Case::AttachedSolo(
+        Solo::AbortBeforeTransfer,
+    )))
+    .await;
+}
+
+#[tokio::test]
+async fn restored_attached_solo_abort_after_transport_publishes_first_open_and_update() {
+    super::run(super::Case::Reconnect(Case::AttachedSolo(
+        Solo::AbortAfterTransfer,
+    )))
+    .await;
+}
+
+#[tokio::test]
+async fn restored_attached_solo_stop_before_first_poll_delivers_sign_before_death() {
+    super::run(super::Case::Reconnect(Case::AttachedSolo(
+        Solo::StopBeforePoll,
+    )))
+    .await;
+}
+async fn abort_first_solo(
+    commands: &ae_node::channels::update_service::Commands,
+    client: &mut Receiver,
+    raw: &[u8],
+) {
+    use ae_channels::signing::abort::Code;
+    use ae_node::channels::update_service::Reply;
+    assert!(matches!(
+        commands
+            .abort_signature(Some(Tag::CloseSolo), Code::Integer(42), deadline())
+            .unwrap()
+            .wait(deadline())
+            .await,
+        Ok(Reply::Done)
+    ));
+    for expected in [
+        Payload::Info("aborted_update".into()),
+        Payload::Info("open".into()),
+        Payload::Signed(raw.into()),
+    ] {
+        assert_eq!(
+            client.recv(deadline()).await.unwrap().message.info,
+            expected
+        );
+    }
 }
 
 async fn attached_messages(
@@ -1612,15 +1665,35 @@ async fn attached_messages(
                     Default::default(),
                 )
                 .unwrap();
-            signing(&mut client, Tag::CloseSolo).await;
-            if matches!(mode, Solo::Signing) {
-                for n in count..count + 2 {
-                    assert!(matches!(send(n).wait(deadline()).await, Ok(Reply::Done)));
+            // Stop on this current-thread runtime before the resumed task
+            // gets its first poll. The client already received its reply.
+            if matches!(mode, Solo::StopBeforePoll) {
+                resumed.stop();
+                route.await.unwrap();
+                signing(&mut client, Tag::CloseSolo).await;
+                assert!(matches!(
+                    &client.recv(deadline()).await.unwrap().message.info,
+                    Payload::Died(_)
+                ));
+                let mut stopped = resumed;
+                assert!(matches!(
+                    stopped.finish(deadline()).await,
+                    Err(updates::Error::Stopped)
+                ));
+            } else {
+                signing(&mut client, Tag::CloseSolo).await;
+                if matches!(mode, Solo::Signing) {
+                    for n in count..count + 2 {
+                        assert!(matches!(send(n).wait(deadline()).await, Ok(Reply::Done)));
+                    }
+                    expected += 2;
                 }
-                expected += 2;
+                if matches!(mode, Solo::AbortBeforeTransfer) {
+                    Box::pin(abort_first_solo(&commands, &mut client, &raw)).await;
+                }
+                live = Some(resumed);
+                route.await.unwrap();
             }
-            live = Some(resumed);
-            route.await.unwrap();
         }
     } else {
         route.await.unwrap();
@@ -1636,10 +1709,75 @@ async fn attached_messages(
     }
     if solo.is_some() {
         if let Some(mut resumed) = live {
-            assert_eq!(
-                resumed.handle.status().phase,
-                ae_node::channels::update_session::Phase::AwaitingSignature
+            use ae_node::channels::update_session::Phase;
+            let aborting = matches!(
+                solo,
+                Some(Solo::AbortBeforeTransfer | Solo::AbortAfterTransfer)
             );
+            if matches!(solo, Some(Solo::AbortAfterTransfer)) {
+                // Force a later peer frame through the same session, so the
+                // reestablish request has reached the signing state first.
+                peer.send(
+                    &codec::Message::Inband {
+                        channel_id: &binding.channel,
+                        from: &initiator,
+                        to: &responder,
+                        info: b"pending",
+                    },
+                    deadline(),
+                )
+                .await
+                .unwrap();
+                assert!(
+                    matches!(&client.recv(deadline()).await.unwrap().message.info,Payload::Message{info,..} if info.as_ref()==b"pending")
+                );
+                assert_eq!(resumed.handle.status().phase, Phase::AwaitingSignature);
+                Box::pin(abort_first_solo(&commands, &mut client, &raw)).await;
+            }
+            if aborting {
+                // A subsequent in-band barrier detects duplicate reports and
+                // proves the request was not still parked after open.
+                peer.send(
+                    &codec::Message::Inband {
+                        channel_id: &binding.channel,
+                        from: &initiator,
+                        to: &responder,
+                        info: b"resumed",
+                    },
+                    deadline(),
+                )
+                .await
+                .unwrap();
+                assert!(
+                    matches!(&client.recv(deadline()).await.unwrap().message.info,Payload::Message{info,..} if info.as_ref()==b"resumed")
+                );
+                assert_eq!(resumed.handle.status().phase, Phase::Open);
+                let Reply::History(history) = commands
+                    .history(
+                        ae_node::channels::client::HistoryQuery::new(64, None, None).unwrap(),
+                        deadline(),
+                    )
+                    .unwrap()
+                    .wait(deadline())
+                    .await
+                    .unwrap()
+                else {
+                    panic!("missing history")
+                };
+                let entries: Vec<_> = history
+                    .entries()
+                    .iter()
+                    .filter(|item| {
+                        let e = &item.entry;
+                        (e.operation == "drop" && e.tag == "channel_reestablish")
+                            || (e.operation == "rpt" && e.tag == "update")
+                    })
+                    .map(|item| item.entry.tag.as_str())
+                    .collect();
+                assert_eq!(entries, ["channel_reestablish", "update"]);
+            } else {
+                assert_eq!(resumed.handle.status().phase, Phase::AwaitingSignature);
+            }
             resumed.stop();
             assert!(matches!(
                 resumed.finish(deadline()).await,
