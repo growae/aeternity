@@ -295,6 +295,65 @@ fn roma_calendar_calls_and_delayed_fees_match_the_original_receipts() {
         "439761b22fd10325a5b7facba01e861062d3dd955294f2f5bd65579d4409c92c"
     );
 }
+#[test]
+fn roma_spent_preclaim_expiry_and_delayed_rewards_across_the_next_subsidy_change() {
+    let fixture = include_bytes!("fixtures/roma_33588_33768.rlp");
+    assert_eq!(
+        hex::encode(blake2b_256(fixture).0),
+        "923423ad96556d46610f8890efaf06eded07f0eb4883c2dfd78925797cac6403"
+    );
+    let r = replay(
+        fixture,
+        33_588,
+        "439761b22fd10325a5b7facba01e861062d3dd955294f2f5bd65579d4409c92c",
+        4_864,
+    );
+    assert_eq!((r.micros, r.signed, r.events), (768, 2_006, 4_012));
+    assert!(r.creations.is_empty() && r.receipts.is_empty());
+    assert_eq!(r.closed, BigInt::from(10_004_000_041_330_010u64));
+    assert_eq!(r.payments.count, 0);
+    assert_eq!(r.peak, (2_054_040, 33_691, 118));
+    assert_eq!(r.gas_total, 34_584_760);
+    assert_eq!((r.finite, r.wide, r.high_fee), (192, 0, 4));
+    assert_eq!(
+        r.budget_hash,
+        "b2fa853537c1f30d1a5d3cb5d8ba50439bb4053244eaa6adf828d4e5942f8036"
+    );
+    // The scheduled subsidy falls at 33,612. Payouts still use the earning height.
+    assert_eq!(r.reward_changes, 157);
+    assert!(r.name_changes.is_empty());
+    // The four cache-only passes remove 8, 94, 6 and 11 spent preclaims.
+    assert_eq!(
+        r.expiry_only,
+        [
+            (
+                33_679,
+                "c0bbe7799c18114f6390e84c470f7ff8aeacf09a5385db968de81c2293d8ef86".to_owned()
+            ),
+            (
+                33_680,
+                "bb1b1bbb013108b88ea5fd21d8ccd330c7ffb70bb6efac7cb396443ede1a761e".to_owned()
+            ),
+            (
+                33_683,
+                "170279edde7c9a975ec78a10de72fdb9e1da311b0dd9765ab2451be919490ee4".to_owned()
+            ),
+            (
+                33_684,
+                "a529537195c718977ddd5555c93b41ef7d559698ecfb9891112ad05f121eea3f".to_owned()
+            )
+        ]
+    );
+    assert_eq!(
+        r.cache_hash,
+        "a529537195c718977ddd5555c93b41ef7d559698ecfb9891112ad05f121eea3f"
+    );
+    assert_eq!(
+        r.closing,
+        "10332b254b002f60ed6592cbdeb7ccd4d7408e9ae11f27ba10239dfeeeba0789"
+    );
+}
+
 fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -> Replay {
     let first_header = opening - ae_protocol::coinbase::REWARD_DELAY;
     let Rlp::List(parts) = rlp::decode(fixture).unwrap() else {
@@ -438,7 +497,13 @@ fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -
                 let earned_fees = history[&source].fees.as_ref().unwrap().to_u64().unwrap();
                 let award = &effect.reward().unwrap().distribution;
                 let subsidy = |height| {
-                    let ae = if height < 32_993 { 435u64 } else { 434 };
+                    let ae = if height < 32_993 {
+                        435u64
+                    } else if height < 33_612 {
+                        434
+                    } else {
+                        433
+                    };
                     ae_types::Unsigned::from(ae).mul_u64(1_000_000_000_000_000_000)
                 };
                 assert_eq!(award.first.to_u64(), Ok(earned_fees * 2 / 5));
@@ -459,6 +524,11 @@ fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -
                     // Two 10^12 fees matured together, then another five keys later.
                     33_385 => assert_eq!(earned_fees, 2_000_000_740_000),
                     33_390 => assert_eq!(earned_fees, 1_000_000_857_000),
+                    // The creation and two calls from the preceding window mature here.
+                    33_593 => assert_eq!(earned_fees, 1_835_200 + 951),
+                    33_594 => assert_eq!(earned_fees, 4_066_760 + 21_586 + 1_353),
+                    33_684 => assert_eq!(earned_fees, 5_000_000_003_897_270),
+                    33_690 => assert_eq!(earned_fees, 1_000_002_501_660),
                     33_494 => {
                         // These three fees mature together. Both shares go to one beneficiary.
                         assert_eq!(earned_fees, 17_000 + 5_000_000_000_000_000 + 17_870);
