@@ -563,9 +563,12 @@ impl Engine {
                             Err(error) => self.record(error),
                         }
                     }
-                    // This changes future periodic intent only. A dispatched
-                    // single/periodic job retains all of its fee retries.
-                    Request::Stop => publishing = false,
+                    // A later Start must post immediately after the old job
+                    // drains, without inheriting its completion-relative timer.
+                    Request::Stop => {
+                        publishing = false;
+                        publisher.cancel_reschedule();
+                    }
                     Request::Single(sender) => {
                         pending.push_back(publisher_owner::Reply { sender, credit });
                         continue;
@@ -574,9 +577,9 @@ impl Engine {
                 drop(credit);
             }
             if let Some(completion) = publisher.poll(&mut self.restarts) {
-                let periodic = completion.periodic;
+                let reschedule = completion.reschedule;
                 self.complete(completion);
-                if periodic {
+                if reschedule {
                     // Exact required boundary: after terminal completion, never
                     // while a receipt is pending; single calls do not reschedule.
                     match self.schedule() {
@@ -644,7 +647,7 @@ impl Engine {
                         if let Err((error, reply)) = attempt {
                             self.complete(publisher_owner::Completion {
                                 result: Err(error),
-                                periodic,
+                                reschedule: periodic,
                                 reply,
                                 metric_errors: 0,
                                 confirmation: None,

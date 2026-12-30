@@ -27,14 +27,14 @@ pub(super) struct Reply {
 }
 pub(super) struct Completion {
     pub result: Result<publish::Publication, Error>,
-    pub periodic: bool,
+    pub reschedule: bool,
     pub reply: Option<Reply>,
     pub metric_errors: u64,
     pub confirmation: Option<publish::Confirmation>,
 }
 struct Active {
     job: Arc<publish::Job>,
-    periodic: bool,
+    reschedule: bool,
     reply: Option<Reply>,
     child: Option<thread::JoinHandle<Exit>>,
     notification: mpsc::Receiver<()>,
@@ -61,6 +61,13 @@ impl Publisher {
     }
     pub fn busy(&self) -> bool {
         self.active.is_some()
+    }
+    // Stop revokes this timer's right to set the next deadline, including
+    // across receipt recovery. The owned job itself still runs to completion.
+    pub fn cancel_reschedule(&mut self) {
+        if let Some(active) = &mut self.active {
+            active.reschedule = false;
+        }
     }
     pub fn observation_job(&self) -> Option<Arc<publish::Job>> {
         self.active.as_ref().map(|active| active.job.clone())
@@ -149,7 +156,7 @@ impl Publisher {
         };
         self.active = Some(Active {
             job,
-            periodic,
+            reschedule: periodic,
             reply,
             child: Some(child),
             notification,
@@ -252,7 +259,7 @@ impl Publisher {
         let result = active.job.outcome().unwrap_or(Err(Error::WorkerPanicked));
         Some(Completion {
             result,
-            periodic: active.periodic,
+            reschedule: active.reschedule,
             reply: active.reply,
             metric_errors: active.job.metric_errors(),
             confirmation: active.job.confirmation(),

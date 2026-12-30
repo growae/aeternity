@@ -800,6 +800,125 @@ async fn receipt_observed(monitor: &monitor::Handle, db: &ae_storage::Database) 
 }
 
 #[tokio::test]
+async fn stopped_receipt_cannot_postpone_a_fresh_periodic_start() {
+    for persist in [false, true] {
+        for restart in [false, true] {
+            let lab = Lab::new();
+            let (p, settings) = prepared(&lab, persist, ownership_config());
+            let db = p.configured().chain().database().clone();
+            let running = p.launch(settings, || Ok(Default::default())).unwrap();
+            let mut h = running.handle();
+            ready(&mut h).await;
+            let monitor = h.monitoring().unwrap();
+            receipt_observed(&monitor, &db).await;
+            let probe = monitor.publication_probe();
+            let mut first = probe.hold_next(PublicationPoint::BeforeReceipt);
+            monitor.start_publishing().unwrap();
+            within(first.entered()).await.unwrap();
+            let pending = receipt_transactions(&h).await;
+            assert_eq!(pending.len(), 1);
+            let old = pending[0].hash();
+            monitor.stop_publishing().unwrap();
+            observed(&monitor, "old periodic timer stopped", |s| {
+                !s.publishing && s.publication_in_flight
+            })
+            .await;
+
+            // A fresh Start owes one immediate post. It cannot run concurrently
+            // with the old publication, whose accepted transaction can still land.
+            monitor.start_publishing().unwrap();
+            observed(&monitor, "new periodic intent accepted", |s| {
+                s.publishing && s.outstanding_commands == 0
+            })
+            .await;
+            blocks(&h, 1, Kind::Key).await;
+            blocks(&h, 1, Kind::Micro).await;
+            blocks(&h, 1, Kind::Key).await;
+            receipt_observed(&monitor, &db).await;
+            assert!(db.view().unwrap().location(old).unwrap().is_some());
+            assert_eq!(monitor.status().submitted, 0);
+            assert_eq!(monitor.status().publication_attempts, 1);
+
+            if restart {
+                probe.exit_next(PublicationPoint::BeforeReceipt);
+            }
+            let mut fresh = probe.hold_next(PublicationPoint::BeforeAdmission);
+            first.release().unwrap();
+            observed(&monitor, "old publication joined", |s| s.submitted == 1).await;
+
+            // Cross a complete coordinator iteration. This distinguishes a lost
+            // Start from a slow child without waiting for the one-hour interval.
+            let mut tick = monitor.observation_probe().hold_next();
+            within(tick.entered()).await.unwrap();
+            let mut after = monitor.observation_probe().hold_next();
+            tick.release().unwrap();
+            within(after.entered()).await.unwrap();
+            let status = monitor.status();
+            after.release().unwrap();
+            assert!(
+                status.publishing && status.publication_in_flight,
+                "fresh Start lost: {status:?}"
+            );
+            assert_eq!(status.publisher_restarts, u64::from(restart));
+            assert_eq!(status.last_transaction, Some(old));
+            assert_eq!((status.confirmed, status.queued), (1, 0));
+            within(fresh.entered()).await.unwrap();
+
+            monitor.stop_publishing().unwrap();
+            observed(&monitor, "second timer stopped", |s| !s.publishing).await;
+            fresh.release().unwrap();
+            observed(&monitor, "new publication joined", |s| {
+                s.submitted == 2 && !s.publication_in_flight
+            })
+            .await;
+            let pending = receipt_transactions(&h).await;
+            assert_eq!(pending.len(), 1);
+            let new = pending[0].hash();
+            let TransactionLeaf::Spend(spend) = pending[0].transaction().leaf() else {
+                panic!("monitor spend")
+            };
+            assert_ne!(old, new);
+            assert_eq!(spend.nonce(), &2.into());
+            assert_eq!(spend.ttl(), &4.into());
+            assert_eq!(monitor.status().last_transaction, Some(new));
+            assert_eq!(monitor.status().queued, 1);
+            blocks(&h, 1, Kind::Micro).await;
+            blocks(&h, 1, Kind::Key).await;
+            receipt_observed(&monitor, &db).await;
+            let status = monitor.status();
+            assert_eq!(
+                (
+                    status.submitted,
+                    status.publication_attempts,
+                    status.confirmed
+                ),
+                (2, 2, 2)
+            );
+            assert_eq!(
+                (status.queued, status.expired, status.outstanding_commands),
+                (0, 0, 0)
+            );
+            assert!(!status.publishing && status.failure.is_none());
+            assert_eq!(metric(&h, "publisher.post_tx.success"), 2.into());
+            let tip = db.view().unwrap().status();
+            assert!(db.view().unwrap().location(new).unwrap().is_some());
+            assert!(within(running.shutdown()).await.unwrap().status().joined);
+            assert!(monitor.status().publisher_joined && monitor.status().joined);
+            drop((h, db));
+            if persist {
+                let (reopened, _) = prepared(&lab, true, ownership_config());
+                let view = reopened.configured().chain().database().view().unwrap();
+                assert_eq!(view.status(), tip);
+                for hash in [old, new] {
+                    assert!(view.location(hash).unwrap().is_some());
+                    assert_eq!(view.transaction(hash).unwrap().unwrap().hash(), hash);
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn held_receipt_confirmation_is_reconciled_once_without_later_false_expiry() {
     for persist in [false, true] {
         for point in [
