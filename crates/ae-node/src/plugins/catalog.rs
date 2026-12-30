@@ -9,8 +9,28 @@ use std::{
     sync::Arc,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Version(Vec<BigUint>);
+// Pins and dependency conflicts use numeric components. The worker and
+// package status must still see the exact version of the chosen application.
+#[derive(Clone, Debug, Eq)]
+pub struct Version {
+    components: Vec<BigUint>,
+    spelling: String,
+}
+impl PartialEq for Version {
+    fn eq(&self, other: &Self) -> bool {
+        self.components == other.components
+    }
+}
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.components.cmp(&other.components)
+    }
+}
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
 impl Version {
     pub fn parse(text: &str) -> Result<Self, Error> {
         if text.is_empty() || text.len() > 256 {
@@ -25,18 +45,15 @@ impl Version {
                 BigUint::parse_bytes(s.as_bytes(), 10).ok_or(Error::Manifest("numeric version"))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self(parts))
+        Ok(Self {
+            components: parts,
+            spelling: text.to_owned(),
+        })
     }
 }
 impl std::fmt::Display for Version {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for (i, part) in self.0.iter().enumerate() {
-            if i != 0 {
-                f.write_str(".")?;
-            }
-            write!(f, "{part}")?;
-        }
-        Ok(())
+        f.write_str(&self.spelling)
     }
 }
 
@@ -129,6 +146,7 @@ impl Catalog {
             paths.push(entry?.path());
         }
         paths.sort();
+        let mut identities = BTreeSet::new();
         for directory in paths {
             let manifest = directory.join("plugin.json");
             if !manifest.is_file() {
@@ -157,20 +175,33 @@ impl Catalog {
                     .and_then(Value::as_str)
                     .ok_or(Error::Manifest("version"))?,
             )?;
+            // Two manifests with the same identity have no unambiguous
+            // bundle equivalent, even if a different spelling outranks both.
+            if !identities.insert((name.clone(), version.spelling.clone())) {
+                return Err(Error::Manifest("duplicate package version"));
+            }
+            let versions = packages.entry(name.clone()).or_default();
+            if let Some((old, _)) = versions.get_key_value(&version) {
+                if eager {
+                    return Err(Error::Manifest("duplicate package version"));
+                }
+                // setup:choose_bundles/1 compares full bundle names after
+                // numeric versions. With equal names, compare the original
+                // version strings, independent of the Rust install paths.
+                if old.spelling > version.spelling {
+                    continue;
+                }
+                // BTreeMap::insert retains an equal key. Replace the key
+                // as well so the loaded version matches its manifest.
+                versions.remove(&version);
+            }
             let manifest = identity(manifest, &bytes, limits.manifest_bytes);
             let package = if eager {
                 Candidate::Loaded(Self::load(&name, &version, manifest, value, limits)?)
             } else {
                 Candidate::Indexed(manifest)
             };
-            if packages
-                .entry(name)
-                .or_default()
-                .insert(version, package)
-                .is_some()
-            {
-                return Err(Error::Manifest("duplicate package version"));
-            }
+            versions.insert(version, package);
         }
         Ok(Self { packages })
     }

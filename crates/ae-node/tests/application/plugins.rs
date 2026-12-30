@@ -1748,3 +1748,42 @@ async fn plugin_selected_version_starts_and_serves_with_invalid_inactive_package
         ["start", "call", "stop"].map(|event| format!("{event}:main:{pid}"))
     );
 }
+
+#[tokio::test]
+async fn plugin_version_spelling_reaches_worker_and_status_unchanged() {
+    let lab = lab();
+    package(&lab, "main", "1.010", true, json!([]));
+    package(
+        &lab,
+        "consumer",
+        "1",
+        true,
+        json!([{"name":"main","version":"1.10"}]),
+    );
+    select(&lab, &["main", "consumer"]);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    active(&handle, "consumer").await;
+    let state = call(&handle, "main", "state", json!({})).await;
+    assert_eq!(state["version"], "1.010");
+    assert_eq!(state["configuration"]["value"], 11);
+    let snapshot = handle.status();
+    assert_eq!(snapshot.packages.len(), 2);
+    let main = snapshot.packages.iter().find(|p| p.name == "main").unwrap();
+    assert_eq!(main.version, "1.010");
+    assert_eq!(
+        call(&handle, "consumer", "increment", json!({})).await["counter"],
+        1
+    );
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+    assert!(handle.status().packages.iter().all(|p| p.joined));
+    let pid = state["pid"].as_u64().unwrap();
+    let log = events(&lab);
+    assert_eq!(
+        log.iter()
+            .filter(|entry| entry.ends_with(&format!(":main:{pid}")))
+            .cloned()
+            .collect::<Vec<_>>(),
+        ["start", "stop"].map(|event| format!("{event}:main:{pid}"))
+    );
+}

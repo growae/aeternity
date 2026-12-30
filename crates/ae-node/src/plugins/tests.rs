@@ -1936,3 +1936,99 @@ fn plugin_selected_version_rejects_bad_latest_and_keeps_explicit_pins() {
     temp.package("data", "1.2", json!({"suggestions":[]}));
     assert!(matches!(chosen.verify(),Err(Error::ChangedPackage(name)) if name=="data"));
 }
+
+#[test]
+fn plugin_version_spelling_breaks_numeric_ties_before_loading_resources() {
+    for winner_first in [false, true] {
+        let temp = Temp::new();
+        temp.package("main", "1.9", json!({}));
+        temp.package("main", "1.010", json!({"dependencies":false}));
+        temp.package(
+            "main",
+            "1.10",
+            json!({"suggestions":[{"path":["logging","level"],"value":"info"}]}),
+        );
+        temp.package("worker", "1", json!({"dependencies":[{"name":"main"}]}));
+        temp.package(
+            "pinned",
+            "1",
+            json!({"dependencies":[{"name":"main","version":"01.010"}]}),
+        );
+        temp.package("healthy", "1", json!({}));
+        let root = temp.0.join("plugins");
+        // Arbitrary package paths must not decide a tie.
+        let chosen = root.join(if winner_first { "a" } else { "z" });
+        std::fs::rename(root.join("main-1.10"), &chosen).unwrap();
+        let prepare = |name: &str| {
+            let config =
+                Configuration::from_value(json!({"system":{"plugins":[{"name":name}]}})).unwrap();
+            Plan::prepare(
+                &config,
+                temp.context(),
+                temp.0.clone(),
+                BTreeMap::new(),
+                Limits::default(),
+            )
+        };
+        for target in ["main", "worker", "pinned"] {
+            let (config, plan) = prepare(target).unwrap();
+            let main = plan.packages().next().unwrap();
+            assert_eq!(main.name, "main");
+            assert_eq!(main.directory, chosen);
+            assert_eq!(main.version, Version::parse("1.010").unwrap());
+            assert_eq!(main.version.to_string(), "1.10");
+            assert_eq!(plan.packages().last().unwrap().name, target);
+            assert_eq!(config.get(&["logging", "level"]), Some(&json!("info")));
+            main.verify().unwrap();
+        }
+        let manifest = chosen.join("plugin.json");
+        let mut invalid: Value =
+            serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        invalid["configuration"] = json!({"schema":"absent.json"});
+        std::fs::write(manifest, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert!(matches!(
+            prepare("worker"),
+            Err(Error::Io(std::io::ErrorKind::NotFound))
+        ));
+        assert_eq!(prepare("healthy").unwrap().1.packages().count(), 1);
+        // Even a shadowed version cannot be declared twice with identical text.
+        temp.package("main", "copy", json!({"version":"1.010"}));
+        assert!(matches!(
+            prepare("healthy"),
+            Err(Error::Manifest("duplicate package version"))
+        ));
+    }
+}
+
+#[test]
+fn plugin_version_spelling_preserves_selected_text_and_numeric_pin_comparisons() {
+    let temp = Temp::new();
+    for version in ["001.10", "1.010", "01.010"] {
+        temp.package("main", version, json!({}));
+    }
+    let root = temp.0.join("plugins");
+    let limits = Limits::default();
+    let selected = |name: &str| {
+        let packages = Catalog::configured(&root, &[name.to_owned()], &limits).unwrap();
+        assert_eq!(packages.len(), 1);
+        packages[0].version.to_string()
+    };
+    assert_eq!(selected("main"), "1.010");
+    temp.package("main", "1.010.0", json!({}));
+    assert_eq!(selected("main"), "1.010.0");
+    temp.package("zero", "2.0", json!({}));
+    temp.package("zero", "2.00", json!({}));
+    assert_eq!(selected("zero"), "2.00");
+    assert_eq!(
+        Version::parse("2.00").unwrap(),
+        Version::parse("02.0").unwrap()
+    );
+    assert_ne!(
+        Version::parse("2.00").unwrap(),
+        Version::parse("2.0.0").unwrap()
+    );
+    assert!(matches!(
+        Catalog::discover(&root, &limits),
+        Err(Error::Manifest("duplicate package version"))
+    ));
+}
