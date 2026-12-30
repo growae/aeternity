@@ -1787,3 +1787,150 @@ async fn plugin_version_spelling_reaches_worker_and_status_unchanged() {
         ["start", "stop"].map(|event| format!("{event}:main:{pid}"))
     );
 }
+
+fn select_with_declined_worker(lab: &Lab, names: &[&str]) {
+    select(lab, names);
+    let mut config = lab.config();
+    let bad = names.iter().position(|name| *name == "bad").unwrap();
+    config["system"]["plugins"][bad]["config"]["mode"] = json!("start_failed");
+    lab.write("node.json", &config);
+}
+
+#[tokio::test]
+async fn plugin_activation_path_preserves_loaded_data_and_failed_worker_cause() {
+    let lab = lab();
+    package(&lab, "bad", "1", true, json!([]));
+    package(&lab, "worker", "1", true, json!([{"name":"bad"}]));
+    package(&lab, "library", "1", false, json!([{"name":"worker"}]));
+    package(&lab, "bridge", "1", false, json!([{"name":"library"}]));
+    package(&lab, "main", "1", true, json!([{"name":"bridge"}]));
+    package(&lab, "second", "1", true, json!([{"name":"library"}]));
+    package(&lab, "healthy", "1", true, json!([]));
+    select_with_declined_worker(&lab, &["main", "second", "library", "bad", "healthy"]);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    active(&handle, "healthy").await;
+    until(|| {
+        handle
+            .status()
+            .packages
+            .iter()
+            .any(|p| p.name == "bad" && p.joined)
+    })
+    .await;
+    let snapshot = handle.status();
+    assert_eq!(snapshot.packages.len(), 7);
+    let status = |name: &str| snapshot.packages.iter().find(|p| p.name == name).unwrap();
+    assert_eq!(status("bad").failure, Some(plugins::Error::StartFailed));
+    for name in ["library", "bridge"] {
+        let data = status(name);
+        assert_eq!(data.phase, Phase::Data);
+        assert!(data.failure.is_none() && data.process_id.is_none() && !data.joined);
+    }
+    for name in ["worker", "main", "second"] {
+        let blocked = status(name);
+        assert_eq!(blocked.phase, Phase::Failed);
+        assert_eq!(
+            blocked.failure,
+            Some(plugins::Error::DependencyFailed("bad".into()))
+        );
+        assert!(blocked.joined && blocked.process_id.is_none());
+        assert!(matches!(
+            handle.call(name, "state", json!({})),
+            Err(plugins::Error::Unavailable)
+        ));
+    }
+    assert!(running.handle().status().ready);
+    assert_eq!(
+        call(&handle, "healthy", "increment", json!({})).await["counter"],
+        1
+    );
+    assert!(within(running.shutdown()).await.is_err());
+    assert!(handle.status().packages.iter().all(|p| p.joined));
+    let pid = status("healthy").process_id.unwrap();
+    assert_eq!(
+        events(&lab),
+        ["start", "call", "stop"].map(|event| format!("{event}:healthy:{pid}"))
+    );
+}
+
+#[tokio::test]
+async fn plugin_activation_path_orders_runtime_and_missing_dependencies() {
+    let lab = lab();
+    package(&lab, "bad", "1", true, json!([]));
+    package(&lab, "library", "1", false, json!([{"name":"bad"}]));
+    package(
+        &lab,
+        "first",
+        "1",
+        true,
+        json!([{"name":"library"},{"name":"missing"}]),
+    );
+    package(
+        &lab,
+        "second",
+        "1",
+        true,
+        json!([{"name":"missing"},{"name":"library"}]),
+    );
+    select_with_declined_worker(&lab, &["first", "second", "bad", "missing"]);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    until(|| {
+        handle
+            .status()
+            .packages
+            .iter()
+            .any(|p| p.name == "second" && p.joined)
+    })
+    .await;
+    let snapshot = handle.status();
+    for (name, cause) in [("first", "bad"), ("second", "missing")] {
+        let p = snapshot.packages.iter().find(|p| p.name == name).unwrap();
+        assert_eq!(p.phase, Phase::Failed);
+        assert_eq!(
+            p.failure,
+            Some(plugins::Error::DependencyFailed(cause.into()))
+        );
+        assert!(p.joined && p.process_id.is_none());
+    }
+    assert!(within(running.shutdown()).await.is_err());
+    assert!(events(&lab).is_empty());
+}
+
+#[tokio::test]
+async fn plugin_activation_path_allows_consumers_with_healthy_data_dependencies() {
+    let lab = lab();
+    package(&lab, "healthy", "1", true, json!([]));
+    package(&lab, "library", "1", false, json!([{"name":"healthy"}]));
+    package(&lab, "main", "1", true, json!([{"name":"library"}]));
+    select(&lab, &["main", "healthy"]);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    active(&handle, "main").await;
+    let snapshot = handle.status();
+    assert_eq!(
+        snapshot
+            .packages
+            .iter()
+            .map(|p| (p.name.as_str(), p.phase))
+            .collect::<Vec<_>>(),
+        [
+            ("healthy", Phase::Active),
+            ("library", Phase::Data),
+            ("main", Phase::Active)
+        ]
+    );
+    assert_eq!(
+        call(&handle, "main", "increment", json!({})).await["counter"],
+        1
+    );
+    within(running.shutdown()).await.unwrap();
+    assert!(
+        handle
+            .status()
+            .packages
+            .iter()
+            .all(|p| p.joined && p.failure.is_none())
+    );
+}

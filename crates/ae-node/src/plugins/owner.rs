@@ -400,36 +400,41 @@ async fn supervise(
     }
     let mut workers = Vec::new();
     let mut first_error = None;
+    // Startup can reveal additional failures after the plan has been
+    // assembled. Keep their causes local to this activation attempt.
+    let mut unavailable = plan.unavailable_dependencies.clone();
     for package in &plan.packages {
         if !shared.usable() {
             break;
         }
-        let dependency = if let Some(name) = plan.unavailable_dependencies.get(&package.name) {
-            // OTP loads data-only applications without attempting a start.
-            // A runnable consumer still needs the entire dependency chain.
-            package.executable.as_ref().map(|_| name.clone())
-        } else {
+        let dependency = {
             let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-            package
-                .dependencies
-                .iter()
-                .find(|(name, _)| {
+            // OTP checks dependencies in declaration order. A worker that
+            // failed to start may precede a known missing application.
+            package.dependencies.iter().find_map(|(name, _)| {
+                unavailable.get(name).cloned().or_else(|| {
                     state
                         .packages
                         .get(name)
                         .is_none_or(|s| !matches!(s.phase, Phase::Active | Phase::Data))
+                        .then(|| name.clone())
                 })
-                .map(|(name, _)| name.clone())
+            })
         };
         if let Some(name) = dependency {
-            let error = Error::DependencyFailed(name);
-            shared.update(&package.name, |s| {
-                s.phase = Phase::Failed;
-                s.failure = Some(error.clone());
-                s.joined = true;
-            });
-            first_error.get_or_insert(error);
-            continue;
+            Arc::make_mut(&mut unavailable).insert(package.name.clone(), name.clone());
+            // Data applications are only loaded. A runnable consumer must
+            // still report the original failing application through them.
+            if package.executable.is_some() {
+                let error = Error::DependencyFailed(name);
+                shared.update(&package.name, |s| {
+                    s.phase = Phase::Failed;
+                    s.failure = Some(error.clone());
+                    s.joined = true;
+                });
+                first_error.get_or_insert(error);
+                continue;
+            }
         }
         if package.executable.is_none() {
             match package.verify() {
