@@ -235,3 +235,74 @@ fn oracle_routes_identifier_limits_and_missing_state_keep_distinct_errors() {
         404
     );
 }
+
+#[test]
+fn native_parameter_oracle_limits_select_complete_pages_before_rendering() {
+    let key = |n: u8| {
+        let mut bytes = [0; 32];
+        bytes[31] = n;
+        bytes
+    };
+    let mut tree = Oracles::default();
+    for n in [1, 3, 5, 7] {
+        let mut row = Query::new(
+            ae_types::Id::new(ae_types::IdTag::Oracle, key(1)),
+            ae_types::AccountPublicKey(key(9)),
+            u64::from(n).into(),
+            vec![n],
+            7.into(),
+            101.into(),
+            9.into(),
+        )
+        .unwrap();
+        row.id = key(n);
+        tree.insert_query(&row).unwrap();
+    }
+    let pad = "0".repeat(4096);
+    let pages = [
+        "c7e18407aa067831d0f9cc4cee5943434a492227f3f0b26e8cdefe472081504a",
+        "f8d84a20cecf8c14139a1ec8e24ed23e349eafa11d00e74669f6e1b4f59c5c95",
+        "5ca3ce9d02a0e3453c045a1e0380c5a636ceabda88e425eb73bfb9a870b10fe1",
+        "976d2460783848865c9c480325d53babdbb6407fea2069a596a27e85631de872",
+    ];
+    for (query, count, expected_filter) in [
+        (String::new(), 20, QueryFilter::All),
+        ("limit=2&limit=3".into(), 2, QueryFilter::All),
+        (format!("limit={pad}1"), 1, QueryFilter::All),
+        (format!("limit=%2B{pad}2&type=open"), 2, QueryFilter::Open),
+        (format!("limit={pad}3&limit=1"), 3, QueryFilter::All),
+        (format!("limit={pad}1000"), 1000, QueryFilter::All),
+    ] {
+        let mut op = route(&[
+            b"oracles",
+            b"ok_11111111111111111111111111111118qjnEr",
+            b"queries",
+        ])
+        .unwrap();
+        op.validate(&query).unwrap();
+        let (
+            oracle,
+            Kind::Queries {
+                after,
+                filter,
+                limit,
+            },
+        ) = op.decode().unwrap()
+        else {
+            panic!("expected query page")
+        };
+        assert_eq!(filter, expected_filter);
+        assert_eq!(limit, count);
+        let rows = tree.queries(oracle, after, filter, limit).unwrap();
+        assert_eq!(rows.len(), count.min(4));
+        let value = body(Reply::Queries(rows)).unwrap();
+        for v3 in [false, true] {
+            let response = finish(&op, value.clone(), v3, false);
+            assert_eq!(response.status, 200);
+            assert_eq!(
+                hex::encode(ae_crypto::sha256(&response.body).0),
+                pages[count.min(4) - 1]
+            );
+        }
+    }
+}

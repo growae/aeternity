@@ -10,8 +10,6 @@ use ae_codec::api::{self, ApiType, SafeDecodeError};
 use ae_state::oracles::{Oracle, Query, QueryFilter};
 use ae_sync::chain::{self, query::Retained};
 use ae_types::Unsigned;
-use num_bigint::BigInt;
-use num_traits::ToPrimitive;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -51,42 +49,37 @@ pub(super) fn route(parts: &[&[u8]]) -> Option<Operation> {
         selection,
     })
 }
-fn validation(parameter: &str, error: &str, data: Value) -> Response {
-    Response::json(
-        400,
-        json!({"reason":"validation_error","parameter":parameter,"info":{"error":error,"data":data}}),
-    )
-}
 fn limit(raw: Option<Option<Vec<u8>>>) -> Result<usize, Response> {
     let raw = match raw {
         None => return Ok(20),
         Some(None) => return Err(Response::stream_error(500)),
         Some(Some(raw)) => raw,
     };
-    if raw.len() > 4096 {
-        return Err(Response::unavailable(true));
+    // The request header bounds this text. Normalize decimal padding in
+    // linear time, without computing an arbitrary-size integer for a page
+    // of at most 1000 entries. Keep the original text on a type error.
+    let invalid =
+        || Response::parameter_error("limit", "wrong_type", json!(super::text::binary(&raw)));
+    let text = std::str::from_utf8(&raw).map_err(|_| invalid())?;
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid());
     }
-    let integer = std::str::from_utf8(&raw).ok().and_then(|s| {
-        let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
-        (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| s.parse::<BigInt>().ok())
-            .flatten()
-    });
-    if let Some(n) = integer
-        .as_ref()
-        .and_then(ToPrimitive::to_usize)
-        .filter(|n| (1..=1000).contains(n))
-    {
-        return Ok(n);
+    let digits = digits.trim_start_matches('0');
+    let negative = text.starts_with('-');
+    if !negative && let Ok(count @ 1..=1000) = digits.parse::<usize>() {
+        return Ok(count);
     }
-    let (error, data) = match integer {
-        Some(n) => (
-            "not_in_range",
-            serde_json::from_str(&n.to_string()).expect("integer JSON"),
-        ),
-        None => ("wrong_type", json!(super::text::binary(&raw))),
+    // JSX echoes out-of-range values as numbers, including those too
+    // large for usize. Strip '+' and collapse negative zero to zero.
+    let number = if digits.is_empty() {
+        Value::from(0)
+    } else if negative {
+        serde_json::from_str(&format!("-{digits}")).expect("decimal digits")
+    } else {
+        serde_json::from_str(digits).expect("decimal digits")
     };
-    Err(validation("limit", error, data))
+    Err(Response::parameter_error("limit", "not_in_range", number))
 }
 fn decoded(raw: &[u8], kind: ApiType) -> Result<[u8; 32], SafeDecodeError> {
     let s = std::str::from_utf8(raw).map_err(|_| SafeDecodeError::InvalidEncoding)?;
@@ -130,7 +123,7 @@ impl Operation {
                     b"open" => QueryFilter::Open,
                     b"closed" => QueryFilter::Closed,
                     _ => {
-                        return Err(validation(
+                        return Err(Response::parameter_error(
                             "type",
                             "not_in_enum",
                             json!(super::text::binary(&raw)),

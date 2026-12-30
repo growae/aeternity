@@ -1968,3 +1968,90 @@ fn rosetta_posts_preserve_original_routing_and_skip_debug_and_query_checks() {
         }
     }
 }
+
+#[test]
+fn native_parameter_errors_match_original_handler_bytes() {
+    let mut config = Config::default();
+    config.groups.insert("external".into());
+    let pad = "0".repeat(4096);
+    let large = "9".repeat(4100);
+    for version in ["v2", "v3"] {
+        let validation = |suffix: &str, query: &str| {
+            let request = Request {
+                method: "GET".into(),
+                path: format!("/{version}/{suffix}"),
+                query: query.into(),
+                headers: Headers::new(),
+            };
+            plan(&request, &config).unwrap_err()
+        };
+        let check = |suffix: &str, query: &str, expected: &str| {
+            let response = validation(suffix, query);
+            assert_eq!(response.status, 400, "{version} {suffix}");
+            assert_eq!(response.body, expected.as_bytes(), "{version} {suffix}");
+        };
+        let nonce = "accounts/bad/next-nonce";
+        check(
+            nonce,
+            "strategy=bad",
+            r#"{"info":{"error":"not_in_enum","data":"bad"},"reason":"validation_error","parameter":"strategy"}"#,
+        );
+        check(
+            nonce,
+            "strategy=%E2%80%A8",
+            r#"{"info":{"error":"not_in_enum","data":"\u2028"},"reason":"validation_error","parameter":"strategy"}"#,
+        );
+        check(
+            "micro-blocks/hash/bad/transactions/index/-1",
+            "",
+            r#"{"info":{"error":"not_in_range","data":-1},"reason":"validation_error","parameter":"index"}"#,
+        );
+        check(
+            "micro-blocks/hash/bad/transactions/index/abc",
+            "",
+            r#"{"info":{"error":"wrong_type","data":"abc"},"reason":"validation_error","parameter":"index"}"#,
+        );
+        for prefix in ["key-blocks", "generations"] {
+            let path = format!("{prefix}/height/-1");
+            if version == "v2" {
+                check(
+                    &path,
+                    "",
+                    r#"{"info":{"error":"not_in_range","data":-1},"reason":"validation_error","parameter":"height"}"#,
+                );
+            } else {
+                let error = validation(&path, "");
+                assert_eq!(error.status, 500);
+                assert!(error.body.is_empty());
+            }
+        }
+        let page = "oracles/ok_11111111111111111111111111111118qjnEr/queries";
+        check(
+            page,
+            "type=OpEN",
+            r#"{"info":{"error":"not_in_enum","data":"OpEN"},"reason":"validation_error","parameter":"type"}"#,
+        );
+        check(
+            page,
+            "limit=+1",
+            r#"{"info":{"error":"wrong_type","data":" 1"},"reason":"validation_error","parameter":"limit"}"#,
+        );
+        check(
+            page,
+            &format!("limit={pad}1001&type=OpEN"),
+            r#"{"info":{"error":"not_in_range","data":1001},"reason":"validation_error","parameter":"limit"}"#,
+        );
+        check(
+            page,
+            &format!("limit=-{pad}0"),
+            r#"{"info":{"error":"not_in_range","data":0},"reason":"validation_error","parameter":"limit"}"#,
+        );
+        check(
+            page,
+            &format!("limit=-{pad}1"),
+            r#"{"info":{"error":"not_in_range","data":-1},"reason":"validation_error","parameter":"limit"}"#,
+        );
+        check(page, &format!("limit={pad}Z"), &r#"{"info":{"error":"wrong_type","data":"PADZ"},"reason":"validation_error","parameter":"limit"}"#.replace("PAD", &pad));
+        check(page, &format!("limit={large}"), &r#"{"info":{"error":"not_in_range","data":NUMBER},"reason":"validation_error","parameter":"limit"}"#.replace("NUMBER", &large));
+    }
+}

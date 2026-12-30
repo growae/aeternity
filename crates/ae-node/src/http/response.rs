@@ -115,6 +115,17 @@ impl Response {
             application_headers: true,
         }
     }
+    pub(super) fn parameter_error(parameter: &str, error: &str, data: Value) -> Self {
+        // Match the JSX atom-key order of the parameter wrapper and its
+        // nested info object. Each field still uses normal JSON escaping.
+        let encoded = format!(
+            r#"{{"info":{{"error":{},"data":{}}},"reason":"validation_error","parameter":{}}}"#,
+            json!(error),
+            data,
+            json!(parameter)
+        );
+        Self::raw_json(400, escape_separators(encoded).into_bytes())
+    }
     pub fn json(status: u16, body: Value) -> Self {
         // The external dispatcher uses atom keys for this pair. JSX writes
         // reason first, whereas serde_json sorts object keys alphabetically.

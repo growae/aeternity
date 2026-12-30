@@ -78,10 +78,7 @@ pub(super) fn height(raw: &[u8], v3: bool) -> Result<u128, Response> {
         ),
         None => ("wrong_type", json!(super::text::binary(raw))),
     };
-    Err(Response::json(
-        400,
-        json!({"reason":"validation_error","parameter":"height","info":{"error":error,"data":data}}),
-    ))
+    Err(Response::parameter_error("height", error, data))
 }
 pub(super) fn hash(raw: &[u8], kind: ApiType, code: bool) -> Result<Hash256, Response> {
     // Base58 hash/public-key encodings have fixed widths. Reject impossible

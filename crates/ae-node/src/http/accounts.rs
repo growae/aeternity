@@ -106,9 +106,10 @@ impl Operation {
                 None | Some(b"max") => Strategy::Max,
                 Some(b"continuity") => Strategy::Continuity,
                 Some(value) => {
-                    return Err(Response::json(
-                        400,
-                        json!({"reason":"validation_error","parameter":"strategy","info":{"error":"not_in_enum","data":super::text::binary(value)}}),
+                    return Err(Response::parameter_error(
+                        "strategy",
+                        "not_in_enum",
+                        json!(super::text::binary(value)),
                     ));
                 }
             };

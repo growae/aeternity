@@ -70,10 +70,7 @@ fn index(raw: &[u8]) -> Result<Option<usize>, Response> {
         ),
         None => ("wrong_type", json!(super::text::binary(raw))),
     };
-    Err(Response::json(
-        400,
-        json!({"reason":"validation_error","parameter":"index","info":{"error":error,"data":data}}),
-    ))
+    Err(Response::parameter_error("index", error, data))
 }
 impl Operation {
     fn name(&self) -> &'static str {
