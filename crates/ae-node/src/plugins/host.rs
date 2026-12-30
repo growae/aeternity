@@ -45,11 +45,18 @@ impl Host {
         Ok(checked)
     }
     pub fn start(&mut self) -> Result<super::protocol::HostFrame, Error> {
-        let configuration = match self.checked() {
-            Ok(checked) => Some(checked.os_checked),
-            Err(Error::NotConfigured) => None,
-            Err(error) => return Err(error),
-        };
+        let configuration = self.cache.snapshot().map_err(Error::Cache)?.configuration;
+        let configuration = configuration::startup(
+            &self.package,
+            &configuration,
+            &self.plan.context,
+            &self.plan.environment,
+            &self.plan.limits,
+        )?
+        .map(|checked| {
+            self.schema = Some(checked.schema);
+            checked.os_checked
+        });
         let (data, log) =
             configuration::directories(&self.package.name, &self.plan.context, &self.plan.cwd)?;
         Ok(super::protocol::HostFrame::Start {

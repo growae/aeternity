@@ -1648,3 +1648,72 @@ async fn plugin_direct_scope_leaves_an_installed_grandchild_idle_until_selected(
     }
     assert!(within(running.shutdown()).await.unwrap().status().joined);
 }
+
+#[tokio::test]
+async fn plugin_repeated_selection_keeps_one_worker_and_no_arbitrary_startup_map() {
+    async fn ambiguous(handle: &plugins::Handle) {
+        let ticket = handle
+            .call(
+                "main",
+                "host",
+                json!({"operation":"check_config","arguments":{}}),
+            )
+            .unwrap();
+        let reply = within(ticket.wait()).await.unwrap();
+        assert!(
+            matches!(&reply.result,Err(plugins::Error::Rejected(reason)) if reason.contains("duplicate configured plugin"))
+        );
+    }
+    let lab = lab();
+    package(&lab, "main", "1", true, json!([]));
+    package(&lab, "healthy", "1", true, json!([{"name":"main"}]));
+    let entries = json!([{"name":"main","config":{"value":1}},{"name":"healthy","config":{"value":9}},{"name":"main","config":{"value":2}}]);
+    let mut config = lab.config();
+    config["system"]["plugins"] = entries.clone();
+    lab.write("node.json", &config);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    active(&handle, "healthy").await;
+    assert_eq!(handle.status().packages.len(), 2);
+    let state = call(&handle, "main", "state", json!({})).await;
+    assert_eq!(state["configuration"], json!({}));
+    assert_eq!(
+        call(&handle, "healthy", "state", json!({})).await["configuration"]["value"],
+        9
+    );
+    let cache = running.storage().configuration();
+    assert_eq!(
+        cache
+            .snapshot()
+            .unwrap()
+            .configuration
+            .get(&["system", "plugins"]),
+        Some(&entries)
+    );
+    let lookup = json!({"path":["value"],"steps":["schema_default"]});
+    ambiguous(&handle).await;
+    assert_eq!(
+        host(&handle, "find_config", lookup.clone()).await,
+        json!({"found":false})
+    );
+    // Repairing the raw list lets the explicit check publish its schema.
+    // A later duplicate must leave the last successful schema intact.
+    let replace = |entries: Value| {
+        let patch = Configuration::from_value(json!({"system":{"plugins":entries}})).unwrap();
+        cache.update(patch, false, None, || true).unwrap();
+    };
+    replace(json!([{"name":"main","config":{"value":3}},{"name":"healthy","config":{"value":9}}]));
+    assert_eq!(host(&handle, "check_config", json!({})).await["value"], 11);
+    replace(entries);
+    ambiguous(&handle).await;
+    assert_eq!(
+        host(&handle, "find_config", lookup).await,
+        json!({"found":true,"value":7})
+    );
+    assert_eq!(
+        call(&handle, "main", "state", json!({})).await["pid"],
+        state["pid"]
+    );
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+    assert!(handle.status().packages.iter().all(|p| p.joined));
+}

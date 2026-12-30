@@ -84,43 +84,80 @@ pub(crate) fn selected(
                 .and_then(Value::as_str)
                 .ok_or(Error::Manifest("configured plugin name"))?,
         )?;
-        if !names.insert(name.clone()) {
-            return Err(Error::Manifest("duplicate configured plugin"));
+        // The loader selects by name. Keep the full user list for check_config.
+        if names.insert(name.clone()) {
+            ordered.push(name);
         }
-        ordered.push(name);
     }
     Ok(ordered)
 }
+
+enum UserConfig {
+    Missing,
+    Unique(Value),
+    Ambiguous,
+}
+
+fn lookup(
+    name: &str,
+    configuration: &Configuration,
+    context: &Context,
+) -> Result<UserConfig, Error> {
+    let resolved = configuration
+        .resolve(context)
+        .map_err(|_| Error::Resolution)?;
+    let Some(entries) = resolved
+        .get(&["system", "plugins"])
+        .map_err(|_| Error::Resolution)?
+        .and_then(Value::as_array)
+    else {
+        return Ok(UserConfig::Missing);
+    };
+    let mut matches = entries
+        .iter()
+        .filter(|entry| entry.get("name").and_then(Value::as_str) == Some(name));
+    let Some(entry) = matches.next() else {
+        return Ok(UserConfig::Missing);
+    };
+    if matches.next().is_some() {
+        return Ok(UserConfig::Ambiguous);
+    }
+    Ok(UserConfig::Unique(
+        entry
+            .get("config")
+            .cloned()
+            .unwrap_or_else(|| Value::Object(Map::new())),
+    ))
+}
+
 pub(crate) fn user(
     name: &str,
     configuration: &Configuration,
     context: &Context,
 ) -> Result<Value, Error> {
-    let mut found = None;
-    let resolved = configuration
-        .resolve(context)
-        .map_err(|_| Error::Resolution)?;
-    if let Some(entries) = resolved
-        .get(&["system", "plugins"])
-        .map_err(|_| Error::Resolution)?
-        .and_then(Value::as_array)
-    {
-        for entry in entries {
-            if entry.get("name").and_then(Value::as_str) == Some(name) {
-                if found.is_some() {
-                    return Err(Error::Manifest("duplicate configured plugin"));
-                }
-                found = Some(
-                    entry
-                        .get("config")
-                        .cloned()
-                        .unwrap_or_else(|| Value::Object(Map::new())),
-                );
-            }
-        }
+    match lookup(name, configuration, context)? {
+        UserConfig::Missing => Err(Error::NotConfigured),
+        UserConfig::Ambiguous => Err(Error::Manifest("duplicate configured plugin")),
+        UserConfig::Unique(value) => Ok(value),
     }
-    found.ok_or(Error::NotConfigured)
 }
+
+// aeu_plugins:load_plugins/0 does not ask each application to check its
+// configuration. Supply the optional startup map only for a unique match.
+// Explicit checks still report the ambiguity, even for identical values.
+pub(super) fn startup(
+    package: &Package,
+    configuration: &Configuration,
+    context: &Context,
+    environment: &BTreeMap<String, String>,
+    limits: &Limits,
+) -> Result<Option<Checked>, Error> {
+    match lookup(&package.name, configuration, context)? {
+        UserConfig::Missing | UserConfig::Ambiguous => Ok(None),
+        UserConfig::Unique(value) => validate_user(package, value, environment, limits).map(Some),
+    }
+}
+
 pub(crate) fn check(
     package: &Package,
     configuration: &Configuration,
@@ -129,6 +166,15 @@ pub(crate) fn check(
     limits: &Limits,
 ) -> Result<Checked, Error> {
     let raw_user = user(&package.name, configuration, context)?;
+    validate_user(package, raw_user, environment, limits)
+}
+
+fn validate_user(
+    package: &Package,
+    raw_user: Value,
+    environment: &BTreeMap<String, String>,
+    limits: &Limits,
+) -> Result<Checked, Error> {
     bounded(&raw_user, limits.configuration_bytes)?;
     let schema = package
         .schema

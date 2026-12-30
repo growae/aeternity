@@ -235,7 +235,13 @@ impl Plan {
                 }
             }
             if names.contains(&package.name) {
-                configuration::check(package, &configuration, &context, &environment, &limits)?;
+                let _ = configuration::startup(
+                    package,
+                    &configuration,
+                    &context,
+                    &environment,
+                    &limits,
+                )?;
             }
         }
         Ok((

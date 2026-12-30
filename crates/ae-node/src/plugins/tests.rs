@@ -1758,3 +1758,86 @@ fn plugin_direct_scope_skips_unstaged_requirements_but_checks_shared_edges() {
         );
     }
 }
+
+#[test]
+fn plugin_repeated_selection_discovers_once_but_keeps_explicit_config_ambiguous() {
+    let temp = Temp::new();
+    temp.package("data", "1", json!({}));
+    temp.package("consumer", "1", json!({"dependencies":[{"name":"data"}]}));
+    let limits = Limits::default();
+    for entries in [
+        json!([{"name":"data"},{"name":"data"},{"name":"consumer"}]),
+        json!([{"name":"data","config":{"value":7}},{"name":"consumer"},{"name":"data","config":{"value":7}}]),
+        json!([{"name":"consumer"},{"name":"data","config":{"value":2}},{"name":"data","config":{"value":1}}]),
+        json!([{"name":"data"},{"name":"data","config":{"value":3}},{"name":"consumer"},{"name":"data","config":{"value":4}}]),
+    ] {
+        let config = Configuration::from_value(json!({"system":{"plugins":entries}})).unwrap();
+        let (stored, plan) = Plan::prepare(
+            &config,
+            temp.context(),
+            temp.0.clone(),
+            BTreeMap::new(),
+            limits.clone(),
+        )
+        .unwrap();
+        assert_eq!(stored.get(&["system", "plugins"]), Some(&entries));
+        assert_eq!(
+            plan.packages().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["data", "consumer"]
+        );
+        let data = plan.packages().next().unwrap();
+        assert!(matches!(
+            configuration::check(data, &stored, &temp.context(), &BTreeMap::new(), &limits),
+            Err(Error::Manifest("duplicate configured plugin"))
+        ));
+        assert!(matches!(
+            configuration::check_file(
+                data,
+                &stored,
+                &temp.context(),
+                &BTreeMap::new(),
+                std::path::Path::new("unread.json"),
+                "DATA",
+                &limits
+            ),
+            Err(Error::Manifest("duplicate configured plugin"))
+        ));
+        assert_eq!(
+            configuration::user("consumer", &stored, &temp.context()).unwrap(),
+            json!({})
+        );
+    }
+}
+
+#[test]
+fn plugin_repeated_selection_of_absent_packages_keeps_limits_and_missing_edges() {
+    let temp = Temp::new();
+    temp.package("main", "1", json!({"dependencies":[{"name":"absent"}]}));
+    let config = Configuration::from_value(
+        json!({"system":{"plugins":[{"name":"absent"},{"name":"main"},{"name":"absent"}]}}),
+    )
+    .unwrap();
+    let prepare = |limits| {
+        Plan::prepare(
+            &config,
+            temp.context(),
+            temp.0.clone(),
+            BTreeMap::new(),
+            limits,
+        )
+    };
+    let (stored, plan) = prepare(Limits::default()).unwrap();
+    assert_eq!(
+        stored.get(&["system", "plugins"]),
+        config.get(&["system", "plugins"])
+    );
+    assert_eq!(plan.packages().count(), 1);
+    assert_eq!(plan.unavailable_dependencies["main"], "absent");
+    assert!(matches!(
+        prepare(Limits {
+            active_packages: 2,
+            ..Limits::default()
+        }),
+        Err(Error::Limit("selected packages"))
+    ));
+}
