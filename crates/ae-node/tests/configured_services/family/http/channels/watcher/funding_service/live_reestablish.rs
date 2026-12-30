@@ -15,11 +15,95 @@ use ae_node::channels::{
 #[derive(Clone, Copy)]
 pub(super) enum Scenario {
     Repeat,
+    Interrupted(Interrupted),
     Settlement { reconnect: bool },
     WrongChain,
     UnknownChannel,
     Invalid,
     Unsigned,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Interrupted {
+    Transfer,
+    HalfSigned,
+    Shutdown,
+}
+
+#[tokio::test]
+async fn closing_ack_retires_interrupted_transfer_signing() {
+    super::run(Case::LiveReestablish(Scenario::Interrupted(
+        Interrupted::Transfer,
+    )))
+    .await;
+}
+
+#[tokio::test]
+async fn closing_ack_retires_interrupted_ack_wait_but_preserves_the_live_proposal() {
+    super::run(Case::LiveReestablish(Scenario::Interrupted(
+        Interrupted::HalfSigned,
+    )))
+    .await;
+}
+
+#[tokio::test]
+async fn closing_ack_retires_interrupted_mutual_shutdown_signing() {
+    super::run(Case::LiveReestablish(Scenario::Interrupted(
+        Interrupted::Shutdown,
+    )))
+    .await;
+}
+
+async fn interrupt(
+    op: Interrupted,
+    owner: &service::Handle,
+    peer: &mut Session,
+    client: &mut Receiver,
+    network: &ae_protocol::NetworkProfile,
+) -> Option<ae_execution::channels::state::Signed> {
+    use ae_node::channels::updates::Block;
+    let block = Block::Hash(ae_types::Hash256::ZERO);
+    let (ticket, tag) = match op {
+        Interrupted::Shutdown => (
+            owner.mutual_close(Default::default(), block, deadline()),
+            Tag::Shutdown,
+        ),
+        _ => (
+            owner.update(
+                vec![ae_tx::channels::Update::Transfer {
+                    from: responder().public_key(),
+                    to: payer().public_key(),
+                    amount: 1.into(),
+                }]
+                .into(),
+                block,
+                deadline(),
+            ),
+            Tag::Update,
+        ),
+    };
+    ticket.unwrap().wait(deadline()).await.unwrap();
+    let request = signing(client, tag).await;
+    if !matches!(op, Interrupted::HalfSigned) {
+        chain_events::phase(owner, Phase::AwaitingSignature).await;
+        return None;
+    }
+    let transaction = request.signed().transaction().clone();
+    let mut bytes = network.signing_prefix(false);
+    bytes.extend(transaction.encode());
+    let signed = SignedTransaction::new(transaction, vec![responder().sign(&bytes)]);
+    owner
+        .submit_signature(tag, signed.clone(), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let frame = receive(peer).await;
+    assert!(
+        matches!(frame.message().unwrap(),Message::Update(m) if m.tx==signed.encode().as_slice())
+    );
+    chain_events::phase(owner, Phase::AwaitingAck).await;
+    Some(signed)
 }
 
 #[tokio::test]
@@ -132,13 +216,46 @@ pub(super) async fn run(
     let unsigned = SignedTransaction::new(signed.transaction().clone(), vec![]).encode();
     let mut a = a.updates(handle, Default::default()).unwrap();
     let mut b = handle.start_channel_updates(b, Default::default()).unwrap();
-    retirement_overlap::close_responder(handle, network, binding, initial, &b.handle, &mut client)
-        .await;
+    let half = if let Scenario::Interrupted(op) = scenario {
+        interrupt(op, &b.handle, &mut a, &mut client, network).await
+    } else {
+        None
+    };
+    retirement_overlap::close_responder(
+        handle,
+        network,
+        binding,
+        initial.clone(),
+        &b.handle,
+        &mut client,
+    )
+    .await;
+    if let Scenario::Interrupted(op) = scenario {
+        // The watcher moved the FSM to closing. The original operation
+        // remains until the responder posts its reestablish acknowledgement.
+        let mut paused = chain_events::take(b).await;
+        let session = &mut paused.session;
+        assert_eq!(session.phase(), Phase::Closing);
+        assert_eq!(session.half_signed(), half.as_ref());
+        assert_eq!(
+            session.client_state().latest_half_signed().ok(),
+            half.as_ref()
+        );
+        let waiting = match op {
+            Interrupted::Transfer => Some(Tag::Update),
+            Interrupted::Shutdown => Some(Tag::Shutdown),
+            Interrupted::HalfSigned => None,
+        };
+        assert_eq!(session.reports().signing_request().map(|r| r.tag), waiting);
+        b = handle
+            .resume_channel_updates(paused, Default::default())
+            .unwrap();
+    }
     let mut chain = binding.chain;
     let mut channel = binding.channel;
     let mut tx = raw.as_slice();
     let error = match scenario {
-        Scenario::Repeat | Scenario::Settlement { .. } => None,
+        Scenario::Repeat | Scenario::Interrupted(_) | Scenario::Settlement { .. } => None,
         Scenario::WrongChain => {
             chain[0] ^= 1;
             channel[0] ^= 1;
@@ -269,6 +386,29 @@ pub(super) async fn run(
         );
         if reconnect {
             check_history(&b.handle, body).await;
+        }
+        if matches!(scenario, Scenario::Interrupted(_)) {
+            let mut paused = chain_events::take(b).await;
+            let session = &mut paused.session;
+            assert_eq!(session.phase(), Phase::Closing);
+            assert!(session.request().is_none());
+            assert!(session.reports().signing_request().is_none());
+            assert!(session.half_signed().is_none());
+            let live = session.state();
+            assert_eq!(live.latest_half_signed().ok(), half.as_ref());
+            assert_eq!(
+                live.latest_signed().unwrap(),
+                initial.latest_signed().unwrap()
+            );
+            assert_eq!(live.hash(), initial.hash());
+            let cached = session.cache().fetch(deadline()).await.unwrap().state;
+            assert_eq!(
+                cached.serialize(Default::default()).unwrap(),
+                initial.serialize(Default::default()).unwrap()
+            );
+            b = handle
+                .resume_channel_updates(paused, Default::default())
+                .unwrap();
         }
         if let Some((acknowledged, signed)) = pending {
             assert_eq!(

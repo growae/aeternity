@@ -288,13 +288,18 @@ impl Session {
                     self.established.reports.commit_history(logged);
                     let p = self.reconnect.as_mut().unwrap();
                     if p.closing {
-                        // The watcher survives, but the operation waiting for
-                        // unlock must no longer submit its signed settlement.
-                        self.solo = None;
                         // channel_closing -> channel_closing skips OTP state entry.
                         // A forced round can be ahead of the last published round;
                         // the ACK alone must not publish it or advance the cache.
                         p.stage = Stage::Complete;
+                        // send_reestablish_ack_msg clears the interrupted op,
+                        // including any signing or unlock wait. Keep the live
+                        // half-signed view and the independent chain watcher.
+                        self.supersede_update();
+                        self.established.reports.abort_signing();
+                        self.solo = None;
+                        self.mutual = None;
+                        self.adjustment = None;
                     } else {
                         self.established.reports.force_update_report();
                         p.stage = Stage::Enter;
