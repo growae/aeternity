@@ -30,7 +30,16 @@ fn root(field: &Rlp<'_>) -> Option<Hash256> {
     (!data.is_empty()).then(|| Hash256(data.try_into().unwrap()))
 }
 
+#[derive(Default)]
+struct SelfPayments {
+    count: usize,
+    isolated_blocks: usize,
+    isolated_txs: usize,
+    isolated_fees: u64,
+}
+
 struct Replay {
+    payments: SelfPayments,
     micros: usize,
     signed: usize,
     events: usize,
@@ -49,6 +58,7 @@ struct Replay {
     reward_changes: usize,
 }
 
+const KEY_33228: &str = "13f6e774c3777bf61dd99b747ac2cf571cba47cf876a7209e41fc1e05597154b";
 const KEY_33048: &str = "91540ae01df671999bd16f58bc11e17ef5552cc7344b12f4922ca751c076d33d";
 const KEY_32868: &str = "7424e90aa6a0a418708550a521ea0de31f879ae1bd1050e7ee616968bd8b1bfa";
 
@@ -173,9 +183,48 @@ fn roma_prunes_spent_preclaims_and_pays_the_lower_delayed_subsidy() {
         r.budget_hash,
         "eed84a626393900e14e7d963c09ac15bfdcdcbbaae2037cceaca2b8b27c984b4"
     );
+    assert_eq!(r.closing, KEY_33228);
+}
+
+#[test]
+fn roma_self_payments_and_name_expiry_renewals() {
+    let fixture = include_bytes!("fixtures/roma_33228_33408.rlp");
+    assert_eq!(
+        hex::encode(blake2b_256(fixture).0),
+        "66e65c81b40376ca3492e6cce90fc3a41fe8efdae948983d228dcf91ab3c486d"
+    );
+    let r = replay(fixture, 33_228, KEY_33228, 1_112);
+    assert_eq!((r.micros, r.signed, r.events), (882, 3_315, 6_510));
+    assert_eq!(r.payments.count, 2_837);
+    assert_eq!(r.payments.isolated_blocks, 517);
+    assert_eq!(r.payments.isolated_txs, 2_827);
+    assert_eq!(r.payments.isolated_fees, 54_836_200);
+    // A change to the name can reuse an existing expiry key.
+    assert_eq!(r.name_changes.len(), 286);
+    assert_eq!(
+        r.name_changes
+            .iter()
+            .filter(|(_, deadline)| *deadline)
+            .count(),
+        260
+    );
+    assert!(r.expiry_only.is_empty() && r.creations.is_empty());
+    assert_eq!(r.reward_changes, 0);
+    assert_eq!(r.closed, BigInt::from(5_000_000_064_541_690u64));
+    assert_eq!(r.peak, (1_746_180, 33_337, 90));
+    assert_eq!(r.gas_total, 63_084_120);
+    assert_eq!((r.finite, r.wide, r.high_fee), (3_294, 3, 1));
+    assert_eq!(
+        r.budget_hash,
+        "c3d2efd0cfd7c787884095644e9c18982dab3844e96ea88a0210da2ea2b9ff1d"
+    );
+    assert_eq!(
+        r.cache_hash,
+        "0034aab61df07d65a6f8d4655c34cb8e6976a710d653c597dd987b1116233688"
+    );
     assert_eq!(
         r.closing,
-        "13f6e774c3777bf61dd99b747ac2cf571cba47cf876a7209e41fc1e05597154b"
+        "b82488479a6d99a04ab9ed755e9faeb935f31ac0332df34072b9abaf679f82dc"
     );
 }
 
@@ -288,6 +337,7 @@ fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -
     let mut creations = Vec::new();
     let mut gas_fees = 0u64;
     let mut reward_changes = 0;
+    let mut payments = SelfPayments::default();
     for row in blocks {
         let raw = bytes(row);
         let block = Block::decode(raw, DecodeConfig::default()).unwrap();
@@ -338,6 +388,9 @@ fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -
                     // Each closing fee total includes 193 gas paid for a creation.
                     33_199 => assert_eq!(earned_fees, 1_680_680 + 193),
                     33_208 => assert_eq!(earned_fees, 1_698_760 + 193),
+                    // Two 10^12 fees matured together, then another five keys later.
+                    33_385 => assert_eq!(earned_fees, 2_000_000_740_000),
+                    33_390 => assert_eq!(earned_fees, 1_000_000_857_000),
                     _ => {}
                 }
                 fees = BigInt::ZERO;
@@ -360,7 +413,19 @@ fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -
                 peak = peak.max((gas, height, m.transactions.len()));
                 let mut expiry = Vec::new();
                 let mut charged = 0u64;
+                let mut sole_sender = None;
+                let mut self_count = 0;
                 for signed_tx in &m.transactions {
+                    if let ae_tx::TransactionLeaf::Spend(spend) = signed_tx.transaction().leaf() {
+                        if spend.recipient()
+                            == ae_types::Id::new(ae_types::IdTag::Account, spend.sender().0)
+                        {
+                            payments.count += 1;
+                            if *sole_sender.get_or_insert(spend.sender()) == spend.sender() {
+                                self_count += 1;
+                            }
+                        }
+                    }
                     let tx = signed_tx.transaction().view();
                     let ttl = tx.ttl().map_or(0, |v| v.to_u64().unwrap());
                     assert!(ttl == 0 || ttl >= height);
@@ -369,6 +434,11 @@ fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -
                     expiry.push(ttl);
                     charged += tx.declared_deep_fee().to_u64().unwrap();
                 }
+                // In a block of self-payments by one sender, every amount returns
+                // to the same account. Only the fees and nonce changes remain.
+                let before = sole_sender
+                    .filter(|_| self_count == m.transactions.len())
+                    .map(|key| (key, trees.accounts.lookup(key).unwrap().unwrap()));
                 high_fee += usize::from(charged > limit);
                 serde_json::to_writer(&mut budget, &(height, limit, gas, expiry)).unwrap();
                 budget.push(b'\n');
@@ -377,6 +447,17 @@ fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -
                         .unwrap();
                 assert_eq!(effect.hash(), block.hash().unwrap());
                 assert!(!effect.reported_fraud());
+                if let Some((key, account)) = before {
+                    let updated = trees.accounts.lookup(key).unwrap().unwrap();
+                    assert_eq!(updated.balance().add(&charged.into()), *account.balance());
+                    assert_eq!(
+                        account.nonce().add(&(self_count as u64).into()),
+                        *updated.nonce()
+                    );
+                    payments.isolated_blocks += 1;
+                    payments.isolated_txs += self_count;
+                    payments.isolated_fees += charged;
+                }
                 fees = effect.fees().clone();
                 if trees.calls.root_hash().is_some() {
                     let nonce = match height {
@@ -431,6 +512,7 @@ fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -
     assert_eq!(fees, BigInt::ZERO);
     assert_eq!(gas_fees, 0);
     Replay {
+        payments,
         micros,
         signed,
         events,
