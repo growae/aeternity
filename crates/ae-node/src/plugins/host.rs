@@ -7,6 +7,12 @@ use crate::{
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+impl From<updates::CacheError> for Error {
+    fn from(error: updates::CacheError) -> Self {
+        Self::Cache(error)
+    }
+}
+
 pub(super) struct Host {
     pub package: Arc<Package>,
     pub plan: Plan,
@@ -174,24 +180,26 @@ impl Host {
             }
             "suggest_config" => {
                 let path = path(args, false)?;
-                // Only settings with existing live optional-service consumers
-                // may be suggested after activation. Startup descriptor/chain
-                // changes are staged through a full application replacement.
-                if !path.first().is_some_and(|p| {
-                    matches!(
-                        p.as_str(),
-                        "logging" | "metrics" | "monitoring" | "mempool" | "sync"
-                    )
-                }) {
-                    return Err(Error::RestartRequired);
-                }
-                let patch =
-                    configuration::patch(&path, args.get("value").ok_or(Error::Protocol)?.clone())?;
-                let path = path.iter().map(String::as_str).collect::<Vec<_>>();
-                let applied = self
-                    .cache
-                    .suggest(&path, patch, accepting)
-                    .map_err(Error::Cache)?;
+                let value = args.get("value").ok_or(Error::Protocol)?;
+                let keys = path.iter().map(String::as_str).collect::<Vec<_>>();
+                let applied = self.cache.suggest(
+                    &keys,
+                    || {
+                        // aeu_env:suggest_config checks presence before validating
+                        // the proposal. Restrict writes to live policy consumers.
+                        if !matches!(
+                            keys.as_slice(),
+                            [
+                                "logging" | "metrics" | "monitoring" | "mempool" | "sync",
+                                ..
+                            ] | ["http", "cache", ..]
+                        ) {
+                            return Err(Error::RestartRequired);
+                        }
+                        configuration::patch(&path, value.clone())
+                    },
+                    accepting,
+                )?;
                 Ok(json!({"applied":applied}))
             }
             "directories" => {
@@ -204,16 +212,20 @@ impl Host {
                     json!({"data":data.to_str().ok_or(Error::Resolution)?,"log":log.to_str().ok_or(Error::Resolution)?}),
                 )
             }
-            "mode" => {
+            "mode" | "is_dev_mode" => {
                 let configuration = self.cache.snapshot().map_err(Error::Cache)?.configuration;
                 let mode = configuration
                     .resolve(&self.plan.context)
                     .map_err(|_| Error::Resolution)?
                     .mode()
-                    .map_err(|_| Error::Resolution)?
-                    .application();
+                    .map_err(|_| Error::Resolution)?;
+                // aecore_env:is_dev_mode is independent of the effective
+                // application mode, including offline and maintenance.
+                if operation == "is_dev_mode" {
+                    return Ok(json!(mode.development));
+                }
                 use crate::configuration::resolution::ApplicationMode;
-                Ok(json!(match mode {
+                Ok(json!(match mode.application() {
                     ApplicationMode::Normal => "normal",
                     ApplicationMode::Offline => "offline",
                     ApplicationMode::Development => "development",

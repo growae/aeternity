@@ -2146,3 +2146,166 @@ async fn plugin_lifecycle_report_first_failure_survives_reverse_shutdown() {
         consumer.failure
     );
 }
+
+async fn plugin_cache_headers(address: std::net::SocketAddr) -> (bool, bool) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    within(async {
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        stream.write_all(b"GET /v3/key-blocks/current HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.unwrap();
+        let mut headers = [httparse::EMPTY_HEADER; 64];
+        let mut response = httparse::Response::new(&mut headers);
+        let offset = response.parse(&bytes).unwrap().unwrap();
+        assert_eq!(response.code, Some(200));
+        assert_eq!(serde_json::from_slice::<Value>(&bytes[offset..]).unwrap()["height"], 0);
+        let has = |name: &str| response.headers.iter().any(|header| header.name.eq_ignore_ascii_case(name));
+        (has("etag"), has("expires"))
+    }).await
+}
+
+async fn suggest_from_worker(
+    handle: &plugins::Handle,
+    path: Value,
+    value: Value,
+) -> Result<Value, plugins::Error> {
+    let request = json!({"operation":"suggest_config","arguments":{"path":path,"value":value}});
+    let ticket = handle.call("main", "host", request).unwrap();
+    within(ticket.wait()).await.unwrap().result
+}
+
+#[tokio::test]
+async fn plugin_runtime_config_live_http_cache_reaches_existing_listener() {
+    let lab = lab();
+    package(&lab, "main", "1", true, json!([]));
+    select(&lab, &["main"]);
+    let mut prepared = plan(&lab, Default::default()).open().unwrap();
+    prepared.configure_plugin_logging(None);
+    let mut running = prepared.launch().unwrap();
+    let address = within(running.start_http()).await.unwrap()[0]
+        .status()
+        .address;
+    let handle = running.plugins();
+    active(&handle, "main").await;
+    let worker = handle.status().packages[0].process_id.unwrap();
+    let cache = running.storage().configuration();
+    let before = cache.snapshot().unwrap();
+    assert_eq!(plugin_cache_headers(address).await, (false, false));
+    let path = json!(["http", "cache", "enabled"]);
+    assert!(matches!(
+        suggest_from_worker(&handle, path.clone(), json!("invalid")).await,
+        Err(plugins::Error::Rejected(ref reason)) if reason.contains("Configuration")
+    ));
+    assert_eq!(cache.snapshot().unwrap().revision, before.revision);
+    assert_eq!(plugin_cache_headers(address).await, (false, false));
+    for (key, value) in [
+        ("aged_blocks_time", json!(-1)),
+        ("aged_blocks_cache_time", json!(23)),
+        ("enabled", json!(true)),
+    ] {
+        assert_eq!(
+            suggest_from_worker(&handle, json!(["http", "cache", key]), value)
+                .await
+                .unwrap(),
+            json!({"applied":true})
+        );
+    }
+    assert_eq!(plugin_cache_headers(address).await, (true, true));
+    for (target, proposed) in [
+        (path.clone(), json!(false)),
+        (path, json!("invalid")),
+        (json!(["http", "cache"]), json!(false)),
+    ] {
+        assert_eq!(
+            suggest_from_worker(&handle, target, proposed)
+                .await
+                .unwrap(),
+            json!({"applied":false})
+        );
+    }
+    let after = cache.snapshot().unwrap();
+    assert_eq!(after.revision, before.revision + 3);
+    assert_eq!(
+        after.configuration.user_map()["http"]["cache"],
+        json!({"enabled":true,"aged_blocks_time":-1,"aged_blocks_cache_time":23})
+    );
+    assert_eq!(plugin_cache_headers(address).await, (true, true));
+    assert_eq!(handle.status().packages[0].process_id, Some(worker));
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+}
+
+#[tokio::test]
+async fn plugin_runtime_config_existing_keys_precede_validation_and_restart_policy() {
+    let lab = lab();
+    package(&lab, "main", "1", true, json!([]));
+    select(&lab, &["main"]);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    active(&handle, "main").await;
+    let cache = running.storage().configuration();
+    let before = cache.snapshot().unwrap();
+    assert_eq!(
+        suggest_from_worker(&handle, json!(["mempool", "tx_ttl"]), json!(42))
+            .await
+            .unwrap(),
+        json!({"applied":true})
+    );
+    for path in [
+        json!(["mempool", "tx_ttl"]),
+        json!(["system", "dev_mode"]),
+        json!(["http", "external", "port"]),
+        json!(["chain", "persist"]),
+    ] {
+        assert_eq!(
+            suggest_from_worker(&handle, path, json!("invalid"))
+                .await
+                .unwrap(),
+            json!({"applied":false})
+        );
+    }
+    assert!(matches!(
+        suggest_from_worker(&handle,json!(["system","maintenance_mode"]),json!(true)).await,
+        Err(plugins::Error::Rejected(ref reason)) if reason.contains("RestartRequired")
+    ));
+    let after = cache.snapshot().unwrap();
+    assert_eq!(after.revision, before.revision + 1);
+    assert_eq!(after.configuration.user_map()["mempool"]["tx_ttl"], 42);
+    assert_eq!(
+        after.configuration.user_map()["system"],
+        before.configuration.user_map()["system"]
+    );
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+}
+
+#[tokio::test]
+async fn plugin_runtime_config_development_flag_is_independent_of_offline_mode() {
+    let lab = lab();
+    package(&lab, "main", "1", true, json!([]));
+    select(&lab, &["main"]);
+    let mut config = lab.config();
+    config["system"].as_object_mut().unwrap().remove("dev_mode");
+    lab.write("node.json", &config);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    active(&handle, "main").await;
+    let cache = running.storage().configuration();
+    assert_eq!(host(&handle, "mode", json!({})).await, "offline");
+    assert_eq!(host(&handle, "is_dev_mode", json!({})).await, false);
+    for (patch, expected) in [
+        (json!({"fork_management":{"network_id":"ae_dev"}}), true),
+        (json!({"system":{"dev_mode":false}}), false),
+        (json!({"system":{"dev_mode":true}}), true),
+    ] {
+        cache
+            .update(
+                Configuration::from_value(patch).unwrap(),
+                false,
+                None,
+                || true,
+            )
+            .unwrap();
+        assert_eq!(host(&handle, "is_dev_mode", json!({})).await, expected);
+        assert_eq!(host(&handle, "mode", json!({})).await, "offline");
+    }
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+}

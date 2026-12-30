@@ -304,22 +304,24 @@ impl Client {
     }
     // Atomic absence check and ordinary schema/projection publication. No
     // request can observe absence and then overwrite a concurrent user update.
-    pub(crate) fn suggest(
+    pub(crate) fn suggest<E: From<Error>>(
         &self,
         path: &[&str],
-        patch: Configuration,
+        patch: impl FnOnce() -> Result<Configuration, E>,
         accepting: impl FnOnce() -> bool,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, E> {
         let shared = self.0.upgrade().ok_or(Error::Closed)?;
         let mut state = shared.lock()?;
         if state.transitioning {
-            return Err(Error::Busy);
+            return Err(Error::Busy.into());
         }
         shared.refresh(&mut state)?;
         if state.configuration.get(path).is_some() {
             return Ok(false);
         }
-        shared.apply(&mut state, patch, false, accepting)?;
+        // Only absent keys need a proposed value. A configured value wins
+        // even if the unused proposal would fail schema validation.
+        shared.apply(&mut state, patch()?, false, accepting)?;
         Ok(true)
     }
 }
