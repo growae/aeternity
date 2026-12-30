@@ -791,6 +791,156 @@ async fn statistics_initialization_shutdown_does_not_spend_another_restart() {
 }
 
 #[cfg(feature = "test-support")]
+#[tokio::test]
+async fn statistics_conflict_stops_at_the_failed_metric_and_recovers_on_repair() {
+    statistics_conflict_case(true).await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn statistics_conflict_exhausts_the_permanent_worker_without_overwriting_the_counter() {
+    statistics_conflict_case(false).await;
+}
+
+#[cfg(feature = "test-support")]
+async fn statistics_conflict_case(repair: bool) {
+    use ae_sync::{
+        chain::on_demand::control::Kind,
+        observe::{
+            registry::{self, Reading, Value as MetricValue},
+            reporter::Points,
+        },
+        routing::{Name, Part},
+    };
+    use monitor::test_support::StatisticsPoint;
+    let lab = lab(!repair, true);
+    let running = launch(&lab).await;
+    let monitor = running.handle().monitoring().unwrap();
+    let probe = monitor.statistics_probe();
+    let mut held = probe.hold_next(StatisticsPoint::AfterReply);
+    probe.retire_next(StatisticsPoint::AfterReply);
+    blocks(&running, 1, Kind::Key).await;
+    within(held.entered()).await.unwrap();
+    let first = statistics_observed(&running).await;
+    assert_eq!(first.statistics.completed, 1);
+    let registry = running.handle().metrics().unwrap().registry().unwrap();
+    let [prefix, conflict, suffix] =
+        ["tx.total", "tx.monitoring", "microblocks.total"].map(|suffix| -> Name {
+            ["ae", "epoch", "aemon", "gen_stats"]
+                .into_iter()
+                .chain(suffix.split('.'))
+                .map(Part::atom)
+                .collect()
+        });
+    let expected = registry.histogram_options(&prefix).unwrap();
+    for name in [&prefix, &conflict, &suffix] {
+        within(registry.delete(name).unwrap()).await.unwrap();
+    }
+    within(
+        registry
+            .create(&conflict, registry::Kind::Counter, true)
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    registry
+        .update(&conflict, &MetricValue::Integer(73.into()))
+        .unwrap();
+    let failures = if repair { 2 } else { 5 };
+    let mut gate = Some(held);
+    for attempt in 1..=failures {
+        let mut pending = monitor.hold_next_statistics_initialization();
+        gate.take().unwrap().release().unwrap();
+        within(pending.entered()).await.unwrap();
+        assert_eq!(registry.histogram_options(&prefix), Ok(expected.clone()));
+        let Reading::Values(values) = registry
+            .get_value(&conflict, &Points::default_points())
+            .unwrap()
+        else {
+            panic!("counter still enabled")
+        };
+        assert_eq!(values[0].1, MetricValue::Integer(73.into()));
+        assert_eq!(
+            registry.histogram_options(&suffix),
+            Err(registry::Error::NotFound),
+            "initialization must stop at the conflicting metric"
+        );
+        let state = monitor.status();
+        assert!(state.failure.is_none());
+        assert!(state.statistics.registering && state.statistics.joined);
+        assert_eq!(state.statistics.restarts, attempt);
+        assert_eq!(state.statistics.initialization_failures, attempt - 1);
+        if attempt > 1 {
+            assert_eq!(
+                state.last_error,
+                Some(monitor::Error::StatisticsMetricConflict(
+                    "gen_stats.tx.monitoring"
+                ))
+            );
+        }
+        assert_eq!(state.statistics.completed, 1);
+        assert_eq!(state.statistics.requests, 1);
+        assert_eq!(state.generations, 1);
+        within(registry.delete(&prefix).unwrap()).await.unwrap();
+        gate = Some(pending);
+    }
+    if !repair {
+        gate.take().unwrap().release().unwrap();
+        until(|| monitor.status().failure.is_some()).await;
+        assert!(within(running.shutdown()).await.is_err());
+        let state = monitor.status();
+        assert!(state.joined && state.publisher_joined && state.statistics.joined);
+        assert_eq!(state.failure, Some(monitor::Error::RestartExhausted));
+        assert_eq!(
+            state.last_error,
+            Some(monitor::Error::StatisticsMetricConflict(
+                "gen_stats.tx.monitoring"
+            ))
+        );
+        assert_eq!(state.statistics.restarts, 5);
+        assert_eq!(state.statistics.initialization_failures, 5);
+        assert_eq!(state.statistics.requests, 1);
+        assert_eq!(state.statistics.generation, 1);
+        assert_eq!(state.metric_errors, first.metric_errors + 5);
+        return;
+    }
+    within(registry.delete(&conflict).unwrap()).await.unwrap();
+    gate.take().unwrap().release().unwrap();
+    until(|| !monitor.status().statistics.registering).await;
+    let state = monitor.status();
+    assert!(state.failure.is_none());
+    assert_eq!(state.statistics.restarts, 3);
+    assert_eq!(state.statistics.initialization_failures, 2);
+    assert_eq!(state.statistics.completed, 1);
+    assert_eq!(state.metric_errors, first.metric_errors + 2);
+    for name in [&prefix, &conflict, &suffix] {
+        assert_eq!(registry.histogram_options(name), Ok(expected.clone()));
+    }
+    publish(&running, A, 1).await;
+    blocks(&running, 1, Kind::Micro).await;
+    blocks(&running, 1, Kind::Key).await;
+    let state = statistics_observed(&running).await;
+    assert_eq!(
+        (
+            state.statistics.generation,
+            state.statistics.requests,
+            state.statistics.completed
+        ),
+        (2, 2, 2)
+    );
+    assert_eq!((state.confirmed, state.queued), (1, 0));
+    for suffix in [
+        "gen_stats.tx.total",
+        "gen_stats.tx.monitoring",
+        "gen_stats.microblocks.total",
+    ] {
+        assert_eq!(metric_max(&running, suffix), 1.into());
+    }
+    stop(running).await;
+    assert!(monitor.status().statistics.joined && monitor.status().joined);
+}
+
+#[cfg(feature = "test-support")]
 async fn poll_pending<F: std::future::Future>(mut future: std::pin::Pin<&mut F>) {
     std::future::poll_fn(|cx| {
         assert!(

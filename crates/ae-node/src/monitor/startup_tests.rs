@@ -74,6 +74,9 @@ struct Node {
 }
 impl Node {
     async fn start(persist: bool) -> Self {
+        Self::start_configured(persist, false).await
+    }
+    async fn start_configured(persist: bool, metrics: bool) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let directory = std::env::temp_dir().join(format!(
             "ae-monitor-baseline-{}-{}",
@@ -90,13 +93,16 @@ impl Node {
             .unwrap(),
         )
         .unwrap();
-        let config = Configuration::from_value(json!({
+        let mut value = json!({
             "fork_management":{"network_id":"ae_monitor_baseline"},
             "system":{"dev_mode":true,"custom_prefunded_accs_file":"alloc.json"},
             "chain":{"persist":persist,"hard_forks":{"1":0,"6":1},
                 "consensus":{"0":{"type":"on_demand"}}}
-        }))
-        .unwrap();
+        });
+        if metrics {
+            value["metrics"] = json!({"host":"127.0.0.1","port":0});
+        }
+        let config = Configuration::from_value(value).unwrap();
         let context = Context::new(Directories {
             home: "release".into(),
             data: "data".into(),
@@ -126,7 +132,7 @@ impl Node {
         .open("chain", Default::default())
         .unwrap();
         let database = open.chain().database().clone();
-        let prepared = runtime::Prepared::new(open, Default::default()).unwrap();
+        let mut prepared = runtime::Prepared::new(open, Default::default()).unwrap();
         let mut commands = crate::pow::Config::with_production(crate::pow::Commands::new(
             AccountPublicKey([42; 32]),
         ));
@@ -148,14 +154,17 @@ impl Node {
             .maximum_outbound = 0.into();
         commands.connections.network.registry.policy.maximum_probes = 0.into();
         commands.poll = Duration::from_millis(2);
+        let mut settings = runtime::Settings::OnDemand(Box::new(runtime::OnDemand {
+            config: commands,
+            clock: Arc::new(Clock(AtomicU64::new(1_000_000))),
+        }));
+        if metrics {
+            prepared
+                .configure_metrics(&config.resolve(&context).unwrap(), &mut settings)
+                .unwrap();
+        }
         let running = prepared
-            .launch(
-                runtime::Settings::OnDemand(Box::new(runtime::OnDemand {
-                    config: commands,
-                    clock: Arc::new(Clock(AtomicU64::new(1_000_000))),
-                })),
-                || Ok(Default::default()),
-            )
+            .launch(settings, || Ok(Default::default()))
             .unwrap();
         let mut handle = running.handle();
         within(async {
@@ -521,4 +530,45 @@ async fn closing_during_first_observation_keeps_queued_single_closed_precedence(
     assert!(monitor.status().joined);
     assert_eq!(monitor.status().outstanding_commands, 0);
     node.stop().await;
+}
+
+#[tokio::test]
+async fn startup_conflict_fails_the_monitor_and_closes_a_pending_single_before_observation() {
+    use ae_sync::{
+        observe::registry::Kind,
+        routing::{Name, Part},
+    };
+    let node = Node::start_configured(false, true).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, false), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    let registry = node.handle.metrics().unwrap().registry().unwrap();
+    let name: Name = ["ae", "epoch", "aemon", "gen_stats", "tx", "monitoring"]
+        .into_iter()
+        .map(Part::atom)
+        .collect();
+    within(registry.create(&name, Kind::Counter, true).unwrap())
+        .await
+        .unwrap();
+    let mut single = Box::pin(monitor.single_transaction());
+    poll_fn(|cx| {
+        assert!(single.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    owner.bind(node.handle.clone());
+    let response = within(single).await;
+    let result = within(owner.finish()).await;
+    node.stop().await;
+    let failure = Error::StartupMetricConflict("gen_stats.tx.monitoring");
+    assert_eq!(result, Err(failure.clone()));
+    assert_eq!(monitor.status().failure, Some(failure));
+    assert_eq!(response, Err(Error::Closed));
+    no_publication(&monitor);
+    let status = monitor.status();
+    assert!(status.joined && status.statistics.joined);
+    assert_eq!(status.outstanding_commands, 0);
+    assert_eq!(status.statistics.restarts, 0);
+    assert_eq!(status.statistics.requests, 0);
+    assert_eq!(status.metric_errors, 1);
 }

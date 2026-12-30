@@ -45,6 +45,8 @@ pub enum Error {
     WorkerPanicked,
     StatisticsChildExited,
     StatisticsStartFailed,
+    StatisticsMetricConflict(&'static str),
+    StartupMetricConflict(&'static str),
     StatisticsProtocol,
     RestartExhausted,
     JoinFailed,
@@ -547,19 +549,20 @@ impl Engine {
         }
         if !self.state.closing.load(Ordering::Acquire)
             && let Some(pending) = &mut self.registration
-            && self.metrics.poll_registration(pending)
+            && let std::task::Poll::Ready(registration) = self.metrics.poll_registration(pending)
         {
             // aemon_mon_gen_stats:init/1 captures the public filter AFTER
             // recreating the metric group. Other observers keep their filters.
             self.registration = None;
             #[cfg(feature = "test-support")]
             self.state.statistics_initialization.before_observation();
-            let account = match &self.parent.information.configuration {
-                Some(source) => source
-                    .monitoring_statistics_account()
-                    .map_err(Error::Configuration),
-                None => Ok(Some(self.settings.public_key)),
-            };
+            let account =
+                registration.and_then(|()| match &self.parent.information.configuration {
+                    Some(source) => source
+                        .monitoring_statistics_account()
+                        .map_err(Error::Configuration),
+                    None => Ok(Some(self.settings.public_key)),
+                });
             if self
                 .statistics
                 .registration_done(account, &mut self.restarts, Instant::now)
@@ -579,14 +582,17 @@ impl Engine {
             self.record(error);
         }
         if let Some(error) = self.statistics.failure().cloned() {
-            self.state
-                .status
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .failure = Some(error);
-            self.state.close();
-            self.parent.request_shutdown();
+            self.fail(error);
         }
+    }
+    fn fail(&self, error: Error) {
+        self.state
+            .status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .failure = Some(error);
+        self.state.close();
+        self.parent.request_shutdown();
     }
     fn run(
         &mut self,
@@ -660,10 +666,15 @@ impl Engine {
                 let mut more_starts = false;
                 if ready {
                     if !initialized {
-                        self.metrics = metrics::Metrics::install(
+                        self.metrics = metrics::Metrics::attach(
                             self.parent.metrics().and_then(|c| c.registry()),
                             self.parent.monitoring_log(),
                         );
+                        if let Err(error) = self.metrics.install() {
+                            self.fail(error);
+                            // Drain accepted commands through the closing path.
+                            continue;
+                        }
                         initialized = true;
                     }
                     // Finish any earlier publication before processing the

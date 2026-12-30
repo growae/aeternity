@@ -332,8 +332,9 @@ impl<S> Owner<S> {
             match account {
                 Ok(account) => self.filter = Filter::Restarted(account),
                 Err(
-                    error @ Error::Configuration(CacheError::Publication(PublishError::Resolution(
-                        _,
+                    error @ (Error::StatisticsMetricConflict(_)
+                    | Error::Configuration(CacheError::Publication(
+                        PublishError::Resolution(_),
                     ))),
                 ) => {
                     self.status.initialization_failures =

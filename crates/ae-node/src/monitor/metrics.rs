@@ -64,84 +64,105 @@ impl Metrics {
         ]);
     }
 
-    pub fn install(client: Option<registry::Client>, logging: Option<Handle>) -> Self {
-        let mut out = Self::attach(client, logging);
-        out.ensure_scalars(&[
-            ("forks.micro.count", Kind::Counter),
-            ("chain.top.difficulty", Kind::Gauge),
-        ]);
-        out.ensure_histograms(&[
-            ("forks.micro.height", 3_600_000),
-            ("confirmation.delay", 0),
-            ("block.propagation_time.key", 3_600_000),
-            ("block.propagation_time.micro", 600_000),
-            ("block.time_since_prev.key", 3_600_000),
-            ("block.time_since_prev.micro", 600_000),
-            ("block.tx.total.micro", 600_000),
-            ("block.gas.total.micro", 600_000),
-            ("block.gas.per_tx.micro", 120_000),
-            ("block.size.per_tx.micro", 120_000),
-        ]);
-        out.ensure_histograms(&STATISTICS);
-        out.ensure_histograms(&[
-            ("publisher.queue.size", 0),
-            ("publisher.queue.ttl_expired", 0),
-        ]);
-        out
+    // aemon_sup starts TTL, on-chain and statistics in sequence. An
+    // exception during initial registration fails startup immediately.
+    pub(super) fn install(&mut self) -> Result<(), super::Error> {
+        enum Entry {
+            Scalar(Kind),
+            Histogram(u64),
+        }
+        use Entry::{Histogram, Scalar};
+        let Some(client) = self.client.clone() else {
+            return Ok(());
+        };
+        let initial = [
+            ("publisher.queue.size", Histogram(0)),
+            ("publisher.queue.ttl_expired", Histogram(0)),
+            ("forks.micro.count", Scalar(Kind::Counter)),
+            ("forks.micro.height", Histogram(3_600_000)),
+            ("confirmation.delay", Histogram(0)),
+            ("block.propagation_time.key", Histogram(3_600_000)),
+            ("block.propagation_time.micro", Histogram(600_000)),
+            ("block.time_since_prev.key", Histogram(3_600_000)),
+            ("block.time_since_prev.micro", Histogram(600_000)),
+            ("block.tx.total.micro", Histogram(600_000)),
+            ("block.gas.total.micro", Histogram(600_000)),
+            ("block.gas.per_tx.micro", Histogram(120_000)),
+            ("block.size.per_tx.micro", Histogram(120_000)),
+            ("chain.top.difficulty", Scalar(Kind::Gauge)),
+        ];
+        for (suffix, entry) in initial
+            .into_iter()
+            .chain(STATISTICS.map(|(suffix, span)| (suffix, Histogram(span))))
+        {
+            let ticket = match entry {
+                Scalar(kind) => client.ensure(&name(suffix), kind, true),
+                Histogram(span) => Self::histogram(&client, suffix, span),
+            };
+            if let Err(error) = ticket.and_then(|ticket| ticket.blocking_wait()) {
+                let conflict = error == registry::Error::TypeMismatch;
+                self.failure("create", suffix, error);
+                if conflict {
+                    return Err(super::Error::StartupMetricConflict(suffix));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn histogram(
+        client: &registry::Client,
+        suffix: &str,
+        span: u64,
+    ) -> Result<registry::Ticket<()>, registry::Error> {
+        let mut options = registry::HistogramOptions::default();
+        if span > 0 {
+            options.config.time_span_ms = span;
+        }
+        client.ensure_histogram(&name(suffix), &options)
     }
     // On one-for-one restart, ensure in order but never wait on a registry
     // reply in the coordinator. Retain at most one credit across ticks.
-    pub(super) fn poll_registration(&mut self, pending: &mut Registration) -> bool {
+    pub(super) fn poll_registration(
+        &mut self,
+        pending: &mut Registration,
+    ) -> std::task::Poll<Result<(), super::Error>> {
         use std::{
             future::Future,
             pin::Pin,
             task::{Context, Poll, Waker},
         };
         let Some(client) = self.client.clone() else {
-            return true;
+            return Poll::Ready(Ok(()));
         };
         let mut cx = Context::from_waker(Waker::noop());
         while let Some(&(suffix, span)) = STATISTICS.get(pending.next) {
             let ticket = match pending.ticket.take() {
                 Some(ticket) => Ok(ticket),
-                None => {
-                    let mut options = registry::HistogramOptions::default();
-                    options.config.time_span_ms = span;
-                    client.ensure_histogram(&name(suffix), &options)
-                }
+                None => Self::histogram(&client, suffix, span),
             };
             let result = match ticket {
                 Ok(mut ticket) => match Pin::new(&mut ticket).poll(&mut cx) {
                     Poll::Ready(result) => result,
                     Poll::Pending => {
                         pending.ticket = Some(ticket);
-                        return false;
+                        return Poll::Pending;
                     }
                 },
                 Err(error) => Err(error),
             };
             if let Err(error) = result {
+                let conflict = error == registry::Error::TypeMismatch;
                 self.failure("create", suffix, error);
+                // exometer_admin:ensure/3 raises type_mismatch. The observer
+                // exits before creating later metrics or reading its filter.
+                if conflict {
+                    return Poll::Ready(Err(super::Error::StatisticsMetricConflict(suffix)));
+                }
             }
             pending.next += 1;
         }
-        true
-    }
-    fn ensure_histograms(&mut self, metrics: &[(&str, u64)]) {
-        if let Some(c) = self.client.clone() {
-            for &(suffix, span) in metrics {
-                let mut options = registry::HistogramOptions::default();
-                if span > 0 {
-                    options.config.time_span_ms = span;
-                }
-                if let Err(error) = c
-                    .ensure_histogram(&name(suffix), &options)
-                    .and_then(|t| t.blocking_wait())
-                {
-                    self.failure("create", suffix, error);
-                }
-            }
-        }
+        Poll::Ready(Ok(()))
     }
     pub(super) fn post_failure(&mut self, error: &super::Error) {
         use ae_storage::pool::{Failure, worker};

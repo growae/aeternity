@@ -56,6 +56,11 @@ async fn within<T>(future: impl std::future::Future<Output = T>) -> T {
 fn registry() -> registry::Owner {
     registry::Owner::spawn(Arc::new(registry::Store::new(Default::default()).unwrap())).unwrap()
 }
+fn installed(client: Option<registry::Client>, logging: Option<Handle>) -> Metrics {
+    let mut metrics = Metrics::attach(client, logging);
+    metrics.install().unwrap();
+    metrics
+}
 fn integer(client: &registry::Client, suffix: &str) -> BigInt {
     let Reading::Values(values) = client
         .get_value(&name(suffix), &Points::default_points())
@@ -92,16 +97,35 @@ async fn registry_failures_log_exact_action_and_metric_and_preserve_good_updates
     .unwrap();
     let worker_client = client.clone();
     let worker_log = log.clone();
-    // Installation waits for actual registry manager receipts on a blocking
-    // worker, just as the production monitor and publisher threads do.
+    // A type mismatch aborts this installation. A new attempt after the
+    // conflicting entry has been removed can reuse the earlier metrics.
     let mut metrics = within(tokio::task::spawn_blocking(move || {
-        let mut metrics = Metrics::install(Some(worker_client), Some(worker_log));
-        metrics.start_publisher();
+        let mut metrics = Metrics::attach(Some(worker_client), Some(worker_log));
+        assert_eq!(
+            metrics.install(),
+            Err(crate::monitor::Error::StartupMetricConflict(
+                "forks.micro.count"
+            ))
+        );
         metrics
     }))
     .await
     .unwrap();
     assert_eq!(metrics.errors, 1);
+    assert_eq!(
+        client.metric_info(&name("chain.top.difficulty")),
+        Err(registry::Error::NotFound)
+    );
+    within(client.delete(&name("forks.micro.count")).unwrap())
+        .await
+        .unwrap();
+    let mut metrics = within(tokio::task::spawn_blocking(move || {
+        metrics.install().unwrap();
+        metrics.start_publisher();
+        metrics
+    }))
+    .await
+    .unwrap();
     within(client.delete(&name("chain.top.difficulty")).unwrap())
         .await
         .unwrap();
@@ -190,7 +214,7 @@ async fn missing_publisher_balance_updates_only_an_existing_error_counter() {
     let worker = client.clone();
     let log = logger.handle();
     let mut metrics = within(tokio::task::spawn_blocking(move || {
-        let mut metrics = Metrics::install(Some(worker), Some(log));
+        let mut metrics = installed(Some(worker), Some(log));
         metrics.start_publisher();
         metrics
     }))
@@ -241,7 +265,7 @@ async fn publisher_post_failures_update_only_the_native_reason_counter() {
     let client = registry.client();
     let worker_client = client.clone();
     let mut metrics = within(tokio::task::spawn_blocking(move || {
-        let mut metrics = Metrics::install(Some(worker_client), None);
+        let mut metrics = installed(Some(worker_client), None);
         metrics.start_publisher();
         metrics
     }))
@@ -303,7 +327,7 @@ async fn observer_installs_ttl_and_generation_metrics_before_publisher_start() {
     let client = registry.client();
     let worker = client.clone();
     let mut metrics = within(tokio::task::spawn_blocking(move || {
-        Metrics::install(Some(worker), None)
+        installed(Some(worker), None)
     }))
     .await
     .unwrap();
@@ -348,7 +372,7 @@ async fn publisher_start_only_ensures_its_own_metrics_and_jobs_preserve_deletion
     let client = registry.client();
     let worker = client.clone();
     let mut metrics = within(tokio::task::spawn_blocking(move || {
-        Metrics::install(Some(worker), None)
+        installed(Some(worker), None)
     }))
     .await
     .unwrap();
@@ -389,4 +413,85 @@ async fn publisher_start_only_ensures_its_own_metrics_and_jobs_preserve_deletion
     );
     within(registry.finish()).await;
     assert!(client.info().joined);
+}
+
+const STARTUP_ORDER: [&str; 17] = [
+    "publisher.queue.size",
+    "publisher.queue.ttl_expired",
+    "forks.micro.count",
+    "forks.micro.height",
+    "confirmation.delay",
+    "block.propagation_time.key",
+    "block.propagation_time.micro",
+    "block.time_since_prev.key",
+    "block.time_since_prev.micro",
+    "block.tx.total.micro",
+    "block.gas.total.micro",
+    "block.gas.per_tx.micro",
+    "block.size.per_tx.micro",
+    "chain.top.difficulty",
+    "gen_stats.tx.total",
+    "gen_stats.tx.monitoring",
+    "gen_stats.microblocks.total",
+];
+
+#[tokio::test]
+async fn startup_conflict_ttl_does_not_start_other_observers() {
+    startup_conflicts(0..2).await;
+}
+
+#[tokio::test]
+async fn startup_conflict_on_chain_keeps_only_the_registered_prefix() {
+    startup_conflicts(2..14).await;
+}
+
+#[tokio::test]
+async fn startup_conflict_statistics_ends_at_the_first_wrong_type() {
+    startup_conflicts(14..17).await;
+}
+
+async fn startup_conflicts(indices: std::ops::Range<usize>) {
+    for index in indices {
+        let mut registry = registry();
+        let client = registry.client();
+        let suffix = STARTUP_ORDER[index];
+        let other = if suffix == "forks.micro.count" {
+            Kind::Gauge
+        } else {
+            Kind::Counter
+        };
+        within(client.create(&name(suffix), other, true).unwrap())
+            .await
+            .unwrap();
+        client
+            .update(&name(suffix), &Value::Integer(73.into()))
+            .unwrap();
+        let worker = client.clone();
+        let metrics = within(tokio::task::spawn_blocking(move || {
+            let mut metrics = Metrics::attach(Some(worker), None);
+            assert_eq!(
+                metrics.install(),
+                Err(crate::monitor::Error::StartupMetricConflict(suffix))
+            );
+            metrics
+        }))
+        .await
+        .unwrap();
+        assert_eq!(metrics.errors, 1);
+        assert_eq!(integer(&client, suffix), 73.into());
+        for (ordinal, entry) in STARTUP_ORDER.iter().enumerate() {
+            let info = client.metric_info(&name(entry));
+            if ordinal <= index {
+                assert!(info.is_ok(), "missing {entry} at conflict {suffix}");
+            } else {
+                assert_eq!(
+                    info,
+                    Err(registry::Error::NotFound),
+                    "registered {entry} beyond conflict {suffix}"
+                );
+            }
+        }
+        within(registry.finish()).await;
+        assert!(client.info().joined);
+    }
 }
