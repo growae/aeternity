@@ -138,3 +138,97 @@ fn roma_spends_preserve_amounts_and_combined_debits_beyond_u64() {
         Unsigned::from_decimal("159548760000000000000").unwrap()
     );
 }
+
+// Exercise the inclusive TTL boundary under the same Roma rules as the
+// archived transactions. Only the original height is a historical replay.
+#[test]
+fn roma_expiry_preserves_full_height_and_charges_the_signed_fee_once() {
+    let rows: [J; 4] =
+        serde_json::from_str(include_str!("fixtures/mainnet_roma_expiry_heights.json")).unwrap();
+    let network = NetworkProfile::mainnet();
+    let config = transactions::Config::primitives(&network);
+    let large = (1u64 << 53) - 1;
+    let high_fee = 5_000_000_000_000_000u64;
+    for (row, (height, ttl, fee)) in rows.iter().zip([
+        (32_373u64, 32_473, high_fee),
+        (32_435, large, 17_000),
+        (32_448, 32_548, high_fee),
+        (32_464, large, 17_000),
+    ]) {
+        let decode =
+            |name: &str| Header::decode(&bytes(&row[name]), HeaderMode::ProofOfWork).unwrap();
+        let parent = decode("parent");
+        let Header::Micro(micro) = decode("micro") else {
+            panic!("expected a microblock")
+        };
+        assert_eq!(micro.common.height, height);
+        assert_eq!(network.scheduled_protocol_at(height), Protocol::Roma);
+        assert_eq!(micro.common.previous_hash, parent.hash().unwrap().0);
+        let raw = bytes(&row["signed"]);
+        assert_eq!(
+            ae_trie::transaction_root([raw.as_slice()]).unwrap().0,
+            micro.transactions_hash
+        );
+        let tx = Signed::decode(&raw).unwrap();
+        assert_eq!(tx.transaction().view().ttl(), Some(&Unsigned::from(ttl)));
+        assert_eq!(row["ttl"], ttl);
+        assert_eq!(row["fee"], fee);
+        let mut trees = historical_state::open(row, parent.common().state_hash);
+        let sender = AccountPublicKey(key(&row["sender"]));
+        let recipient = AccountPublicKey(key(&row["recipient"]));
+        let verify = |t: &Trees, index: usize| {
+            for account in [sender, recipient] {
+                let expected = &row["accounts"][hex::encode(account.0)][index];
+                let actual = t
+                    .accounts
+                    .lookup(account)
+                    .unwrap()
+                    .map(|a| a.serialize().unwrap());
+                assert_eq!(actual, (!expected.is_null()).then(|| bytes(expected)));
+            }
+        };
+        let apply = |t: &mut Trees, h| {
+            batch::apply_micro(
+                std::slice::from_ref(&tx),
+                t,
+                &Context::transaction(h, Protocol::Roma),
+                &config,
+                network.fixed_block_gas_limit().unwrap().into(),
+                0.into(),
+            )
+        };
+        let before = historical_state::roots(&trees);
+        verify(&trees, 0);
+        let failure = apply(&mut trees, ttl + 1).unwrap_err();
+        assert_eq!(failure.index, 0);
+        assert!(
+            matches!(failure.failure,batch::Failure::Transaction(error) if matches!(*error,transactions::Error::Primitive(ae_execution::Error::TtlExpired)))
+        );
+        assert_eq!(historical_state::roots(&trees), before);
+        verify(&trees, 0);
+        for h in [ttl, height] {
+            let mut state = historical_state::open(row, parent.common().state_hash);
+            let result = apply(&mut state, h).unwrap();
+            assert_eq!(result.fees, fee.into());
+            assert_eq!(state.roots().hash().0, micro.common.state_hash);
+            verify(&state, 1);
+            let events = result.transactions.events;
+            assert_eq!(events.len(), 2);
+            assert_eq!(
+                events[0].value,
+                transactions::Event::Primitive(Event::FeeDebit {
+                    account: sender,
+                    amount: fee.into()
+                })
+            );
+            assert_eq!(
+                events[1].value,
+                transactions::Event::Primitive(Event::Spend {
+                    from: sender,
+                    to: recipient,
+                    amount: Unsigned::from_decimal(row["amount"].as_str().unwrap()).unwrap()
+                })
+            );
+        }
+    }
+}
