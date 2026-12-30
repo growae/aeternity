@@ -26,10 +26,10 @@ fn empty() -> Trees {
 }
 
 // Mainnet headers are contiguous. The original OTP run supplies the fee
-// closures through 31068 and the two later fraud reports needed for payout.
+// closures through 31428 and the two later fraud reports needed for payout.
 fn headers() -> Vec<KeyHeader> {
     let raw = include_bytes!("fixtures/roma_maturity_headers.bin");
-    assert_eq!(raw.len(), 1395 * 364);
+    assert_eq!(raw.len(), 1575 * 364);
     let mut keys = Vec::new();
     let mut previous = None;
     for bytes in raw.chunks_exact(364) {
@@ -46,7 +46,7 @@ fn headers() -> Vec<KeyHeader> {
         previous = Some(h.hash().unwrap());
         keys.push(h);
     }
-    assert_eq!(keys.len(), 1395);
+    assert_eq!(keys.len(), 1575);
     keys
 }
 
@@ -225,6 +225,73 @@ fn roma_first_437_ae_payment_uses_the_earning_height_and_retains_gas_fees() {
     assert_eq!(rows[7]["accounts"].as_array().unwrap().len(), 2);
 }
 
+#[test]
+fn roma_large_spend_fees_merge_both_shares_without_substituting_the_minimum() {
+    let rows: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/roma_high_fee_maturities.json")).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| r["paid_at"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [31492, 31493, 31494, 31495, 31501, 31569, 31575, 31608]
+    );
+    let mut hashes = std::collections::BTreeSet::new();
+    let mut payments = Vec::new();
+    for row in &rows {
+        let large = row["large"].as_array().unwrap();
+        if large.is_empty() {
+            continue;
+        }
+        assert_eq!(row["accounts"].as_array().unwrap().len(), 1);
+        let mut sum = 0;
+        for charge in large {
+            let raw = bytes(&charge["raw"]);
+            let tx = ae_tx::SignedTransaction::<ae_tx::Transaction>::decode(&raw).unwrap();
+            assert_eq!(tx.encode(), raw);
+            assert_eq!(hex::encode(tx.hash().0), charge["hash"]);
+            assert!(hashes.insert(tx.hash().0));
+            let ae_tx::TransactionLeaf::Spend(spend) = tx.transaction().leaf() else {
+                panic!("expected a spend")
+            };
+            let height = row["height"].as_u64().unwrap() - 1;
+            tx.verify_signers(
+                &[spend.sender()],
+                &NetworkProfile::mainnet(),
+                ae_protocol::Protocol::Roma,
+                false,
+            )
+            .unwrap();
+            let price = tx
+                .transaction()
+                .view()
+                .pricing(&height.into(), ae_protocol::Protocol::Roma);
+            let minimum = charge["minimum"].as_u64().unwrap();
+            assert_eq!(price.minimum_fee, minimum.into());
+            let fee = spend.fee().to_u64().unwrap();
+            assert_eq!(fee, charge["fee"]);
+            assert!(fee > minimum);
+            sum += fee;
+        }
+        payments.push((
+            row["paid_at"].as_u64().unwrap(),
+            large.len(),
+            sum,
+            row["closed"].as_u64().unwrap() - sum,
+        ));
+    }
+    assert_eq!(hashes.len(), 5);
+    assert_eq!(
+        payments,
+        [
+            (31_493, 2, 2_000_000_000_000, 2_322_000),
+            (31_501, 1, 1_000_000_000_000, 1_239_740),
+            (31_569, 1, 5_000_000_000_000_000, 0),
+            (31_575, 1, 5_000_000_000_000_000, 0),
+        ]
+    );
+    assert_eq!(check_awards(&rows), (0, 9, 0, vec![]));
+}
+
 fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
     let headers = headers();
     let mut history = rewards::History::new();
@@ -291,6 +358,27 @@ fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
             matches!(grant(&mut before,&history,181),Err(rewards::Error::FeesMissing(h)) if h==closed)
         );
         assert_eq!(before.roots(), original);
+        if let Some(charges) = row["large"].as_array().filter(|v| !v.is_empty()) {
+            // Both fees in the first pair have the same value, but their
+            // sizes and minimum fees differ. Try each alone and both together.
+            for mask in 1..(1 << charges.len()) {
+                for substitute_minimum in [false, true] {
+                    let mut altered = fees.to_u64().unwrap();
+                    for (position, charge) in charges.iter().enumerate() {
+                        if mask & (1 << position) != 0 {
+                            altered -= charge["fee"].as_u64().unwrap();
+                            if substitute_minimum {
+                                altered += charge["minimum"].as_u64().unwrap();
+                            }
+                        }
+                    }
+                    let mut copy = before.clone();
+                    history.get_mut(&closed).unwrap().fees = Some(altered.into());
+                    grant(&mut copy, &history, 181).unwrap().unwrap();
+                    assert_ne!(copy.roots(), expected);
+                }
+            }
+        }
         if reverted > 0 {
             reversions.push((payment.common.height, reverted));
         }
