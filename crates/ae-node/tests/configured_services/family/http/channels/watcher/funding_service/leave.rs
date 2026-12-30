@@ -259,6 +259,13 @@ pub(super) async fn run(
         initiator = terminal_history(&mut a.reports, &mut ac, available(a_called, false)).await;
         responder =
             terminal_history(&mut b.reports, &mut bc, available(!a_called, !a_called)).await;
+        if matches!(case, Case::TerminalDelivery) {
+            // The frame(s), leave report and close exactly fit, so the
+            // terminal snapshot must retain both short markers as well.
+            initiator = prior(&a.reports);
+            responder = prior(&b.reports);
+            assert_eq!((initiator.len(), responder.len()), (18, 18));
+        }
     }
     if matches!(
         case,

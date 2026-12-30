@@ -169,12 +169,8 @@ impl Session {
                     let payload =
                         client::signed_payload(signed).map_err(|e| Error::Client(Box::new(e)))?;
                     let notice = p.notice.then(|| "keep_running".into());
-                    if !p.keep_open {
-                        self.established
-                            .reports
-                            .reserve_leave_close(&payload, notice.as_deref())
-                            .map_err(|e| Error::Client(Box::new(e)))?;
-                    }
+                    // The report stages its own eviction until delivery.
+                    // Only a successful cache commit can add the close row.
                     self.established
                         .reports
                         .report_transition_with_notice("leave", payload, notice, deadline)

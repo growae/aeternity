@@ -534,39 +534,9 @@ impl Session {
         Ok(())
     }
 
-    // History includes the info row. An enabled debug report can also
-    // keep that row in the mailbox while delivering the final snapshot.
-    fn close_delivery_bytes(&self, info: usize, exit: &str) -> usize {
-        let died = if self.policy.flags.enabled("info") {
-            256 + "info".len() + 64 + exit.len()
-        } else {
-            0
-        };
-        let snapshot = if self.policy.flags.enabled("debug") {
-            256 + "debug".len() + 64 + if self.connected() { info } else { 0 }
-        } else {
-            0
-        };
-        died + snapshot
-    }
-
-    // report_leave precedes cache persistence and close(leave). The signed
-    // report may still occupy the mailbox when terminate sends its snapshot.
-    pub(in crate::channels) fn reserve_leave_close(
-        &mut self,
-        payload: &Payload,
-        notice: Option<&str>,
-    ) -> Result<(), Error> {
-        self.check_owner()?;
-        let report = if self.policy.flags.enabled("leave") {
-            256 + "leave".len() + payload.bytes() + notice.map_or(0, str::len)
-        } else {
-            0
-        };
-        let event = 256 + "leave".len();
-        self.reserve_log_space(report + event + self.close_delivery_bytes(report, "normal"))
-    }
-
+    // Only rows retained in the original window count against history.
+    // Death is transient and the debug report takes ownership of the
+    // window. Both envelopes are charged separately on the client mailbox.
     // Native close({error, Reason}, D) records the event before reporting
     // or sending to the peer. Reserve all terminal rows before that first
     // write so a full diagnostic log cannot interrupt the close sequence.
@@ -581,7 +551,7 @@ impl Session {
             0
         };
         let event = 256 + reason.len();
-        self.reserve_log_space(event + error + self.close_delivery_bytes(error, reason))?;
+        self.reserve_log_space(event + error)?;
         self.log_close_error(reason)
     }
 
@@ -604,8 +574,7 @@ impl Session {
             Stop::ZombieChannel => self.reserve_log_space(info),
             Stop::ClosedConfirmed => {
                 let event = 256 + reason.len();
-                let delivery = self.close_delivery_bytes(info, "normal");
-                self.reserve_log_space(event + info + delivery)?;
+                self.reserve_log_space(event + info)?;
                 self.log_close_atom(reason)
             }
             Stop::UnexpectedTransaction => self.begin_close_error(reason),
@@ -758,17 +727,11 @@ impl Session {
     ) -> Result<(), Error> {
         self.check_owner()?;
         let reason = "zombie_channel";
-        // The info report is already in history and may still be in the
-        // mailbox. Even an oversized watcher row must not prevent the exit.
+        // The info report is already in history. An oversized watcher
+        // row must not prevent the exit.
         let received = Self::watcher_change(change).ok();
         let event = 256 + reason.len();
-        let info = if self.policy.flags.enabled("info") {
-            256 + "info".len() + reason.len()
-        } else {
-            0
-        };
-        let delivery = self.close_delivery_bytes(info, reason);
-        self.reserve_log_space(received.as_ref().map_or(0, |row| row.1) + event + delivery)?;
+        self.reserve_log_space(received.as_ref().map_or(0, |row| row.1) + event)?;
         if let Some((value, bytes)) = received {
             let row = self.prepare_history("rcv", "channel_changed", value, bytes)?;
             self.commit_history(row);
@@ -778,14 +741,12 @@ impl Session {
 
     pub(in crate::channels) fn log_protocol_error(&mut self) -> Result<(), Error> {
         self.check_owner()?;
-        let reason = "protocol_error";
-        self.reserve_log_space(256 + reason.len() + self.close_delivery_bytes(0, reason))?;
-        self.log_close_atom(reason)
+        self.log_close_atom("protocol_error")
     }
 
     // An expired close timer is terminal. The local byte cap must not turn it
     // into a client failure. Keep the newest rows and reserve space for the
-    // close event, optional info/timeout, died and the final debug snapshot.
+    // close event and optional info/timeout report.
     pub(in crate::channels) fn log_closed_timeout(
         &mut self,
         state: Option<&str>,
@@ -797,8 +758,7 @@ impl Session {
         } else {
             0
         };
-        let reason = if state.is_some() { "normal" } else { "timeout" };
-        self.reserve_log_space(event + notice + self.close_delivery_bytes(notice, reason))?;
+        self.reserve_log_space(event + notice)?;
         match state {
             Some(name) => self.log_close_timeout(name),
             None => self.log_close_atom("timeout"),
@@ -898,7 +858,7 @@ impl Session {
         // responder needs space for the notice that precedes reestablishment.
         // A terminating owner instead records close and sends died and debug.
         let extra = match action {
-            Disconnect::Stop => 320 + self.close_delivery_bytes(0, "disconnect"),
+            Disconnect::Stop => 320,
             Disconnect::Reestablish if self.policy.flags.enabled("info") => {
                 256 + "info".len() + "peer_disconnected".len()
             }

@@ -222,7 +222,7 @@ async fn open_timeout_preserves_history_at_capacity_when_info_is_disabled() {
     policy.flags.set("info", false).unwrap();
     policy.flags.set("debug", true).unwrap();
     let (mut session, mut receiver) = Session::new(policy, None).unwrap();
-    // Only the close event and the debug envelope need space.
+    // Only the close event needs space in the history.
     let prior = Logged {
         entry: Entry {
             operation: "evt".into(),
@@ -625,7 +625,7 @@ fn terminal_peer_loss_does_not_publish_only_half_of_the_transition() {
     };
     session.log.add(previous);
     session.observe_peer_down(ae_channels::lifecycle::Disconnect::Stop);
-    // Keeping only the prior row also leaves too little room for died.
+    // The receive row alone fits, but the close must be recorded too.
     // Retire it and publish the entire terminal transition together.
     let rows = session.history(10, None, None);
     assert_eq!(rows.len(), 2);
@@ -918,12 +918,17 @@ async fn terminal_peer_close_at_history_capacity_retains_error_and_single_reply(
     };
     // Exercise a full log and enough space for the event alone or for the
     // event and report, without draining the terminal mailbox in between.
-    for (room, error, info, debug) in [
-        (0, true, true, true),
-        (256 + reason.len(), true, false, false),
-        (1024, true, true, true),
-        (0, false, true, true),
-        (0, false, false, false),
+    let event_bytes = 256 + reason.len();
+    let both_bytes = event_bytes + 256 + "error".len() + reason.len();
+    for (room, error, info, debug, evicted) in [
+        (0, true, true, true, 1),
+        (event_bytes, true, false, false, 1),
+        (both_bytes - 1, true, true, true, 1),
+        (both_bytes, true, true, true, 0),
+        (1024, true, true, true, 0),
+        (0, false, true, true, 1),
+        (event_bytes, false, true, true, 0),
+        (0, false, false, false, 1),
     ] {
         let mut policy = Policy {
             log_keep: 300,
@@ -936,6 +941,7 @@ async fn terminal_peer_close_at_history_capacity_retains_error_and_single_reply(
         reports.set_channel(channel).unwrap();
         let count = fill_error_history(&mut reports, channel, room);
 
+        let original: Vec<_> = reports.log.iter().cloned().collect();
         let mut close = PeerClose::new(reason);
         close
             .resume(&mut reports, &sender, &channel, deadline)
@@ -961,8 +967,14 @@ async fn terminal_peer_close_at_history_capacity_retains_error_and_single_reply(
         );
 
         let saved: Vec<_> = reports.log.iter().cloned().collect();
-        assert_eq!(saved.len(), count + usize::from(error));
-        assert_eq!(saved.last().unwrap().entry.timestamp, (0, 0, 1));
+        // Only the close event and the enabled error report occupy history.
+        // The mailbox can still hold the error when the snapshot is sent.
+        let added = 1 + usize::from(error);
+        assert_eq!(saved.len(), count + added - evicted);
+        assert_eq!(&saved[added..], &original[..count - evicted]);
+        if evicted == 1 {
+            assert_eq!(saved.last().unwrap().entry.timestamp, (0, 0, 1));
+        }
         assert_eq!(
             saved[usize::from(error)].entry.value.as_ref(),
             &HistoryValue::Event(Event::CloseError(reason.into()))
@@ -2405,4 +2417,175 @@ fn late_connection_notice_at_capacity_stays_an_unknown_drop() {
         256,
         Session::log_dropped_noise_connected,
     );
+}
+
+async fn terminal_window(room: usize, info: bool) -> (Session, Receiver, Vec<Logged>) {
+    let mut policy = Policy {
+        log_keep: 300,
+        ..Default::default()
+    };
+    policy.flags.set("info", info).unwrap();
+    policy.flags.set("debug", true).unwrap();
+    policy.flags.set("error", true).unwrap();
+    let (mut session, receiver) = Session::new(policy, None).unwrap();
+    session.set_channel([1; 32]).unwrap();
+    fill_error_history(&mut session, [1; 32], room);
+    let before = session.log.iter().cloned().collect();
+    (session, receiver, before)
+}
+
+// Death and the debug envelope are mailbox messages. Neither takes up
+// space in the snapshot. At one byte short only the oldest row must go.
+async fn check_terminal_window(
+    session: Session,
+    mut receiver: Receiver,
+    prior: &[Logged],
+    tags: &[&str],
+    exit: ExitReason,
+    notice: Option<&str>,
+    info: bool,
+) {
+    let deadline = Instant::now() + std::time::Duration::from_secs(3);
+    let credits = session.bytes.clone();
+    let expected: Vec<_> = session.log.iter().cloned().collect();
+    assert_eq!(expected.len(), prior.len() + tags.len());
+    assert_eq!(&expected[tags.len()..], prior);
+    assert_eq!(
+        expected
+            .iter()
+            .take(tags.len())
+            .map(|r| r.entry.tag.as_str())
+            .collect::<Vec<_>>(),
+        tags
+    );
+    assert!(expected.iter().map(|r| r.bytes).sum::<usize>() <= BYTES);
+    session.terminate(exit.clone(), deadline).await.unwrap();
+    if let Some(text) = notice {
+        assert_eq!(
+            receiver.recv(deadline).await.unwrap().message.info,
+            Payload::Info(text.into())
+        );
+    }
+    if info {
+        assert_eq!(
+            receiver.recv(deadline).await.unwrap().message.info,
+            Payload::Died(exit)
+        );
+    }
+    let debug = receiver.recv(deadline).await.unwrap();
+    assert_eq!(
+        credits.available_permits(),
+        BYTES - 256 - "debug".len() - LOG_HEADER
+    );
+    let Payload::Log(rows) = &debug.message.info else {
+        panic!("missing terminal snapshot")
+    };
+    assert_eq!(rows.as_ref(), expected.as_slice());
+    drop(debug);
+    assert_eq!(credits.available_permits(), BYTES);
+    assert!(matches!(receiver.recv(deadline).await, Err(Error::Closed)));
+}
+
+#[tokio::test]
+async fn terminal_history_budget_preserves_timeout_and_disconnect_diagnostics() {
+    for info in [true, false] {
+        for short in [0, 1] {
+            for state in [Some("awaiting_reestablish"), None] {
+                let notice = info && state.is_some();
+                let room = 256
+                    + state.unwrap_or("timeout").len()
+                    + if notice {
+                        256 + "info".len() + "timeout".len()
+                    } else {
+                        0
+                    };
+                let (mut s, rx, prior) = terminal_window(room - short, info).await;
+                s.log_closed_timeout(state).unwrap();
+                if state.is_some() {
+                    let deadline = Instant::now() + std::time::Duration::from_secs(3);
+                    assert_eq!(
+                        s.report("info", Payload::Info("timeout".into()), None, deadline)
+                            .await
+                            .unwrap(),
+                        info
+                    );
+                }
+                let tags: &[&str] = if notice {
+                    &["info", "close"]
+                } else {
+                    &["close"]
+                };
+                let exit =
+                    ExitReason::Atom(if state.is_some() { "normal" } else { "timeout" }.into());
+                check_terminal_window(
+                    s,
+                    rx,
+                    &prior[..prior.len() - short],
+                    tags,
+                    exit,
+                    notice.then_some("timeout"),
+                    info,
+                )
+                .await;
+            }
+            let (mut s, rx, prior) = terminal_window(256 + 320 - short, info).await;
+            s.observe_peer_down(ae_channels::lifecycle::Disconnect::Stop);
+            check_terminal_window(
+                s,
+                rx,
+                &prior[..prior.len() - short],
+                &["close", "disconnect"],
+                ExitReason::Atom("disconnect".into()),
+                None,
+                info,
+            )
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn terminal_history_budget_counts_only_committed_close_and_report_rows() {
+    use ae_channels::lifecycle::Stop;
+    for short in [0, 1] {
+        let (mut s, rx, prior) = terminal_window(256 + "protocol_error".len() - short, true).await;
+        s.log_protocol_error().unwrap();
+        check_terminal_window(
+            s,
+            rx,
+            &prior[..prior.len() - short],
+            &["close"],
+            ExitReason::Atom("protocol_error".into()),
+            None,
+            true,
+        )
+        .await;
+        for stop in [Stop::ClosedConfirmed, Stop::UnexpectedTransaction] {
+            let error = stop == Stop::UnexpectedTransaction;
+            let tag = if error { "error" } else { "info" };
+            let reason = stop.report();
+            let room = 256 + reason.len() + 256 + tag.len() + reason.len();
+            let (mut s, rx, prior) = terminal_window(room - short, true).await;
+            s.begin_closed_stop(stop).unwrap();
+            let deadline = Instant::now() + std::time::Duration::from_secs(3);
+            s.report(tag, Payload::Info(reason.into()), None, deadline)
+                .await
+                .unwrap();
+            let exit = if error {
+                ExitReason::Error(reason.into())
+            } else {
+                ExitReason::Atom("normal".into())
+            };
+            check_terminal_window(
+                s,
+                rx,
+                &prior[..prior.len() - short],
+                &[tag, "close"],
+                exit,
+                Some(reason),
+                true,
+            )
+            .await;
+        }
+    }
 }
