@@ -289,7 +289,7 @@ impl Session {
         request: Arc<signing::Request>,
         action: signing::Action,
     ) -> Prepared {
-        self.pending = None;
+        self.supersede_update();
         self.mutual = None;
         self.adjustment = None;
         self.leave = None;

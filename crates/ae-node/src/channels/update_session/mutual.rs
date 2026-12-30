@@ -219,7 +219,7 @@ impl Session {
             .reports
             .replace_unsigned_signing(request.clone(), self.genesis, self.me)
             .map_err(|e| Error::Client(Box::new(e)))?;
-        self.pending = None;
+        self.supersede_update();
         self.solo = None;
         self.adjustment = None;
         self.mutual = Some(Pending::new(request.clone(), Some(action)));
@@ -276,7 +276,7 @@ impl Session {
         };
         // Only an accepted co-signing request supersedes an update that
         // was interrupted by a solo close. A disconnected client keeps it.
-        self.pending = None;
+        self.supersede_update();
         self.solo = None;
         self.adjustment = None;
         self.mutual.as_mut().unwrap().action = Some(action);

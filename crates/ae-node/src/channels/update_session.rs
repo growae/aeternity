@@ -567,6 +567,14 @@ impl Session {
             )
             .await
     }
+    // Replacing #data.op in aesc_fsm leaves #data.state intact. Move
+    // the half-signed view into the live ledger when another signature
+    // supersedes an update. Do not publish it to the stable cache.
+    fn supersede_update(&mut self) {
+        if let Some(half) = self.pending.take().and_then(|pending| pending.half) {
+            self.established.channel.replace_ledger(half);
+        }
+    }
     pub fn client_state(&self) -> Arc<State> {
         self.pending
             .as_ref()

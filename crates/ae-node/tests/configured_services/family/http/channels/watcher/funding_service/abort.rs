@@ -19,6 +19,7 @@ pub enum Case {
     Missing,
     MissingFull,
     Half,
+    Interrupt(bool),
 }
 #[tokio::test]
 async fn abort_call_retries_a_full_report_mailbox_without_duplicate_reports() {
@@ -31,6 +32,14 @@ async fn abort_call_missing_canonical_channel_restores_operation_and_history() {
 #[tokio::test]
 async fn abort_call_preserves_local_half_state_and_clears_it_for_acknowledgements() {
     super::run(super::Case::Abort(Case::Half)).await;
+}
+#[tokio::test]
+async fn interrupted_transfer_keeps_half_signed_through_local_abort() {
+    super::run(super::Case::Abort(Case::Interrupt(true))).await;
+}
+#[tokio::test]
+async fn interrupted_transfer_keeps_half_signed_until_conflict_recovery() {
+    super::run(super::Case::Abort(Case::Interrupt(false))).await;
 }
 fn transfer(responding: bool) -> Arc<[Update]> {
     let (from, to) = if responding {
@@ -110,6 +119,111 @@ pub(super) async fn run(
     signing(client, Tag::Update).await;
     match case {
         Case::History(_) => unreachable!(),
+        Case::Interrupt(abort) => {
+            // Send the locally signed proposal to the other actor but hold its
+            // acknowledgement. A unilateral call can interrupt this wait.
+            let signed = sign(&prepared.request, network, false);
+            session
+                .submit_signature(Tag::Update, signed.clone(), deadline())
+                .await
+                .unwrap();
+            let frame = peer(&mut b).await;
+            assert!(
+                matches!(frame.message().unwrap(), ae_channels::codec::Message::Update(m) if m.tx == signed.encode().as_slice())
+            );
+            assert_eq!(a.phase(), Phase::AwaitingAck);
+            let before = a.client_state();
+            assert_eq!(before.latest_half_signed().unwrap(), &signed);
+            assert_eq!(
+                before.latest_signed().unwrap(),
+                stable.latest_signed().unwrap()
+            );
+
+            a.prepare_unilateral(
+                ae_channels::unilateral::Kind::CloseSolo,
+                ae_channels::unilateral::Options {
+                    pricing: ae_channels::funding::Options {
+                        fee: Some(100_000_000_000_000u64.into()),
+                        nonce: Some(2.into()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                Block::Hash(Hash256::ZERO),
+                deadline(),
+            )
+            .await
+            .unwrap();
+            a.deliver_signature_request(deadline()).await.unwrap();
+            signing(&mut a_client, Tag::CloseSolo).await;
+            assert_eq!(a.phase(), Phase::AwaitingSignature);
+            assert_eq!(a.client_state().latest_half_signed().ok(), Some(&signed));
+            assert_eq!(
+                a.client_state()
+                    .serialize_for_client(Default::default())
+                    .unwrap(),
+                before.serialize_for_client(Default::default()).unwrap()
+            );
+            assert!(a.half_signed().is_none()); // no pending update acknowledgement
+            let cached = a.cache().fetch(deadline()).await.unwrap();
+            assert!(cached.state.latest_half_signed().is_err());
+            if abort {
+                a.abort_signature(Some(Tag::CloseSolo), Code::Integer(42), deadline())
+                    .await
+                    .unwrap();
+                aborted(&mut a_client).await;
+                assert_eq!(a.phase(), Phase::Open);
+                assert!(a.request().is_none());
+                assert_eq!(a.client_state().latest_half_signed().ok(), Some(&signed));
+                // A later full agreement supersedes the abandoned proposal.
+                let mut updates = transfer(false).to_vec();
+                let Update::Transfer { amount, .. } = &mut updates[0] else {
+                    unreachable!()
+                };
+                *amount = 2.into();
+                let next = a
+                    .prepare(updates.into(), Block::Hash(Hash256::ZERO), deadline())
+                    .await
+                    .unwrap();
+                a.deliver_signature_request(deadline()).await.unwrap();
+                signing(&mut a_client, Tag::Update).await;
+                let replacement = sign(&next.request, network, false);
+                assert_ne!(replacement, signed);
+                a.submit_signature(Tag::Update, replacement.clone(), deadline())
+                    .await
+                    .unwrap();
+                assert_eq!(a.client_state().latest_half_signed().unwrap(), &replacement);
+                let new_frame = peer(&mut b).await;
+                assert!(b.receive(&new_frame, deadline()).await.unwrap());
+                b.deliver_signature_request(deadline()).await.unwrap();
+                let ack = signing(&mut b_client, Tag::UpdateAck).await;
+                b.submit_signature(Tag::UpdateAck, sign(&ack, network, true), deadline())
+                    .await
+                    .unwrap();
+                let confirmed = peer(&mut a).await;
+                assert!(a.receive(&confirmed, deadline()).await.unwrap());
+                assert_eq!(a.state().latest_signed().unwrap().0, 2.into());
+                assert_eq!(a.state().hash(), b.state().hash());
+            } else {
+                a.recover(42, false, deadline()).await.unwrap();
+                assert_eq!(
+                    a.state().latest_signed().unwrap(),
+                    stable.latest_signed().unwrap()
+                );
+                assert_eq!(a.state().hash(), stable.hash());
+            }
+            assert_eq!(a.phase(), Phase::Open);
+            assert!(a.client_state().latest_half_signed().is_err());
+            assert!(
+                a.cache()
+                    .fetch(deadline())
+                    .await
+                    .unwrap()
+                    .state
+                    .latest_half_signed()
+                    .is_err()
+            );
+        }
         Case::Missing | Case::MissingFull => {
             if matches!(case, Case::MissingFull) {
                 leave::terminal_history(session.reports(), client, 0).await;
