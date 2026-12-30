@@ -95,6 +95,12 @@ impl Driver {
                     Role::Initiator => "invalid_funding_ack",
                 }
             }
+            // The funding callbacks catch raised errors inside the transaction
+            // check, including a GA account missing at the current top.
+            AsyncError::Validation(Verification(Check::NativeException)) => "invalid_funding",
+            AsyncError::Authentication(Verification(Check::NativeException)) => {
+                "invalid_funding_ack"
+            }
             // verify_signatures_onchain_skip/2 maps a rejected create check
             // to bad_signature in both funding callbacks. Operational failures
             // still belong to the local service.

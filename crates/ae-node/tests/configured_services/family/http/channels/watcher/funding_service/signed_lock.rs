@@ -247,6 +247,7 @@ pub(super) enum Early {
     WrongType,
     StaleCreated,
     StaleSigned,
+    MissingGa(Role),
     Incomplete(Role),
     Envelope(Role, Envelope),
     WrongUpdate,
@@ -280,6 +281,36 @@ impl Envelope {
             Self::Bare => ObjectError::WrongTag,
             Self::UnknownVersion => ObjectError::WrongVersion,
             Self::MissingTransaction => ObjectError::FieldCount,
+        }
+    }
+}
+
+// OTP serialized a create wrapped by its initiator and then its responder.
+// Both accounts are absent from this node. The outer lookup raises inside
+// the callback's transaction check, before a signature decision or pin check.
+fn nested_ga_create() -> Vec<u8> {
+    hex::decode(concat!(
+        "f8fb0b01c0b8f6f8f45102a1017422b9887598068e32c4448a949adb290d0f4e35b9e01b",
+        "0ee5f1a1e600fe26748003865af3107a4000822710843b9aca00b8bdf8bb0b01c0b8b6f8",
+        "b45102a1014cb5abf6ad79fbf5abbccafcc269d85cd2651ed4b885b5869f241aedf0a5ba",
+        "298003865af3107a4000822710843b9aca00b87df87b0b01c0b876f8743201a1014cb5ab",
+        "f6ad79fbf5abbccafcc269d85cd2651ed4b885b5869f241aedf0a5ba2964a1017422b988",
+        "7598068e32c4448a949adb290d0f4e35b9e01b0ee5f1a1e600fe267432070a0085e8d4a5",
+        "1000c0a009982093990927a60205cc22da6f5a44450b30e84d2f802d0fddd77d0b790b6a",
+        "08",
+    ))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn funding_rejections_preserve_nested_ga_lookup_failures_in_both_callbacks() {
+    for role in [Role::Responder, Role::Initiator] {
+        for info in [true, false] {
+            super::run(Case::SignedLock(Options::Early(
+                Early::MissingGa(role),
+                info,
+            )))
+            .await;
         }
     }
 }
@@ -473,7 +504,7 @@ pub(super) async fn run(
         Options::Early(case, info) => {
             let role = match case {
                 Early::StaleSigned => Role::Initiator,
-                Early::Envelope(role, _) | Early::Incomplete(role) => role,
+                Early::Envelope(role, _) | Early::Incomplete(role) | Early::MissingGa(role) => role,
                 Early::Old => {
                     config.pin.not_older_than = 0.into();
                     Role::Responder
@@ -536,6 +567,7 @@ pub(super) async fn run(
             let bytes = match options {
                 // The peer returned the proposal without adding its signature.
                 Options::Early(Early::Incomplete(_), _) => half.encode(),
+                Options::Early(Early::MissingGa(_), _) => nested_ga_create(),
                 Options::Early(Early::Envelope(_, envelope), _) => envelope.body(&both),
                 _ => both.encode(),
             };
@@ -598,6 +630,7 @@ pub(super) async fn run(
                     Early::WrongState | Early::WrongType => tx = case.proposal(tx),
                     Early::WrongUpdate
                     | Early::UpdateRecord(_)
+                    | Early::MissingGa(_)
                     | Early::Incomplete(_)
                     | Early::Envelope(_, _) => (),
                     Early::StaleSigned => unreachable!(),
@@ -609,6 +642,7 @@ pub(super) async fn run(
             let body = match options {
                 // The create envelope is valid but still awaits the first signature.
                 Options::Early(Early::Incomplete(_), _) => request.transaction().encode(),
+                Options::Early(Early::MissingGa(_), _) => nested_ga_create(),
                 Options::Early(Early::Envelope(_, envelope), _) => envelope.body(&half),
                 _ => half.encode(),
             };
@@ -1133,8 +1167,12 @@ impl Early {
             Self::StaleCreated | Self::StaleSigned | Self::WrongUpdate => {
                 ("function_clause", false)
             }
-            Self::Envelope(Role::Responder, _) => ("invalid_funding", false),
-            Self::Envelope(Role::Initiator, _) => ("invalid_funding_ack", false),
+            Self::Envelope(Role::Responder, _) | Self::MissingGa(Role::Responder) => {
+                ("invalid_funding", false)
+            }
+            Self::Envelope(Role::Initiator, _) | Self::MissingGa(Role::Initiator) => {
+                ("invalid_funding_ack", false)
+            }
         };
         let exception = matches!(
             self,
@@ -1209,6 +1247,14 @@ impl Early {
         };
         match (self, error.as_ref()) {
             (
+                Self::MissingGa(Role::Responder),
+                AsyncError::Validation(Verification(Check::NativeException)),
+            )
+            | (
+                Self::MissingGa(Role::Initiator),
+                AsyncError::Authentication(Verification(Check::NativeException)),
+            )
+            | (
                 Self::Incomplete(Role::Responder),
                 AsyncError::Validation(Verification(Check::Rejected(_))),
             )
