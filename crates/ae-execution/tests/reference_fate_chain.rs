@@ -76,7 +76,12 @@ fn entries<S: NodeReader>(tree: &Trie<S>) -> J {
 fn events(events: &[TransferEvent]) -> J {
     json!(events.iter().map(|e| match e {
         TransferEvent::DeploymentCall { info }=>json!({"kind":"internal_call","info":info,"transaction":null,"type":"non_tx","tx_hash":""}),
-        TransferEvent::NameCall { .. } | TransferEvent::NameDelta { .. } => panic!("unexpected name event"),
+        TransferEvent::NameCall { info, transaction } => json!({"kind":"internal_call","info":info,"transaction":transaction.as_ref().map(|t|hex::encode(t.encode())),"type":"non_tx","tx_hash":""}),
+        TransferEvent::NameDelta { info, account, debit, amount } => {
+            let n = decimal(amount);
+            let n = if *debit && *amount != 0.into() { format!("-{n}") } else { n };
+            json!({"kind":"delta","key":hex::encode(account.0),"amount":n,"info":info,"type":"non_tx","tx_hash":""})
+        }
         TransferEvent::OracleCall {..} | TransferEvent::OracleDelta {..} => panic!("unexpected oracle event in transfer test"),
         TransferEvent::InternalCall(tx) => json!({"kind":"internal_call","info":std::str::from_utf8(tx.payload()).unwrap(),"transaction":hex::encode(tx.encode()),"type":"non_tx","tx_hash":""}),
         TransferEvent::Delta { account, debit, amount } => {
@@ -545,18 +550,10 @@ fn spending_checks_payability_after_debit_and_rejection_rolls_back() {
     assert_eq!(tx.payload(), b"Chain.spend");
 }
 
-#[test]
-fn fate_mixed_payment_trace_compares_roots_balances_and_newest_first_events() {
-    use ae_vm_fate::machine::program::remote::{
-        Host, HostFailure,
-        context::{AddressTest, Consensus, Environment},
-    };
-    use num_bigint::BigInt;
-
-    let trace: J =
-        serde_json::from_str(include_str!("fixtures/erlang_fate_mixed_payment.json")).unwrap();
-    let mut state: chain::remote::State = chain::remote::State {
-        accounts: accounts(&trace["initial"]),
+fn host_state(initial: &J) -> chain::remote::State {
+    use ae_vm_fate::machine::program::remote::context::{Consensus, Environment};
+    chain::remote::State {
+        accounts: accounts(initial),
         contracts: Contracts::new(MemoryStore::default()),
         height: 50,
         events: Vec::new(),
@@ -585,7 +582,17 @@ fn fate_mixed_payment_trace_compares_roots_balances_and_newest_first_events() {
             consensus: Consensus::Pow,
             key_hash: small(0),
         },
-    };
+    }
+}
+
+#[test]
+fn fate_mixed_payment_trace_compares_roots_balances_and_newest_first_events() {
+    use ae_vm_fate::machine::program::remote::{Host, HostFailure, context::AddressTest};
+    use num_bigint::BigInt;
+
+    let trace: J =
+        serde_json::from_str(include_str!("fixtures/erlang_fate_mixed_payment.json")).unwrap();
+    let mut state = host_state(&trace["initial"]);
     assert_eq!(snapshot(&state.accounts, &state.events), trace["initial"]);
     let mut expected = Vec::<J>::new();
     for (index, step) in rows(&trace["steps"]).iter().enumerate() {
@@ -645,4 +652,124 @@ fn fate_mixed_payment_trace_compares_roots_balances_and_newest_first_events() {
         }
     }
     assert_eq!(expected.len(), 27);
+}
+
+#[test]
+fn fate_name_auction_refunds_and_zero_salt_claims_match_the_native_host() {
+    use ae_state::names::{Names, hashing};
+    use ae_vm_fate::{
+        machine::program::remote::{
+            Host, HostFailure,
+            names::{Request, Ttl},
+        },
+        types::Version,
+        value::Value as FateValue,
+    };
+    use num_bigint::BigInt;
+    let trace: J =
+        serde_json::from_str(include_str!("fixtures/erlang_fate_auction_bids.json")).unwrap();
+    // Invoke the host directly. The VM selects which instructions are available.
+    for (protocol, vm) in [
+        (4, Version::One),
+        (5, Version::Two),
+        (6, Version::Three),
+        (7, Version::Three),
+        (8, Version::Three),
+    ] {
+        let case = &trace[if protocol < 6 { "earlier" } else { "ceres" }];
+        let initial = &case["initial"];
+        let mut state = host_state(initial);
+        let names = tree(&initial["names"]);
+        let cache = tree(&initial["cache"]);
+        state.names = Names::from_roots(
+            names.root_hash(),
+            cache.root_hash(),
+            names.into_store(),
+            cache.into_store(),
+        )
+        .unwrap();
+        let roots = |s: &chain::remote::State| {
+            let root = StateRoots {
+                accounts: s.accounts.root_hash(),
+                names: s.names.root_hash(),
+                ..Default::default()
+            };
+            (
+                hex::encode(root.hash().0),
+                hex::encode(s.names.cache_root_hash().unwrap().0),
+            )
+        };
+        let check = |s: &chain::remote::State, expected: &J, i: usize| {
+            let (root, cache) = roots(s);
+            assert_eq!(
+                expected["root"], root,
+                "state at protocol {protocol} step {i}"
+            );
+            assert_eq!(
+                expected["cache_root"], cache,
+                "expiry index at protocol {protocol} step {i}"
+            );
+        };
+        check(&state, initial, 0);
+        let mut expected_events = Vec::<J>::new();
+        assert_eq!(rows(&case["steps"]).len(), 14);
+        for (i, step) in rows(&case["steps"]).iter().enumerate() {
+            let owner = small(step["owner"].as_u64().unwrap().try_into().unwrap()).to_vec();
+            let name = step["name"].as_str().unwrap().as_bytes();
+            let hash = hashing::name_hash(name).0;
+            let arg = step["arg"].as_str().unwrap();
+            let request = match step["op"].as_str().unwrap() {
+                "claim" => Request::Claim {
+                    owner,
+                    name: name.to_vec(),
+                    salt: 0.into(),
+                    fee: arg.parse().unwrap(),
+                },
+                "transfer" => Request::Transfer {
+                    owner,
+                    hash,
+                    recipient: small(arg.parse().unwrap()).to_vec(),
+                },
+                "revoke" => Request::Revoke { owner, hash },
+                "update" => Request::Update {
+                    owner,
+                    hash,
+                    ttl: Some(Ttl {
+                        relative: true,
+                        value: FateValue::Integer(arg.parse().unwrap()),
+                    }),
+                    client_ttl: Some(FateValue::Integer(33.into())),
+                    pointers: None,
+                },
+                op => panic!("unknown name operation {op}"),
+            };
+            let before = roots(&state);
+            let added = rows(&step["events"]);
+            match state.name_write(&request, protocol, vm, Limits::default()) {
+                Ok(gas) => {
+                    assert_eq!(step["result"], "ok");
+                    assert_eq!(gas, BigInt::from(step["gas"].as_u64().unwrap()));
+                    expected_events.splice(..0, added.iter().cloned());
+                }
+                Err(HostFailure::Primop { operation, reason }) => {
+                    assert_eq!(operation, request.name());
+                    assert_eq!(step["result"], reason);
+                    assert!(added.is_empty());
+                    assert_eq!(roots(&state), before);
+                }
+                err => panic!(
+                    "unexpected result at protocol {protocol}, step {}: {err:?}",
+                    i + 1
+                ),
+            }
+            check(&state, step, i + 1);
+            assert_eq!(
+                rows(&events(&state.events)),
+                expected_events.as_slice(),
+                "events at protocol {protocol} step {}",
+                i + 1
+            );
+        }
+        assert_eq!(expected_events.len(), if protocol < 6 { 9 } else { 15 });
+    }
 }

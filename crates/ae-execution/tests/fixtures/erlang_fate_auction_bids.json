@@ -1,0 +1,562 @@
+{
+  "ceres": {
+    "initial": {
+      "accounts": [
+        {
+          "encoded": "d50a0107910100000000000000000000000000000000",
+          "key": "0000000000000000000000000000000000000000000000000000000000000001"
+        },
+        {
+          "encoded": "d60a030107910100000000000000000000000000000000",
+          "key": "0000000000000000000000000000000000000000000000000000000000000002"
+        }
+      ],
+      "cache": [
+        {
+          "encoded": "00",
+          "key": "10000000030a0000006612b1c760151f672fa19bdb64243daca543b7d8edd06bb4a9adeb7bb3adc63e73185fa635a98000080cb0d96dd73afd86eb63ba5a6df6eb9808"
+        }
+      ],
+      "cache_root": "786bf5cf4c5401cd8907301d2be69c36b324b2ec60e3bfd6de9840984fefe1ca",
+      "names": [
+        {
+          "encoded": "f02501a101000000000000000000000000000000000000000000000000000000000000000289074c52d444200940010133",
+          "key": "631d0051eccbd09bb69021da9450dbd8db415d4a357abdb35b18f3310be91aa900"
+        }
+      ],
+      "root": "3675cf69024bf3c875d66870f108a2a794766290392a0c23a1cb5c9930f0f556"
+    },
+    "steps": [
+      {
+        "arg": "134626899999999999999",
+        "cache_root": "786bf5cf4c5401cd8907301d2be69c36b324b2ec60e3bfd6de9840984fefe1ca",
+        "events": [],
+        "gas": 0,
+        "name": "mint.chain",
+        "op": "claim",
+        "owner": 1,
+        "result": "invalid_name_fee",
+        "root": "3675cf69024bf3c875d66870f108a2a794766290392a0c23a1cb5c9930f0f556"
+      },
+      {
+        "arg": "141358245000000000001",
+        "cache_root": "786bf5cf4c5401cd8907301d2be69c36b324b2ec60e3bfd6de9840984fefe1ca",
+        "events": [],
+        "gas": 0,
+        "name": "mint.chain",
+        "op": "claim",
+        "owner": 1,
+        "result": "name_fee_increment_too_low",
+        "root": "3675cf69024bf3c875d66870f108a2a794766290392a0c23a1cb5c9930f0f556"
+      },
+      {
+        "arg": "141358245000000000002",
+        "cache_root": "c2e9b93b747ba9a39c016510929e19df8681f3c7f7e66e9958f622b5f0fdf3ba",
+        "events": [
+          {
+            "info": "AENS.claim",
+            "kind": "internal_call",
+            "transaction": "f83d2002a1010000000000000000000000000000000000000000000000000000000000000001008a6d696e742e636861696e008907a9bd5ee121a350020001",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "134626900000000000001",
+            "info": "Name.refund",
+            "key": "0000000000000000000000000000000000000000000000000000000000000002",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "-141358245000000000002",
+            "info": "Name.lock",
+            "key": "0000000000000000000000000000000000000000000000000000000000000001",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "gas": 10,
+        "name": "mint.chain",
+        "op": "claim",
+        "owner": 1,
+        "result": "ok",
+        "root": "9b1125440e513f8107b9054f081e79af8451cf1c99ba80b1875f8c00144bf63e"
+      },
+      {
+        "arg": "148426157250000000003",
+        "cache_root": "c2e9b93b747ba9a39c016510929e19df8681f3c7f7e66e9958f622b5f0fdf3ba",
+        "events": [
+          {
+            "info": "AENS.claim",
+            "kind": "internal_call",
+            "transaction": "f83d2002a1010000000000000000000000000000000000000000000000000000000000000001008a6d696e742e636861696e0089080bd3a39f968514030001",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "141358245000000000002",
+            "info": "Name.refund",
+            "key": "0000000000000000000000000000000000000000000000000000000000000001",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "-148426157250000000003",
+            "info": "Name.lock",
+            "key": "0000000000000000000000000000000000000000000000000000000000000001",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "gas": 10,
+        "name": "mint.chain",
+        "op": "claim",
+        "owner": 1,
+        "result": "ok",
+        "root": "de9311257e4cae58bac5682ebd16e8d19f12e32aa89ce18adc055f48ca8e7112"
+      },
+      {
+        "arg": "155847465112500000003",
+        "cache_root": "c2e9b93b747ba9a39c016510929e19df8681f3c7f7e66e9958f622b5f0fdf3ba",
+        "events": [],
+        "gas": 0,
+        "name": "mint.chain",
+        "op": "claim",
+        "owner": 2,
+        "result": "name_fee_increment_too_low",
+        "root": "de9311257e4cae58bac5682ebd16e8d19f12e32aa89ce18adc055f48ca8e7112"
+      },
+      {
+        "arg": "155847465112500000004",
+        "cache_root": "c2e9b93b747ba9a39c016510929e19df8681f3c7f7e66e9958f622b5f0fdf3ba",
+        "events": [
+          {
+            "info": "AENS.claim",
+            "kind": "internal_call",
+            "transaction": "f83d2002a1010000000000000000000000000000000000000000000000000000000000000002008a6d696e742e636861696e00890872d16bcdf7a555040001",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "148426157250000000003",
+            "info": "Name.refund",
+            "key": "0000000000000000000000000000000000000000000000000000000000000001",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "-155847465112500000004",
+            "info": "Name.lock",
+            "key": "0000000000000000000000000000000000000000000000000000000000000002",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "gas": 10,
+        "name": "mint.chain",
+        "op": "claim",
+        "owner": 2,
+        "result": "ok",
+        "root": "06cc6f9183559768d073940c588ffd14282193637f2223dee89f4a8299cb4def"
+      },
+      {
+        "arg": "0",
+        "cache_root": "c2e9b93b747ba9a39c016510929e19df8681f3c7f7e66e9958f622b5f0fdf3ba",
+        "events": [],
+        "gas": 0,
+        "name": "longcontractname.chain",
+        "op": "claim",
+        "owner": 1,
+        "result": "illegal_name_fee",
+        "root": "06cc6f9183559768d073940c588ffd14282193637f2223dee89f4a8299cb4def"
+      },
+      {
+        "arg": "1",
+        "cache_root": "2d71e5d0d9f374fd46afe3402f4cf9d4f8a4683d89a6303e55d682cfdfa5428a",
+        "events": [
+          {
+            "info": "AENS.claim",
+            "kind": "internal_call",
+            "transaction": "f8402002a101000000000000000000000000000000000000000000000000000000000000000100966c6f6e67636f6e74726163746e616d652e636861696e00010001",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "1",
+            "info": "Chain.lock",
+            "key": "0000000000000000000000000000000000000000000000000000000000000000",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "-1",
+            "info": "Name.lock",
+            "key": "0000000000000000000000000000000000000000000000000000000000000001",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "gas": 22,
+        "name": "longcontractname.chain",
+        "op": "claim",
+        "owner": 1,
+        "result": "ok",
+        "root": "77fb021cbad16cdf11b4e2bf0fdd51c98f7f4d44ee261822126d27c56bcaad5f"
+      },
+      {
+        "arg": "1",
+        "cache_root": "2d71e5d0d9f374fd46afe3402f4cf9d4f8a4683d89a6303e55d682cfdfa5428a",
+        "events": [],
+        "gas": 0,
+        "name": "longcontractname.chain",
+        "op": "claim",
+        "owner": 2,
+        "result": "name_already_taken",
+        "root": "77fb021cbad16cdf11b4e2bf0fdd51c98f7f4d44ee261822126d27c56bcaad5f"
+      },
+      {
+        "arg": "10",
+        "cache_root": "dfcc12b0da4bace9a627036334b734df6c8eed193fb347534a3e010547960e54",
+        "events": [
+          {
+            "info": "AENS.update",
+            "kind": "internal_call",
+            "transaction": "f84c2201a101000000000000000000000000000000000000000000000000000000000000000100a1027afb09c5f4d917ed650f4c97ce247c3bc718548358a607cb1f5858325f624bb03cc0210000",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "gas": 0,
+        "name": "longcontractname.chain",
+        "op": "update",
+        "owner": 1,
+        "result": "ok",
+        "root": "e4131b519db9620301538398c0ed5bb1e6b9967de6df3f30e41337acd0726211"
+      },
+      {
+        "arg": "2",
+        "cache_root": "dfcc12b0da4bace9a627036334b734df6c8eed193fb347534a3e010547960e54",
+        "events": [
+          {
+            "info": "AENS.transfer",
+            "kind": "internal_call",
+            "transaction": "f86b2401a101000000000000000000000000000000000000000000000000000000000000000100a1027afb09c5f4d917ed650f4c97ce247c3bc718548358a607cb1f5858325f624bb0a10100000000000000000000000000000000000000000000000000000000000000020000",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "gas": 0,
+        "name": "longcontractname.chain",
+        "op": "transfer",
+        "owner": 1,
+        "result": "ok",
+        "root": "b9744cf73bd567e1dfefc8c1cc241ae066f0b3906e15cedc023238376b0d0847"
+      },
+      {
+        "arg": "0",
+        "cache_root": "dfcc12b0da4bace9a627036334b734df6c8eed193fb347534a3e010547960e54",
+        "events": [],
+        "gas": 0,
+        "name": "longcontractname.chain",
+        "op": "revoke",
+        "owner": 1,
+        "result": "name_not_owned",
+        "root": "b9744cf73bd567e1dfefc8c1cc241ae066f0b3906e15cedc023238376b0d0847"
+      },
+      {
+        "arg": "0",
+        "cache_root": "0e20998d6c52b15a4760536c9a77c4cc8652f913d334c077c23c0324745fff00",
+        "events": [
+          {
+            "info": "AENS.revoke",
+            "kind": "internal_call",
+            "transaction": null,
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "gas": 0,
+        "name": "longcontractname.chain",
+        "op": "revoke",
+        "owner": 2,
+        "result": "ok",
+        "root": "381b50adfaec99c5048df0220ba73b27f7e430e4ad090166209dff21da78a787"
+      },
+      {
+        "arg": "10",
+        "cache_root": "0e20998d6c52b15a4760536c9a77c4cc8652f913d334c077c23c0324745fff00",
+        "events": [],
+        "gas": 0,
+        "name": "longcontractname.chain",
+        "op": "update",
+        "owner": 2,
+        "result": "name_revoked",
+        "root": "381b50adfaec99c5048df0220ba73b27f7e430e4ad090166209dff21da78a787"
+      }
+    ]
+  },
+  "earlier": {
+    "initial": {
+      "accounts": [
+        {
+          "encoded": "d50a0107910100000000000000000000000000000000",
+          "key": "0000000000000000000000000000000000000000000000000000000000000001"
+        },
+        {
+          "encoded": "d60a030107910100000000000000000000000000000000",
+          "key": "0000000000000000000000000000000000000000000000000000000000000002"
+        }
+      ],
+      "cache": [
+        {
+          "encoded": "00",
+          "key": "10000000030a0000006612b1c760151f672fa19bdb64243daca543b7d8edd06bb4a9adeb7bb3adc63e73185fa635a98000080cb0d96dd73afd86eb63ba5a6df6eb9808"
+        }
+      ],
+      "cache_root": "786bf5cf4c5401cd8907301d2be69c36b324b2ec60e3bfd6de9840984fefe1ca",
+      "names": [
+        {
+          "encoded": "f02501a101000000000000000000000000000000000000000000000000000000000000000289074c52d444200940010133",
+          "key": "631d0051eccbd09bb69021da9450dbd8db415d4a357abdb35b18f3310be91aa900"
+        }
+      ],
+      "root": "3675cf69024bf3c875d66870f108a2a794766290392a0c23a1cb5c9930f0f556"
+    },
+    "steps": [
+      {
+        "arg": "134626899999999999999",
+        "cache_root": "786bf5cf4c5401cd8907301d2be69c36b324b2ec60e3bfd6de9840984fefe1ca",
+        "events": [],
+        "gas": 0,
+        "name": "mint.chain",
+        "op": "claim",
+        "owner": 1,
+        "result": "invalid_name_fee",
+        "root": "3675cf69024bf3c875d66870f108a2a794766290392a0c23a1cb5c9930f0f556"
+      },
+      {
+        "arg": "141358245000000000001",
+        "cache_root": "786bf5cf4c5401cd8907301d2be69c36b324b2ec60e3bfd6de9840984fefe1ca",
+        "events": [],
+        "gas": 0,
+        "name": "mint.chain",
+        "op": "claim",
+        "owner": 1,
+        "result": "name_fee_increment_too_low",
+        "root": "3675cf69024bf3c875d66870f108a2a794766290392a0c23a1cb5c9930f0f556"
+      },
+      {
+        "arg": "141358245000000000002",
+        "cache_root": "983e28fd90cff42887574c4cd1b1f56c3554f2e3a7ec94b897010a390c33dd9d",
+        "events": [
+          {
+            "info": "AENS.claim",
+            "kind": "internal_call",
+            "transaction": "f83d2002a1010000000000000000000000000000000000000000000000000000000000000001008a6d696e742e636861696e008907a9bd5ee121a350020001",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "134626900000000000001",
+            "info": "Name.refund",
+            "key": "0000000000000000000000000000000000000000000000000000000000000002",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "-141358245000000000002",
+            "info": "Name.lock",
+            "key": "0000000000000000000000000000000000000000000000000000000000000001",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "gas": 10,
+        "name": "mint.chain",
+        "op": "claim",
+        "owner": 1,
+        "result": "ok",
+        "root": "378a69bd22162c5ef8197eb106822b8fd27745e447cca0244fd97c65e54a58e2"
+      },
+      {
+        "arg": "148426157250000000003",
+        "cache_root": "983e28fd90cff42887574c4cd1b1f56c3554f2e3a7ec94b897010a390c33dd9d",
+        "events": [
+          {
+            "info": "AENS.claim",
+            "kind": "internal_call",
+            "transaction": "f83d2002a1010000000000000000000000000000000000000000000000000000000000000001008a6d696e742e636861696e0089080bd3a39f968514030001",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "141358245000000000002",
+            "info": "Name.refund",
+            "key": "0000000000000000000000000000000000000000000000000000000000000001",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "-148426157250000000003",
+            "info": "Name.lock",
+            "key": "0000000000000000000000000000000000000000000000000000000000000001",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "gas": 10,
+        "name": "mint.chain",
+        "op": "claim",
+        "owner": 1,
+        "result": "ok",
+        "root": "b4013eb8c622e8855900570511bfbecaf2de76687967094ad349a08cc611aee4"
+      },
+      {
+        "arg": "155847465112500000003",
+        "cache_root": "983e28fd90cff42887574c4cd1b1f56c3554f2e3a7ec94b897010a390c33dd9d",
+        "events": [],
+        "gas": 0,
+        "name": "mint.chain",
+        "op": "claim",
+        "owner": 2,
+        "result": "name_fee_increment_too_low",
+        "root": "b4013eb8c622e8855900570511bfbecaf2de76687967094ad349a08cc611aee4"
+      },
+      {
+        "arg": "155847465112500000004",
+        "cache_root": "983e28fd90cff42887574c4cd1b1f56c3554f2e3a7ec94b897010a390c33dd9d",
+        "events": [
+          {
+            "info": "AENS.claim",
+            "kind": "internal_call",
+            "transaction": "f83d2002a1010000000000000000000000000000000000000000000000000000000000000002008a6d696e742e636861696e00890872d16bcdf7a555040001",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "148426157250000000003",
+            "info": "Name.refund",
+            "key": "0000000000000000000000000000000000000000000000000000000000000001",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "-155847465112500000004",
+            "info": "Name.lock",
+            "key": "0000000000000000000000000000000000000000000000000000000000000002",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "gas": 10,
+        "name": "mint.chain",
+        "op": "claim",
+        "owner": 2,
+        "result": "ok",
+        "root": "e8592b44dc74d46aac1d861ba3b7d55ed4086259ce83d1206870211a41cf4c79"
+      },
+      {
+        "arg": "0",
+        "cache_root": "983e28fd90cff42887574c4cd1b1f56c3554f2e3a7ec94b897010a390c33dd9d",
+        "events": [],
+        "gas": 0,
+        "name": "longcontractname.chain",
+        "op": "claim",
+        "owner": 1,
+        "result": "illegal_name_fee",
+        "root": "e8592b44dc74d46aac1d861ba3b7d55ed4086259ce83d1206870211a41cf4c79"
+      },
+      {
+        "arg": "1",
+        "cache_root": "983e28fd90cff42887574c4cd1b1f56c3554f2e3a7ec94b897010a390c33dd9d",
+        "events": [],
+        "gas": 0,
+        "name": "longcontractname.chain",
+        "op": "claim",
+        "owner": 1,
+        "result": "illegal_salt_value",
+        "root": "e8592b44dc74d46aac1d861ba3b7d55ed4086259ce83d1206870211a41cf4c79"
+      },
+      {
+        "arg": "1",
+        "cache_root": "983e28fd90cff42887574c4cd1b1f56c3554f2e3a7ec94b897010a390c33dd9d",
+        "events": [],
+        "gas": 0,
+        "name": "longcontractname.chain",
+        "op": "claim",
+        "owner": 2,
+        "result": "illegal_salt_value",
+        "root": "e8592b44dc74d46aac1d861ba3b7d55ed4086259ce83d1206870211a41cf4c79"
+      },
+      {
+        "arg": "10",
+        "cache_root": "983e28fd90cff42887574c4cd1b1f56c3554f2e3a7ec94b897010a390c33dd9d",
+        "events": [],
+        "gas": 0,
+        "name": "longcontractname.chain",
+        "op": "update",
+        "owner": 1,
+        "result": "name_does_not_exist",
+        "root": "e8592b44dc74d46aac1d861ba3b7d55ed4086259ce83d1206870211a41cf4c79"
+      },
+      {
+        "arg": "2",
+        "cache_root": "983e28fd90cff42887574c4cd1b1f56c3554f2e3a7ec94b897010a390c33dd9d",
+        "events": [],
+        "gas": 0,
+        "name": "longcontractname.chain",
+        "op": "transfer",
+        "owner": 1,
+        "result": "name_does_not_exist",
+        "root": "e8592b44dc74d46aac1d861ba3b7d55ed4086259ce83d1206870211a41cf4c79"
+      },
+      {
+        "arg": "0",
+        "cache_root": "983e28fd90cff42887574c4cd1b1f56c3554f2e3a7ec94b897010a390c33dd9d",
+        "events": [],
+        "gas": 0,
+        "name": "longcontractname.chain",
+        "op": "revoke",
+        "owner": 1,
+        "result": "name_does_not_exist",
+        "root": "e8592b44dc74d46aac1d861ba3b7d55ed4086259ce83d1206870211a41cf4c79"
+      },
+      {
+        "arg": "0",
+        "cache_root": "983e28fd90cff42887574c4cd1b1f56c3554f2e3a7ec94b897010a390c33dd9d",
+        "events": [],
+        "gas": 0,
+        "name": "longcontractname.chain",
+        "op": "revoke",
+        "owner": 2,
+        "result": "name_does_not_exist",
+        "root": "e8592b44dc74d46aac1d861ba3b7d55ed4086259ce83d1206870211a41cf4c79"
+      },
+      {
+        "arg": "10",
+        "cache_root": "983e28fd90cff42887574c4cd1b1f56c3554f2e3a7ec94b897010a390c33dd9d",
+        "events": [],
+        "gas": 0,
+        "name": "longcontractname.chain",
+        "op": "update",
+        "owner": 2,
+        "result": "name_does_not_exist",
+        "root": "e8592b44dc74d46aac1d861ba3b7d55ed4086259ce83d1206870211a41cf4c79"
+      }
+    ]
+  }
+}
