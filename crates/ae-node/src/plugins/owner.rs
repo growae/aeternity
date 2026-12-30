@@ -13,7 +13,7 @@ use crate::{
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread::JoinHandle,
@@ -373,6 +373,44 @@ impl Drop for Owner {
     }
 }
 
+// OTP records only applications started by this ensure_all_started request.
+// The plan is topological. Walk it backwards so every path to a shared
+// dependency is known before visiting that dependency. An application
+// already running when the request entered a branch stays running.
+fn rollback_order<'a>(
+    plan: &'a Plan,
+    failed: &'a str,
+    attempted: &BTreeMap<(&str, &str), usize>,
+    settled: &BTreeMap<&str, usize>,
+) -> Vec<&'a str> {
+    let mut entered = BTreeMap::from([(failed, 0)]);
+    let mut order = Vec::new();
+    for package in plan.packages.iter().rev() {
+        let name = package.name.as_str();
+        let Some(&since) = entered.get(name) else {
+            continue;
+        };
+        if name != failed && package.executable.is_some() {
+            order.push(name);
+        }
+        for (dependency, _) in package.plugin_dependencies() {
+            let dependency = dependency.as_str();
+            let Some(&requested) = attempted.get(&(name, dependency)) else {
+                continue;
+            };
+            let start = since.max(requested);
+            if settled.get(dependency).is_some_and(|&end| end > start) {
+                entered
+                    .entry(dependency)
+                    .and_modify(|at| *at = (*at).min(start))
+                    .or_insert(start);
+            }
+        }
+    }
+    order.sort_unstable_by_key(|name| std::cmp::Reverse(settled[*name]));
+    order
+}
+
 async fn supervise(
     plan: Plan,
     cache: updates::Client,
@@ -410,16 +448,18 @@ async fn supervise(
     // package once, so there is at most one waiter or startup per package.
     let mut pending: VecDeque<_> = plan.packages.iter().collect();
     let mut waiting = BTreeMap::<&str, Vec<_>>::new();
-    let mut settled = BTreeSet::new();
+    let mut settled = BTreeMap::new();
+    let mut sequence = 0usize;
+    let mut rollbacks = Vec::new();
     let mut starting = FuturesUnordered::new();
     // Each runnable application makes an independent ensure_all_started
     // request. A consumer reaching an edge for the first time can demand
     // a new start after an earlier explicit refusal. Existing waiters
     // share the original result. No timers or background retries.
-    let mut attempted = BTreeSet::new();
+    let mut attempted = BTreeMap::new();
     let mut declined = BTreeMap::new();
     while shared.usable() {
-        let completed = if let Some(package) = pending.pop_front() {
+        let (completed, failed) = if let Some(package) = pending.pop_front() {
             let dependency = {
                 let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                 // A known missing name after a pending worker cannot mask
@@ -427,11 +467,17 @@ async fn supervise(
                 package
                     .plugin_dependencies()
                     .find_map(|(name, _)| match state.packages.get(name) {
-                        Some(_) if !settled.contains(name.as_str()) => Some(Err(name.as_str())),
+                        Some(status)
+                            if !settled.contains_key(name.as_str())
+                                && !matches!(status.phase, Phase::Active | Phase::Data) =>
+                        {
+                            Some(Err(name.as_str()))
+                        }
                         Some(_)
                             if package.executable.is_some()
                                 && declined.contains_key(name.as_str())
-                                && !attempted.contains(&(package.name.as_str(), name.as_str())) =>
+                                && !attempted
+                                    .contains_key(&(package.name.as_str(), name.as_str())) =>
                         {
                             Some(Err(name.as_str()))
                         }
@@ -449,7 +495,7 @@ async fn supervise(
             };
             let failure = match dependency {
                 Some(Err(name)) => {
-                    attempted.insert((package.name.as_str(), name));
+                    attempted.insert((package.name.as_str(), name), sequence);
                     if let Some(retry) = declined.remove(name) {
                         settled.remove(name);
                         pending.push_front(retry);
@@ -510,13 +556,14 @@ async fn supervise(
                 starting.push(async move { (package, started.await.unwrap_or(Err(Error::Join))) });
                 continue;
             }
-            package.name.as_str()
+            (package.name.as_str(), package.executable.is_some())
         } else {
             let Some((package, started)) = starting.next().await else {
                 debug_assert!(waiting.is_empty());
                 break;
             };
             let name = package.name.as_str();
+            let failed = started.is_err();
             if let Err(error) = started {
                 if error == Error::StartFailed {
                     // Join the declined process before releasing its waiters.
@@ -533,9 +580,45 @@ async fn supervise(
                 }
                 first_error.get_or_insert(error);
             }
-            name
+            (name, failed)
         };
-        settled.insert(completed);
+        sequence += 1;
+        settled.insert(completed, sequence);
+        if failed {
+            let mut rollback = Vec::new();
+            for name in rollback_order(&plan, completed, &attempted, &settled) {
+                let Some(index) = workers.iter().position(|(n, _, _)| *n == name) else {
+                    continue;
+                };
+                // Admission and call acceptance use the same lock. Preserve
+                // accepted tickets, but never issue another call or Stop.
+                let mut active = false;
+                shared.update(name, |s| {
+                    if s.phase == Phase::Active {
+                        s.phase = Phase::Stopping;
+                        active = true;
+                    }
+                });
+                if active {
+                    let (_, stop, worker) = workers.remove(index);
+                    rollback.push((stop, worker));
+                }
+            }
+            if !rollback.is_empty() {
+                // Each task takes exclusive ownership of its workers. Join
+                // them in order without delaying unrelated startup branches.
+                rollbacks.push(tokio::spawn(async move {
+                    let mut first = None;
+                    for (stop, worker) in rollback {
+                        stop.send_replace(true);
+                        if let Err(error) = worker.await.unwrap_or(Err(Error::Join)) {
+                            first.get_or_insert(error);
+                        }
+                    }
+                    first.map_or(Ok(()), Err)
+                }));
+            }
+        }
         if let Some(dependents) = waiting.remove(completed) {
             pending.extend(dependents);
         }
@@ -550,6 +633,11 @@ async fn supervise(
         tokio::select! { _ = closing.changed() => {}, _ = tokio::time::sleep(Duration::from_millis(5)) => {} }
     }
     shared.close();
+    for task in rollbacks {
+        if let Err(error) = task.await.unwrap_or(Err(Error::Join)) {
+            first_error.get_or_insert(error);
+        }
+    }
     // Close all admission first, then settle and join in reverse dependency
     // order. An accepted active call retains its original deadline and ticket.
     for (_, stop, task) in workers.into_iter().rev() {
@@ -674,7 +762,9 @@ async fn process(
         }
     }
     let _ = ready.send(started);
-    while result.is_ok() && !*stop.borrow() {
+    // Rollback has closed this package to new calls but the application
+    // is still live. Drain its bounded accepted queue before sending Stop.
+    while result.is_ok() && (!*stop.borrow() || (shared.usable() && !calls.is_empty())) {
         tokio::select! {
             _ = stop.changed() => {},
             message = session.incoming.recv() => {
