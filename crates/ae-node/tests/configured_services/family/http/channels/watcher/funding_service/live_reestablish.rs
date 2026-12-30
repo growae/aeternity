@@ -1,5 +1,6 @@
 use super::*;
 use ae_channels::{
+    adjustment::Kind as Change,
     codec::{Message, Reestablish},
     noise::session,
     opening::reconnect::Binding,
@@ -15,12 +16,40 @@ use ae_node::channels::{
 #[derive(Clone, Copy)]
 pub(super) enum Scenario {
     Repeat,
+    Routed { change: Change, expire: bool },
     Interrupted(Interrupted),
     Settlement { reconnect: bool },
     WrongChain,
     UnknownChannel,
     Invalid,
     Unsigned,
+}
+
+#[tokio::test]
+async fn routed_reconnect_waits_for_deposit_signing_to_leave_the_transition() {
+    super::run(Case::LiveReestablish(Scenario::Routed {
+        change: Change::Deposit,
+        expire: false,
+    }))
+    .await;
+}
+
+#[tokio::test]
+async fn routed_reconnect_waits_for_withdraw_signing_to_leave_the_transition() {
+    super::run(Case::LiveReestablish(Scenario::Routed {
+        change: Change::Withdraw,
+        expire: false,
+    }))
+    .await;
+}
+
+#[tokio::test]
+async fn routed_reconnect_expiring_during_signing_keeps_the_current_peer() {
+    super::run(Case::LiveReestablish(Scenario::Routed {
+        change: Change::Deposit,
+        expire: true,
+    }))
+    .await;
 }
 
 #[derive(Clone, Copy)]
@@ -147,6 +176,166 @@ async fn closing_responder_reports_missing_peer_signatures_on_current_transport(
     super::run(Case::LiveReestablish(Scenario::Unsigned)).await;
 }
 
+async fn routed(
+    handle: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    a: Established,
+    b: Established,
+    mut client: Receiver,
+    change: Change,
+    expire: bool,
+) {
+    use ae_channels::opening::reconnect::{self as transport, Listener};
+    let binding = Binding {
+        chain: *b.channel.negotiation().chain_hash(),
+        channel: b.channel.id(),
+    };
+    let old = b.channel.sender().unwrap();
+    let initial = b.channel.cache().fetch(deadline()).await.unwrap().state;
+    let raw = initial.latest_signed().unwrap().1.encode();
+    let mut owner = handle.start_channel_updates(b, Default::default()).unwrap();
+    let admission = Admission::new(2, 2);
+    let router = Router::new(Default::default()).unwrap();
+    let budget = Budget::new(8 << 20, 8 << 20).unwrap();
+    let manager = Manager::new(
+        router.clone(),
+        budget.clone(),
+        Intake::new(2).unwrap(),
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+    let listener = Listener::listen(
+        "127.0.0.1:0".parse().unwrap(),
+        binding,
+        &admission,
+        &manager.handle(),
+        &router,
+    )
+    .unwrap();
+    let mut peer = transport::connect(
+        listener.local_addr(),
+        binding,
+        &admission,
+        budget,
+        Default::default(),
+        deadline(),
+    )
+    .await
+    .unwrap();
+    let body = Reestablish {
+        chain_hash: &binding.chain,
+        channel_id: &binding.channel,
+        tx: &raw,
+    };
+    peer.sender()
+        .try_send(&Message::ChannelReestablish(body.clone()), deadline())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let (transport, first) = listener.wait(deadline()).await.unwrap();
+
+    adjustment_flow::prepare(&owner.handle, &mut client, change, None).await;
+    let until = if expire {
+        Instant::now() + Duration::from_millis(500)
+    } else {
+        deadline()
+    };
+    let mut receipt = owner
+        .handle
+        .attach_responder(transport, first, until)
+        .unwrap();
+    // The next command fences attachment delivery. The pending transport
+    // must survive handing off the owner without replacing the current peer.
+    owner
+        .handle
+        .handoff(deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let mut paused = owner
+        .finish(deadline())
+        .await
+        .unwrap()
+        .into_handoff()
+        .unwrap();
+    assert!(matches!(paused.reason, service::Reason::Requested));
+    assert_eq!(paused.session.phase(), Phase::AwaitingSignature);
+    assert_eq!(paused.session.pending_inputs(), 1);
+    assert_eq!(
+        paused.session.reports().signing_request().unwrap().tag,
+        change.tag()
+    );
+    assert!(old.is_running());
+    if expire {
+        tokio::time::sleep_until(until).await;
+    }
+    let owner = handle
+        .resume_channel_updates(paused, Default::default())
+        .unwrap();
+    retirement_overlap::close_responder(
+        handle,
+        network,
+        binding,
+        initial.clone(),
+        &owner.handle,
+        &mut client,
+    )
+    .await;
+
+    if expire {
+        assert!(matches!(
+            receipt.wait(deadline()).await,
+            Err(service::CommandError::Timeout)
+        ));
+        assert!(old.is_running());
+    } else {
+        assert!(matches!(
+            receipt.wait(deadline()).await.unwrap(),
+            service::Reply::Done
+        ));
+        assert_eq!(
+            client.recv(deadline()).await.unwrap().message.info,
+            Payload::Info("channel_reestablished".into())
+        );
+        assert_eq!(
+            peer.receive(deadline()).await.unwrap().message().unwrap(),
+            Message::ChannelReestablishAck(body)
+        );
+        assert!(!old.is_running());
+    }
+    let mut paused = chain_events::take(owner).await;
+    let session = &mut paused.session;
+    assert_eq!(session.phase(), Phase::Closing);
+    assert!(session.peer_connected());
+    assert_eq!(
+        session.reports().signing_request().map(|r| r.tag),
+        expire.then(|| change.tag())
+    );
+    assert_eq!(session.state().hash(), initial.hash());
+    assert_eq!(
+        session
+            .cache()
+            .fetch(deadline())
+            .await
+            .unwrap()
+            .state
+            .latest_signed()
+            .unwrap(),
+        initial.latest_signed().unwrap()
+    );
+    tokio::join!(a.shutdown(), paused.session.shutdown(), peer.shutdown());
+    manager.shutdown().await;
+    within(async {
+        while admission.admitted().unwrap() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
 async fn receive(peer: &mut Session) -> session::Received {
     loop {
         match peer.next_event(deadline()).await.unwrap() {
@@ -204,6 +393,9 @@ pub(super) async fn run(
     b: Established,
     mut client: Receiver,
 ) {
+    if let Scenario::Routed { change, expire } = scenario {
+        return Box::pin(routed(handle, network, a, b, client, change, expire)).await;
+    }
     let binding = Binding {
         chain: *b.channel.negotiation().chain_hash(),
         channel: b.channel.id(),
@@ -255,6 +447,7 @@ pub(super) async fn run(
     let mut channel = binding.channel;
     let mut tx = raw.as_slice();
     let error = match scenario {
+        Scenario::Routed { .. } => unreachable!(),
         Scenario::Repeat | Scenario::Interrupted(_) | Scenario::Settlement { .. } => None,
         Scenario::WrongChain => {
             chain[0] ^= 1;
