@@ -280,3 +280,30 @@ fn numeric_fields_keep_unsigned_precision_and_exact_resource_costs() {
         assert_eq!((budget.json.get(), budget.work.get()), (0, 0));
     }
 }
+
+#[test]
+fn pending_oracle_text_charges_normalized_json_before_emission() {
+    for raw in [
+        (0..=255u8).collect::<Vec<_>>(),
+        "é𐀀\u{2028}\u{2029}\r\n\t\u{8}\u{c}\"\\\0"
+            .as_bytes()
+            .repeat(10),
+        [0xed, 0xa0, b'x', 0xc0, 0x80, b'\n', 0xff].repeat(120),
+    ] {
+        let expected = super::super::text::binary(&raw);
+        let encoded =
+            super::super::response::escape_separators(serde_json::to_string(&expected).unwrap());
+        let width = encoded.len() - 2 + 64;
+        let work = 2 * raw.len();
+        let render = |bytes, work| {
+            let budget = Budget {
+                json: Cell::new(bytes),
+                work: Cell::new(work),
+            };
+            budget.string(&raw)
+        };
+        assert_eq!(render(width, work).unwrap(), Value::String(expected));
+        assert_eq!(render(width - 1, work), Err(Error::ResourceLimit));
+        assert_eq!(render(width, work - 1), Err(Error::ResourceLimit));
+    }
+}

@@ -23,17 +23,38 @@
 // Non-strict JSX string cleaning, pinned 3074d4865b3385a050badf7828ad31490d860df5.
 // Call this at JSON emission, after parsing/lookup against the original bytes.
 // Each input byte produces at most three UTF-8 output bytes.
-pub(super) fn binary(mut bytes: &[u8]) -> String {
+pub(super) fn binary(bytes: &[u8]) -> String {
     let mut output = String::with_capacity(bytes.len());
+    visit(bytes, |chunk| output.push_str(chunk));
+    output
+}
+
+// Width inside the quotes after JSON escaping and escape_separators.
+// Walk the same normalized chunks as binary without allocating the text.
+pub(super) fn json_width(bytes: &[u8]) -> usize {
+    let mut width = 0usize;
+    visit(bytes, |chunk| {
+        for c in chunk.chars() {
+            width = width.saturating_add(match c {
+                '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+                '\0'..='\u{1f}' | '\u{2028}' | '\u{2029}' => 6,
+                _ => c.len_utf8(),
+            });
+        }
+    });
+    width
+}
+
+fn visit(mut bytes: &[u8], mut append: impl FnMut(&str)) {
     while !bytes.is_empty() {
         match std::str::from_utf8(bytes) {
             Ok(valid) => {
-                output.push_str(valid);
+                append(valid);
                 break;
             }
             Err(error) => {
                 let (valid, rest) = bytes.split_at(error.valid_up_to());
-                output.push_str(std::str::from_utf8(valid).expect("validated UTF-8 prefix"));
+                append(std::str::from_utf8(valid).expect("validated UTF-8 prefix"));
                 bytes = rest;
             }
         }
@@ -54,10 +75,9 @@ pub(super) fn binary(mut bytes: &[u8]) -> String {
                 .take_while(|&&byte| (0x80..=0xbf).contains(&byte))
                 .count()
         };
-        output.push('\u{fffd}');
+        append("\u{fffd}");
         bytes = &bytes[consumed..];
     }
-    output
 }
 
 #[cfg(test)]

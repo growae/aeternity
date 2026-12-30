@@ -85,8 +85,17 @@ impl Budget {
         Self::take(&self.json, n)
     }
     fn string(&self, raw: &[u8]) -> Result<Value, Error> {
-        self.charge(raw.len().saturating_mul(6).saturating_add(64))?;
         self.work(raw.len())?;
+        // A pending oracle query includes both plain text and encoded_tx.
+        // Keep the small field allowance, but measure large strings before
+        // allocating so ordinary text is not charged as all control bytes.
+        let width = if raw.len() <= 64 {
+            raw.len() * 6
+        } else {
+            self.work(raw.len())?;
+            super::text::json_width(raw)
+        };
+        self.charge(width.saturating_add(64))?;
         Ok(Value::String(super::text::binary(raw)))
     }
     fn number_cost(&self, width: usize) -> Result<(), Error> {

@@ -312,3 +312,17 @@ fn account_paths_groups_decode_priority_and_render_limits_are_explicit() {
         503
     );
 }
+
+#[path = "../../../tests/common/pending_oracle.rs"]
+mod oracle_pages;
+
+#[test]
+fn pending_oracle_account_preserves_complete_native_pages() {
+    oracle_pages::check(|pool, sender, v3, strings| {
+        let key = api::encode(ApiType::AccountPubkey, sender.as_ref());
+        let operation = Operation::Pending(key.into_bytes());
+        let page = pool.pending_account(sender, PoolLimits::default()).unwrap();
+        let response = render(&operation, Reply::Pending(page), v3, strings);
+        (response.status, response.body)
+    });
+}

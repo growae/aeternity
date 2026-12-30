@@ -143,3 +143,20 @@ fn pending_local_capacity_and_owner_failures_are_distinct_from_invalid_transacti
     assert_eq!(stopped.headers["retry-after"], "30");
     assert_eq!(failure(worker::Error::Disconnected).status, 500);
 }
+
+#[path = "../../../tests/common/pending_oracle.rs"]
+mod oracle_pages;
+
+#[test]
+fn pending_oracle_pool_preserves_complete_native_pages() {
+    oracle_pages::check(|pool, _, v3, strings| {
+        let page = pool.pending(Default::default()).unwrap();
+        let response = internal::finish(
+            internal::Operation::PendingTransactions,
+            v3,
+            strings,
+            render(&page),
+        );
+        (response.status, response.body)
+    });
+}
