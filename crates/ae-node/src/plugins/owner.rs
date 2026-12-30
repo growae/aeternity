@@ -10,9 +10,10 @@ use crate::{
     },
     operational_log, runtime,
 };
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread::JoinHandle,
@@ -403,36 +404,62 @@ async fn supervise(
     // Startup can reveal additional failures after the plan has been
     // assembled. Keep their causes local to this activation attempt.
     let mut unavailable = plan.unavailable_dependencies.clone();
-    for package in &plan.packages {
-        if !shared.usable() {
-            break;
-        }
-        let dependency = {
-            let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-            // OTP checks dependencies in declaration order. A worker that
-            // failed to start may precede a known missing application.
-            package.plugin_dependencies().find_map(|(name, _)| {
-                unavailable.get(name).cloned().or_else(|| {
-                    state
-                        .packages
-                        .get(name)
-                        // A missing optional application is skipped. A staged
-                        // dependency must still have started successfully.
-                        .map_or_else(
-                            || !package.optional_applications.contains(name),
-                            |s| !matches!(s.phase, Phase::Active | Phase::Data),
-                        )
-                        .then(|| name.clone())
-                })
-            })
-        };
-        if let Some(name) = dependency {
-            Arc::make_mut(&mut unavailable).insert(package.name.clone(), name.clone());
-            // Data applications are only loaded. A runnable consumer must
-            // still report the original failing application through them.
-            if package.executable.is_some() {
-                let error = Error::DependencyFailed(name);
-                // A blocked consumer has no process to report its failure.
+    // aeu_plugins starts each runnable application independently. Park
+    // each consumer at its first unresolved dependency, leaving unrelated
+    // branches free to start. The catalog's bounded DAG contains each
+    // package once, so there is at most one waiter or startup per package.
+    let mut pending: VecDeque<_> = plan.packages.iter().collect();
+    let mut waiting = BTreeMap::<&str, Vec<_>>::new();
+    let mut settled = BTreeSet::new();
+    let mut starting = FuturesUnordered::new();
+    while shared.usable() {
+        let completed = if let Some(package) = pending.pop_front() {
+            let dependency = {
+                let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                // A known missing name after a pending worker cannot mask
+                // that worker's own startup result. Check declared order.
+                package
+                    .plugin_dependencies()
+                    .find_map(|(name, _)| match state.packages.get(name) {
+                        Some(_) if !settled.contains(name.as_str()) => Some(Err(name.as_str())),
+                        Some(status) => unavailable
+                            .get(name)
+                            .cloned()
+                            .or_else(|| {
+                                (!matches!(status.phase, Phase::Active | Phase::Data))
+                                    .then(|| name.clone())
+                            })
+                            .map(Ok),
+                        None => (!package.optional_applications.contains(name))
+                            .then(|| Ok(name.clone())),
+                    })
+            };
+            let failure = match dependency {
+                Some(Err(name)) => {
+                    waiting.entry(name).or_default().push(package);
+                    continue;
+                }
+                Some(Ok(name)) => {
+                    // A data application can be loaded even when a runnable
+                    // consumer must report a failure through it.
+                    Arc::make_mut(&mut unavailable).insert(package.name.clone(), name.clone());
+                    Some(Error::DependencyFailed(name))
+                }
+                None => None,
+            };
+            if package.executable.is_none() {
+                match package.verify() {
+                    Ok(()) => shared.update(&package.name, |s| s.phase = Phase::Data),
+                    Err(error) => {
+                        shared.update(&package.name, |s| {
+                            s.phase = Phase::Failed;
+                            s.failure = Some(error.clone());
+                            s.joined = true;
+                        });
+                        first_error.get_or_insert(error);
+                    }
+                }
+            } else if let Some(error) = failure {
                 Host::report(logging.as_ref(), &package.name, Err(&error));
                 shared.update(&package.name, |s| {
                     s.phase = Phase::Failed;
@@ -440,44 +467,50 @@ async fn supervise(
                     s.joined = true;
                 });
                 first_error.get_or_insert(error);
+            } else {
+                let host = Host::new(
+                    package.clone(),
+                    plan.clone(),
+                    cache.clone(),
+                    shared.parent.clone(),
+                    logging.clone(),
+                );
+                let (ready, started) = oneshot::channel();
+                let (stop, stopped) = watch::channel(false);
+                let task = tokio::spawn(process(
+                    host,
+                    shared.clone(),
+                    receivers.remove(&package.name).expect("runnable receiver"),
+                    stopped,
+                    ready,
+                    incoming_bytes.clone(),
+                    outgoing_bytes.clone(),
+                ));
+                // Consumers are spawned only after their dependencies are
+                // ready, so reverse spawn order remains a valid stop order.
+                workers.push((stop, task));
+                starting.push(async move {
+                    (
+                        package.name.as_str(),
+                        started.await.unwrap_or(Err(Error::Join)),
+                    )
+                });
                 continue;
             }
-        }
-        if package.executable.is_none() {
-            match package.verify() {
-                Ok(()) => shared.update(&package.name, |s| s.phase = Phase::Data),
-                Err(error) => {
-                    shared.update(&package.name, |s| {
-                        s.phase = Phase::Failed;
-                        s.failure = Some(error.clone());
-                        s.joined = true;
-                    });
-                    first_error.get_or_insert(error);
-                }
+            package.name.as_str()
+        } else {
+            let Some((name, started)) = starting.next().await else {
+                debug_assert!(waiting.is_empty());
+                break;
+            };
+            if let Err(error) = started {
+                first_error.get_or_insert(error);
             }
-            continue;
-        }
-        let host = Host::new(
-            package.clone(),
-            plan.clone(),
-            cache.clone(),
-            shared.parent.clone(),
-            logging.clone(),
-        );
-        let (ready, started) = oneshot::channel();
-        let (stop, stopped) = watch::channel(false);
-        let task = tokio::spawn(process(
-            host,
-            shared.clone(),
-            receivers.remove(&package.name).expect("runnable receiver"),
-            stopped,
-            ready,
-            incoming_bytes.clone(),
-            outgoing_bytes.clone(),
-        ));
-        workers.push((stop, task));
-        if let Err(error) = started.await.unwrap_or(Err(Error::Join)) {
-            first_error.get_or_insert(error);
+            name
+        };
+        settled.insert(completed);
+        if let Some(dependents) = waiting.remove(completed) {
+            pending.extend(dependents);
         }
     }
     loop {

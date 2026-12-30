@@ -1643,6 +1643,7 @@ async fn plugin_direct_scope_leaves_an_installed_grandchild_idle_until_selected(
     let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
     let handle = running.plugins();
     active(&handle, "healthy").await;
+    wait_for_plugin_start_results(&handle).await;
     for name in ["leaf", "bridge", "outer"] {
         assert_eq!(call(&handle, name, "state", json!({})).await["name"], name);
     }
@@ -1818,6 +1819,7 @@ async fn plugin_activation_path_preserves_loaded_data_and_failed_worker_cause() 
             .any(|p| p.name == "bad" && p.joined)
     })
     .await;
+    wait_for_plugin_start_results(&handle).await;
     let snapshot = handle.status();
     assert_eq!(snapshot.packages.len(), 7);
     let status = |name: &str| snapshot.packages.iter().find(|p| p.name == name).unwrap();
@@ -1884,6 +1886,7 @@ async fn plugin_activation_path_orders_runtime_and_missing_dependencies() {
             .any(|p| p.name == "second" && p.joined)
     })
     .await;
+    wait_for_plugin_start_results(&handle).await;
     let snapshot = handle.status();
     for (name, cause) in [("first", "bad"), ("second", "missing")] {
         let p = snapshot.packages.iter().find(|p| p.name == name).unwrap();
@@ -2648,6 +2651,7 @@ async fn plugin_optional_application_is_local_to_each_consumer() {
     let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
     let handle = running.plugins();
     active(&handle, "healthy").await;
+    wait_for_plugin_start_results(&handle).await;
     let snapshot = handle.status();
     let status = |name: &str| snapshot.packages.iter().find(|p| p.name == name).unwrap();
     assert_eq!(snapshot.packages.len(), 3);
@@ -2737,6 +2741,7 @@ async fn plugin_optional_application_keeps_the_first_actual_start_failure() {
     let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
     let handle = running.plugins();
     active(&handle, "healthy").await;
+    wait_for_plugin_start_results(&handle).await;
     let snapshot = handle.status();
     let status = |name: &str| snapshot.packages.iter().find(|p| p.name == name).unwrap();
     assert_eq!(status("bad").failure, Some(plugins::Error::StartFailed));
@@ -2852,6 +2857,7 @@ async fn plugin_host_application_retains_real_dependency_errors_and_optional_omi
     let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
     let handle = running.plugins();
     active(&handle, "worker").await;
+    wait_for_plugin_start_results(&handle).await;
     let snapshot = handle.status();
     let status = |name: &str| snapshot.packages.iter().find(|p| p.name == name).unwrap();
     assert_eq!(snapshot.packages.len(), 3);
@@ -2953,4 +2959,236 @@ async fn plugin_missing_dependencies_reports_one_complete_plan_error_then_recove
     }
     assert!(within(running.shutdown()).await.unwrap().status().joined);
     assert!(handle.status().packages.iter().all(|p| p.joined));
+}
+
+// Independent roots can publish readiness in either order. A test checking
+// all siblings must observe each startup result before taking its snapshot.
+async fn wait_for_plugin_start_results(handle: &plugins::Handle) {
+    until(|| {
+        handle.status().packages.iter().all(|p| {
+            matches!(p.phase, Phase::Active | Phase::Data) || (p.phase == Phase::Failed && p.joined)
+        })
+    })
+    .await;
+}
+
+fn hold_plugin_starts(lab: &Lab, names: &[&str]) {
+    let mut config = lab.config();
+    for entry in config["system"]["plugins"].as_array_mut().unwrap() {
+        if names.contains(&entry["name"].as_str().unwrap()) {
+            entry["config"]["mode"] = json!("hold_start");
+        }
+    }
+    lab.write("node.json", &config);
+}
+
+fn release_plugin(lab: &Lab, name: &str, decline: bool) {
+    if decline {
+        std::fs::write(lab.0.join(format!("{name}.decline")), b"decline").unwrap();
+    }
+    std::fs::write(lab.0.join(format!("{name}.release")), b"release").unwrap();
+}
+
+async fn while_plugin_starts_held(
+    lab: &Lab,
+    handle: &plugins::Handle,
+    gates: &[&str],
+    active_name: &str,
+) {
+    // The worker writes its marker before Ready and cannot proceed without
+    // the release file. The deadline bounds a regression that would deadlock.
+    let observed = tokio::time::timeout(Duration::from_secs(4), async {
+        until(|| {
+            gates
+                .iter()
+                .all(|name| lab.0.join(format!("{name}.entered")).exists())
+        })
+        .await;
+        active(handle, active_name).await;
+    })
+    .await;
+    if observed.is_err() {
+        for name in gates {
+            release_plugin(lab, name, false);
+        }
+        panic!("independent plugin {active_name} did not activate while {gates:?} were held");
+    }
+    let snapshot = handle.status();
+    for name in gates {
+        let status = snapshot.packages.iter().find(|p| p.name == *name).unwrap();
+        assert_eq!(status.phase, Phase::Starting);
+        assert!(status.process_id.is_some());
+    }
+}
+
+#[tokio::test]
+async fn plugin_parallel_activation_serves_other_branches_with_shared_and_optional_dependencies() {
+    let lab = lab();
+    for name in ["slow", "second", "fast"] {
+        package(&lab, name, "1", true, json!([]));
+    }
+    package(
+        &lab,
+        "main",
+        "1",
+        true,
+        json!([{"name":"slow"},{"name":"second"}]),
+    );
+    mark_optional_applications(&lab, "main", &["slow"]);
+    package(&lab, "other", "1", true, json!([{"name":"second"}]));
+    package(&lab, "side", "1", true, json!([{"name":"fast"}]));
+    select(&lab, &["main", "other", "slow", "second", "fast", "side"]);
+    hold_plugin_starts(&lab, &["slow", "second"]);
+    // Use the exact package and edge counts and one full frame per I/O
+    // direction. Parallel startup shares the same global credit pools.
+    let limits = plugins::Limits {
+        active_packages: 6,
+        dependency_edges: 4,
+        frame_bytes: 32_768,
+        total_frame_bytes: 4 * (32_768 + 4),
+        queued_calls: 1,
+        ..Default::default()
+    };
+    let running = launch(plan(&lab, limits).open().unwrap()).await;
+    let handle = running.plugins();
+    while_plugin_starts_held(&lab, &handle, &["slow", "second"], "side").await;
+    assert_eq!(
+        call(&handle, "side", "increment", json!({})).await["counter"],
+        1
+    );
+    for name in ["main", "other"] {
+        assert!(matches!(
+            handle.call(name, "state", json!({})),
+            Err(plugins::Error::Unavailable)
+        ));
+    }
+    release_plugin(&lab, "second", false);
+    while_plugin_starts_held(&lab, &handle, &["slow"], "other").await;
+    assert_eq!(
+        call(&handle, "other", "increment", json!({})).await["counter"],
+        1
+    );
+    let status = handle.status();
+    let main = status.packages.iter().find(|p| p.name == "main").unwrap();
+    assert_eq!(main.phase, Phase::Prepared);
+    assert!(main.process_id.is_none() && main.failure.is_none());
+    release_plugin(&lab, "slow", false);
+    active(&handle, "main").await;
+    assert_eq!(
+        call(&handle, "main", "increment", json!({})).await["counter"],
+        1
+    );
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+    let snapshot = handle.status();
+    assert!(snapshot.joined && snapshot.failure.is_none());
+    assert_eq!(snapshot.packages.len(), 6);
+    assert!(snapshot.packages.iter().all(|p| p.joined));
+    let rows = events(&lab);
+    let index = |event: &str, name: &str| {
+        let prefix = format!("{event}:{name}:");
+        assert_eq!(
+            rows.iter().filter(|row| row.starts_with(&prefix)).count(),
+            1
+        );
+        rows.iter()
+            .position(|row| row.starts_with(&prefix))
+            .unwrap()
+    };
+    for (dependency, consumer) in [
+        ("second", "main"),
+        ("slow", "main"),
+        ("second", "other"),
+        ("fast", "side"),
+    ] {
+        assert!(index("start", dependency) < index("start", consumer));
+        assert!(index("stop", consumer) < index("stop", dependency));
+    }
+}
+
+#[tokio::test]
+async fn plugin_parallel_activation_distinguishes_early_absence_from_nested_decline() {
+    let lab = lab();
+    package(&lab, "slow", "1", true, json!([]));
+    package(&lab, "library", "1", false, json!([{"name":"slow"}]));
+    package(
+        &lab,
+        "main",
+        "1",
+        true,
+        json!([{"name":"library"},{"name":"missing"}]),
+    );
+    package(
+        &lab,
+        "early",
+        "1",
+        true,
+        json!([{"name":"missing"},{"name":"library"}]),
+    );
+    package(&lab, "fast", "1", true, json!([]));
+    select(&lab, &["main", "early", "slow", "missing", "fast"]);
+    hold_plugin_starts(&lab, &["slow"]);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    while_plugin_starts_held(&lab, &handle, &["slow"], "fast").await;
+    let before = handle.status();
+    let early = before.packages.iter().find(|p| p.name == "early").unwrap();
+    assert_eq!(
+        early.failure,
+        Some(plugins::Error::DependencyFailed("missing".into()))
+    );
+    assert!(early.joined && early.process_id.is_none());
+    let main = before.packages.iter().find(|p| p.name == "main").unwrap();
+    assert!(main.failure.is_none() && main.process_id.is_none() && main.phase == Phase::Prepared);
+    release_plugin(&lab, "slow", true);
+    wait_for_plugin_start_results(&handle).await;
+    let after = handle.status();
+    let status = |name: &str| after.packages.iter().find(|p| p.name == name).unwrap();
+    assert_eq!(status("slow").failure, Some(plugins::Error::StartFailed));
+    assert_eq!(
+        status("main").failure,
+        Some(plugins::Error::DependencyFailed("slow".into()))
+    );
+    assert!(status("main").process_id.is_none());
+    assert_eq!(status("library").phase, Phase::Data);
+    assert_eq!(after.failure, early.failure);
+    assert_eq!(
+        call(&handle, "fast", "increment", json!({})).await["counter"],
+        1
+    );
+    assert!(within(running.shutdown()).await.is_err());
+    assert_eq!(handle.status().failure, early.failure);
+    assert!(handle.status().packages.iter().all(|p| p.joined));
+}
+
+#[tokio::test]
+async fn plugin_parallel_activation_closes_admission_and_joins_without_starting_waiters() {
+    let lab = lab();
+    package(&lab, "slow", "1", true, json!([]));
+    package(&lab, "main", "1", true, json!([{"name":"slow"}]));
+    package(&lab, "fast", "1", true, json!([]));
+    select(&lab, &["main", "slow", "fast"]);
+    hold_plugin_starts(&lab, &["slow"]);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    while_plugin_starts_held(&lab, &handle, &["slow"], "fast").await;
+    let close = async {
+        until(|| handle.status().closing).await;
+        let call = handle.call("fast", "state", json!({}));
+        release_plugin(&lab, "slow", false);
+        assert!(matches!(call, Err(plugins::Error::Closed)));
+    };
+    let (result, ()) = within(async { tokio::join!(running.shutdown(), close) }).await;
+    assert!(result.unwrap().status().joined);
+    let status = handle.status();
+    assert!(status.joined && status.packages.iter().all(|p| p.joined));
+    assert!(
+        status
+            .packages
+            .iter()
+            .find(|p| p.name == "main")
+            .unwrap()
+            .process_id
+            .is_none()
+    );
+    assert!(events(&lab).iter().all(|row| !row.contains(":main:")));
 }
