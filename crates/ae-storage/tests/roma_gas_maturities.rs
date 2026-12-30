@@ -26,10 +26,10 @@ fn empty() -> Trees {
 }
 
 // Mainnet headers are contiguous. The original OTP run supplies the fee
-// closures through 30348 and the two later fraud reports needed for payout.
+// closures through 30528 and the two later fraud reports needed for payout.
 fn headers() -> Vec<KeyHeader> {
     let raw = include_bytes!("fixtures/roma_maturity_headers.bin");
-    assert_eq!(raw.len(), 495 * 364);
+    assert_eq!(raw.len(), 675 * 364);
     let mut keys = Vec::new();
     let mut previous = None;
     for bytes in raw.chunks_exact(364) {
@@ -46,7 +46,7 @@ fn headers() -> Vec<KeyHeader> {
         previous = Some(h.hash().unwrap());
         keys.push(h);
     }
-    assert_eq!(keys.len(), 495);
+    assert_eq!(keys.len(), 675);
     keys
 }
 
@@ -139,6 +139,35 @@ fn roma_pays_the_earning_subsidy_across_the_drop_to_438_ae() {
     assert!(reverted.is_empty());
 }
 
+#[test]
+fn roma_delayed_subsidy_changes_at_30676_and_includes_success_and_revert_gas() {
+    let rows: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/roma_subsidy_maturities.json")).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| r["paid_at"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            30550, 30625, 30626, 30675, 30676, 30677, 30680, 30687, 30708
+        ]
+    );
+    let (calls, payees, remainder, reverted) = check_awards(&rows);
+    assert_eq!((calls, payees, remainder), (2, 10, 2));
+    assert_eq!(reverted, [(30625, 1421)]);
+    // At the delayed subsidy change both closing fee totals are zero.
+    // Using the payment height would reduce the first award by one AE.
+    for (n, ae) in [(3, 439u64), (4, 438u64)] {
+        assert_eq!(rows[n]["closed"], 0);
+        let events = expected_events(&rows[n]);
+        let [rosetta::BlockEvent::Reward { amount, .. }] = events.as_slice() else {
+            panic!("single payout")
+        };
+        assert_eq!(
+            *amount,
+            Unsigned::from(ae).mul_u64(1_000_000_000_000_000_000)
+        );
+    }
+}
 fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
     let headers = headers();
     let mut history = rewards::History::new();
@@ -148,7 +177,7 @@ fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
             rewards::Record {
                 header: h.clone(),
                 fees: None,
-                reported_fraud: (h.common.height <= 30350).then_some(false),
+                reported_fraud: (h.common.height <= 30530).then_some(false),
             },
         );
     }
@@ -195,6 +224,16 @@ fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
         assert_eq!(before.roots(), original);
         if reverted > 0 {
             reversions.push((payment.common.height, reverted));
+        }
+        if !row["calls"].as_array().unwrap().is_empty() {
+            // Removing the entire gas component must change the resulting
+            // beneficiary accounts, even when the call returned normally.
+            let mut without_gas = before.clone();
+            history.get_mut(&closed).unwrap().fees = Some(row["fees"].as_u64().unwrap().into());
+            grant(&mut without_gas, &history, 181).unwrap().unwrap();
+            assert_ne!(without_gas.roots(), expected);
+        }
+        if reverted > 0 {
             history.get_mut(&closed).unwrap().fees =
                 Some(fees.checked_sub(&reverted.into()).unwrap());
             let mut omitted = before.clone();
@@ -210,8 +249,7 @@ fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
         let award = grant(&mut before, &history, 181).unwrap().unwrap();
         assert_eq!(award.first, headers[index - 1].hash().unwrap());
         assert_eq!(award.second, closed);
-        // The delayed subsidy belongs to the earning height. Payments from
-        // 30496 onward still include 439 AE while the new subsidy is 438.
+        // The new subsidy starts at 30496 and is first paid at 30676.
         let ae = |n: u64| Unsigned::from(n).mul_u64(1_000_000_000_000_000_000);
         assert_eq!(
             coinbase::mining_reward(&payment.common.height.into()),
@@ -224,7 +262,12 @@ fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
         let total = award.distribution.first.add(&award.distribution.second);
         assert_eq!(
             total,
-            ae(439).add(&Unsigned::from(row["closed"].as_u64().unwrap()))
+            ae(if payment.common.height < 30676 {
+                439
+            } else {
+                438
+            })
+            .add(&Unsigned::from(row["closed"].as_u64().unwrap()))
         );
         assert_eq!(before.roots(), expected);
         let schedule = rewards::Schedule {
