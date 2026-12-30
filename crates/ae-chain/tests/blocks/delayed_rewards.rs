@@ -96,8 +96,8 @@ fn replay(
     encoded: &[u8],
     start: u64,
     stop: u64,
-    probe: FeeProbe,
-    mut inspect: impl FnMut(u64, &rewards::Award, &rewards::History),
+    probes: &[FeeProbe],
+    mut inspect: impl FnMut(u64, &rewards::Award, &rewards::History, &Accounts<Overlay<MemoryStore>>),
 ) -> (usize, usize, usize) {
     let data = rlp::decode(encoded).unwrap();
     let [base, opening, preimages, steps] = items(&data) else {
@@ -156,7 +156,7 @@ fn replay(
 
     let mut fees = num_bigint::BigInt::ZERO;
     let (mut micros, mut txs, mut events, mut payouts) = (0, 0, 0, 0u64);
-    let mut rejected = false;
+    let mut rejected = 0;
     for entry in items(steps) {
         let [image, roots, expected_fees, event_hash] = items(entry) else {
             panic!("invalid step")
@@ -200,8 +200,12 @@ fn replay(
             Block::Key(k) => {
                 // An incorrect fee record must fail only when it becomes
                 // payable, without changing any tree before the retry.
-                if k.common.height == probe.source + rules.reward_delay {
-                    assert!(!rejected && probe.source > start);
+                let mut prior_accounts = None;
+                for probe in probes
+                    .iter()
+                    .filter(|p| k.common.height == p.source + rules.reward_delay)
+                {
+                    assert!(probe.source > start);
                     let source =
                         Header::Key(keys[keys.len() - rules.reward_delay as usize].clone())
                             .hash()
@@ -217,7 +221,8 @@ fn replay(
                             .unwrap_err();
                     assert!(matches!(err, transition::Error::StateHash { .. }));
                     assert_eq!(Roots::of(&state), before);
-                    rejected = true;
+                    prior_accounts = Some(state.accounts.clone());
+                    rejected += 1;
                 }
                 let result =
                     transition::pow_key(k, &mut state, &parent, &history, &config, &rules).unwrap();
@@ -228,7 +233,29 @@ fn replay(
                     history[&payout.second].header.common.height + rules.reward_delay,
                     k.common.height
                 );
-                inspect(k.common.height, payout, &history);
+                if let Some(before) = prior_accounts {
+                    // The award keeps separate shares even if both miners chose
+                    // one account. Check the combined credit on the actual trie.
+                    let mut credits = std::collections::BTreeMap::new();
+                    for (key, amount) in &payout.beneficiaries {
+                        *credits.entry(*key).or_insert(num_bigint::BigInt::ZERO) +=
+                            magnitude(amount);
+                    }
+                    for (key, credit) in credits {
+                        let old = before
+                            .lookup(key)
+                            .unwrap()
+                            .map_or(num_bigint::BigInt::ZERO, |a| magnitude(a.balance()));
+                        let actual = state.accounts.lookup(key).unwrap().unwrap();
+                        assert_eq!(
+                            magnitude(actual.balance()),
+                            old + credit,
+                            "credit at {}",
+                            k.common.height
+                        );
+                    }
+                }
+                inspect(k.common.height, payout, &history, &state.accounts);
                 if history[&payout.second].header.common.height > start {
                     payouts += 1;
                 }
@@ -251,7 +278,7 @@ fn replay(
     }
     assert_eq!(previous.common().height, stop);
     assert_eq!(payouts, stop - start - rules.reward_delay);
-    assert!(rejected);
+    assert_eq!(rejected, probes.len());
     (micros, txs, events)
 }
 
@@ -262,12 +289,12 @@ fn lima_contract_fees_survive_pruning_and_settle_after_180_generations() {
         include_bytes!("../fixtures/lima_178436.rlp"),
         178_436,
         178_800,
-        FeeProbe {
+        &[FeeProbe {
             source: 178_617,
             original: 911_045_000_000_000,
             replacement: 904_060_000_000_000,
-        },
-        |_, _, _| {},
+        }],
+        |_, _, _, _| {},
     );
     assert_eq!(counts, (678, 1301, 2597));
 }
@@ -279,12 +306,12 @@ fn fortuna_migration_and_first_developer_payment_use_the_same_chain() {
         include_bytes!("../fixtures/fortuna_90798.rlp"),
         90_798,
         90_982,
-        FeeProbe {
+        &[FeeProbe {
             source: 90_801,
             original: 100_900_000_005_280,
             replacement: 0,
-        },
-        |height, award, history| {
+        }],
+        |height, award, history, _| {
             let first = &history[&award.first].header;
             let second = &history[&award.second].header;
             assert_eq!(first.common.height + 181, height);
@@ -318,22 +345,86 @@ fn fortuna_migration_and_first_developer_payment_use_the_same_chain() {
     );
 }
 
+// Verify transaction fees independently of the stored closing-key total.
+// One unusually large spend sits between two contract calls in generation 142403.
+fn mixed_fortuna_fees(encoded: &[u8]) -> (u64, u64) {
+    let data = rlp::decode(encoded).unwrap();
+    let steps = &items(&data)[3];
+    let mut spends = Vec::new();
+    let mut calls = Vec::new();
+    let mut cumulative = 0;
+    for row in items(steps) {
+        let [image, _, expected, _] = items(row) else {
+            unreachable!()
+        };
+        let (header, _) = Header::decode_partial(raw(image), HeaderMode::ProofOfWork).unwrap();
+        if header.common().height != 142_403 || !matches!(header, Header::Micro(_)) {
+            continue;
+        }
+        let Block::Micro(block) = Block::decode(raw(image), DecodeConfig::default()).unwrap()
+        else {
+            unreachable!()
+        };
+        for signed in block.transactions {
+            let tx = signed.transaction().view();
+            let fee = tx.fee().to_u64().unwrap();
+            match tx.kind() {
+                TransactionKind::Spend => spends.push(fee),
+                TransactionKind::ContractCall => calls.push(fee),
+                kind => panic!("unexpected transaction {kind:?}"),
+            }
+            cumulative += fee;
+        }
+        assert_eq!(amount(expected), cumulative.into());
+    }
+    assert_eq!(spends.len(), 33);
+    assert_eq!(spends.iter().sum::<u64>(), 786_780_000_000_000);
+    assert_eq!(calls, [459_120_000_000_000; 2]);
+    let largest = spends.into_iter().max().unwrap();
+    assert_eq!(largest, 168_400_000_000_000);
+    (cumulative, largest)
+}
+
 #[test]
 fn fortuna_settles_authorization_gas_without_the_failed_inner_spend_fee() {
+    let encoded = include_bytes!("../fixtures/fortuna_142397.rlp");
+    let (fees, spend) = mixed_fortuna_fees(encoded);
+    let with_gas = fees + 34_111 * 1_000_000_000u64;
+    assert_eq!(with_gas, 1_739_131_000_000_000);
     // Key 142419 closes a generation with a single GA meta transaction.
     // Authorization consumed 169 gas, but the inner spend failed.
     let earned = 455_060_000_000_000u64 + 169 * 1_000_000_000;
+    // The original rewards applied to the opening accounts at 142397
+    // give these exact balances after 186 and 187 key transitions.
+    let key = |s: &str| AccountPublicKey(hex::decode(s).unwrap().try_into().unwrap());
+    let miner = key("684175ae31fb1dca45ae93383c96bcf7955596945866bad057654e6fbd059065");
+    let developer = key("acf180557468778fc56904c0e0cfc88ae6546f265921ef15c9b7b9d1133c6d88");
+    let value = |s| Unsigned::from_decimal(s).unwrap();
+    let mut observed_balances = Vec::new();
     let mut settled = Vec::new();
     let counts = replay(
-        include_bytes!("../fixtures/fortuna_142397.rlp"),
+        encoded,
         142_397,
         142_601,
-        FeeProbe {
-            source: 142_419,
-            original: earned,
-            replacement: earned + 16_800_000_000_000,
-        },
-        |height, award, history| {
+        &[
+            // Remove only the call gas, then only the largest spend fee.
+            FeeProbe {
+                source: 142_404,
+                original: with_gas,
+                replacement: fees,
+            },
+            FeeProbe {
+                source: 142_404,
+                original: with_gas,
+                replacement: with_gas - spend,
+            },
+            FeeProbe {
+                source: 142_419,
+                original: earned,
+                replacement: earned + 16_800_000_000_000,
+            },
+        ],
+        |height, award, history, accounts| {
             let record = &history[&award.second];
             match record.header.common.height {
                 // The two attachments close together. The next five keys
@@ -342,6 +433,30 @@ fn fortuna_settles_authorization_gas_without_the_failed_inner_spend_fee() {
                     settled.push((height, record.fees.clone().unwrap()));
                 }
                 _ => {}
+            }
+            // No intervening microblock separates these two keys.
+            if matches!(height, 142_583 | 142_584) {
+                let paid = accounts.lookup(miner).unwrap().unwrap();
+                let dev = accounts.lookup(developer).unwrap().unwrap();
+                assert_eq!(paid.nonce(), &277_334u64.into());
+                assert_eq!(dev.nonce(), &3u64.into());
+                observed_balances.push((height, paid.balance().clone(), dev.balance().clone()));
+            }
+            if height == 142_584 {
+                assert_eq!(history[&award.first].header.common.height, 142_403);
+                assert_eq!(record.header.common.height, 142_404);
+                assert_eq!(record.fees, Some(with_gas.into()));
+                // 280 AE subsidy. Both miners use the same account, while
+                // the developer receives the two 109/1000 contributions.
+                assert_eq!(award.distribution.locked, num_bigint::BigInt::ZERO);
+                assert_eq!(
+                    award.beneficiaries,
+                    [
+                        (miner, 619_826_288_400_000u64.into()),
+                        (miner, value("249480929739432600000")),
+                        (developer, value("30520189565279000000")),
+                    ]
+                );
             }
             if height == 142_599 {
                 let amounts: Vec<_> = award
@@ -361,6 +476,22 @@ fn fortuna_settles_authorization_gas_without_the_failed_inner_spend_fee() {
         },
     );
     assert_eq!(counts, (946, 1618, 3258));
+    assert_eq!(
+        observed_balances,
+        [
+            (
+                142_583,
+                value("359532861231685820573153"),
+                value("1692388250113330790581366")
+            ),
+            (
+                142_584,
+                value("359782342781251541573153"),
+                value("1692418770302896069581366")
+            ),
+        ]
+    );
+
     assert_eq!(
         settled,
         [
@@ -386,12 +517,12 @@ fn roma_contract_gas_and_fee_remainders_survive_the_subsidy_change() {
         include_bytes!("../fixtures/roma_27108.rlp"),
         27_108,
         27_468,
-        FeeProbe {
+        &[FeeProbe {
             source: 27_167,
             original: 7_222_958,
             replacement: 7_222_958 - 24_388,
-        },
-        |height, award, history| {
+        }],
+        |height, award, history, _| {
             if height <= 27_288 {
                 return;
             }
@@ -443,12 +574,12 @@ fn roma_subsidy_change_uses_the_earning_height_and_includes_call_gas() {
         include_bytes!("../fixtures/roma_28548.rlp"),
         28_548,
         28_781,
-        FeeProbe {
+        &[FeeProbe {
             source: 28_600,
             original: 513_409,
             replacement: 500_000,
-        },
-        |height, award, history| {
+        }],
+        |height, award, history, _| {
             if height >= 28_779 {
                 let first = &history[&award.first].header;
                 let second = &history[&award.second].header;
