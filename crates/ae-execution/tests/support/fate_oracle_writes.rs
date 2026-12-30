@@ -1067,3 +1067,170 @@ fn oracle_instructions_keep_query_records_distinct_until_publication() {
         }
     }
 }
+
+#[test]
+fn oracle_query_failure_restores_the_protected_callers_pending_records() {
+    use ae_vm_fate::{diagnostic, encoding};
+    use serde_json::json;
+
+    let trace = super::load_fate_fixture("erlang_fate_oracle_call_rollback.json");
+    let order = otp_order::profile(&FIXTURE["profile"]);
+    let overrides = Overrides::default();
+    let sources = remote_tests::sources();
+    let wire = |value: &Value| hex::encode(encoding::encode(value, Limits::default()).unwrap());
+    let indexed = |name: &str, index: &J| &trace[name][index.as_u64().unwrap() as usize];
+    assert_eq!(rows(&trace["cases"]).len(), 32);
+    for case in rows(&trace["cases"]) {
+        let row = json!({"protocol":case["protocol"],"vm":case["vm"],"auth":false,"onchain":true,
+            "height":300,"contracts":indexed("contracts",&case["contracts"]),
+            "initial":{"cells":"0","chain":{"accounts":trace["accounts"]}},
+            "codes":[indexed("code",&case["code"])]});
+        let mut context = context(&row);
+        context.current_contract = small(1);
+        let executor = Executor {
+            context: &context,
+            order: &order,
+            overrides: &overrides,
+            contracts: &sources,
+        };
+        let mut host = remote_tests::chain(&row);
+        host.environment.gas_price = 7.into();
+        host.environment.fee = 123.into();
+        let (entry, initial_budget) = remote_tests::start(&executor, &row, &json!("250000"), host);
+        let (mut state, mut limits) = (entry.clone(), initial_budget);
+        let label = format!(
+            "protocol {} VM {} {}",
+            case["protocol"], case["vm"], case["mode"]
+        );
+        let mut aborted = None;
+        for (index, step_id) in rows(&case["steps"]).iter().enumerate() {
+            let step = indexed("steps", step_id);
+            let outcome = executor
+                .advance_remote_program(&state, limits)
+                .unwrap_or_else(|e| panic!("{label} step {index} {:?}: {e:?}", step["op"]));
+            let (next, budget, status) = match outcome {
+                remote::Outcome::Continue {
+                    state,
+                    remaining_limits,
+                } => (state, remaining_limits, "next"),
+                remote::Outcome::Returned {
+                    state,
+                    remaining_limits,
+                } => (state, remaining_limits, "stop"),
+                remote::Outcome::Abort {
+                    state,
+                    reason,
+                    remaining_limits,
+                } => {
+                    let (msg, _) = diagnostic::reason(
+                        &reason,
+                        &order,
+                        diagnostic::Profile::Release,
+                        Limits::default(),
+                    )
+                    .unwrap()
+                    .unwrap();
+                    assert_eq!(msg, case["diagnostic"].as_str().unwrap().as_bytes());
+                    aborted = Some(reason);
+                    (state, remaining_limits, "abort")
+                }
+                other => panic!(
+                    "{label} step {index} expected {}, got {other:?}",
+                    step["status"]
+                ),
+            };
+            assert_eq!(step["status"], status, "{label} step {index}");
+            let m = &next.program.machine;
+            assert_eq!(step["contract"], hex::encode(next.session.current_contract));
+            assert_eq!(m.meter.gas, BigInt::from(step["gas"].as_u64().unwrap()));
+            assert_eq!(
+                m.meter.created_cells,
+                BigInt::from(step["cells"].as_u64().unwrap())
+            );
+            let vars = rows(indexed("vars", &step["vars"]));
+            // The native trace lists local variables. The child also has the
+            // single argument that the parent pushed before CALL_PGR.
+            let in_child = next.session.current_contract == small(2);
+            assert_eq!(
+                m.memory.keys().count(),
+                vars.len() + usize::from(in_child),
+                "{label} step {index}"
+            );
+            if in_child {
+                let arg = Register::Argument(Value::Integer(0.into()));
+                assert_eq!(m.memory.get(&arg), Some(&Value::Integer(42.into())));
+            }
+            for pair in vars {
+                let var = Register::Variable(Value::Integer(pair[0].as_u64().unwrap().into()));
+                assert_eq!(pair[1], wire(m.memory.get(&var).unwrap()));
+            }
+            if step["top"].is_null() {
+                assert_eq!(m.accumulator.top, Value::Void)
+            } else {
+                assert_eq!(step["top"], wire(&m.accumulator.top))
+            }
+            let host = &next.session.host;
+            let events: Vec<_> = host.events.iter().map(remote_tests::event_json).collect();
+            assert_eq!(rows(indexed("events", &step["events"])), events.as_slice());
+            let trees = host
+                .final_trees(&Default::default(), &Default::default(), Limits::default())
+                .unwrap()
+                .0;
+            assert_eq!(
+                step["state"],
+                hex::encode(trees.roots().hash().0),
+                "{label} step {index}"
+            );
+            assert_eq!(
+                step["expiry"],
+                hex::encode(trees.oracles.cache_root_hash().unwrap().0)
+            );
+            state = next;
+            limits = budget;
+        }
+        let whole = match executor
+            .run_remote_program(&entry, initial_budget, 30)
+            .unwrap()
+        {
+            remote::Outcome::Returned { state, .. } if aborted.is_none() => state,
+            remote::Outcome::Abort { state, reason, .. } if Some(&reason) == aborted.as_ref() => {
+                state
+            }
+            _ => panic!("{label} terminal mismatch"),
+        };
+        assert_eq!(
+            whole.program.machine.accumulator.top,
+            state.program.machine.accumulator.top
+        );
+        assert_eq!(
+            whole.program.machine.meter.gas,
+            state.program.machine.meter.gas
+        );
+        assert_eq!(whole.session.host.events, state.session.host.events);
+        let project = |s: &Chain| {
+            s.final_trees(&Default::default(), &Default::default(), Limits::default())
+                .unwrap()
+                .0
+        };
+        let trees = project(&whole.session.host);
+        assert_eq!(trees.roots(), project(&state.session.host).roots());
+        if aborted.is_none() {
+            // The caller's query survives either result of the protected call.
+            let child_succeeded = case["mode"] == "success";
+            assert!(trees.oracles.oracle(small(1)).unwrap().is_some());
+            assert_eq!(
+                trees.oracles.oracle(small(2)).unwrap().is_some(),
+                child_succeeded
+            );
+            assert_eq!(
+                trees
+                    .accounts
+                    .lookup(ae_types::AccountPublicKey(small(2)))
+                    .unwrap()
+                    .unwrap()
+                    .nonce(),
+                &ae_types::Unsigned::from(if child_succeeded { 8u64 } else { 7 })
+            );
+        }
+    }
+}

@@ -141,7 +141,8 @@ fn encode_term<A: NodeWriter, C: NodeWriter>(
     op: &'static str,
     limits: Limits,
 ) -> Result<(Oracle, Vec<u8>), HostFailure<Error>> {
-    let oracle = oracle::lookup(&state.oracles, &mut state.oracle_reads, key)?;
+    let (tree, cache) = state.oracle_view();
+    let oracle = oracle::lookup(tree, cache, key)?;
     if let Some(reason) = oracle::check_types(oracle.as_ref(), q, r, limits)? {
         return Err(error(op, reason));
     }

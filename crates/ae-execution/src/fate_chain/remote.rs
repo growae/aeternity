@@ -59,6 +59,23 @@ pub struct View<A = MemoryStore, C = MemoryStore> {
     pub oracles: ae_state::oracles::Oracles<C, C>,
     pub oracle_reads: super::oracle::Cache,
 }
+impl<A, C> State<A, C> {
+    // aeprimop_state:find_x checks the typed cache, then the tree at
+    // invocation entry. A projected trie merges oracle and query keys
+    // before publication, so it cannot be used for those cache misses.
+    pub(super) fn oracle_view(
+        &mut self,
+    ) -> (&ae_state::oracles::Oracles<C, C>, &mut super::oracle::Cache) {
+        match &mut self.onchain {
+            Some(v) => (&v.oracles, &mut v.oracle_reads),
+            None => (
+                self.oracle_base.as_ref().unwrap_or(&self.oracles),
+                &mut self.oracle_reads,
+            ),
+        }
+    }
+}
+
 fn key<S: NodeReader>(
     tree: &ae_trie::Trie<S>,
     key: &[u8],
@@ -272,18 +289,8 @@ impl<A: NodeWriter + Clone, C: NodeWriter + Clone> Host<Error> for State<A, C> {
         request: ae_vm_fate::machine::program::remote::hosts::OracleRead<'_>,
         limits: Limits,
     ) -> Result<ae_vm_fate::value::Value, HostFailure<Error>> {
-        match &mut self.onchain {
-            Some(v) => super::oracle::read(&v.oracles, &mut v.oracle_reads, request, limits),
-            // aeprimop_state:find_x checks the typed cache, then the tree at
-            // invocation entry. An empty query ID shares an oracle's raw trie
-            // key, but cannot see a pending registration as a stored query.
-            None => super::oracle::read(
-                self.oracle_base.as_ref().unwrap_or(&self.oracles),
-                &mut self.oracle_reads,
-                request,
-                limits,
-            ),
-        }
+        let (tree, cache) = self.oracle_view();
+        super::oracle::read(tree, cache, request, limits)
     }
     fn oracle_write(
         &mut self,
@@ -391,19 +398,8 @@ impl<A: NodeWriter + Clone, C: NodeWriter + Clone> Host<Error> for State<A, C> {
     }
     fn address_test(&mut self, what: AddressTest, k: &[u8]) -> Result<bool, HostFailure<Error>> {
         if matches!(what, AddressTest::Oracle) {
-            return match &mut self.onchain {
-                Some(v) => {
-                    super::oracle::lookup(&v.oracles, &mut v.oracle_reads, k).map(|v| v.is_some())
-                }
-                // IS_ORACLE uses the same typed cache and invocation-entry
-                // tree as oracle_read. Pending queries are a separate record kind.
-                None => super::oracle::lookup(
-                    self.oracle_base.as_ref().unwrap_or(&self.oracles),
-                    &mut self.oracle_reads,
-                    k,
-                )
-                .map(|v| v.is_some()),
-            };
+            let (tree, cache) = self.oracle_view();
+            return super::oracle::lookup(tree, cache, k).map(|v| v.is_some());
         }
         let (accounts, contracts) = match &self.onchain {
             Some(v) => (&v.accounts, &v.contracts),
