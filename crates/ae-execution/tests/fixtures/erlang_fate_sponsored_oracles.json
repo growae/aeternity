@@ -1,0 +1,1075 @@
+{
+  "publication": {
+    "pending": [
+      {
+        "op": "oracle_get_answer",
+        "value": "af820001003f"
+      },
+      {
+        "op": "oracle_get_question",
+        "reason": "query_not_found"
+      },
+      {
+        "op": "oracle_check_query",
+        "value": "7f"
+      }
+    ],
+    "pending_after_query": [
+      {
+        "op": "oracle_get_answer",
+        "value": "af820001003f"
+      },
+      {
+        "op": "oracle_get_question",
+        "reason": "query_not_found"
+      },
+      {
+        "op": "oracle_check_query",
+        "value": "7f"
+      }
+    ],
+    "published": [
+      {
+        "error": "illegal_field",
+        "op": "oracle_get_answer"
+      },
+      {
+        "error": "illegal_field",
+        "op": "oracle_get_question"
+      },
+      {
+        "error": "illegal_field",
+        "op": "oracle_check_query"
+      }
+    ],
+    "query_id": "0aefe19303af371ad7a6783e387b4770613f8dd94a31f5f7efb11976b0b84fc8",
+    "question": {
+      "op": "oracle_get_question",
+      "value": "156669727374"
+    }
+  },
+  "self_paid": {
+    "initial": {
+      "accounts": [
+        {
+          "encoded": "c50a03010717",
+          "key": "0000000000000000000000000000000000000000000000000000000000000001"
+        },
+        {
+          "encoded": "c50a03010707",
+          "key": "0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        {
+          "encoded": "c40a010717",
+          "key": "0000000000000000000000000000000000000000000000000000000000000003"
+        },
+        {
+          "encoded": "f8480a02000764a1050000000000000000000000000000000000000000000000000000000000000009a0000000000000000000000000000000000000000000000000000000000000000a",
+          "key": "0000000000000000000000000000000000000000000000000000000000000004"
+        }
+      ],
+      "events": [],
+      "root": "1353ab0f59fa7b7b9503bbec7e6419facf636073336c6882a1cc35b8c431d05c",
+      "tree_root": "86b91907acb2c05b0f034c36875435b0e68a4404c3a2e2efba1e3394d71c6636"
+    },
+    "prune": [
+      {
+        "cache_root": "cdd929cca6dcc0286532eeaa16adc539f0e00994cca6c50d5116f8a5d3b1d846",
+        "events": [],
+        "height": 51,
+        "root": "79cdca76cfef7eda3c6b6856d5b25b6162ee890e5ed46d8888d541c31d9ab22c"
+      },
+      {
+        "cache_root": "cdd929cca6dcc0286532eeaa16adc539f0e00994cca6c50d5116f8a5d3b1d846",
+        "events": [],
+        "height": 52,
+        "root": "79cdca76cfef7eda3c6b6856d5b25b6162ee890e5ed46d8888d541c31d9ab22c"
+      },
+      {
+        "cache_root": "cdd929cca6dcc0286532eeaa16adc539f0e00994cca6c50d5116f8a5d3b1d846",
+        "events": [],
+        "height": 53,
+        "root": "79cdca76cfef7eda3c6b6856d5b25b6162ee890e5ed46d8888d541c31d9ab22c"
+      },
+      {
+        "cache_root": "cdd929cca6dcc0286532eeaa16adc539f0e00994cca6c50d5116f8a5d3b1d846",
+        "events": [],
+        "height": 54,
+        "root": "79cdca76cfef7eda3c6b6856d5b25b6162ee890e5ed46d8888d541c31d9ab22c"
+      },
+      {
+        "cache_root": "23eba254bf3a9e14fed32f64873a5f27a0e8bdf4770a3e118a5b5076a6ac6aa3",
+        "events": [
+          {
+            "amount": "7",
+            "info": "Oracle.refund",
+            "key": "0000000000000000000000000000000000000000000000000000000000000001",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "height": 55,
+        "root": "f3bdbd2a106f4764ff29130397944285d366dc7c17f35c70ad7709e0d0db117a"
+      },
+      {
+        "cache_root": "23eba254bf3a9e14fed32f64873a5f27a0e8bdf4770a3e118a5b5076a6ac6aa3",
+        "events": [],
+        "height": 56,
+        "root": "f3bdbd2a106f4764ff29130397944285d366dc7c17f35c70ad7709e0d0db117a"
+      },
+      {
+        "cache_root": "90c605edb7195c1bf2012f002700bf5d06729476573ad2ba6aae6d22be4765bd",
+        "events": [],
+        "height": 57,
+        "root": "c6f24e15b12890fcd82050178948a6c9f7757b29f835b42c03750b02448a0707"
+      },
+      {
+        "cache_root": "90c605edb7195c1bf2012f002700bf5d06729476573ad2ba6aae6d22be4765bd",
+        "events": [],
+        "height": 58,
+        "root": "c6f24e15b12890fcd82050178948a6c9f7757b29f835b42c03750b02448a0707"
+      },
+      {
+        "cache_root": "90c605edb7195c1bf2012f002700bf5d06729476573ad2ba6aae6d22be4765bd",
+        "events": [],
+        "height": 59,
+        "root": "c6f24e15b12890fcd82050178948a6c9f7757b29f835b42c03750b02448a0707"
+      },
+      {
+        "cache_root": "90c605edb7195c1bf2012f002700bf5d06729476573ad2ba6aae6d22be4765bd",
+        "events": [],
+        "height": 60,
+        "root": "c6f24e15b12890fcd82050178948a6c9f7757b29f835b42c03750b02448a0707"
+      },
+      {
+        "cache_root": "90c605edb7195c1bf2012f002700bf5d06729476573ad2ba6aae6d22be4765bd",
+        "events": [],
+        "height": 61,
+        "root": "c6f24e15b12890fcd82050178948a6c9f7757b29f835b42c03750b02448a0707"
+      },
+      {
+        "cache_root": "90c605edb7195c1bf2012f002700bf5d06729476573ad2ba6aae6d22be4765bd",
+        "events": [],
+        "height": 62,
+        "root": "c6f24e15b12890fcd82050178948a6c9f7757b29f835b42c03750b02448a0707"
+      },
+      {
+        "cache_root": "90c605edb7195c1bf2012f002700bf5d06729476573ad2ba6aae6d22be4765bd",
+        "events": [],
+        "height": 63,
+        "root": "c6f24e15b12890fcd82050178948a6c9f7757b29f835b42c03750b02448a0707"
+      },
+      {
+        "cache_root": "90c605edb7195c1bf2012f002700bf5d06729476573ad2ba6aae6d22be4765bd",
+        "events": [],
+        "height": 64,
+        "root": "c6f24e15b12890fcd82050178948a6c9f7757b29f835b42c03750b02448a0707"
+      },
+      {
+        "cache_root": "90c605edb7195c1bf2012f002700bf5d06729476573ad2ba6aae6d22be4765bd",
+        "events": [],
+        "height": 65,
+        "root": "c6f24e15b12890fcd82050178948a6c9f7757b29f835b42c03750b02448a0707"
+      },
+      {
+        "cache_root": null,
+        "events": [],
+        "height": 66,
+        "root": "c4b452b75d06fba9b154f20c5fd9fbdebd3ad91778ae2526be985288cea719be"
+      }
+    ],
+    "steps": [
+      {
+        "cache_root": null,
+        "events": [],
+        "gas": 0,
+        "op": "expiry",
+        "result": "oracle_does_not_exist",
+        "root": "86b91907acb2c05b0f034c36875435b0e68a4404c3a2e2efba1e3394d71c6636",
+        "value": null
+      },
+      {
+        "cache_root": "86e0ab2125fc347866328d8999a29f5e51ceb697970e827fe056f39d97205b2b",
+        "events": [
+          {
+            "info": "Oracle.register",
+            "kind": "internal_call",
+            "transaction": "ed1601a101000000000000000000000000000000000000000000000000000000000000000200777705013b000003",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "gas": 4,
+        "op": "register",
+        "result": "ok",
+        "root": "6b79f873086492e7f91508939a5a6d6b7d20a36467cc168fb6e1ebf14256db3d",
+        "value": "0000000000000000000000000000000000000000000000000000000000000002"
+      },
+      {
+        "cache_root": "86e0ab2125fc347866328d8999a29f5e51ceb697970e827fe056f39d97205b2b",
+        "events": [],
+        "gas": 0,
+        "op": "register",
+        "result": "account_is_already_an_oracle",
+        "root": "6b79f873086492e7f91508939a5a6d6b7d20a36467cc168fb6e1ebf14256db3d",
+        "value": null
+      },
+      {
+        "cache_root": "86e0ab2125fc347866328d8999a29f5e51ceb697970e827fe056f39d97205b2b",
+        "events": [],
+        "gas": 0,
+        "op": "expiry",
+        "result": "ok",
+        "root": "6b79f873086492e7f91508939a5a6d6b7d20a36467cc168fb6e1ebf14256db3d",
+        "value": "76"
+      },
+      {
+        "cache_root": "86e0ab2125fc347866328d8999a29f5e51ceb697970e827fe056f39d97205b2b",
+        "content": "low",
+        "events": [],
+        "fee": 4,
+        "from": 1,
+        "gas": 0,
+        "op": "query",
+        "relative": false,
+        "result": "query_fee_too_low",
+        "root": "6b79f873086492e7f91508939a5a6d6b7d20a36467cc168fb6e1ebf14256db3d",
+        "rttl": 6,
+        "ttl": 53,
+        "value": null
+      },
+      {
+        "cache_root": "86e0ab2125fc347866328d8999a29f5e51ceb697970e827fe056f39d97205b2b",
+        "content": "long",
+        "events": [],
+        "fee": 5,
+        "from": 1,
+        "gas": 0,
+        "op": "query",
+        "relative": true,
+        "result": "too_long_ttl",
+        "root": "6b79f873086492e7f91508939a5a6d6b7d20a36467cc168fb6e1ebf14256db3d",
+        "rttl": 6,
+        "ttl": 4,
+        "value": null
+      },
+      {
+        "cache_root": "86e0ab2125fc347866328d8999a29f5e51ceb697970e827fe056f39d97205b2b",
+        "content": "nonce",
+        "events": [],
+        "fee": 6,
+        "from": 4,
+        "gas": 0,
+        "op": "query",
+        "relative": true,
+        "result": "nonce_in_ga_tx_should_be_zero",
+        "root": "6b79f873086492e7f91508939a5a6d6b7d20a36467cc168fb6e1ebf14256db3d",
+        "rttl": 2,
+        "ttl": 2,
+        "value": null
+      },
+      {
+        "cache_root": "48d4e504e01ff0336a4108df86820ef8c6d23da8c0cccdec80681bb5109563e1",
+        "content": "first",
+        "events": [
+          {
+            "info": "Oracle.query",
+            "kind": "internal_call",
+            "transaction": "f8551701a101000000000000000000000000000000000000000000000000000000000000000108a10400000000000000000000000000000000000000000000000000000000000000028615666972737405013500060000",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "-5",
+            "info": "Chain.fee",
+            "key": "0000000000000000000000000000000000000000000000000000000000000001",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "fee": 5,
+        "from": 1,
+        "gas": 7,
+        "op": "query",
+        "relative": false,
+        "result": "ok",
+        "root": "dc38664782bd2341af22fd6f744c1db7a4a3bae4f2611db7d04ed13edd2c195e",
+        "rttl": 6,
+        "ttl": 53,
+        "value": "0aefe19303af371ad7a6783e387b4770613f8dd94a31f5f7efb11976b0b84fc8"
+      },
+      {
+        "cache_root": "48d4e504e01ff0336a4108df86820ef8c6d23da8c0cccdec80681bb5109563e1",
+        "events": [],
+        "gas": 0,
+        "op": "question",
+        "query": 1,
+        "result": "ok",
+        "root": "dc38664782bd2341af22fd6f744c1db7a4a3bae4f2611db7d04ed13edd2c195e",
+        "value": "156669727374"
+      },
+      {
+        "cache_root": "48d4e504e01ff0336a4108df86820ef8c6d23da8c0cccdec80681bb5109563e1",
+        "events": [],
+        "gas": 0,
+        "op": "answer",
+        "query": 1,
+        "result": "ok",
+        "root": "dc38664782bd2341af22fd6f744c1db7a4a3bae4f2611db7d04ed13edd2c195e",
+        "value": "af820001003f"
+      },
+      {
+        "cache_root": "23a74f5656a273f573d701872fa7523b11818d648ca9ac6184d33853a654b665",
+        "events": [
+          {
+            "info": "Oracle.extend",
+            "kind": "internal_call",
+            "transaction": "e91901a10400000000000000000000000000000000000000000000000000000000000000020000360000",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "gas": 1,
+        "op": "extend",
+        "relative": false,
+        "result": "ok",
+        "root": "e6528834785004e062b6342deda76b32840ec86a9cfd0850b1670daf00d34f17",
+        "ttl": 54,
+        "value": null
+      },
+      {
+        "cache_root": "23a74f5656a273f573d701872fa7523b11818d648ca9ac6184d33853a654b665",
+        "events": [],
+        "gas": 0,
+        "op": "expiry",
+        "result": "ok",
+        "root": "e6528834785004e062b6342deda76b32840ec86a9cfd0850b1670daf00d34f17",
+        "value": "7e"
+      },
+      {
+        "cache_root": "ca09d560b5b5a23f466a01cf50bfd253f6fcb2dc73719b100e8e7d831339971e",
+        "content": "second",
+        "events": [
+          {
+            "info": "Oracle.query",
+            "kind": "internal_call",
+            "transaction": "f8561701a101000000000000000000000000000000000000000000000000000000000000000109a104000000000000000000000000000000000000000000000000000000000000000287197365636f6e6407000400060000",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "-7",
+            "info": "Chain.fee",
+            "key": "0000000000000000000000000000000000000000000000000000000000000001",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "fee": 7,
+        "from": 1,
+        "gas": 8,
+        "op": "query",
+        "relative": true,
+        "result": "ok",
+        "root": "f607110b21706e798f51354ae7772d13c8d5dc8a8ac0a937b89cbdf5baa98fa3",
+        "rttl": 6,
+        "ttl": 4,
+        "value": "2b94514c416f522c001fbbf19b43e69526228632c93cf3c95a270d381a25586d"
+      },
+      {
+        "cache_root": "db7e1c32629248de019aa26662d7e139f4ca8818078e568bd8c6aaf4a79cc69e",
+        "content": "third",
+        "events": [
+          {
+            "info": "Oracle.query",
+            "kind": "internal_call",
+            "transaction": "f8551701a10100000000000000000000000000000000000000000000000000000000000000010aa1040000000000000000000000000000000000000000000000000000000000000002861574686972640b013900060000",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "-11",
+            "info": "Chain.fee",
+            "key": "0000000000000000000000000000000000000000000000000000000000000001",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "fee": 11,
+        "from": 1,
+        "gas": 8,
+        "op": "query",
+        "relative": false,
+        "result": "ok",
+        "root": "7addf39199f4a20c8ddb603863815c5257616932a8f21d94554db9a32fd706ea",
+        "rttl": 6,
+        "ttl": 57,
+        "value": "47c0567341b5642d4457bfe1f1e582f983d779b91082cba03fbfbfe4466b13d4"
+      },
+      {
+        "cache_root": "db7e1c32629248de019aa26662d7e139f4ca8818078e568bd8c6aaf4a79cc69e",
+        "content": "empty",
+        "events": [],
+        "fee": 5,
+        "from": 1,
+        "gas": 0,
+        "op": "query",
+        "relative": true,
+        "result": "insufficient_funds",
+        "root": "7addf39199f4a20c8ddb603863815c5257616932a8f21d94554db9a32fd706ea",
+        "rttl": 2,
+        "ttl": 1,
+        "value": null
+      },
+      {
+        "cache_root": "5ce84e17d2445c05cbcb1fb8e488af295a61f524d51fc17e0f96f7d2250137fc",
+        "content": "answer",
+        "events": [
+          {
+            "info": "Oracle.respond",
+            "kind": "internal_call",
+            "transaction": "f8521801a104000000000000000000000000000000000000000000000000000000000000000200a00aefe19303af371ad7a6783e387b4770613f8dd94a31f5f7efb11976b0b84fc88719616e7377657200060000",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "5",
+            "info": "Oracle.queryfee",
+            "key": "0000000000000000000000000000000000000000000000000000000000000002",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "gas": 9,
+        "op": "respond",
+        "query": 1,
+        "result": "ok",
+        "root": "50f6be5d423a7e436879ae38f01de3804d723cbcef8fee29d387db722c51af53",
+        "value": null
+      },
+      {
+        "cache_root": "5ce84e17d2445c05cbcb1fb8e488af295a61f524d51fc17e0f96f7d2250137fc",
+        "content": "again",
+        "events": [],
+        "gas": 0,
+        "op": "respond",
+        "query": 1,
+        "result": "oracle_closed_for_response",
+        "root": "50f6be5d423a7e436879ae38f01de3804d723cbcef8fee29d387db722c51af53",
+        "value": null
+      },
+      {
+        "cache_root": "5ce84e17d2445c05cbcb1fb8e488af295a61f524d51fc17e0f96f7d2250137fc",
+        "events": [],
+        "gas": 0,
+        "op": "answer",
+        "query": 1,
+        "result": "ok",
+        "root": "50f6be5d423a7e436879ae38f01de3804d723cbcef8fee29d387db722c51af53",
+        "value": "af820001011b19616e73776572"
+      },
+      {
+        "cache_root": "5ce84e17d2445c05cbcb1fb8e488af295a61f524d51fc17e0f96f7d2250137fc",
+        "events": [],
+        "gas": 0,
+        "op": "answer",
+        "query": 2,
+        "result": "ok",
+        "root": "50f6be5d423a7e436879ae38f01de3804d723cbcef8fee29d387db722c51af53",
+        "value": "af820001003f"
+      },
+      {
+        "cache_root": "720b9cad328e753ad59addb8d2fa7ce0f40551ff983e8336a851ef0b487dbf45",
+        "content": "third answer",
+        "events": [
+          {
+            "info": "Oracle.respond",
+            "kind": "internal_call",
+            "transaction": "f8581801a104000000000000000000000000000000000000000000000000000000000000000200a047c0567341b5642d4457bfe1f1e582f983d779b91082cba03fbfbfe4466b13d48d31746869726420616e7377657200060000",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "11",
+            "info": "Oracle.queryfee",
+            "key": "0000000000000000000000000000000000000000000000000000000000000002",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "gas": 15,
+        "op": "respond",
+        "query": 3,
+        "result": "ok",
+        "root": "959414646e978d97f33db622eb22bcc17b04499ea3f5f70827f67ed0ca7d2dfc",
+        "value": null
+      },
+      {
+        "cache_root": "720b9cad328e753ad59addb8d2fa7ce0f40551ff983e8336a851ef0b487dbf45",
+        "events": [],
+        "gas": 0,
+        "op": "question",
+        "query": 2,
+        "result": "ok",
+        "root": "959414646e978d97f33db622eb22bcc17b04499ea3f5f70827f67ed0ca7d2dfc",
+        "value": "197365636f6e64"
+      },
+      {
+        "cache_root": "720b9cad328e753ad59addb8d2fa7ce0f40551ff983e8336a851ef0b487dbf45",
+        "events": [],
+        "gas": 0,
+        "op": "answer",
+        "query": 3,
+        "result": "ok",
+        "root": "959414646e978d97f33db622eb22bcc17b04499ea3f5f70827f67ed0ca7d2dfc",
+        "value": "af820001011b31746869726420616e73776572"
+      },
+      {
+        "cache_root": "cdd929cca6dcc0286532eeaa16adc539f0e00994cca6c50d5116f8a5d3b1d846",
+        "events": [
+          {
+            "info": "Oracle.extend",
+            "kind": "internal_call",
+            "transaction": "e91901a10400000000000000000000000000000000000000000000000000000000000000020000020000",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "gas": 1,
+        "op": "extend",
+        "relative": true,
+        "result": "ok",
+        "root": "79cdca76cfef7eda3c6b6856d5b25b6162ee890e5ed46d8888d541c31d9ab22c",
+        "ttl": 2,
+        "value": null
+      },
+      {
+        "cache_root": "cdd929cca6dcc0286532eeaa16adc539f0e00994cca6c50d5116f8a5d3b1d846",
+        "events": [],
+        "gas": 0,
+        "op": "expiry",
+        "result": "ok",
+        "root": "79cdca76cfef7eda3c6b6856d5b25b6162ee890e5ed46d8888d541c31d9ab22c",
+        "value": "6f01"
+      }
+    ]
+  },
+  "sponsored": {
+    "initial": {
+      "accounts": [
+        {
+          "encoded": "c50a03010717",
+          "key": "0000000000000000000000000000000000000000000000000000000000000001"
+        },
+        {
+          "encoded": "c50a03010707",
+          "key": "0000000000000000000000000000000000000000000000000000000000000002"
+        },
+        {
+          "encoded": "c40a010717",
+          "key": "0000000000000000000000000000000000000000000000000000000000000003"
+        },
+        {
+          "encoded": "f8480a02000764a1050000000000000000000000000000000000000000000000000000000000000009a0000000000000000000000000000000000000000000000000000000000000000a",
+          "key": "0000000000000000000000000000000000000000000000000000000000000004"
+        }
+      ],
+      "events": [],
+      "root": "1353ab0f59fa7b7b9503bbec7e6419facf636073336c6882a1cc35b8c431d05c",
+      "tree_root": "86b91907acb2c05b0f034c36875435b0e68a4404c3a2e2efba1e3394d71c6636"
+    },
+    "prune": [
+      {
+        "cache_root": "cdd929cca6dcc0286532eeaa16adc539f0e00994cca6c50d5116f8a5d3b1d846",
+        "events": [],
+        "height": 51,
+        "root": "dd59c9804d8b0e879c0d39d704138d9cfaac356f85c4fb9a04a9870f3ceb6fcb"
+      },
+      {
+        "cache_root": "cdd929cca6dcc0286532eeaa16adc539f0e00994cca6c50d5116f8a5d3b1d846",
+        "events": [],
+        "height": 52,
+        "root": "dd59c9804d8b0e879c0d39d704138d9cfaac356f85c4fb9a04a9870f3ceb6fcb"
+      },
+      {
+        "cache_root": "cdd929cca6dcc0286532eeaa16adc539f0e00994cca6c50d5116f8a5d3b1d846",
+        "events": [],
+        "height": 53,
+        "root": "dd59c9804d8b0e879c0d39d704138d9cfaac356f85c4fb9a04a9870f3ceb6fcb"
+      },
+      {
+        "cache_root": "cdd929cca6dcc0286532eeaa16adc539f0e00994cca6c50d5116f8a5d3b1d846",
+        "events": [],
+        "height": 54,
+        "root": "dd59c9804d8b0e879c0d39d704138d9cfaac356f85c4fb9a04a9870f3ceb6fcb"
+      },
+      {
+        "cache_root": "23eba254bf3a9e14fed32f64873a5f27a0e8bdf4770a3e118a5b5076a6ac6aa3",
+        "events": [
+          {
+            "amount": "7",
+            "info": "Oracle.refund",
+            "key": "0000000000000000000000000000000000000000000000000000000000000001",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "height": 55,
+        "root": "50c30e74b8d323ad6a21d8e4e158a93f5211494612e1f1ec5584a019331059d0"
+      },
+      {
+        "cache_root": "23eba254bf3a9e14fed32f64873a5f27a0e8bdf4770a3e118a5b5076a6ac6aa3",
+        "events": [],
+        "height": 56,
+        "root": "50c30e74b8d323ad6a21d8e4e158a93f5211494612e1f1ec5584a019331059d0"
+      },
+      {
+        "cache_root": "90c605edb7195c1bf2012f002700bf5d06729476573ad2ba6aae6d22be4765bd",
+        "events": [],
+        "height": 57,
+        "root": "7e865a9624f3004089c31a74722e5f60e65f0941e8a76b05e6c79b7a689c07ae"
+      },
+      {
+        "cache_root": "90c605edb7195c1bf2012f002700bf5d06729476573ad2ba6aae6d22be4765bd",
+        "events": [],
+        "height": 58,
+        "root": "7e865a9624f3004089c31a74722e5f60e65f0941e8a76b05e6c79b7a689c07ae"
+      },
+      {
+        "cache_root": "90c605edb7195c1bf2012f002700bf5d06729476573ad2ba6aae6d22be4765bd",
+        "events": [],
+        "height": 59,
+        "root": "7e865a9624f3004089c31a74722e5f60e65f0941e8a76b05e6c79b7a689c07ae"
+      },
+      {
+        "cache_root": "90c605edb7195c1bf2012f002700bf5d06729476573ad2ba6aae6d22be4765bd",
+        "events": [],
+        "height": 60,
+        "root": "7e865a9624f3004089c31a74722e5f60e65f0941e8a76b05e6c79b7a689c07ae"
+      },
+      {
+        "cache_root": "90c605edb7195c1bf2012f002700bf5d06729476573ad2ba6aae6d22be4765bd",
+        "events": [],
+        "height": 61,
+        "root": "7e865a9624f3004089c31a74722e5f60e65f0941e8a76b05e6c79b7a689c07ae"
+      },
+      {
+        "cache_root": "90c605edb7195c1bf2012f002700bf5d06729476573ad2ba6aae6d22be4765bd",
+        "events": [],
+        "height": 62,
+        "root": "7e865a9624f3004089c31a74722e5f60e65f0941e8a76b05e6c79b7a689c07ae"
+      },
+      {
+        "cache_root": "90c605edb7195c1bf2012f002700bf5d06729476573ad2ba6aae6d22be4765bd",
+        "events": [],
+        "height": 63,
+        "root": "7e865a9624f3004089c31a74722e5f60e65f0941e8a76b05e6c79b7a689c07ae"
+      },
+      {
+        "cache_root": "90c605edb7195c1bf2012f002700bf5d06729476573ad2ba6aae6d22be4765bd",
+        "events": [],
+        "height": 64,
+        "root": "7e865a9624f3004089c31a74722e5f60e65f0941e8a76b05e6c79b7a689c07ae"
+      },
+      {
+        "cache_root": "90c605edb7195c1bf2012f002700bf5d06729476573ad2ba6aae6d22be4765bd",
+        "events": [],
+        "height": 65,
+        "root": "7e865a9624f3004089c31a74722e5f60e65f0941e8a76b05e6c79b7a689c07ae"
+      },
+      {
+        "cache_root": null,
+        "events": [],
+        "height": 66,
+        "root": "d7a61a73c52faee5a3376832cd81681651a81a98a82fcc49c98b4ed4a494e842"
+      }
+    ],
+    "steps": [
+      {
+        "cache_root": null,
+        "events": [],
+        "gas": 0,
+        "op": "expiry",
+        "result": "oracle_does_not_exist",
+        "root": "86b91907acb2c05b0f034c36875435b0e68a4404c3a2e2efba1e3394d71c6636",
+        "value": null
+      },
+      {
+        "cache_root": "86e0ab2125fc347866328d8999a29f5e51ceb697970e827fe056f39d97205b2b",
+        "events": [
+          {
+            "info": "Oracle.register",
+            "kind": "internal_call",
+            "transaction": "ed1601a101000000000000000000000000000000000000000000000000000000000000000200777705013b000003",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "gas": 4,
+        "op": "register",
+        "result": "ok",
+        "root": "6b79f873086492e7f91508939a5a6d6b7d20a36467cc168fb6e1ebf14256db3d",
+        "value": "0000000000000000000000000000000000000000000000000000000000000002"
+      },
+      {
+        "cache_root": "86e0ab2125fc347866328d8999a29f5e51ceb697970e827fe056f39d97205b2b",
+        "events": [],
+        "gas": 0,
+        "op": "register",
+        "result": "account_is_already_an_oracle",
+        "root": "6b79f873086492e7f91508939a5a6d6b7d20a36467cc168fb6e1ebf14256db3d",
+        "value": null
+      },
+      {
+        "cache_root": "86e0ab2125fc347866328d8999a29f5e51ceb697970e827fe056f39d97205b2b",
+        "events": [],
+        "gas": 0,
+        "op": "expiry",
+        "result": "ok",
+        "root": "6b79f873086492e7f91508939a5a6d6b7d20a36467cc168fb6e1ebf14256db3d",
+        "value": "76"
+      },
+      {
+        "cache_root": "86e0ab2125fc347866328d8999a29f5e51ceb697970e827fe056f39d97205b2b",
+        "content": "low",
+        "events": [],
+        "fee": 4,
+        "from": 1,
+        "gas": 0,
+        "op": "query",
+        "relative": false,
+        "result": "query_fee_too_low",
+        "root": "6b79f873086492e7f91508939a5a6d6b7d20a36467cc168fb6e1ebf14256db3d",
+        "rttl": 6,
+        "ttl": 53,
+        "value": null
+      },
+      {
+        "cache_root": "86e0ab2125fc347866328d8999a29f5e51ceb697970e827fe056f39d97205b2b",
+        "content": "long",
+        "events": [],
+        "fee": 5,
+        "from": 1,
+        "gas": 0,
+        "op": "query",
+        "relative": true,
+        "result": "too_long_ttl",
+        "root": "6b79f873086492e7f91508939a5a6d6b7d20a36467cc168fb6e1ebf14256db3d",
+        "rttl": 6,
+        "ttl": 4,
+        "value": null
+      },
+      {
+        "cache_root": "86e0ab2125fc347866328d8999a29f5e51ceb697970e827fe056f39d97205b2b",
+        "content": "nonce",
+        "events": [],
+        "fee": 6,
+        "from": 4,
+        "gas": 0,
+        "op": "query",
+        "relative": true,
+        "result": "nonce_in_ga_tx_should_be_zero",
+        "root": "6b79f873086492e7f91508939a5a6d6b7d20a36467cc168fb6e1ebf14256db3d",
+        "rttl": 2,
+        "ttl": 2,
+        "value": null
+      },
+      {
+        "cache_root": "48d4e504e01ff0336a4108df86820ef8c6d23da8c0cccdec80681bb5109563e1",
+        "content": "first",
+        "events": [
+          {
+            "info": "Oracle.query",
+            "kind": "internal_call",
+            "transaction": "f8551701a101000000000000000000000000000000000000000000000000000000000000000108a10400000000000000000000000000000000000000000000000000000000000000028615666972737405013500060000",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "-5",
+            "info": "Chain.fee",
+            "key": "0000000000000000000000000000000000000000000000000000000000000003",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "fee": 5,
+        "from": 1,
+        "gas": 7,
+        "op": "query",
+        "relative": false,
+        "result": "ok",
+        "root": "b4b97db579e267b064ab6a164e40eacf1bc30ef6372e21ba84ad8ea0ea983c78",
+        "rttl": 6,
+        "ttl": 53,
+        "value": "0aefe19303af371ad7a6783e387b4770613f8dd94a31f5f7efb11976b0b84fc8"
+      },
+      {
+        "cache_root": "48d4e504e01ff0336a4108df86820ef8c6d23da8c0cccdec80681bb5109563e1",
+        "events": [],
+        "gas": 0,
+        "op": "question",
+        "query": 1,
+        "result": "ok",
+        "root": "b4b97db579e267b064ab6a164e40eacf1bc30ef6372e21ba84ad8ea0ea983c78",
+        "value": "156669727374"
+      },
+      {
+        "cache_root": "48d4e504e01ff0336a4108df86820ef8c6d23da8c0cccdec80681bb5109563e1",
+        "events": [],
+        "gas": 0,
+        "op": "answer",
+        "query": 1,
+        "result": "ok",
+        "root": "b4b97db579e267b064ab6a164e40eacf1bc30ef6372e21ba84ad8ea0ea983c78",
+        "value": "af820001003f"
+      },
+      {
+        "cache_root": "23a74f5656a273f573d701872fa7523b11818d648ca9ac6184d33853a654b665",
+        "events": [
+          {
+            "info": "Oracle.extend",
+            "kind": "internal_call",
+            "transaction": "e91901a10400000000000000000000000000000000000000000000000000000000000000020000360000",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "gas": 1,
+        "op": "extend",
+        "relative": false,
+        "result": "ok",
+        "root": "377f92e4898a3e4468d3238be26c52bcba7f23c54425c3143e6a451d881839d2",
+        "ttl": 54,
+        "value": null
+      },
+      {
+        "cache_root": "23a74f5656a273f573d701872fa7523b11818d648ca9ac6184d33853a654b665",
+        "events": [],
+        "gas": 0,
+        "op": "expiry",
+        "result": "ok",
+        "root": "377f92e4898a3e4468d3238be26c52bcba7f23c54425c3143e6a451d881839d2",
+        "value": "7e"
+      },
+      {
+        "cache_root": "ca09d560b5b5a23f466a01cf50bfd253f6fcb2dc73719b100e8e7d831339971e",
+        "content": "second",
+        "events": [
+          {
+            "info": "Oracle.query",
+            "kind": "internal_call",
+            "transaction": "f8561701a101000000000000000000000000000000000000000000000000000000000000000109a104000000000000000000000000000000000000000000000000000000000000000287197365636f6e6407000400060000",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "-7",
+            "info": "Chain.fee",
+            "key": "0000000000000000000000000000000000000000000000000000000000000003",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "fee": 7,
+        "from": 1,
+        "gas": 8,
+        "op": "query",
+        "relative": true,
+        "result": "ok",
+        "root": "aba84880e56ba68f53e4b16423841e54586b0988c6593501af3f030541d0b78a",
+        "rttl": 6,
+        "ttl": 4,
+        "value": "2b94514c416f522c001fbbf19b43e69526228632c93cf3c95a270d381a25586d"
+      },
+      {
+        "cache_root": "db7e1c32629248de019aa26662d7e139f4ca8818078e568bd8c6aaf4a79cc69e",
+        "content": "third",
+        "events": [
+          {
+            "info": "Oracle.query",
+            "kind": "internal_call",
+            "transaction": "f8551701a10100000000000000000000000000000000000000000000000000000000000000010aa1040000000000000000000000000000000000000000000000000000000000000002861574686972640b013900060000",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "-11",
+            "info": "Chain.fee",
+            "key": "0000000000000000000000000000000000000000000000000000000000000003",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "fee": 11,
+        "from": 1,
+        "gas": 8,
+        "op": "query",
+        "relative": false,
+        "result": "ok",
+        "root": "62895d6f87763110182c657dfc775e75f9b0f89223c478960afa59cc90415a01",
+        "rttl": 6,
+        "ttl": 57,
+        "value": "47c0567341b5642d4457bfe1f1e582f983d779b91082cba03fbfbfe4466b13d4"
+      },
+      {
+        "cache_root": "db7e1c32629248de019aa26662d7e139f4ca8818078e568bd8c6aaf4a79cc69e",
+        "content": "empty",
+        "events": [],
+        "fee": 5,
+        "from": 1,
+        "gas": 0,
+        "op": "query",
+        "relative": true,
+        "result": "insufficient_funds",
+        "root": "62895d6f87763110182c657dfc775e75f9b0f89223c478960afa59cc90415a01",
+        "rttl": 2,
+        "ttl": 1,
+        "value": null
+      },
+      {
+        "cache_root": "5ce84e17d2445c05cbcb1fb8e488af295a61f524d51fc17e0f96f7d2250137fc",
+        "content": "answer",
+        "events": [
+          {
+            "info": "Oracle.respond",
+            "kind": "internal_call",
+            "transaction": "f8521801a104000000000000000000000000000000000000000000000000000000000000000200a00aefe19303af371ad7a6783e387b4770613f8dd94a31f5f7efb11976b0b84fc88719616e7377657200060000",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "5",
+            "info": "Oracle.queryfee",
+            "key": "0000000000000000000000000000000000000000000000000000000000000002",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "gas": 9,
+        "op": "respond",
+        "query": 1,
+        "result": "ok",
+        "root": "68011d99002d8c2af5307aa2188674cfad0b467a8a5ca81674211268bc155560",
+        "value": null
+      },
+      {
+        "cache_root": "5ce84e17d2445c05cbcb1fb8e488af295a61f524d51fc17e0f96f7d2250137fc",
+        "content": "again",
+        "events": [],
+        "gas": 0,
+        "op": "respond",
+        "query": 1,
+        "result": "oracle_closed_for_response",
+        "root": "68011d99002d8c2af5307aa2188674cfad0b467a8a5ca81674211268bc155560",
+        "value": null
+      },
+      {
+        "cache_root": "5ce84e17d2445c05cbcb1fb8e488af295a61f524d51fc17e0f96f7d2250137fc",
+        "events": [],
+        "gas": 0,
+        "op": "answer",
+        "query": 1,
+        "result": "ok",
+        "root": "68011d99002d8c2af5307aa2188674cfad0b467a8a5ca81674211268bc155560",
+        "value": "af820001011b19616e73776572"
+      },
+      {
+        "cache_root": "5ce84e17d2445c05cbcb1fb8e488af295a61f524d51fc17e0f96f7d2250137fc",
+        "events": [],
+        "gas": 0,
+        "op": "answer",
+        "query": 2,
+        "result": "ok",
+        "root": "68011d99002d8c2af5307aa2188674cfad0b467a8a5ca81674211268bc155560",
+        "value": "af820001003f"
+      },
+      {
+        "cache_root": "720b9cad328e753ad59addb8d2fa7ce0f40551ff983e8336a851ef0b487dbf45",
+        "content": "third answer",
+        "events": [
+          {
+            "info": "Oracle.respond",
+            "kind": "internal_call",
+            "transaction": "f8581801a104000000000000000000000000000000000000000000000000000000000000000200a047c0567341b5642d4457bfe1f1e582f983d779b91082cba03fbfbfe4466b13d48d31746869726420616e7377657200060000",
+            "tx_hash": "",
+            "type": "non_tx"
+          },
+          {
+            "amount": "11",
+            "info": "Oracle.queryfee",
+            "key": "0000000000000000000000000000000000000000000000000000000000000002",
+            "kind": "delta",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "gas": 15,
+        "op": "respond",
+        "query": 3,
+        "result": "ok",
+        "root": "527f7f7bfdf8d6670a0c9aa2d590f984749dfbf60142c8fdcd5169a57518c97f",
+        "value": null
+      },
+      {
+        "cache_root": "720b9cad328e753ad59addb8d2fa7ce0f40551ff983e8336a851ef0b487dbf45",
+        "events": [],
+        "gas": 0,
+        "op": "question",
+        "query": 2,
+        "result": "ok",
+        "root": "527f7f7bfdf8d6670a0c9aa2d590f984749dfbf60142c8fdcd5169a57518c97f",
+        "value": "197365636f6e64"
+      },
+      {
+        "cache_root": "720b9cad328e753ad59addb8d2fa7ce0f40551ff983e8336a851ef0b487dbf45",
+        "events": [],
+        "gas": 0,
+        "op": "answer",
+        "query": 3,
+        "result": "ok",
+        "root": "527f7f7bfdf8d6670a0c9aa2d590f984749dfbf60142c8fdcd5169a57518c97f",
+        "value": "af820001011b31746869726420616e73776572"
+      },
+      {
+        "cache_root": "cdd929cca6dcc0286532eeaa16adc539f0e00994cca6c50d5116f8a5d3b1d846",
+        "events": [
+          {
+            "info": "Oracle.extend",
+            "kind": "internal_call",
+            "transaction": "e91901a10400000000000000000000000000000000000000000000000000000000000000020000020000",
+            "tx_hash": "",
+            "type": "non_tx"
+          }
+        ],
+        "gas": 1,
+        "op": "extend",
+        "relative": true,
+        "result": "ok",
+        "root": "dd59c9804d8b0e879c0d39d704138d9cfaac356f85c4fb9a04a9870f3ceb6fcb",
+        "ttl": 2,
+        "value": null
+      },
+      {
+        "cache_root": "cdd929cca6dcc0286532eeaa16adc539f0e00994cca6c50d5116f8a5d3b1d846",
+        "events": [],
+        "gas": 0,
+        "op": "expiry",
+        "result": "ok",
+        "root": "dd59c9804d8b0e879c0d39d704138d9cfaac356f85c4fb9a04a9870f3ceb6fcb",
+        "value": "6f01"
+      }
+    ]
+  }
+}

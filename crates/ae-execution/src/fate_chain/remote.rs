@@ -274,7 +274,15 @@ impl<A: NodeWriter + Clone, C: NodeWriter + Clone> Host<Error> for State<A, C> {
     ) -> Result<ae_vm_fate::value::Value, HostFailure<Error>> {
         match &mut self.onchain {
             Some(v) => super::oracle::read(&v.oracles, &mut v.oracle_reads, request, limits),
-            None => super::oracle::read(&self.oracles, &mut self.oracle_reads, request, limits),
+            // aeprimop_state:find_x checks the typed cache, then the tree at
+            // invocation entry. An empty query ID shares an oracle's raw trie
+            // key, but cannot see a pending registration as a stored query.
+            None => super::oracle::read(
+                self.oracle_base.as_ref().unwrap_or(&self.oracles),
+                &mut self.oracle_reads,
+                request,
+                limits,
+            ),
         }
     }
     fn oracle_write(

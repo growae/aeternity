@@ -77,12 +77,12 @@ fn events(events: &[TransferEvent]) -> J {
     json!(events.iter().map(|e| match e {
         TransferEvent::DeploymentCall { info }=>json!({"kind":"internal_call","info":info,"transaction":null,"type":"non_tx","tx_hash":""}),
         TransferEvent::NameCall { info, transaction } => json!({"kind":"internal_call","info":info,"transaction":transaction.as_ref().map(|t|hex::encode(t.encode())),"type":"non_tx","tx_hash":""}),
-        TransferEvent::NameDelta { info, account, debit, amount } => {
+        TransferEvent::NameDelta { info, account, debit, amount } | TransferEvent::OracleDelta { info, account, debit, amount } => {
             let n = decimal(amount);
             let n = if *debit && *amount != 0.into() { format!("-{n}") } else { n };
             json!({"kind":"delta","key":hex::encode(account.0),"amount":n,"info":info,"type":"non_tx","tx_hash":""})
         }
-        TransferEvent::OracleCall {..} | TransferEvent::OracleDelta {..} => panic!("unexpected oracle event in transfer test"),
+        TransferEvent::OracleCall {info,transaction} => json!({"kind":"internal_call","info":info,"transaction":hex::encode(transaction.encode()),"type":"non_tx","tx_hash":""}),
         TransferEvent::InternalCall(tx) => json!({"kind":"internal_call","info":std::str::from_utf8(tx.payload()).unwrap(),"transaction":hex::encode(tx.encode()),"type":"non_tx","tx_hash":""}),
         TransferEvent::Delta { account, debit, amount } => {
             let n = decimal(amount);
@@ -771,5 +771,267 @@ fn fate_name_auction_refunds_and_zero_salt_claims_match_the_native_host() {
             );
         }
         assert_eq!(expected_events.len(), if protocol < 6 { 9 } else { 15 });
+    }
+}
+
+fn oracle_host_step(
+    state: &mut chain::remote::State,
+    protocol: u32,
+    step: &J,
+    ids: &mut Vec<Vec<u8>>,
+) -> Result<(num_bigint::BigInt, J), ae_vm_fate::machine::program::remote::HostFailure<chain::Error>>
+{
+    use ae_vm_fate::{
+        encoding,
+        machine::program::remote::{
+            Host,
+            hosts::{OracleOperation, OracleRead},
+            oracle_write::{Request, Ttl},
+        },
+        types::Type,
+        value::{ObjectKind, ObjectPayload, Value as FateValue},
+    };
+    let key = small(2).to_vec();
+    let limits = Limits::default();
+    let ty = FateValue::TypeRep(Type::String);
+    let ttl = || Ttl {
+        relative: step["relative"].as_bool().unwrap(),
+        value: step["ttl"].as_u64().unwrap().into(),
+    };
+    let content = || FateValue::String(step["content"].as_str().unwrap().as_bytes().to_owned());
+    let query = || ids[step["query"].as_u64().unwrap() as usize - 1].as_slice();
+    let request = match step["op"].as_str().unwrap() {
+        "register" => Request::Register {
+            key,
+            query_format: encoding::encode(&ty, limits).unwrap(),
+            response_format: encoding::encode(&ty, limits).unwrap(),
+            fee: 5.into(),
+            ttl: Ttl {
+                relative: false,
+                value: 59.into(),
+            },
+        },
+        "extend" => Request::Extend { key, ttl: ttl() },
+        "query" => Request::Query {
+            key,
+            sender: small(step["from"].as_u64().unwrap().try_into().unwrap()),
+            content: content(),
+            fee: step["fee"].as_u64().unwrap().into(),
+            query_ttl: ttl(),
+            response_ttl: step["rttl"].as_u64().unwrap().into(),
+            question_type: ty.clone(),
+            response_type: ty,
+        },
+        "respond" => Request::Respond {
+            key,
+            query: query().to_vec(),
+            content: content(),
+            question_type: ty.clone(),
+            response_type: ty,
+        },
+        op => {
+            let operation = match op {
+                "question" => OracleOperation::Question,
+                "answer" => OracleOperation::Answer,
+                "expiry" => OracleOperation::Expiry,
+                _ => panic!("unexpected oracle operation {op}"),
+            };
+            let read = OracleRead {
+                operation,
+                oracle: &key,
+                query: step.get("query").map(|_| query()),
+                question_type: Some(&ty),
+                response_type: Some(&ty),
+            };
+            let value = state.oracle_read(read, limits)?;
+            return Ok((
+                0.into(),
+                json!(hex::encode(encoding::encode(&value, limits).unwrap())),
+            ));
+        }
+    };
+    let result = state.oracle_write(&request, protocol, limits)?;
+    let value = match (&request, result.value) {
+        (
+            Request::Query { .. },
+            Some(FateValue::Object(ObjectKind::OracleQuery, ObjectPayload::Bytes(id))),
+        ) => {
+            let encoded = hex::encode(&id);
+            ids.push(id);
+            json!(encoded)
+        }
+        (
+            Request::Register { .. },
+            Some(FateValue::Object(ObjectKind::Oracle, ObjectPayload::Bytes(id))),
+        ) => json!(hex::encode(id)),
+        (Request::Extend { .. } | Request::Respond { .. }, None) => J::Null,
+        (_, v) => panic!("unexpected {} result {v:?}", request.name()),
+    };
+    Ok((result.gas, value))
+}
+
+#[test]
+fn fate_sponsored_oracle_queries_responses_and_expiry_match_the_native_host() {
+    use ae_execution::{Event, oracles};
+    use ae_vm_fate::machine::program::remote::HostFailure;
+    use num_bigint::BigInt;
+
+    let traces: J =
+        serde_json::from_str(include_str!("fixtures/erlang_fate_sponsored_oracles.json")).unwrap();
+    let check = |trees: &ae_state::Trees, step: &J| {
+        assert_eq!(step["root"], hex::encode(trees.roots().hash().0));
+        assert_eq!(
+            step["cache_root"],
+            json!(trees.oracles.cache_root_hash().map(|h| hex::encode(h.0)))
+        );
+    };
+    let project = |s: &chain::remote::State| {
+        s.final_trees(&Default::default(), &Default::default(), Limits::default())
+            .unwrap()
+            .0
+    };
+    // One FATE host invocation per trace. Never publish an intermediate projection
+    // back into the invocation, since it would retain superseded expiry records.
+    for protocol in 5..=8 {
+        for sponsored in [false, true] {
+            let case = &traces[if sponsored { "sponsored" } else { "self_paid" }];
+            let initial = &case["initial"];
+            let mut state = host_state(initial);
+            assert_eq!(snapshot(&state.accounts, &[]), *initial);
+            if sponsored {
+                state.authentication.payer = Some(AccountPublicKey(small(3)));
+            }
+            let ga = AccountPublicKey(small(4));
+            state.authentication.ga_authenticated.insert(ga);
+            state
+                .authentication
+                .ga_nonces
+                .insert(ga, small(42).to_vec());
+            let mut expected = Vec::<J>::new();
+            let mut ids = Vec::new();
+            assert_eq!(rows(&case["steps"]).len(), 24);
+            for (i, step) in rows(&case["steps"]).iter().enumerate() {
+                let (reason, gas, value) =
+                    match oracle_host_step(&mut state, protocol, step, &mut ids) {
+                        Ok((gas, value)) => ("ok", gas, value),
+                        Err(HostFailure::Primop { reason, .. }) => (reason, 0.into(), J::Null),
+                        Err(e) => {
+                            panic!("protocol {protocol}, sponsored {sponsored}, step {i}: {e:?}")
+                        }
+                    };
+                assert_eq!(
+                    step["result"], reason,
+                    "protocol {protocol}, sponsored {sponsored}, step {i}"
+                );
+                assert_eq!(step["value"], value);
+                assert_eq!(gas, BigInt::from(step["gas"].as_u64().unwrap()));
+                expected.splice(..0, rows(&step["events"]).iter().cloned());
+                assert_eq!(rows(&events(&state.events)), expected.as_slice());
+                check(&project(&state), step);
+            }
+            assert_eq!(ids.len(), 3);
+            let mut trees = project(&state);
+            assert_eq!(rows(&case["prune"]).len(), 16);
+            for (height, step) in (51..=66).zip(rows(&case["prune"])) {
+                assert_eq!(step["height"], height);
+                let refunds =
+                    oracles::prune(&mut trees.accounts, &mut trees.oracles, height).unwrap();
+                let actual:Vec<J>=refunds.into_iter().map(|event|{
+                    let Event::OracleRefund{account,amount}=event else {panic!("unexpected refund")};
+                    json!({"kind":"delta","amount":decimal(&amount),"key":hex::encode(account.0),"info":"Oracle.refund","type":"non_tx","tx_hash":""})
+                }).collect();
+                assert_eq!(rows(&step["events"]), actual.as_slice());
+                check(&trees, step);
+            }
+            let account = |n| {
+                trees
+                    .accounts
+                    .lookup(AccountPublicKey(small(n)))
+                    .unwrap()
+                    .unwrap()
+            };
+            assert_eq!(account(1).nonce(), &10.into());
+            assert_eq!(
+                account(1).balance(),
+                &Unsigned::from(if sponsored { 30u64 } else { 7 })
+            );
+            assert_eq!(account(2).balance(), &23.into());
+            assert_eq!(
+                account(3).balance(),
+                &Unsigned::from(if sponsored { 0u64 } else { 23 })
+            );
+            assert!(
+                trees.oracles.root_hash().is_none() && trees.oracles.cache_root_hash().is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn fate_sponsored_oracle_fixture_distinguishes_pending_and_published_reads() {
+    use OracleOperation::{Answer, CheckQuery, Question};
+    use ae_vm_fate::{
+        encoding,
+        machine::{
+            Exception,
+            program::remote::{
+                Host, HostFailure,
+                hosts::{OracleOperation, OracleRead},
+            },
+        },
+        types::Type,
+        value::Value as FateValue,
+    };
+    let traces: J =
+        serde_json::from_str(include_str!("fixtures/erlang_fate_sponsored_oracles.json")).unwrap();
+    let case = &traces["self_paid"];
+    let gap = &traces["publication"];
+    let ty = FateValue::TypeRep(Type::String);
+    let observe = |state: &mut chain::remote::State, operation: OracleOperation, id: &[u8]| {
+        let request = OracleRead {
+            operation,
+            oracle: &small(2),
+            query: Some(id),
+            question_type: Some(&ty),
+            response_type: Some(&ty),
+        };
+        let op = operation.name();
+        match state.oracle_read(request, Limits::default()) {
+            Ok(value) => {
+                json!({"op":op,"value":hex::encode(encoding::encode(&value,Limits::default()).unwrap())})
+            }
+            Err(HostFailure::Primop { operation, reason }) => {
+                json!({"op":operation,"reason":reason})
+            }
+            Err(HostFailure::Exception(Exception::Native(error))) => json!({"op":op,"error":error}),
+            other => panic!("unexpected oracle read {other:?}"),
+        }
+    };
+    // An empty query ID yields the oracle's raw trie key. In the native
+    // primop cache, queries and oracles still have distinct record kinds.
+    let empty_reads = |state: &chain::remote::State| {
+        J::Array(
+            [Answer, Question, CheckQuery]
+                .map(|op| observe(&mut state.clone(), op, &[]))
+                .into(),
+        )
+    };
+    for protocol in 5..=8 {
+        let mut state = host_state(&case["initial"]);
+        let mut ids = Vec::new();
+        let steps = rows(&case["steps"]);
+        oracle_host_step(&mut state, protocol, &steps[1], &mut ids).unwrap();
+        let trees = state
+            .final_trees(&Default::default(), &Default::default(), Limits::default())
+            .unwrap()
+            .0;
+        let mut published = host_state(&case["initial"]);
+        published.oracles = trees.oracles;
+        assert_eq!(empty_reads(&published), gap["published"]);
+        assert_eq!(empty_reads(&state), gap["pending"]);
+        oracle_host_step(&mut state, protocol, &steps[7], &mut ids).unwrap();
+        assert_eq!(hex::encode(&ids[0]), gap["query_id"]);
+        assert_eq!(empty_reads(&state), gap["pending_after_query"]);
+        assert_eq!(observe(&mut state, Question, &ids[0]), gap["question"]);
     }
 }
