@@ -58,24 +58,36 @@ impl Metrics {
             ("forks.micro.count", Kind::Counter),
             ("chain.top.difficulty", Kind::Gauge),
         ]);
-        if let Some(c) = out.client.clone() {
-            for (suffix, span) in [
-                ("forks.micro.height", 3_600_000),
-                ("confirmation.delay", 0),
-                ("block.propagation_time.key", 3_600_000),
-                ("block.propagation_time.micro", 600_000),
-                ("block.time_since_prev.key", 3_600_000),
-                ("block.time_since_prev.micro", 600_000),
-                ("block.tx.total.micro", 600_000),
-                ("block.gas.total.micro", 600_000),
-                ("block.gas.per_tx.micro", 120_000),
-                ("block.size.per_tx.micro", 120_000),
-                ("gen_stats.tx.total", 3_600_000),
-                ("gen_stats.tx.monitoring", 3_600_000),
-                ("gen_stats.microblocks.total", 3_600_000),
-                ("publisher.queue.size", 0),
-                ("publisher.queue.ttl_expired", 0),
-            ] {
+        out.ensure_histograms(&[
+            ("forks.micro.height", 3_600_000),
+            ("confirmation.delay", 0),
+            ("block.propagation_time.key", 3_600_000),
+            ("block.propagation_time.micro", 600_000),
+            ("block.time_since_prev.key", 3_600_000),
+            ("block.time_since_prev.micro", 600_000),
+            ("block.tx.total.micro", 600_000),
+            ("block.gas.total.micro", 600_000),
+            ("block.gas.per_tx.micro", 120_000),
+            ("block.size.per_tx.micro", 120_000),
+        ]);
+        out.start_statistics();
+        out.ensure_histograms(&[
+            ("publisher.queue.size", 0),
+            ("publisher.queue.ttl_expired", 0),
+        ]);
+        out
+    }
+    // One-for-one restart preserves other observers and existing samples.
+    pub(super) fn start_statistics(&mut self) {
+        self.ensure_histograms(&[
+            ("gen_stats.tx.total", 3_600_000),
+            ("gen_stats.tx.monitoring", 3_600_000),
+            ("gen_stats.microblocks.total", 3_600_000),
+        ]);
+    }
+    fn ensure_histograms(&mut self, metrics: &[(&str, u64)]) {
+        if let Some(c) = self.client.clone() {
+            for &(suffix, span) in metrics {
                 let mut options = registry::HistogramOptions::default();
                 if span > 0 {
                     options.config.time_span_ms = span;
@@ -84,11 +96,10 @@ impl Metrics {
                     .ensure_histogram(&name(suffix), &options)
                     .and_then(|t| t.blocking_wait())
                 {
-                    out.failure("create", suffix, error);
+                    self.failure("create", suffix, error);
                 }
             }
         }
-        out
     }
     pub(super) fn post_failure(&mut self, error: &super::Error) {
         use ae_storage::pool::{Failure, worker};

@@ -1710,3 +1710,156 @@ async fn actual_rollback_discards_a_late_ready_statistics_result() {
     );
     assert!(within(running.shutdown()).await.unwrap().status().joined);
 }
+
+#[tokio::test]
+async fn statistics_restart_recreates_missing_histograms_before_retrying_a_read() {
+    statistics_metric_recovery(monitor::test_support::StatisticsPoint::BeforeAcquisition).await
+}
+
+#[tokio::test]
+async fn statistics_restart_after_reply_repairs_the_group_without_recounting() {
+    statistics_metric_recovery(monitor::test_support::StatisticsPoint::AfterReply).await
+}
+
+async fn statistics_metric_recovery(point: monitor::test_support::StatisticsPoint) {
+    use ae_sync::observe::registry;
+    use monitor::test_support::StatisticsPoint;
+    let after_reply = point == StatisticsPoint::AfterReply;
+    let lab = Lab::new();
+    let (p, settings) = prepared(&lab, after_reply, config(false, false));
+    let db = p.configured().chain().database().clone();
+    let running = p.launch(settings, || Ok(Default::default())).unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let monitor = h.monitoring().unwrap();
+    observed(&monitor, "initial monitor revision", |s| {
+        s.revision.is_some()
+    })
+    .await;
+    let registry = h.metrics().unwrap().registry().unwrap();
+    let total = "gen_stats.tx.total";
+    let ttl = "publisher.queue.ttl_expired";
+    let retained = if after_reply {
+        vec![ttl]
+    } else {
+        vec![total, ttl]
+    };
+    count_observation_metric_names(&h, &retained).await;
+    let retained_options = registry
+        .histogram_options(&observation_metric_name(ttl))
+        .unwrap();
+    let statistics = monitor.statistics_probe();
+    let mut old = statistics.hold_next(point);
+    statistics.retire_next(point);
+    blocks(&h, 1, Kind::Key).await;
+    let revision = db.view().unwrap().status().revision;
+    within(old.entered()).await.unwrap();
+    if after_reply {
+        observed(&monitor, "completed reply before child retirement", |s| {
+            s.revision == Some(revision)
+        })
+        .await;
+        assert_eq!(monitor.status().generations, 1);
+        assert_zero_ttl_samples(&h, 1);
+    }
+    let mut missing = vec!["gen_stats.tx.monitoring", "gen_stats.microblocks.total"];
+    if after_reply {
+        missing.push(total);
+    }
+    let mut originals = Vec::new();
+    for suffix in missing {
+        let name = observation_metric_name(suffix);
+        let options = registry.histogram_options(&name).unwrap();
+        assert_eq!(options.config.time_span_ms, 3_600_000);
+        within(registry.delete(&name).unwrap()).await.unwrap();
+        assert_eq!(
+            registry.histogram_options(&name),
+            Err(registry::Error::NotFound)
+        );
+        originals.push((name, options));
+    }
+    // These two histograms belong to different, still-running observers.
+    let untouched = ["forks.micro.height", "publisher.queue.size"].map(observation_metric_name);
+    for name in &untouched {
+        within(registry.delete(name).unwrap()).await.unwrap();
+    }
+    let mut barrier = if after_reply {
+        // No new key is needed for the supervisor to restart the group.
+        old.release().unwrap();
+        observed(&monitor, "joined completed statistics child", |s| {
+            s.statistics.restarts == 1
+        })
+        .await;
+        monitor.observation_probe().hold_next()
+    } else {
+        let retry = statistics.hold_next(StatisticsPoint::BeforeAcquisition);
+        old.release().unwrap();
+        retry
+    };
+    within(barrier.entered()).await.unwrap();
+    for (name, options) in originals {
+        assert_eq!(
+            registry.histogram_options(&name),
+            Ok(options),
+            "statistics restart must register {name:?}"
+        );
+    }
+    for name in &untouched {
+        assert_eq!(
+            registry.histogram_options(name),
+            Err(registry::Error::NotFound)
+        );
+    }
+    for suffix in retained {
+        assert_eq!(
+            registry
+                .histogram_options(&observation_metric_name(suffix))
+                .unwrap(),
+            retained_options
+        );
+    }
+    let status = monitor.status();
+    assert_eq!(status.statistics.restarts, 1);
+    assert_eq!(status.statistics.completed, u64::from(after_reply));
+    assert!(status.failure.is_none());
+    if after_reply {
+        assert_eq!(status.generations, 1);
+        assert_zero_ttl_samples(&h, 1);
+    } else {
+        assert_eq!(observation_metric_samples(&h, total), 0.into());
+    }
+    barrier.release().unwrap();
+    observed(
+        &monitor,
+        "first generation accounted for exactly once",
+        |s| s.revision == Some(revision),
+    )
+    .await;
+    assert_eq!(monitor.status().generations, 1);
+    assert_zero_ttl_samples(&h, 1);
+    blocks(&h, 1, Kind::Key).await;
+    let revision = db.view().unwrap().status().revision;
+    observed(
+        &monitor,
+        "following generation on the replacement child",
+        |s| s.revision == Some(revision),
+    )
+    .await;
+    let status = monitor.status();
+    assert_eq!(status.generations, 2);
+    assert_eq!(
+        (
+            status.statistics.generation,
+            status.statistics.restarts,
+            status.statistics.completed
+        ),
+        (2, 1, 2)
+    );
+    assert_eq!(status.metric_errors, 0);
+    assert_zero_ttl_samples(&h, 2);
+    if !after_reply {
+        assert_eq!(observation_metric_samples(&h, total), 2.into());
+    }
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+    assert!(monitor.status().statistics.joined && monitor.status().joined);
+}

@@ -298,7 +298,13 @@ impl<S> Owner<S> {
     }
     // Called once per coordinator tick, even when no fresh snapshot is available.
     // No blocking receive/send/join of a still-running thread is permitted here.
-    pub(super) fn poll(&mut self, budget: &mut RestartBudget, now: impl FnOnce() -> Instant) {
+    // True reports one supervisor-approved restart to the effects owner.
+    pub(super) fn poll(
+        &mut self,
+        budget: &mut RestartBudget,
+        now: impl FnOnce() -> Instant,
+    ) -> bool {
+        let mut restart = false;
         self.deferred = false;
         self.dispatched = false;
         let closing = self.closing.load(Ordering::Acquire);
@@ -322,6 +328,7 @@ impl<S> Owner<S> {
                 self.active = None;
             } else if self.failure.is_none() {
                 let error = if budget.allow(now()) {
+                    restart = true;
                     self.status.restarts = self.status.restarts.saturating_add(1);
                     Error::StatisticsChildExited
                 } else {
@@ -342,6 +349,7 @@ impl<S> Owner<S> {
             self.active = None;
         }
         self.publish();
+        restart
     }
     fn receive(&mut self, closing: bool) {
         let received = self.child.as_ref().map(|c| c.replies.try_recv());

@@ -529,7 +529,11 @@ impl Engine {
     fn poll_statistics(&mut self) {
         self.statistics
             .retain(|query| self.observation.window.accepts_statistics(query));
-        self.statistics.poll(&mut self.restarts, Instant::now);
+        if self.statistics.poll(&mut self.restarts, Instant::now) {
+            // The supervised statistics observer recreates its own group
+            // on restart, even if it already delivered the last reply.
+            self.metrics.start_statistics();
+        }
         if let Some((query, error)) = self.statistics.take_error()
             && self
                 .observation
