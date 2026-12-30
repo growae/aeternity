@@ -934,3 +934,136 @@ fn published_oracles_reuse_clean_projections_and_retry_changed_records() {
         assert_eq!(before, format!("{changed:?}"));
     }
 }
+
+#[test]
+fn oracle_instructions_keep_query_records_distinct_until_publication() {
+    use ae_vm_fate::encoding;
+    use serde_json::json;
+    let trace = super::load_fate_fixture("erlang_fate_oracle_publication.json");
+    let order = otp_order::profile(&FIXTURE["profile"]);
+    let overrides = Overrides::default();
+    let sources = remote_tests::sources();
+    let wire = |value: &Value| hex::encode(encoding::encode(value, Limits::default()).unwrap());
+    for (protocol, vm) in [
+        (4, 5),
+        (5, 5),
+        (5, 7),
+        (6, 5),
+        (6, 7),
+        (6, 8),
+        (7, 8),
+        (8, 8),
+    ] {
+        let row = json!({"protocol":protocol,"vm":vm,"auth":false,"onchain":true,"height":300,
+            "contracts":[],"initial":{"cells":"0","chain":{"accounts":trace["accounts"]}},"codes":[trace["code"]]});
+        let mut context = context(&row);
+        context.current_contract = small(1);
+        let executor = Executor {
+            context: &context,
+            order: &order,
+            overrides: &overrides,
+            contracts: &sources,
+        };
+        let mut host = remote_tests::chain(&row);
+        host.environment.gas_price = 7.into();
+        host.environment.fee = 123.into();
+        let (entry, initial_budget) = remote_tests::start(&executor, &row, &json!("200000"), host);
+        let (mut state, mut limits) = (entry.clone(), initial_budget);
+        let steps = rows(&trace[if protocol < 5 { "lima" } else { "iris_onward" }]);
+        assert_eq!(steps.len(), 11);
+        for (index, step) in steps.iter().enumerate() {
+            let outcome = executor
+                .advance_remote_program(&state, limits)
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "protocol {protocol} VM {vm} step {index} {:?}: {e:?}",
+                        step["op"]
+                    )
+                });
+            let (next, budget, status) = match outcome {
+                remote::Outcome::Continue {
+                    state,
+                    remaining_limits,
+                } => (state, remaining_limits, "next"),
+                remote::Outcome::Returned {
+                    state,
+                    remaining_limits,
+                } => (state, remaining_limits, "stop"),
+                _ => panic!("unexpected result for protocol {protocol} VM {vm} step {index}"),
+            };
+            assert_eq!(step["status"], status);
+            let m = &next.program.machine;
+            assert_eq!(m.meter.gas, BigInt::from(step["gas"].as_u64().unwrap()));
+            assert_eq!(
+                m.meter.created_cells,
+                BigInt::from(step["cells"].as_u64().unwrap())
+            );
+            assert_eq!(m.memory.keys().count(), rows(&step["vars"]).len());
+            for pair in rows(&step["vars"]) {
+                let var = Register::Variable(Value::Integer(pair[0].as_u64().unwrap().into()));
+                assert_eq!(pair[1], wire(m.memory.get(&var).unwrap()));
+            }
+            if step["top"].is_null() {
+                assert_eq!(m.accumulator.top, Value::Void)
+            } else {
+                assert_eq!(step["top"], wire(&m.accumulator.top))
+            }
+            let host = &next.session.host;
+            assert_eq!(step["events"], host.events.len());
+            let trees = host
+                .final_trees(&Default::default(), &Default::default(), Limits::default())
+                .unwrap()
+                .0;
+            assert_eq!(step["state"], hex::encode(trees.roots().hash().0));
+            assert_eq!(
+                step["expiry"],
+                hex::encode(trees.oracles.cache_root_hash().unwrap().0)
+            );
+            state = next;
+            limits = budget;
+        }
+        let remote::Outcome::Returned { state: whole, .. } = executor
+            .run_remote_program(&entry, initial_budget, 20)
+            .unwrap()
+        else {
+            panic!("whole program did not return")
+        };
+        assert_eq!(
+            whole.program.machine.accumulator.top,
+            state.program.machine.accumulator.top
+        );
+        assert_eq!(
+            whole.program.machine.meter.gas,
+            state.program.machine.meter.gas
+        );
+        assert_eq!(whole.session.host.events, state.session.host.events);
+        // Run the same IS_ORACLE instruction in a new invocation. The query
+        // now has a raw trie key and the oracle decoder sees its stored fields.
+        let trees = state
+            .session
+            .host
+            .final_trees(&Default::default(), &Default::default(), Limits::default())
+            .unwrap()
+            .0;
+        let id = remote_tests::key(&trace["query_id"]);
+        for case in rows(&trace["published"]) {
+            let mut fresh = entry.clone();
+            fresh.program.cursor.instruction = 5;
+            let mut query = trees.oracles.query(small(1), id).unwrap().unwrap();
+            query.query = bytes(&case["content"]);
+            let host = &mut fresh.session.host;
+            host.accounts = trees.accounts.clone();
+            host.oracles = trees.oracles.clone();
+            host.oracles.enter_query(&query).unwrap();
+            match executor
+                .advance_remote_program(&fresh, initial_budget)
+                .unwrap()
+            {
+                remote::Outcome::Exception(Exception::Native(reason)) => {
+                    assert_eq!(case["reason"], reason)
+                }
+                _ => panic!("expected native oracle decode failure"),
+            }
+        }
+    }
+}

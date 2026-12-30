@@ -108,6 +108,19 @@ fn fixed<S: NodeReader, C: NodeReader>(
         .map_err(|e| backend(e.into()))?
     {
         None => Ok(None),
+        Some(ae_trie::Value::Bytes(raw)) if key.len() == 64 => {
+            // A published query occupies oracle ID ++ query ID. When read as
+            // an oracle, its question is decoded as the integer TTL before
+            // the serializer checks the field count (aeo_oracles:deserialize).
+            let id = key[32..].try_into().expect("32-byte query suffix");
+            let query = Query::deserialize(id, &raw).map_err(backend)?;
+            let reason = if matches!(query.query.as_slice(), [0, _, ..]) {
+                "illegal_field"
+            } else {
+                "illegal_template_or_values"
+            };
+            Err(HostFailure::Exception(Exception::Native(reason)))
+        }
         Some(_) => Err(HostFailure::Backend(Error::UnsupportedOracleKey(
             key.to_vec(),
         ))),

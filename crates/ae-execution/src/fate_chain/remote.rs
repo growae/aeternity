@@ -395,8 +395,14 @@ impl<A: NodeWriter + Clone, C: NodeWriter + Clone> Host<Error> for State<A, C> {
                 Some(v) => {
                     super::oracle::lookup(&v.oracles, &mut v.oracle_reads, k).map(|v| v.is_some())
                 }
-                None => super::oracle::lookup(&self.oracles, &mut self.oracle_reads, k)
-                    .map(|v| v.is_some()),
+                // IS_ORACLE uses the same typed cache and invocation-entry
+                // tree as oracle_read. Pending queries are a separate record kind.
+                None => super::oracle::lookup(
+                    self.oracle_base.as_ref().unwrap_or(&self.oracles),
+                    &mut self.oracle_reads,
+                    k,
+                )
+                .map(|v| v.is_some()),
             };
         }
         let (accounts, contracts) = match &self.onchain {
