@@ -19,7 +19,7 @@ fn projected(accounts: &Value) -> Trees {
 
 // Replay complete signed spends when the bodies are present. For the two
 // later fraud-report windows only the signed micro headers are needed.
-fn generation(
+pub(super) fn generation(
     leader: &KeyHeader,
     blocks: &Value,
     mut accounts: Option<&mut Trees>,

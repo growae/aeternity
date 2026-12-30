@@ -229,6 +229,8 @@ mod lima;
 
 #[path = "mainnet_segments/ceres.rs"]
 mod ceres;
+#[path = "mainnet_segments/iris.rs"]
+mod iris;
 #[path = "mainnet_segments/rewards.rs"]
 mod reward_cases;
 
