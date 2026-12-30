@@ -1,0 +1,77 @@
+{
+  "commitments": [
+    {
+      "key": "3ff85116e25a6f8d5f5dc0368bf3119dd1e37d2ab5d1a5d9a486a9dfca0f1264",
+      "value": "ea1f01a101a5514c5830c71d2a456ad48090388012c1c0c38ef79e24bd499cca91c960fdd78274cf8275fb",
+      "live": false,
+      "expiry_key": "10000000030a0000ebf6129ffe2a316f156adf8dafd778136c5fce239de8f8efb2adaf474bd9d261b53dfe543e256400080cb0d96dd73afd8edf6db6da6e96db2dbae9730008",
+      "prune": 30204
+    },
+    {
+      "key": "89f2c30820f232b661745f4648ef0fc127d14787c91c42b2b9d0f9baf2028905",
+      "value": "ea1f01a1019a4ef7bf62e4100e1f14b9975e57f305d0553253464a74697e9c4239df63d4488274dd827609",
+      "live": false,
+      "expiry_key": "10000000030a0000ec1212c4fcb8708907ca65b6b0dd2bf46a47be1fc193f468f87e4c7285b2dcf43f3baf940b130500080cb0d96dd73afd8edf6db6da6e96db2dbae9730008",
+      "prune": 30218
+    },
+    {
+      "key": "f318ef14be06082042e1e387edd2f78826d2d4e2972cc17f2d2ec263a3b83375",
+      "value": "ea1f01a101bf669ed32c0299b0d16a3c80141b6cf8ee9ca46680ced785a8bb9b93115a741c82750182762d",
+      "live": false,
+      "expiry_key": "10000000030a0000ec5a12f9c63df14df41a1120a1787c787f6f4bef889374ba9e2cbcb3837f96cbb8563d1ee2677500080cb0d96dd73afd8edf6db6da6e96db2dbae9730008",
+      "prune": 30254
+    },
+    {
+      "key": "662056fa313afd056e369b1d142deeeec8efec7537a6d9f37a4034d7ffa27fa8",
+      "value": "ea1f01a1018c2d0fabc6704c7abcda4f000eafee4009525d2ca9b0ed1b73dd65d305a8a9eb82751b827647",
+      "live": true,
+      "expiry_key": "10000000030a0000ec8e12b3482adfa98cebfb05b74db371d8a4b7ddeee47bfd9759be9bb3f3bd50269d7ffe8affa800080cb0d96dd73afd8edf6db6da6e96db2dbae9730008",
+      "prune": 30280
+    },
+    {
+      "key": "6c9cf140c7f01e9bb031b313a7a0c785697ba3a6b68cdc2825340114a2c71eaf",
+      "value": "ea1f01a1018c2d0fabc6704c7abcda4f000eafee4009525d2ca9b0ed1b73dd65d305a8a9eb82755f82768b",
+      "live": true,
+      "expiry_key": "10000000030a0000ed1612b6673e340e3fc23d9bd84c76713d3e838f85b4def47a6db633b92892cd20314d171e3daf00080cb0d96dd73afd8edf6db6da6e96db2dbae9730008",
+      "prune": 30348
+    }
+  ],
+  "snapshots": [
+    {
+      "state": "273a23d915da5931252860a32bc1d7b8a1901955df72d0b07e7297e1ffdacab7",
+      "cache": "60a6bec598ca77e31e7ef26e923132180edbf24099d3e482138a09a6418c6662",
+      "names": "abb4fd9efcc129e8a94a18ee40b6f9b6addaf50b688b56eaf674b2c6059c26aa",
+      "height": 30168
+    },
+    {
+      "state": "273a23d915da5931252860a32bc1d7b8a1901955df72d0b07e7297e1ffdacab7",
+      "cache": "72284bc3516c3eaba00939e7449c0ed5f7556008a540447a715c38c7c0642359",
+      "names": "abb4fd9efcc129e8a94a18ee40b6f9b6addaf50b688b56eaf674b2c6059c26aa",
+      "height": 30204
+    },
+    {
+      "state": "273a23d915da5931252860a32bc1d7b8a1901955df72d0b07e7297e1ffdacab7",
+      "cache": "7e447e5befabcd70234644bbce821b045c1ce294625df1f8874c927f86435216",
+      "names": "abb4fd9efcc129e8a94a18ee40b6f9b6addaf50b688b56eaf674b2c6059c26aa",
+      "height": 30218
+    },
+    {
+      "state": "273a23d915da5931252860a32bc1d7b8a1901955df72d0b07e7297e1ffdacab7",
+      "cache": "ff43c5df2423d480c9111f79ee259b92c6b6ca714c9f52e342569745df1105d7",
+      "names": "abb4fd9efcc129e8a94a18ee40b6f9b6addaf50b688b56eaf674b2c6059c26aa",
+      "height": 30254
+    },
+    {
+      "state": "ebbbcf405fdbe9e247e3e257ad46e33ff22529f899be159dd50e4b81857a3bb1",
+      "cache": "5c5eab937ba2926a61e9887ea62f5e645ef3123f30987fc3f610b16b52d14938",
+      "names": "ba4be0f0bbb862a4e79b4c10d0a4dbce10d3531c8358e34b9e405121f04ce454",
+      "height": 30280
+    },
+    {
+      "state": "902214fe89e4ec41e5250f7db765db68ae04b454ac74291964d4f49cb816ec03",
+      "cache": "",
+      "names": "",
+      "height": 30348
+    }
+  ]
+}
