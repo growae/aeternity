@@ -1009,24 +1009,15 @@ impl Session {
             } else {
                 codec::Message::ChannelReestablishAck(body)
             };
-            let logged = recovered
-                .restored
-                .reports
-                .prepare_peer(client::Direction::Sent, &message)
-                .map_err(|e| Error::Client(Box::new(e)))?;
-            let ticket = self
-                .transport
-                .as_ref()
-                .unwrap()
-                .sender()
-                .try_send(&message, deadline)
-                .map_err(Error::Peer)?;
-            self.recovered
-                .as_mut()
-                .unwrap()
-                .restored
-                .reports
-                .commit_history(logged);
+            let Some(ticket) = super::message::cast_reestablish(
+                &mut self.recovered.as_mut().unwrap().restored.reports,
+                &self.transport.as_ref().unwrap().sender(),
+                &message,
+                deadline,
+            )?
+            else {
+                return Ok(());
+            };
             self.sending = Some(Box::pin(ticket.wait()));
         }
         let result = timeout_at(deadline, self.sending.as_mut().unwrap())

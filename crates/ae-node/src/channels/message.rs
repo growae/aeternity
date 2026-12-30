@@ -16,10 +16,45 @@ pub(super) fn flush(
     deadline: Instant,
 ) -> Result<(), ae_channels::noise::session::Error> {
     while let Some(message) = queue.front() {
-        sender.post(&message.frame(channel), deadline)?;
+        match sender.post(&message.frame(channel), deadline) {
+            Ok(()) => (),
+            // These casts were already accepted and logged by the connector.
+            // A dead session cannot receive the tail on a later retry.
+            Err(ae_channels::noise::session::Error::Closed) => {
+                queue.clear();
+                break;
+            }
+            Err(error) => return Err(error),
+        }
         queue.pop_front();
     }
     Ok(())
+}
+// An initiator casts the request before reestablish_init consumes the
+// session's disconnect. No ticket means the caller must read the session
+// inbox, including any buffered frames before EOF. A responder needs a
+// real write receipt before handing a restored channel to the live owner.
+pub(super) fn cast_reestablish(
+    reports: &mut client::Session,
+    sender: &Sender,
+    message: &codec::Message<'_>,
+    deadline: Instant,
+) -> Result<Option<ae_channels::noise::session::Ticket>, super::reconnect::Error> {
+    use super::reconnect::Error;
+    let logged = reports
+        .prepare_peer(client::Direction::Sent, message)
+        .map_err(|e| Error::Client(Box::new(e)))?;
+    let ticket = match sender.try_send(message, deadline) {
+        Ok(ticket) => Some(ticket),
+        Err(ae_channels::noise::session::Error::Closed)
+            if matches!(message, codec::Message::ChannelReestablish(_)) =>
+        {
+            None
+        }
+        Err(error) => return Err(Error::Peer(error)),
+    };
+    reports.commit_history(logged);
+    Ok(ticket)
 }
 impl Outgoing {
     pub fn new(
@@ -202,6 +237,118 @@ mod tests {
             assert_eq!(info, &[n]);
         }
         a.shutdown().await;
+        b.shutdown().await;
+        assert_eq!(budget.available(), (1 << 20, 1 << 20));
+    }
+    #[tokio::test]
+    async fn reconnect_cast_drains_only_the_dead_tail_and_precedes_disconnect() {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (a, mut b, budget) = pair(deadline).await;
+        let sender = a.sender();
+        let (mut reports, _receiver) = client::Session::new(Default::default(), None).unwrap();
+        let channel = [9; 32];
+        let body = codec::Reestablish {
+            chain_hash: &[8; 32],
+            channel_id: &channel,
+            tx: &[7, 6],
+        };
+        let request = codec::Message::ChannelReestablish(body);
+        let mut queue: VecDeque<_> = (0..3u8)
+            .map(|n| Outgoing {
+                from: Arc::from([1; 32]),
+                to: Arc::from([2; 32]),
+                info: Arc::from([n]),
+            })
+            .collect();
+        for msg in &queue {
+            msg.send(&mut reports, Some(&channel), None, deadline)
+                .unwrap();
+        }
+        assert_eq!(
+            flush(&mut queue, &sender, &channel, deadline),
+            Err(session::Error::Capacity)
+        );
+        assert_eq!(queue.len(), 2);
+        assert!(matches!(
+            cast_reestablish(&mut reports, &sender, &request, deadline),
+            Err(super::super::reconnect::Error::Peer(
+                session::Error::Capacity
+            ))
+        ));
+        assert_eq!(reports.history(20, None, None).len(), 3);
+        {
+            let received = timeout_at(deadline, b.receive()).await.unwrap().unwrap();
+            let codec::Message::Inband { info, .. } = received.message().unwrap() else {
+                panic!("first queued cast")
+            };
+            assert_eq!(info, &[0]);
+        }
+        a.shutdown().await;
+        flush(&mut queue, &sender, &channel, deadline).unwrap();
+        assert!(queue.is_empty());
+        assert!(
+            cast_reestablish(&mut reports, &sender, &request, deadline)
+                .unwrap()
+                .is_none()
+        );
+        reports.observe_peer_down(ae_channels::lifecycle::Disconnect::Stop);
+        let rows = reports.history(20, None, None);
+        let kinds: Vec<_> = rows
+            .iter()
+            .map(|row| (row.entry.operation.as_str(), row.entry.tag.as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("evt", "close"),
+                ("rcv", "disconnect"),
+                ("snd", request.name()),
+                ("snd", "inband_msg"),
+                ("snd", "inband_msg"),
+                ("snd", "inband_msg")
+            ]
+        );
+        let client::HistoryValue::Peer(saved) = rows[2].entry.value.as_ref() else {
+            panic!("request")
+        };
+        assert_eq!(saved.message().unwrap(), request);
+        b.shutdown().await;
+        assert_eq!(budget.available(), (1 << 20, 1 << 20));
+    }
+    #[tokio::test]
+    async fn reconnect_cast_keeps_live_receipts_and_never_fakes_an_ack() {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (a, mut b, budget) = pair(deadline).await;
+        let sender = a.sender();
+        let (mut reports, _receiver) = client::Session::new(Default::default(), None).unwrap();
+        let body = || codec::Reestablish {
+            chain_hash: &[8; 32],
+            channel_id: &[9; 32],
+            tx: &[7, 6],
+        };
+        let request = codec::Message::ChannelReestablish(body());
+        let ack = codec::Message::ChannelReestablishAck(body());
+        assert!(matches!(
+            cast_reestablish(&mut reports, &sender, &request, Instant::now()),
+            Err(super::super::reconnect::Error::Peer(
+                session::Error::Timeout
+            ))
+        ));
+        assert!(reports.history(20, None, None).is_empty());
+        for frame in [&request, &ack] {
+            let ticket = cast_reestablish(&mut reports, &sender, frame, deadline)
+                .unwrap()
+                .unwrap();
+            timeout_at(deadline, ticket.wait()).await.unwrap().unwrap();
+            let received = timeout_at(deadline, b.receive()).await.unwrap().unwrap();
+            assert_eq!(&received.message().unwrap(), frame);
+        }
+        a.shutdown().await;
+        assert!(matches!(
+            cast_reestablish(&mut reports, &sender, &ack, deadline),
+            Err(super::super::reconnect::Error::Peer(session::Error::Closed))
+        ));
+        assert_eq!(reports.history(20, None, None).len(), 2);
         b.shutdown().await;
         assert_eq!(budget.available(), (1 << 20, 1 << 20));
     }
