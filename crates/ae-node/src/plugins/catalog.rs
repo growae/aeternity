@@ -315,11 +315,13 @@ impl Catalog {
             })
             .transpose()?
             .unwrap_or_else(|| name.to_uppercase());
+        // Plugin names may contain hyphens. The environment lookup
+        // normalizes them across the prefix and each schema key.
         if environment_prefix.is_empty()
             || environment_prefix.len() > 128
             || !environment_prefix
                 .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
         {
             return Err(Error::Manifest("environment prefix"));
         }

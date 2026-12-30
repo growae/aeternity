@@ -74,28 +74,20 @@ pub(super) fn validate(value: &Value) -> Result<(), Error> {
         path: e.instance_path().to_string(),
     })
 }
-pub(super) fn names(
-    node: &Value,
-    prefix: &str,
-    path: &[String],
-    out: &mut BTreeMap<String, (Vec<String>, String)>,
-) {
+// A normalized OS variable can address multiple distinct schema keys.
+// Keep their original paths and types so each gets its own coercion.
+pub(super) type EnvironmentNames = BTreeMap<String, Vec<(Vec<String>, String)>>;
+
+pub(super) fn names(node: &Value, prefix: &str, path: &[String], out: &mut EnvironmentNames) {
     if let Some(props) = node.get("properties").and_then(Value::as_object) {
         for (key, value) in props {
             let name = format!("{prefix}__{}", key.to_uppercase()).replace('-', "_");
             let mut path = path.to_vec();
             path.push(key.clone());
-            out.insert(
-                name.clone(),
-                (
-                    path.clone(),
-                    value
-                        .get("type")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .into(),
-                ),
-            );
+            let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
+            out.entry(name.clone())
+                .or_default()
+                .push((path.clone(), kind.into()));
             names(value, &name, &path, out);
         }
     }

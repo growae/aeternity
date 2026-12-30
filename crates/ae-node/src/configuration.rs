@@ -108,10 +108,26 @@ impl Configuration {
     pub fn with_environment(&self, env: &BTreeMap<String, String>) -> Result<Self, Error> {
         let mut names = BTreeMap::new();
         schema::names(schema::original(), "AE", &[], &mut names);
-        let mut patch = Value::Object(Map::new());
-        let mut bytes = 0usize;
-        for (name, (path, kind)) in names {
-            let Some(text) = env.get(&name) else { continue };
+        let patch = environment_patch(names, env)?;
+        schema::validate(&patch)?;
+        let mut result = self.value.clone();
+        merge(&mut result, patch)?;
+        Self::from_value(result)
+    }
+}
+
+// aeu_env:apply_os_env sorts by OS variable before merging, so object
+// overrides precede more specific child values.
+fn environment_patch(
+    names: schema::EnvironmentNames,
+    env: &BTreeMap<String, String>,
+) -> Result<Value, Error> {
+    let mut patch = Value::Object(Map::new());
+    let mut bytes = 0usize;
+    for (name, targets) in names {
+        let Some(text) = env.get(&name) else { continue };
+        for (path, kind) in targets {
+            // Reusing an OS variable still allocates each destination value.
             bytes = bytes
                 .checked_add(text.len())
                 .filter(|n| *n <= MAX_BYTES)
@@ -142,11 +158,8 @@ impl Configuration {
             merge(&mut patch, nested)?;
             budget(&patch)?;
         }
-        schema::validate(&patch)?;
-        let mut result = self.value.clone();
-        merge(&mut result, patch)?;
-        Self::from_value(result)
     }
+    Ok(patch)
 }
 
 pub fn schema_default(path: &[&str]) -> Option<&'static Value> {
@@ -306,41 +319,7 @@ pub(crate) fn plugin_checked(
         names_budget(schema, prefix.len(), 0, &mut remaining)?;
         schema::names(schema, prefix, &[], &mut names);
     }
-    let mut patch = Value::Object(Map::new());
-    let mut bytes = 0usize;
-    for (name, (path, kind)) in names {
-        let Some(text) = env.get(&name) else { continue };
-        bytes = bytes
-            .checked_add(text.len())
-            .filter(|n| *n <= MAX_BYTES)
-            .ok_or(Error::Limit("environment bytes"))?;
-        let bad = || Error::Environment { name: name.clone() };
-        let value = match kind.as_str() {
-            "string" => Value::String(text.clone()),
-            "boolean" => match text.as_str() {
-                "true" => Value::Bool(true),
-                "false" => Value::Bool(false),
-                _ => return Err(bad()),
-            },
-            "integer" => {
-                let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
-                if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
-                    return Err(bad());
-                }
-                yaml::integer(text, 10)?.ok_or_else(bad)?
-            }
-            "object" | "array" => json(text.as_bytes()).map_err(|_| bad())?,
-            // Native coerce_type has no number clause. Do not silently add
-            // one: callers can use the parent object's JSON override.
-            _ => return Err(bad()),
-        };
-        let nested = path.iter().rev().fold(value, |v, key| {
-            Value::Object(Map::from_iter([(key.clone(), v)]))
-        });
-        merge(&mut patch, nested)?;
-        budget(&patch)?;
-    }
-
+    let patch = environment_patch(names, env)?;
     if patch.as_object().is_some_and(|map| map.is_empty()) {
         return Ok(raw.clone());
     }

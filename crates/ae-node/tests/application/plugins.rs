@@ -2359,3 +2359,138 @@ async fn plugin_mixed_catalog_starts_selected_workers_alongside_legacy_bundles()
         b"opaque archive"
     );
 }
+
+fn alias_schema(default: i64) -> Value {
+    json!({
+        "$schema":"http://json-schema.org/draft-04/schema#","type":"object",
+        "properties":{
+            "log-level":{"type":"integer","default":default},
+            "log_level":{"type":"string"}
+        }
+    })
+}
+
+#[tokio::test]
+async fn plugin_environment_alias_worker_rechecks_preserve_raw_user_and_last_good_schema() {
+    let lab = lab();
+    package(&lab, "main", "1", true, json!([]));
+    select(&lab, &["main"]);
+    let dir = lab.0.join("plugins/main-1");
+    std::fs::write(
+        dir.join("schema.json"),
+        serde_json::to_vec(&alias_schema(5)).unwrap(),
+    )
+    .unwrap();
+    std::fs::create_dir(dir.join("priv")).unwrap();
+    std::fs::write(
+        dir.join("priv/check.json"),
+        serde_json::to_vec(&alias_schema(101)).unwrap(),
+    )
+    .unwrap();
+    let mut user = lab.config();
+    user["system"]["plugins"][0]["config"]["log-level"] = json!(8);
+    user["system"]["plugins"][0]["config"]["log_level"] = json!("old");
+    lab.write("node.json", &user);
+    let environment = BTreeMap::from([
+        ("MAIN__LOG_LEVEL".into(), "007".into()),
+        ("INVALID__LOG_LEVEL".into(), "invalid".into()),
+        ("Mixed_Prefix__LOG_LEVEL".into(), "019".into()),
+    ]);
+    let running = launch(
+        plan_with_environment(&lab, Default::default(), environment, BTreeMap::new())
+            .open()
+            .unwrap(),
+    )
+    .await;
+    let handle = running.plugins();
+    active(&handle, "main").await;
+    let cache = running.storage().configuration();
+    let before = cache.snapshot().unwrap();
+    let initial = call(&handle, "main", "state", json!({})).await;
+    assert_eq!(initial["configuration"]["log-level"], 7);
+    assert_eq!(initial["configuration"]["log_level"], "007");
+    let check = |prefix| json!({"operation":"check_config","arguments":{"schema_filename":"check.json","environment_prefix":prefix}});
+    let invalid = handle.call("main", "host", check("INVALID")).unwrap();
+    assert!(
+        matches!(within(invalid.wait()).await.unwrap().result, Err(plugins::Error::Rejected(ref reason)) if reason.contains("Environment"))
+    );
+    let lookup = json!({"path":["log-level"],"steps":["schema_default"]});
+    assert_eq!(
+        host(&handle, "find_config", lookup.clone()).await,
+        json!({"found":true,"value":5})
+    );
+    let updated = call(&handle, "main", "host", check("Mixed-Prefix")).await;
+    assert_eq!(updated["log-level"], 19);
+    assert_eq!(updated["log_level"], "019");
+    assert_eq!(
+        host(&handle, "find_config", lookup).await,
+        json!({"found":true,"value":101})
+    );
+    let after = cache.snapshot().unwrap();
+    assert_eq!(after.revision, before.revision);
+    assert_eq!(
+        after.configuration.user_map()["system"]["plugins"],
+        user["system"]["plugins"]
+    );
+    assert_eq!(
+        call(&handle, "main", "state", json!({})).await["pid"],
+        initial["pid"]
+    );
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+}
+
+#[test]
+fn plugin_environment_alias_foreground_uses_declared_prefix_across_reload() {
+    let lab = lab();
+    package(&lab, "main", "1", true, json!([]));
+    select(&lab, &["main"]);
+    let dir = lab.0.join("plugins/main-1");
+    let manifest = dir.join("plugin.json");
+    let mut spec: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    spec["configuration"]["environment_prefix"] = json!("Mixed-Prefix");
+    std::fs::write(&manifest, serde_json::to_vec(&spec).unwrap()).unwrap();
+    std::fs::write(
+        dir.join("schema.json"),
+        serde_json::to_vec(&alias_schema(5)).unwrap(),
+    )
+    .unwrap();
+    let directory = super::admin::socket::Directory::new();
+    let socket = directory.path();
+    let control = socket.with_file_name("control");
+    let mut cmd = lab.command();
+    cmd.arg("--release-home")
+        .arg(&lab.0)
+        .arg("--admin-socket")
+        .arg(&socket)
+        .arg("--control-socket")
+        .arg(&control)
+        .env("Mixed_Prefix__LOG_LEVEL", "019")
+        .env("MIXED_PREFIX__LOG_LEVEL", "4");
+    let mut process = Process::spawn(&lab, cmd, "plugin-aliases");
+    process.event("ready");
+    active_cli(&socket);
+    let state = || command(&socket, &["plugins", "call", "main", "state", "{}"])["result"].clone();
+    let first = state();
+    let mut config = lab.config();
+    config["system"]["plugins"][0]["config"]["log-level"] = json!(8);
+    config["system"]["plugins"][0]["config"]["log_level"] = json!("old");
+    lab.write("node.json", &config);
+    assert_eq!(
+        super::reload::control(&control, "reload")["result"],
+        "applied"
+    );
+    super::reload::ready(&process);
+    active_cli(&socket);
+    let second = state();
+    process.signal(rustix::process::Signal::TERM);
+    assert_eq!(
+        process.event("stopped"),
+        json!({"event":"stopped","joined":true,"failed":false})
+    );
+    process.wait(true);
+    assert_ne!(first["pid"], second["pid"]);
+    for worker in [first, second] {
+        assert_eq!(worker["configuration"]["log-level"], 19);
+        assert_eq!(worker["configuration"]["log_level"], "019");
+    }
+}

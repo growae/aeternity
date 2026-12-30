@@ -2119,3 +2119,136 @@ fn plugin_mixed_catalog_ranks_legacy_versions_and_explicit_pins() {
         assert_eq!(selected("pinned").unwrap()[0].version.to_string(), "1.10");
     }
 }
+
+#[test]
+fn plugin_environment_alias_paths_keep_types_and_parent_precedence() {
+    let schema = json!({
+        "$schema":"http://json-schema.org/draft-04/schema#",
+        "type":"object",
+        "properties":{
+            "log-level":{"type":"integer"},
+            "log_level":{"type":"string"},
+            "Limit":{"type":"integer"},
+            "limit":{"type":"string"},
+            "LIMIT":{"type":"integer"},
+            "is-set":{"type":"boolean"},
+            "is_set":{"type":"string"},
+            "log":{"type":"object","properties":{"level":{"type":"integer"},"extra":{"type":"string"}}},
+            "log__level":{"type":"string"},
+            "log-data":{"type":"object","properties":{"level":{"type":"integer"}}},
+            "log_data":{"type":"object","properties":{"level":{"type":"string"}}}
+        }
+    });
+    let raw = json!({"log-level":8,"log_level":"old","retained":"yes"});
+    let environment = BTreeMap::from([
+        ("MAIN__LOG_LEVEL".into(), "007".into()),
+        ("MAIN__LIMIT".into(), "004".into()),
+        ("MAIN__IS_SET".into(), "false".into()),
+        ("MAIN__LOG".into(), r#"{"level":1,"extra":"keep"}"#.into()),
+        ("MAIN__LOG__LEVEL".into(), "003".into()),
+        ("MAIN__LOG_DATA__LEVEL".into(), "009".into()),
+    ]);
+    assert_eq!(
+        crate::configuration::plugin_checked(&raw, &schema, "MAIN", &environment, 1 << 20).unwrap(),
+        json!({
+            "retained":"yes","log-level":7,"log_level":"007",
+            "Limit":4,"limit":"004","LIMIT":4,"is-set":false,"is_set":"false",
+            "log":{"level":3,"extra":"keep"},"log__level":"003",
+            "log-data":{"level":9},"log_data":{"level":"009"}
+        })
+    );
+    let mut untagged = schema;
+    untagged.as_object_mut().unwrap().remove("$schema");
+    assert_eq!(
+        crate::configuration::plugin_checked(&raw, &untagged, "MAIN", &environment, 1 << 20)
+            .unwrap(),
+        raw
+    );
+}
+
+#[test]
+fn plugin_environment_alias_invalid_sibling_stops_the_whole_override() {
+    let schema = json!({
+        "$schema":"http://json-schema.org/draft-04/schema#","type":"object",
+        "properties":{
+            "log-level":{"type":"integer","minimum":10},"log_level":{"type":"string"},
+            "is-set":{"type":"boolean"},"is_set":{"type":"string"}
+        }
+    });
+    let raw = json!({"retained":"yes"});
+    for (name, value) in [("MAIN__LOG_LEVEL", "invalid"), ("MAIN__IS_SET", "off")] {
+        let env = BTreeMap::from([(name.to_owned(), value.to_owned())]);
+        assert!(matches!(
+            crate::configuration::plugin_checked(&raw,&schema,"MAIN",&env,1 << 20),
+            Err(crate::configuration::Error::Environment {name: actual}) if actual==name
+        ));
+    }
+    let env = BTreeMap::from([("MAIN__LOG_LEVEL".into(), "7".into())]);
+    assert!(crate::configuration::plugin_checked(&raw, &schema, "MAIN", &env, 1 << 20).is_err());
+    assert_eq!(
+        crate::configuration::plugin_checked(&raw, &schema, "OTHER", &env, 1 << 20).unwrap(),
+        raw
+    );
+}
+
+#[test]
+fn plugin_environment_alias_hyphenated_package_and_manifest_prefixes() {
+    let temp = Temp::new();
+    let root = temp.0.join("plugins");
+    let schema = json!({
+        "$schema":"http://json-schema.org/draft-04/schema#","type":"object",
+        "properties":{"step-count":{"type":"integer"}}
+    });
+    temp.package(
+        "data-lib",
+        "1",
+        json!({"configuration":{"schema":"schema.json"}}),
+    );
+    temp.package(
+        "main",
+        "1",
+        json!({"configuration":{"schema":"schema.json","environment_prefix":"Mixed-Prefix"}}),
+    );
+    for name in ["data-lib", "main"] {
+        std::fs::write(
+            root.join(format!("{name}-1/schema.json")),
+            serde_json::to_vec(&schema).unwrap(),
+        )
+        .unwrap();
+    }
+    let config = Configuration::from_value(
+        json!({"system":{"plugins":[{"name":"data-lib"},{"name":"main"}]}}),
+    )
+    .unwrap();
+    let environment = BTreeMap::from([
+        ("DATA_LIB__STEP_COUNT".into(), "+09".into()),
+        ("Mixed_Prefix__STEP_COUNT".into(), "8".into()),
+        ("Mixed-Prefix__STEP-COUNT".into(), "11".into()),
+        ("MIXED_PREFIX__STEP_COUNT".into(), "12".into()),
+    ]);
+    let limits = Limits::default();
+    for (name, expected) in [("data-lib", 9), ("main", 8)] {
+        let packages = Catalog::configured(&root, &[name.to_owned()], &limits).unwrap();
+        let checked = configuration::check(
+            &packages[0],
+            &config,
+            &temp.context(),
+            &environment,
+            &limits,
+        )
+        .unwrap();
+        assert_eq!(checked.os_checked, json!({"step-count":expected}));
+        assert_eq!(checked.raw_user, json!({}));
+    }
+    for prefix in ["".to_owned(), "not.valid".to_owned(), "P".repeat(129)] {
+        temp.package(
+            "invalid",
+            "1",
+            json!({"configuration":{"environment_prefix":prefix}}),
+        );
+        assert!(matches!(
+            Catalog::configured(&root, &["invalid".into()], &limits),
+            Err(Error::Manifest("environment prefix"))
+        ));
+    }
+}
