@@ -55,6 +55,7 @@ struct Replay {
     cache_hash: String,
     closing: String,
     creations: Vec<(u64, u64)>,
+    receipts: Vec<(u64, u64, u64, String)>,
     reward_changes: usize,
 }
 
@@ -228,6 +229,72 @@ fn roma_self_payments_and_name_expiry_renewals() {
     );
 }
 
+#[test]
+fn roma_calendar_calls_and_delayed_fees_match_the_original_receipts() {
+    let fixture = include_bytes!("fixtures/roma_33408_33588.rlp");
+    assert_eq!(
+        hex::encode(blake2b_256(fixture).0),
+        "1d09ce2e08c24e67878eb8788634761a8a20c90fd2e2f99e18130f0ef957be60"
+    );
+    let r = replay(
+        fixture,
+        33_408,
+        "b82488479a6d99a04ab9ed755e9faeb935f31ac0332df34072b9abaf679f82dc",
+        108,
+    );
+    assert_eq!((r.micros, r.signed, r.events), (1_330, 9_489, 18_981));
+    assert_eq!(r.creations, [(33_412, 37)]);
+    // The digest covers the original serialized receipt, including the call target,
+    // return value, gas price, logs and result type.
+    assert_eq!(
+        r.receipts,
+        [
+            (
+                33_412,
+                37,
+                951,
+                "dc53c09358ff916f6ee2da00e6ac07f3812938d70423b0ce15445b173daea883".to_owned()
+            ),
+            (
+                33_413,
+                38,
+                21_586,
+                "66592eb5a33482c398e602eded96122fe9873b5b050ec101a9786bac3f25e191".to_owned()
+            ),
+            (
+                33_413,
+                39,
+                1_353,
+                "63b758739b860cc05fb717a6d163c39c547a5f020cd716ac842781a9cbf888da".to_owned()
+            ),
+        ]
+    );
+    assert_eq!(
+        r.closed,
+        BigInt::from(5_001_000_189_713_930u64 + 951 + 21_586 + 1_353)
+    );
+    assert_eq!(r.payments.count, 9_473);
+    assert_eq!(r.payments.isolated_blocks, 1_314);
+    assert_eq!(r.payments.isolated_txs, 9_403);
+    assert_eq!(r.payments.isolated_fees, 182_247_500);
+    assert_eq!(r.peak, (3_102_100, 33_501, 160));
+    assert_eq!(r.gas_total, 189_725_540);
+    assert_eq!((r.finite, r.wide, r.high_fee), (9_481, 2, 2));
+    assert_eq!(
+        r.budget_hash,
+        "b5a1c514dab7ee02ece31b0c52dea97b314ce18bee572a5c88bd094c0cc21a1a"
+    );
+    assert_eq!(r.reward_changes, 0);
+    assert!(r.name_changes.is_empty() && r.expiry_only.is_empty());
+    assert_eq!(
+        r.cache_hash,
+        "0034aab61df07d65a6f8d4655c34cb8e6976a710d653c597dd987b1116233688"
+    );
+    assert_eq!(
+        r.closing,
+        "439761b22fd10325a5b7facba01e861062d3dd955294f2f5bd65579d4409c92c"
+    );
+}
 fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -> Replay {
     let first_header = opening - ae_protocol::coinbase::REWARD_DELAY;
     let Rlp::List(parts) = rlp::decode(fixture).unwrap() else {
@@ -335,6 +402,7 @@ fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -
     let mut name_changes = Vec::new();
     let mut expiry_only = Vec::new();
     let mut creations = Vec::new();
+    let mut receipts = Vec::new();
     let mut gas_fees = 0u64;
     let mut reward_changes = 0;
     let mut payments = SelfPayments::default();
@@ -391,6 +459,13 @@ fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -
                     // Two 10^12 fees matured together, then another five keys later.
                     33_385 => assert_eq!(earned_fees, 2_000_000_740_000),
                     33_390 => assert_eq!(earned_fees, 1_000_000_857_000),
+                    33_494 => {
+                        // These three fees mature together. Both shares go to one beneficiary.
+                        assert_eq!(earned_fees, 17_000 + 5_000_000_000_000_000 + 17_870);
+                        assert_eq!(award.first.to_u64(), Ok(2_000_000_000_013_948));
+                        let predecessor = &keys[(earning - first_header - 1) as usize];
+                        assert_eq!(predecessor.beneficiary, history[&source].header.beneficiary);
+                    }
                     _ => {}
                 }
                 fees = BigInt::ZERO;
@@ -459,34 +534,61 @@ fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -
                     payments.isolated_fees += charged;
                 }
                 fees = effect.fees().clone();
-                if trees.calls.root_hash().is_some() {
-                    let nonce = match height {
-                        33_018 => 35u64,
-                        33_027 => 36u64,
-                        _ => panic!("unexpected call at {height}"),
+                // The call tree retains earlier receipts until the next key block.
+                // Charge only transactions in this microblock, including separate calls
+                // from the same sender to the same contract.
+                for signed_tx in &m.transactions {
+                    let ae_tx::TransactionLeaf::Contract(tx) = signed_tx.transaction().leaf()
+                    else {
+                        continue;
                     };
-                    let owner = AccountPublicKey(
-                        hex::decode(
-                            "947fda5e12d4bd42322437ffda972a4219a03fbbba7a1f9b303d2b959e5d80fe",
-                        )
-                        .unwrap()
-                        .try_into()
-                        .unwrap(),
-                    );
-                    let n = nonce.into();
-                    let contract = contracts::contract_id(owner, contracts::Nonce::Number(&n)).0;
-                    let id = calls::call_id(owner.0, &n, contract);
+                    let owner = tx.signer();
+                    let n = tx.nonce();
+                    let nonce = n.to_u64().unwrap();
+                    let contract = match tx.operation() {
+                        ae_tx::ContractOperation::Create { .. } => {
+                            creations.push((height, nonce));
+                            contracts::contract_id(owner, contracts::Nonce::Number(n)).0
+                        }
+                        ae_tx::ContractOperation::Call { contract, .. } => {
+                            assert_eq!(contract.tag, ae_types::IdTag::Contract);
+                            contract.value
+                        }
+                    };
+                    let id = calls::call_id(owner.0, n, contract);
                     let call = trees.calls.lookup(&contract, id.0).unwrap().unwrap();
                     assert_eq!(call.caller.value, owner.0);
-                    assert_eq!(call.nonce, n);
+                    assert_eq!(&call.nonce, n);
                     assert_eq!(call.contract, contract);
                     assert_eq!(call.height.to_u64(), Ok(height));
-                    assert_eq!(call.return_type, calls::ReturnType::Ok);
-                    assert!(call.return_value.is_empty() && call.log.is_empty());
-                    assert_eq!(call.gas_price.to_u64(), Ok(1));
-                    assert_eq!(call.gas_used.to_u64(), Ok(193));
-                    gas_fees += call.gas_used.to_u64().unwrap();
-                    creations.push((height, nonce));
+                    assert_eq!(&call.gas_price, tx.gas_price());
+                    let gas = call.gas_used.to_u64().unwrap();
+                    gas_fees += gas * call.gas_price.to_u64().unwrap();
+                    if matches!(height, 33_018 | 33_027) {
+                        assert_eq!(call.return_type, calls::ReturnType::Ok);
+                        assert!(call.return_value.is_empty() && call.log.is_empty());
+                        assert_eq!(call.gas_price.to_u64(), Ok(1));
+                        assert_eq!(gas, 193);
+                        assert_eq!(
+                            hex::encode(owner.0),
+                            "947fda5e12d4bd42322437ffda972a4219a03fbbba7a1f9b303d2b959e5d80fe"
+                        );
+                    }
+                    if height == 33_413 {
+                        // The two calls extract the day and year from 2018-11-28 UTC.
+                        assert_eq!(call.return_type, calls::ReturnType::Ok);
+                        assert!(call.log.is_empty());
+                        let mut expected = [0u8; 32];
+                        let field = match nonce {
+                            38 => 28u16,
+                            39 => 2018u16,
+                            _ => panic!("unexpected nonce {nonce}"),
+                        };
+                        expected[30..].copy_from_slice(&field.to_be_bytes());
+                        assert_eq!(call.return_value, expected);
+                    }
+                    let encoded = call.serialize().unwrap();
+                    receipts.push((height, nonce, gas, hex::encode(blake2b_256(&encoded).0)));
                 }
                 signed += m.transactions.len();
                 events += effect.events().len();
@@ -525,6 +627,7 @@ fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -
         wide,
         high_fee,
         creations,
+        receipts,
         reward_changes,
         budget_hash: hex::encode(ae_crypto::sha256(&budget).0),
         cache_hash: hex::encode(trees.names.cache_root_hash().unwrap().0),
