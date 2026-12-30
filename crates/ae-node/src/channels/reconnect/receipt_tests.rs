@@ -801,3 +801,98 @@ async fn restored_peer_error_unavailable_or_impossible_sender_is_best_effort() {
     pressure_error(sender, [7; 32], "invalid_reestablish", false, deadline).await;
     assert_eq!(budget.available(), (LIMIT, 1));
 }
+
+#[tokio::test]
+async fn restored_shared_pressure_defers_attached_cast_without_duplicating_history() {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (a, mut b, budget) = pair_with_slots(deadline, 1).await;
+    let sender = a.sender();
+    let first = sender.try_send(&frame(&[0]), deadline).unwrap();
+    let (mut reports, _rx) = client::Session::new(Default::default(), None).unwrap();
+    let message = queued(2).pop_back().unwrap();
+    let id = [9; 32];
+    // A stopped observer cancels admission, not the earlier accepted cast.
+    tokio::select! {
+        biased;
+        result=message.send_restored(&mut reports,&id,Some(&sender),deadline)=>panic!("temporary saturation rejected an attached cast: {result:?}"),
+        _=std::future::ready(())=>(),
+    }
+    assert!(reports.history(10, None, None).is_empty());
+    message
+        .send_restored(&mut reports, &id, Some(&sender), deadline)
+        .await
+        .unwrap();
+    assert_eq!(reports.history(10, None, None).len(), 1);
+    first.wait().await.unwrap();
+    a.shutdown().await;
+    check_tail(&mut b, &id, 2, deadline).await;
+    assert!(timeout_at(deadline, b.receive()).await.unwrap().is_none());
+    b.shutdown().await;
+    assert_eq!(budget.available(), (LIMIT, LIMIT));
+}
+
+#[tokio::test]
+async fn restored_shared_pressure_preserves_both_histories_across_competing_owners() {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let budget = Budget::new(LIMIT, ONE_FRAME).unwrap();
+    let (a, mut b, _) = pair_with_budget(deadline, 2, budget.clone()).await;
+    let (c, mut d, _) = pair_with_budget(deadline, 2, budget.clone()).await;
+    let (mut left, _l) = client::Session::new(Default::default(), None).unwrap();
+    let (mut right, _r) = client::Session::new(Default::default(), None).unwrap();
+    let (x, y) = (a.sender(), c.sender());
+    let mut queue = queued(2);
+    let first = queue.pop_front().unwrap();
+    let last = queue.pop_front().unwrap();
+    first
+        .send_restored(&mut left, &[9; 32], Some(&x), deadline)
+        .await
+        .unwrap();
+    let (one, two) = tokio::join!(
+        first.send_restored(&mut right, &[7; 32], Some(&y), deadline),
+        last.send_restored(&mut left, &[9; 32], Some(&x), deadline)
+    );
+    one.unwrap();
+    two.unwrap();
+    assert_eq!(left.history(10, None, None).len(), 2);
+    assert_eq!(right.history(10, None, None).len(), 1);
+    tokio::join!(a.shutdown(), c.shutdown());
+    check_tail(&mut b, &[9; 32], 2, deadline).await;
+    check_tail(&mut d, &[7; 32], 1, deadline).await;
+    for peer in [&mut b, &mut d] {
+        assert!(
+            timeout_at(deadline, peer.receive())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    tokio::join!(b.shutdown(), d.shutdown());
+    assert_eq!(budget.available(), (LIMIT, ONE_FRAME));
+}
+
+#[tokio::test]
+async fn restored_shared_limits_leave_impossible_or_expired_casts_unlogged() {
+    use crate::channels::update_session::Error as Round;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (a, b, budget) = pair_with_budget(deadline, 1, Budget::new(LIMIT, 1).unwrap()).await;
+    let sender = a.sender();
+    let (mut reports, _rx) = client::Session::new(Default::default(), None).unwrap();
+    let msg = queued(1).pop_front().unwrap();
+    assert!(matches!(
+        msg.send_restored(&mut reports, &[9; 32], Some(&sender), deadline)
+            .await,
+        Err(Round::Peer(session::Error::Capacity))
+    ));
+    assert!(matches!(
+        msg.send_restored(&mut reports, &[9; 32], Some(&sender), Instant::now())
+            .await,
+        Err(Round::Peer(session::Error::Timeout))
+    ));
+    assert!(reports.history(10, None, None).is_empty());
+    tokio::join!(a.shutdown(), b.shutdown());
+    msg.send_restored(&mut reports, &[9; 32], Some(&sender), deadline)
+        .await
+        .unwrap();
+    assert_eq!(reports.history(10, None, None).len(), 1);
+    assert_eq!(budget.available(), (LIMIT, 1));
+}

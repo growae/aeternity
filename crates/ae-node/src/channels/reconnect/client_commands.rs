@@ -59,27 +59,42 @@ impl Session {
             let result = if queue && self.pending_messages.len() >= super::super::inbox::MAILBOX {
                 Err(CommandError::Capacity)
             } else {
-                super::super::message::Outgoing::new(
-                    &me,
-                    &other,
-                    from.as_ref(),
-                    to,
-                    info,
-                    self.config.forwarding,
-                )
-                .and_then(|message| {
-                    message.send(
-                        &mut recovered.restored.reports,
-                        Some(&self.binding.channel),
-                        sender.as_ref(),
-                        deadline,
+                let result = async {
+                    let message = super::super::message::Outgoing::new(
+                        &me,
+                        &other,
+                        from.as_ref(),
+                        to,
+                        info,
+                        self.config.forwarding,
                     )?;
+                    message
+                        .send_restored(
+                            &mut recovered.restored.reports,
+                            &self.binding.channel,
+                            sender.as_ref(),
+                            deadline,
+                        )
+                        .await?;
                     if queue {
                         self.pending_messages.push_back(message);
                     }
                     Ok(Reply::Done)
-                })
-                .map_err(|e| CommandError::Round(Box::new(e)))
+                }
+                .await;
+                match result {
+                    Err(update_session::Error::Peer(
+                        ae_channels::noise::session::Error::Timeout,
+                    )) => {
+                        // The owner's shorter attempt can resume this retained
+                        // command. A caller deadline ends it without a log row.
+                        if deadline < callback {
+                            return Err(Error::Timeout);
+                        }
+                        Err(CommandError::Timeout)
+                    }
+                    result => result.map_err(|e| CommandError::Round(Box::new(e))),
+                }
             };
             // A responder without an attached Noise session sends a cast to
             // undefined in the reference: it logs and acknowledges, but does

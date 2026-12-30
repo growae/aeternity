@@ -83,6 +83,23 @@ impl Outgoing {
             info: &self.info,
         }
     }
+    pub(super) async fn send_restored(
+        &self,
+        reports: &mut client::Session,
+        channel: &[u8; 32],
+        sender: Option<&Sender>,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        let Some(sender) = sender else {
+            return self.send(reports, Some(channel), None, deadline);
+        };
+        let frame = self.frame(channel);
+        let logged = reports
+            .prepare_peer(client::Direction::Sent, &frame)
+            .map_err(|e| Error::Client(Box::new(e)))?;
+        let result = sender.post_when_ready(&frame, deadline).await;
+        Self::finish_post(reports, logged, result)
+    }
     pub fn send(
         &self,
         reports: &mut client::Session,
@@ -96,13 +113,22 @@ impl Outgoing {
             reports.prepare_unbound_message(self.from.clone(), self.to.clone(), self.info.clone())
         }
         .map_err(|e| Error::Client(Box::new(e)))?;
-        if let (Some(channel), Some(sender)) = (channel, sender) {
-            // aesc_fsm logs an accepted cast even when the session PID has
-            // already exited. The actor observes the disconnect separately.
-            match sender.post(&self.frame(channel), deadline) {
-                Ok(()) | Err(ae_channels::noise::session::Error::Closed) => (),
-                Err(error) => return Err(Error::Peer(error)),
-            }
+        let result = match (channel, sender) {
+            (Some(channel), Some(sender)) => sender.post(&self.frame(channel), deadline),
+            _ => Ok(()),
+        };
+        Self::finish_post(reports, logged, result)
+    }
+    fn finish_post(
+        reports: &mut client::Session,
+        logged: client::Prepared,
+        result: Result<(), ae_channels::noise::session::Error>,
+    ) -> Result<(), Error> {
+        // A native cast to a departed session is still logged. The owner
+        // consumes its disconnect independently of client admission.
+        match result {
+            Ok(()) | Err(ae_channels::noise::session::Error::Closed) => (),
+            Err(error) => return Err(Error::Peer(error)),
         }
         reports.commit_history(logged);
         Ok(())

@@ -15,6 +15,7 @@ pub enum Case {
     PeerCast(peer_cast::Case),
     Timer(timers::Case),
     Pair,
+    SharedPressure,
     Admission,
     StopWaiting,
     Shutdown,
@@ -328,6 +329,10 @@ pub(super) async fn run(
         ae_node::channels::registry::Id,
     )>,
 ) {
+    if matches!(case, Case::SharedPressure) {
+        boxed_case(|| shared_pressure::run(handle, network, binding, ids[0], old)).await;
+        return;
+    }
     let (mut a, mut ac) = handle
         .restore_channel_session(ids[0], old.clone(), deadline())
         .await
@@ -694,4 +699,340 @@ pub(super) async fn run(
     );
     manager.shutdown().await;
     cache_retired(handle, binding.channel).await;
+}
+
+// Both owners use the same chain, cache, worker pool and outgoing budget.
+// A slow TCP reader on one channel must not reject the other's client cast.
+mod shared_pressure {
+    use super::*;
+    use ae_channels::{
+        noise::{Role, connection::Connection},
+        opening::reconnect::Connecting,
+        options::Value,
+    };
+    use ae_node::channels::{cache::Id, client::HistoryQuery};
+    use tokio::{
+        net::TcpSocket,
+        time::{sleep, timeout_at},
+    };
+
+    #[tokio::test]
+    async fn restored_shared_pressure_keeps_two_funded_owners_independent() {
+        super::test(Case::SharedPressure).await;
+    }
+
+    async fn second_channel(
+        handle: &node::Handle,
+        network: &ae_protocol::NetworkProfile,
+        chain: [u8; 32],
+        old: Token,
+    ) -> Id {
+        let setup = Setup {
+            chain_hash: chain,
+            minimum_depth: Preference {
+                strategy: Some(Strategy::Plain),
+                value: Some(1.into()),
+            },
+            terms: Terms {
+                initiator: payer().public_key().0,
+                responder: responder().public_key().0,
+                initiator_amount: 1_000_000_000_000_000u64.into(),
+                responder_amount: 2_000_000_000_000_000u64.into(),
+                push_amount: 0.into(),
+                channel_reserve: 10.into(),
+                lock_period: 2.into(),
+            },
+        };
+        let admission = Admission::new(4, 4);
+        let router = Router::new(Default::default()).unwrap();
+        let budget = Budget::new(8 << 20, 8 << 20).unwrap();
+        let manager = Manager::new(
+            router.clone(),
+            budget.clone(),
+            Intake::new(4).unwrap(),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+        let listener = opening::Responder::listen(
+            "127.0.0.1:0".parse().unwrap(),
+            Initiator::Exact(payer().public_key().0),
+            setup.clone(),
+            &admission,
+            &manager.handle(),
+            &router,
+            Default::default(),
+        )
+        .unwrap();
+        let (a, b) = tokio::join!(
+            opening::connect(
+                listener.local_addr(),
+                [11; 32],
+                setup,
+                &admission,
+                budget,
+                Default::default(),
+                deadline()
+            ),
+            listener.wait(|_| async { panic!("fixed initiator") }, deadline())
+        );
+        let mut config = Config::default();
+        config.create.fee = Some(100_000_000_000_000u64.into());
+        let (mut a, mut ac) = handle
+            .start_channel_funding(a.unwrap(), config.clone())
+            .unwrap();
+        let (mut b, mut bc) = handle.start_channel_funding(b.unwrap(), config).unwrap();
+        let request = signing(&mut ac, Tag::Create).await;
+        a.handle
+            .submit_signature(SignTag::Create, sign(&request, network, false), deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap();
+        let request = signing(&mut bc, Tag::FundingCreated).await;
+        let signed = sign(&request, network, true);
+        b.handle
+            .submit_signature(SignTag::FundingCreated, signed.clone(), deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap();
+        assert_eq!(
+            transaction_report(&mut ac, "funding_signed").await,
+            signed.encode()
+        );
+        assert_eq!(
+            transaction_report(&mut bc, "funding_created").await,
+            signed.encode()
+        );
+        mine(handle, Kind::Micro).await;
+        mine(handle, Kind::Key).await;
+        let (a, b) = tokio::join!(a.finish(deadline()), b.finish(deadline()));
+        let (a, b) = (a.unwrap(), b.unwrap());
+        let id = a.channel.cache().id();
+        assert_eq!(
+            id.channel,
+            ae_execution::channels::channel_key(&signed).unwrap()
+        );
+        a.channel
+            .cache()
+            .change_token(old, deadline())
+            .await
+            .unwrap();
+        tokio::join!(a.shutdown(), b.shutdown());
+        manager.shutdown().await;
+        cache_retired(handle, id.channel).await;
+        id
+    }
+
+    const OUT: usize = 140_000;
+    const IN: usize = 2 << 20;
+
+    struct Waiting {
+        service: service::Running,
+        receiver: Receiver,
+        peer: Connection,
+        token: Token,
+        state: Vec<u8>,
+    }
+    async fn restore(
+        handle: &node::Handle,
+        binding: Binding,
+        id: Id,
+        old: Token,
+        budget: Budget,
+        owner_id: u8,
+    ) -> Waiting {
+        let (restored, mut receiver) = handle
+            .restore_channel_session(id, old, deadline())
+            .await
+            .unwrap();
+        let state = restored.state.serialize(Default::default()).unwrap();
+        let raw = restored.state.latest_signed().unwrap().1.encode();
+        let listener = TcpSocket::new_v4().unwrap();
+        listener.set_recv_buffer_size(4096).unwrap();
+        listener.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = listener.listen(1).unwrap();
+        let mut options = restored.options.connection.clone();
+        options.noise = Some(Value::List(vec![Value::Tuple(vec![
+            Value::atom("tcp"),
+            Value::List(vec![
+                Value::Tuple(vec![Value::atom("sndbuf"), Value::integer(4096)]),
+                Value::Tuple(vec![Value::atom("nodelay"), Value::atom("true")]),
+            ]),
+        ])]));
+        let peer = Peer::ConnectConfigured(Box::new(owner::Connect {
+            transport: Connecting::new(binding, &Admission::new(4, 4), Default::default()).unwrap(),
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port().into(),
+            options,
+            budget,
+        }));
+        let token = Token::from_bytes([owner_id; 32]);
+        let mut request = Some(service::restored::Request {
+            restored,
+            peer,
+            token: token.clone(),
+        });
+        let service = handle
+            .start_restored_channel_service(&mut request, Default::default())
+            .unwrap();
+        up(&mut receiver, &token).await;
+        let (socket, _) = timeout_at(deadline(), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut peer =
+            Connection::handshake(socket, Role::Responder, b"", Default::default(), deadline())
+                .await
+                .unwrap();
+        let first = peer.receive(deadline()).await.unwrap();
+        assert!(
+            matches!(first.message().unwrap(),codec::Message::ChannelReestablish(m) if m.channel_id==id.channel && m.tx==raw)
+        );
+        assert_eq!(service.handle.phase(), service::Phase::Reconnect);
+        Waiting {
+            service,
+            receiver,
+            peer,
+            token,
+            state,
+        }
+    }
+    fn post(owner: &Waiting, byte: u8, end: Instant) -> updates::Ticket {
+        owner
+            .service
+            .handle
+            .commands()
+            .message(
+                None,
+                Arc::from(responder().public_key().as_ref()),
+                vec![byte; 65000].into(),
+                end,
+            )
+            .unwrap()
+    }
+    async fn read(peer: &mut Connection, id: Id, byte: u8) {
+        let frame = peer.receive(deadline()).await.unwrap();
+        assert!(
+            matches!(frame.message().unwrap(),codec::Message::Inband{channel_id,info,..} if channel_id==id.channel && info.len()==65000 && info.iter().all(|v|*v==byte))
+        );
+    }
+    async fn sent(owner: &Waiting, count: usize) {
+        let query = HistoryQuery::new(
+            64,
+            Some(vec!["snd".into()]),
+            Some(vec!["inband_msg".into()]),
+        )
+        .unwrap();
+        let updates::Reply::History(log) = owner
+            .service
+            .handle
+            .commands()
+            .history(query, deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap()
+        else {
+            panic!("history")
+        };
+        assert_eq!(log.entries().len(), count);
+    }
+    pub(super) async fn run(
+        handle: &node::Handle,
+        network: &ae_protocol::NetworkProfile,
+        binding: Binding,
+        first: Id,
+        old: Token,
+    ) {
+        cache_retired(handle, first.channel).await;
+        let second =
+            boxed_case(|| second_channel(handle, network, binding.chain, old.clone())).await;
+        assert_ne!(first.channel, second.channel);
+        let budget = Budget::new(IN, OUT).unwrap();
+        let (mut a, mut b) = tokio::join!(
+            restore(handle, binding, first, old.clone(), budget.clone(), 61),
+            restore(
+                handle,
+                Binding {
+                    channel: second.channel,
+                    ..binding
+                },
+                second,
+                old,
+                budget.clone(),
+                62
+            )
+        );
+        assert_ne!(a.service.handle.id(), b.service.handle.id());
+        // Stop reading the first peer until a full frame remains in flight.
+        let mut count = 0;
+        for byte in 0..8 {
+            post(&a, byte, deadline()).wait(deadline()).await.unwrap();
+            count += 1;
+            sleep(Duration::from_millis(30)).await;
+            if budget.available().1 < 65000 {
+                break;
+            }
+        }
+        assert!(budget.available().1 < 65000);
+        sent(&a, count).await;
+        // An expired call on B must not log, send, or end the restored owner.
+        let result = post(&b, 81, Instant::now() + Duration::from_millis(70))
+            .wait(deadline())
+            .await;
+        assert!(
+            matches!(result, Err(updates::CommandError::Timeout)),
+            "pressure must honor the client deadline: {result:?}"
+        );
+        sent(&b, 0).await;
+        let mut pending = post(&b, 82, deadline());
+        tokio::select! {
+            biased;
+            result=pending.wait(deadline())=>panic!("premature second-channel reply: {result:?}"),
+            _=async {while budget.available().1!=0{tokio::task::yield_now().await;}}=>(),
+        }
+        // The original command is already being handled. Client loss arrives
+        // behind it and must not cancel its accepted send or affect A.
+        drop(b.receiver);
+        for byte in 0..count {
+            read(&mut a.peer, first, byte as u8).await;
+        }
+        assert!(matches!(
+            pending.wait(deadline()).await.unwrap(),
+            updates::Reply::Done
+        ));
+        read(&mut b.peer, second, 82).await;
+        assert!(
+            matches!(b.service.finish(deadline()).await,Err(service::Error::Reconnect(error))
+            if matches!(*error,owner::Error::ClientDisconnected))
+        );
+        assert!(b.peer.receive(deadline()).await.is_err());
+        cache_retired(handle, second.channel).await;
+        assert_eq!(a.service.handle.phase(), service::Phase::Reconnect);
+        post(&a, 83, deadline()).wait(deadline()).await.unwrap();
+        read(&mut a.peer, first, 83).await;
+        sent(&a, count + 1).await;
+        a.service.stop();
+        assert!(matches!(
+            a.service.finish(deadline()).await,
+            Err(service::Error::Stopped)
+        ));
+        assert!(a.peer.receive(deadline()).await.is_err());
+        cache_retired(handle, first.channel).await;
+        for (id, token, state) in [(first, a.token, a.state), (second, b.token, b.state)] {
+            let (restored, _) = handle
+                .restore_channel_session(id, token, deadline())
+                .await
+                .unwrap();
+            assert_eq!(restored.state.serialize(Default::default()).unwrap(), state);
+        }
+        within(async {
+            while budget.available() != (IN, OUT) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
 }

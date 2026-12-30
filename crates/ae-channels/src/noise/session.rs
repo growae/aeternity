@@ -223,6 +223,29 @@ impl Sender {
             Err(Error::Capacity) => (),
             result => return result,
         }
+        let (reply, receiver) = oneshot::channel();
+        self.enqueue_after_pressure(message, deadline, Some(reply))
+            .await?;
+        Ok(Ticket(receiver, Some(self.shared.cancellation.clone())))
+    }
+    // Wait for admission only. Once posted, the driver owns the write,
+    // even if the client stops observing its command receipt.
+    pub async fn post_when_ready(
+        &self,
+        message: &Message<'_>,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        match self.post(message, deadline) {
+            Err(Error::Capacity) => self.enqueue_after_pressure(message, deadline, None).await,
+            result => result,
+        }
+    }
+    async fn enqueue_after_pressure(
+        &self,
+        message: &Message<'_>,
+        deadline: Instant,
+        reply: Option<oneshot::Sender<Result<(), Error>>>,
+    ) -> Result<(), Error> {
         let cost = outgoing_cost(message.encoded_len(self.limits)?);
         if cost > self.budget.outgoing_size {
             return Err(Error::Capacity);
@@ -251,9 +274,7 @@ impl Sender {
             _ = tokio::time::sleep_until(deadline) => return Err(Error::Timeout),
             reserved = reserve => reserved?,
         };
-        let (reply, receiver) = oneshot::channel();
-        self.publish(message, deadline, Some(reply), slot, credits)?;
-        Ok(Ticket(receiver, Some(self.shared.cancellation.clone())))
+        self.publish(message, deadline, reply, slot, credits)
     }
     // Fire-and-forget posting is explicit; dropping a Ticket instead cancels it.
     pub fn post(&self, message: &Message<'_>, deadline: Instant) -> Result<(), Error> {
