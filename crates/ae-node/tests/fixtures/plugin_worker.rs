@@ -63,6 +63,27 @@ fn main() {
         panic!("start first")
     };
     let config = configuration.unwrap_or_else(|| json!({}));
+    if let Some(mode @ ("decline_once" | "decline_twice" | "decline_always")) =
+        config.get("mode").and_then(Value::as_str)
+    {
+        let path = PathBuf::from(config["journal"].as_str().unwrap())
+            .with_file_name(format!("{name}.attempts"));
+        let attempt = if path.exists() {
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .parse::<u32>()
+                .unwrap()
+                + 1
+        } else {
+            1
+        };
+        std::fs::write(path, attempt.to_string()).unwrap();
+        journal(&config, "attempt", &name);
+        if attempt == 1 || (attempt == 2 && mode == "decline_twice") || mode == "decline_always" {
+            peer.send(PluginFrame::StartFailed);
+            return;
+        }
+    }
     if config.get("mode").and_then(Value::as_str) == Some("hold_start") {
         let gate = PathBuf::from(config["journal"].as_str().unwrap()).with_file_name(&name);
         std::fs::write(gate.with_extension("entered"), b"before ready").unwrap();

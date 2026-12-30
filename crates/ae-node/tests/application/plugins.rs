@@ -3192,3 +3192,228 @@ async fn plugin_parallel_activation_closes_admission_and_joins_without_starting_
     );
     assert!(events(&lab).iter().all(|row| !row.contains(":main:")));
 }
+
+async fn late_plugin_demand(
+    lab: &Lab,
+    mode: &str,
+    other_gate: Option<&str>,
+) -> (application::Running, plugins::Handle) {
+    for name in ["slow", "flaky", "fast"] {
+        package(lab, name, "1", true, json!([]));
+    }
+    package(
+        lab,
+        "main",
+        "1",
+        true,
+        json!([{"name":"slow"},{"name":"flaky"},{"name":"flaky"}]),
+    );
+    let mut roots = vec!["main", "fast", "slow", "flaky"];
+    let mut gates = vec!["slow"];
+    if let Some(gate) = other_gate {
+        if gate != "slow" {
+            package(lab, gate, "1", true, json!([]));
+            roots.push(gate);
+            gates.push(gate);
+        }
+        package(
+            lab,
+            "other",
+            "1",
+            true,
+            json!([{"name":gate},{"name":"flaky"}]),
+        );
+        mark_optional_applications(lab, "other", &["flaky"]);
+        roots.push("other");
+    }
+    select(lab, &roots);
+    hold_plugin_starts(lab, &gates);
+    let mut config = lab.config();
+    config["system"]["plugins"][3]["config"]["mode"] = json!(mode);
+    lab.write("node.json", &config);
+    let limits = plugins::Limits {
+        active_packages: roots.len(),
+        dependency_edges: if other_gate.is_some() { 5 } else { 3 },
+        queued_calls: 1,
+        ..Default::default()
+    };
+    let running = launch(plan(lab, limits).open().unwrap()).await;
+    let handle = running.plugins();
+    while_plugin_starts_held(lab, &handle, &gates, "fast").await;
+    if mode.starts_with("decline") {
+        until(|| {
+            handle
+                .status()
+                .packages
+                .iter()
+                .any(|p| p.name == "flaky" && p.joined)
+        })
+        .await;
+        assert_eq!(handle.status().failure, Some(plugins::Error::StartFailed));
+        assert!(matches!(
+            handle.call("flaky", "state", json!({})),
+            Err(plugins::Error::Unavailable)
+        ));
+        assert_eq!(plugin_attempts(lab), 1);
+    }
+    (running, handle)
+}
+
+fn plugin_attempts(lab: &Lab) -> usize {
+    events(lab)
+        .iter()
+        .filter(|line| line.starts_with("attempt:flaky:"))
+        .count()
+}
+
+#[tokio::test]
+async fn plugin_late_activation_shares_one_recovered_worker_and_original_call_queue() {
+    let lab = lab();
+    let (running, handle) = late_plugin_demand(&lab, "decline_once", Some("slow")).await;
+    release_plugin(&lab, "slow", false);
+    wait_for_plugin_start_results(&handle).await;
+    let snapshot = handle.status();
+    assert_eq!(plugin_attempts(&lab), 2);
+    assert!(
+        snapshot
+            .packages
+            .iter()
+            .all(|p| p.phase == Phase::Active && p.failure.is_none() && !p.joined)
+    );
+    // The initial independent start still reported a real failure.
+    assert_eq!(snapshot.failure, Some(plugins::Error::StartFailed));
+    for name in ["flaky", "main", "other", "fast"] {
+        assert_eq!(
+            call(&handle, name, "increment", json!({})).await["counter"],
+            1
+        );
+    }
+    let snapshot = handle.status();
+    let worker = snapshot
+        .packages
+        .iter()
+        .find(|p| p.name == "flaky")
+        .unwrap();
+    assert_eq!((worker.accepted, worker.completed), (1, 1));
+    assert!(within(running.shutdown()).await.is_err());
+    assert!(handle.status().packages.iter().all(|p| p.joined));
+    let events = events(&lab);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|row| row.starts_with("start:flaky:"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|row| row.starts_with("call:flaky:"))
+            .count(),
+        1
+    );
+    let stop = |name: &str| {
+        events
+            .iter()
+            .position(|row| row.starts_with(&format!("stop:{name}:")))
+            .unwrap()
+    };
+    assert!(stop("main") < stop("flaky") && stop("other") < stop("flaky"));
+}
+
+#[tokio::test]
+async fn plugin_late_activation_allows_a_distinct_delayed_consumer_after_a_second_decline() {
+    let lab = lab();
+    let (running, handle) = late_plugin_demand(&lab, "decline_twice", Some("second")).await;
+    release_plugin(&lab, "slow", false);
+    until(|| {
+        handle
+            .status()
+            .packages
+            .iter()
+            .any(|p| p.name == "main" && p.joined)
+    })
+    .await;
+    let after_main = plugin_attempts(&lab);
+    release_plugin(&lab, "second", false);
+    wait_for_plugin_start_results(&handle).await;
+    assert_eq!(after_main, 2);
+    assert_eq!(plugin_attempts(&lab), 3);
+    let snapshot = handle.status();
+    let status = |name: &str| snapshot.packages.iter().find(|p| p.name == name).unwrap();
+    assert_eq!(
+        status("main").failure,
+        Some(plugins::Error::DependencyFailed("flaky".into()))
+    );
+    assert!(status("main").process_id.is_none());
+    assert_eq!(status("flaky").phase, Phase::Active);
+    assert!(status("flaky").failure.is_none());
+    assert_eq!(
+        call(&handle, "other", "increment", json!({})).await["counter"],
+        1
+    );
+    assert!(within(running.shutdown()).await.is_err());
+    assert_eq!(handle.status().failure, Some(plugins::Error::StartFailed));
+    assert!(handle.status().packages.iter().all(|p| p.joined));
+}
+
+#[tokio::test]
+async fn plugin_late_activation_stops_at_the_first_decline_for_each_demand() {
+    for block_first in [true, false] {
+        let lab = lab();
+        let (running, handle) = late_plugin_demand(&lab, "decline_always", None).await;
+        release_plugin(&lab, "slow", block_first);
+        wait_for_plugin_start_results(&handle).await;
+        let snapshot = handle.status();
+        let main = snapshot.packages.iter().find(|p| p.name == "main").unwrap();
+        let cause = if block_first { "slow" } else { "flaky" };
+        assert_eq!(
+            main.failure,
+            Some(plugins::Error::DependencyFailed(cause.into()))
+        );
+        assert!(main.joined && main.process_id.is_none());
+        assert_eq!(
+            call(&handle, "fast", "increment", json!({})).await["counter"],
+            1
+        );
+        assert!(within(running.shutdown()).await.is_err());
+        assert_eq!(plugin_attempts(&lab), if block_first { 1 } else { 2 });
+        assert!(handle.status().packages.iter().all(|p| p.joined));
+    }
+}
+
+#[tokio::test]
+async fn plugin_late_activation_never_replays_a_worker_that_accepted_a_call() {
+    let lab = lab();
+    let (running, handle) = late_plugin_demand(&lab, "normal", None).await;
+    active(&handle, "flaky").await;
+    let reply = within(handle.call("flaky", "exit", json!({})).unwrap().wait())
+        .await
+        .unwrap();
+    assert_eq!(reply.result, Err(plugins::Error::UnknownOutcome));
+    until(|| {
+        handle
+            .status()
+            .packages
+            .iter()
+            .any(|p| p.name == "flaky" && p.joined)
+    })
+    .await;
+    release_plugin(&lab, "slow", false);
+    wait_for_plugin_start_results(&handle).await;
+    let snapshot = handle.status();
+    let main = snapshot.packages.iter().find(|p| p.name == "main").unwrap();
+    assert_eq!(
+        main.failure,
+        Some(plugins::Error::DependencyFailed("flaky".into()))
+    );
+    assert_eq!(
+        events(&lab)
+            .iter()
+            .filter(|row| row.starts_with("start:flaky:"))
+            .count(),
+        1
+    );
+    assert!(within(running.shutdown()).await.is_err());
+    assert!(handle.status().packages.iter().all(|p| p.joined));
+}

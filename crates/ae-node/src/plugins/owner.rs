@@ -412,6 +412,12 @@ async fn supervise(
     let mut waiting = BTreeMap::<&str, Vec<_>>::new();
     let mut settled = BTreeSet::new();
     let mut starting = FuturesUnordered::new();
+    // Each runnable application makes an independent ensure_all_started
+    // request. A consumer reaching an edge for the first time can demand
+    // a new start after an earlier explicit refusal. Existing waiters
+    // share the original result. No timers or background retries.
+    let mut attempted = BTreeSet::new();
+    let mut declined = BTreeMap::new();
     while shared.usable() {
         let completed = if let Some(package) = pending.pop_front() {
             let dependency = {
@@ -422,6 +428,13 @@ async fn supervise(
                     .plugin_dependencies()
                     .find_map(|(name, _)| match state.packages.get(name) {
                         Some(_) if !settled.contains(name.as_str()) => Some(Err(name.as_str())),
+                        Some(_)
+                            if package.executable.is_some()
+                                && declined.contains_key(name.as_str())
+                                && !attempted.contains(&(package.name.as_str(), name.as_str())) =>
+                        {
+                            Some(Err(name.as_str()))
+                        }
                         Some(status) => unavailable
                             .get(name)
                             .cloned()
@@ -436,6 +449,11 @@ async fn supervise(
             };
             let failure = match dependency {
                 Some(Err(name)) => {
+                    attempted.insert((package.name.as_str(), name));
+                    if let Some(retry) = declined.remove(name) {
+                        settled.remove(name);
+                        pending.push_front(retry);
+                    }
                     waiting.entry(name).or_default().push(package);
                     continue;
                 }
@@ -488,22 +506,31 @@ async fn supervise(
                 ));
                 // Consumers are spawned only after their dependencies are
                 // ready, so reverse spawn order remains a valid stop order.
-                workers.push((stop, task));
-                starting.push(async move {
-                    (
-                        package.name.as_str(),
-                        started.await.unwrap_or(Err(Error::Join)),
-                    )
-                });
+                workers.push((package.name.as_str(), stop, task));
+                starting.push(async move { (package, started.await.unwrap_or(Err(Error::Join))) });
                 continue;
             }
             package.name.as_str()
         } else {
-            let Some((name, started)) = starting.next().await else {
+            let Some((package, started)) = starting.next().await else {
                 debug_assert!(waiting.is_empty());
                 break;
             };
+            let name = package.name.as_str();
             if let Err(error) = started {
+                if error == Error::StartFailed {
+                    // Join the declined process before releasing its waiters.
+                    // Only a clean pre-Ready refusal returns an unused queue.
+                    let index = workers
+                        .iter()
+                        .position(|(n, _, _)| *n == name)
+                        .expect("starting worker");
+                    let (_, _, worker) = workers.remove(index);
+                    if let Ok(Ok(Some(calls))) = worker.await {
+                        receivers.insert(package.name.clone(), calls);
+                        declined.insert(name, package);
+                    }
+                }
                 first_error.get_or_insert(error);
             }
             name
@@ -525,7 +552,7 @@ async fn supervise(
     shared.close();
     // Close all admission first, then settle and join in reverse dependency
     // order. An accepted active call retains its original deadline and ticket.
-    for (stop, task) in workers.into_iter().rev() {
+    for (_, stop, task) in workers.into_iter().rev() {
         stop.send_replace(true);
         if let Err(error) = task.await.unwrap_or(Err(Error::Join)) {
             first_error.get_or_insert(error);
@@ -587,9 +614,14 @@ async fn process(
     ready: oneshot::Sender<Result<(), Error>>,
     incoming_bytes: Arc<Semaphore>,
     outgoing_bytes: Arc<Semaphore>,
-) -> Result<(), Error> {
+) -> Result<Option<mpsc::Receiver<Call>>, Error> {
     let name = host.package.name.clone();
-    shared.update(&name, |s| s.phase = Phase::Starting);
+    shared.update(&name, |s| {
+        s.phase = Phase::Starting;
+        s.joined = false;
+        s.failure = None;
+        s.process_id = None;
+    });
     let result = open(&mut host, &shared, incoming_bytes, outgoing_bytes).await;
     let mut session = match result {
         Ok(session) => session,
@@ -628,6 +660,7 @@ async fn process(
     })
     .await
     .unwrap_or(Err(Error::Timeout));
+    let declined = matches!(started, Err(Error::StartFailed));
     let mut result = started.clone();
     match &started {
         Ok(()) => {
@@ -660,9 +693,13 @@ async fn process(
             }
         }
     }
-    calls.close();
-    while let Some(call) = calls.recv().await {
-        complete(call, Err(Error::NotStarted), &shared, &name);
+    // Admission starts at Ready. A refused start has never accepted a
+    // call, so its original bounded channel can serve a fresh demand.
+    if !declined {
+        calls.close();
+        while let Some(call) = calls.recv().await {
+            complete(call, Err(Error::NotStarted), &shared, &name);
+        }
     }
     shared.update(&name, |s| s.phase = Phase::Stopping);
     if result.is_ok() {
@@ -716,7 +753,10 @@ async fn process(
     if let Err(error) = &result {
         Host::report(host.logging.as_ref(), &name, Err(error));
     }
-    result
+    if declined && joined.is_ok() {
+        return Ok(Some(calls));
+    }
+    result.map(|()| None)
 }
 fn complete(call: Call, result: Result<Value, Error>, shared: &Shared, name: &str) {
     shared.update(name, |s| {
