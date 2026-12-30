@@ -38,7 +38,9 @@ impl Session {
             Wake::Timeout
         } else {
             let monitor = restored.reports.monitor();
-            let attached = restored.reports.client_id().is_some();
+            let id = restored.reports.client_id();
+            let control = restored.inbox.control.as_mut().unwrap();
+            let attached = id.is_some() && !control.orders_down(id);
             let peer = &mut self.peer;
             let connecting = &mut self.connecting;
             let transport = &mut self.transport;
@@ -55,7 +57,10 @@ impl Session {
                 }
             };
             tokio::select! {
-                input=restored.inbox.control.as_mut().unwrap().receiver.recv()=>Wake::Input(input.ok_or(Error::Stopped)?),
+                input=control.receive(id)=>match input.ok_or(Error::Stopped)?{
+                    Input::Down=>Wake::Down,
+                    input=>Wake::Input(input),
+                },
                 _=monitor.closed(),if attached=>Wake::Down,
                 _=self.clock.wait()=>Wake::Timeout,
                 result=incoming=>result,

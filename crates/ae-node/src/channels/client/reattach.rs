@@ -28,7 +28,7 @@ impl Attachment {
     pub(super) fn with_capacity(slots: usize) -> Result<(Self, Receiver), Error> {
         let id = ClientId::next()?;
         let (sender, receiver) = mpsc::channel(slots);
-        Ok((Self { id, sender }, Receiver(receiver, id)))
+        Ok((Self { id, sender }, Receiver(receiver, id, None)))
     }
     pub fn id(&self) -> ClientId {
         self.id

@@ -348,3 +348,87 @@ fn only_managed_inband_delivery_retries_transient_deadlines() {
         assert!(!InbandDelivery::Standalone.retry(&error));
     }
 }
+
+#[tokio::test]
+async fn restored_client_order_down_has_a_dedicated_slot_and_preserves_byte_credits() {
+    use crate::channels::inbox::Control;
+    let (_, mut receiver) = client::Attachment::new().unwrap();
+    let original = Some(receiver.id());
+    let mut control = Control::restored(&mut receiver);
+    let commands = Commands::for_control(&control, 1024);
+    let mut tickets: Vec<_> = (0..MAILBOX)
+        .map(|n| commands.change_log_keep(n, deadline()).unwrap())
+        .collect();
+    assert!(matches!(
+        commands.change_log_keep(44, deadline()),
+        Err(CommandError::Capacity)
+    ));
+    drop(receiver);
+    assert_eq!(control.receiver.len(), MAILBOX + 1);
+    assert!(control.orders_down(original));
+    let mut late = None;
+    for (n, ticket) in tickets.iter_mut().enumerate() {
+        let input = timeout_at(deadline(), control.receive(original))
+            .await
+            .unwrap()
+            .unwrap();
+        let Input::Command(command) = input else {
+            panic!("monitor overtook call {n}")
+        };
+        assert!(matches!(command.kind,Kind::LogKeep(v) if v==n));
+        if n == 0 {
+            late = Some(commands.change_log_keep(51, deadline()).unwrap());
+            assert!(matches!(
+                commands.change_log_keep(52, deadline()),
+                Err(CommandError::Capacity)
+            ));
+        }
+        let held = commands.bytes.available_permits();
+        command.answer(Ok(Reply::Done));
+        assert_eq!(commands.bytes.available_permits(), held);
+        assert!(matches!(ticket.wait(deadline()).await, Ok(Reply::Done)));
+        assert_eq!(commands.bytes.available_permits(), held + 512);
+    }
+    assert!(matches!(
+        timeout_at(deadline(), control.receive(original))
+            .await
+            .unwrap(),
+        Some(Input::Down)
+    ));
+    assert!(!control.orders_down(original));
+    drop(control);
+    assert!(matches!(
+        late.unwrap().wait(deadline()).await,
+        Err(CommandError::Closed)
+    ));
+    assert_eq!(commands.bytes.available_permits(), BYTES);
+}
+
+#[tokio::test]
+async fn restored_client_order_stale_down_cannot_remove_the_next_attachment() {
+    use crate::channels::inbox::Control;
+    let (_, mut old) = client::Attachment::new().unwrap();
+    let (_, next) = client::Attachment::new().unwrap();
+    let id = Some(next.id());
+    let mut control = Control::restored(&mut old);
+    let commands = Commands::for_control(&control, 1024);
+    assert!(!control.orders_down(id));
+    drop(old);
+    let mut ticket = commands.prune_local_calls(deadline()).unwrap();
+    let Some(Input::Command(command)) = timeout_at(deadline(), control.receive(id)).await.unwrap()
+    else {
+        panic!("former receiver detached a new endpoint")
+    };
+    command.answer(Ok(Reply::Done));
+    ticket.wait(deadline()).await.unwrap();
+    assert_eq!(control.receiver.len(), 0);
+    let held: Vec<_> = (0..MAILBOX)
+        .map(|_| commands.prune_local_calls(deadline()).unwrap())
+        .collect();
+    assert!(matches!(
+        commands.prune_local_calls(deadline()),
+        Err(CommandError::Capacity)
+    ));
+    drop((control, held));
+    assert_eq!(commands.bytes.available_permits(), BYTES);
+}

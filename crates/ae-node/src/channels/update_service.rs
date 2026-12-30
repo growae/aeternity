@@ -167,6 +167,7 @@ pub(super) enum Kind {
 pub(super) struct Command {
     pub(super) kind: Kind,
     pub(super) limit: RunLimit,
+    pub(super) mailbox_slot: Option<OwnedSemaphorePermit>,
     reply: oneshot::Sender<Receipt>,
     bytes: OwnedSemaphorePermit,
 }
@@ -182,6 +183,7 @@ pub struct Commands {
     sender: mpsc::Sender<Input>,
     bytes: Arc<Semaphore>,
     call_bytes: usize,
+    command_slots: Option<Arc<Semaphore>>,
 }
 impl Commands {
     pub fn assume_minimum_depth(
@@ -200,6 +202,15 @@ impl Commands {
             sender,
             bytes,
             call_bytes,
+            command_slots: None,
+        }
+    }
+    pub(super) fn for_control(control: &super::inbox::Control, call_bytes: usize) -> Self {
+        Self {
+            sender: control.sender.clone(),
+            bytes: control.bytes.clone(),
+            call_bytes,
+            command_slots: control.command_slots.clone(),
         }
     }
     pub fn message(
@@ -403,9 +414,16 @@ impl Commands {
             .clone()
             .try_acquire_many_owned(u32::try_from(weight).map_err(|_| CommandError::Capacity)?)
             .map_err(|_| CommandError::Capacity)?;
+        let mailbox_slot = self
+            .command_slots
+            .as_ref()
+            .map(|slots| slots.clone().try_acquire_owned())
+            .transpose()
+            .map_err(|_| CommandError::Capacity)?;
         let (reply, rx) = oneshot::channel();
         self.sender
             .try_send(Input::Command(Command {
+                mailbox_slot,
                 kind,
                 limit,
                 reply,
@@ -703,9 +721,8 @@ impl runtime::Handle {
         status.send_replace(initial_status);
         let control = inbox.control.get_or_insert_with(Default::default);
         let handle = Handle {
-            commands: Commands::new(
-                control.sender.clone(),
-                control.bytes.clone(),
+            commands: Commands::for_control(
+                control,
                 config.updates.execution.state.max_input_bytes,
             ),
             status: status.subscribe(),
@@ -1125,9 +1142,18 @@ impl Driver {
     }
     async fn settle_internal(&mut self) -> Result<Option<round::Error>, Error> {
         loop {
-            // The receiver can close while parked or between events, before
-            // the monitor is polled. Apply the same policy in either case.
-            if !self.client_down && !self.session.reports().connected() {
+            // An ordered DOWN stays behind all earlier commands even across
+            // handoff. Other endpoints still use their direct monitor.
+            let reports = self.session.reports();
+            if !self.client_down
+                && !reports.connected()
+                && !self
+                    .inbox
+                    .control
+                    .as_ref()
+                    .expect("command owner")
+                    .orders_down(reports.client_id())
+            {
                 self.client_disconnected()?;
             }
             if let Some(rejected) = &self.rejection {
@@ -1352,9 +1378,12 @@ impl Driver {
                 Input::Timeout(state.into())
             } else {
                 let deadline = self.deadline();
+                let id = self.session.reports().client_id();
+                let control = self.inbox.control.as_mut().expect("command owner");
+                let monitor_directly = !self.client_down && !control.orders_down(id);
                 tokio::select! {
-                    command=self.inbox.control.as_mut().expect("command owner").receiver.recv()=>command.ok_or(Error::Closed)?,
-                    _=self.monitor.closed(),if !self.client_down=>Input::Down,
+                    command=control.receive(id)=>command.ok_or(Error::Closed)?,
+                    _=self.monitor.closed(),if monitor_directly=>Input::Down,
                     event=self.session.next_event(deadline)=>match event{
                         Ok(funding::Event::Peer(frame))=>Input::Peer(frame),
                         Ok(event)=>Input::Event(event),

@@ -182,7 +182,20 @@ pub struct Received {
     pub message: Arc<Report<Payload>>,
     _bytes: OwnedSemaphorePermit,
 }
-pub struct Receiver(mpsc::Receiver<Received>, ClientId);
+pub struct Receiver(
+    mpsc::Receiver<Received>,
+    ClientId,
+    Option<mpsc::OwnedPermit<super::inbox::Input>>,
+);
+impl Drop for Receiver {
+    fn drop(&mut self) {
+        // Publish the monitored loss before closing the report receiver.
+        // The reserved slot cannot block behind a full command mailbox.
+        if let Some(permit) = self.2.take() {
+            permit.send(super::inbox::Input::Down);
+        }
+    }
+}
 #[derive(Clone)]
 pub(super) struct Monitor(mpsc::Sender<Received>);
 impl Monitor {
@@ -211,6 +224,11 @@ async fn reserve_delivery(
     Ok(slot.ok().map(|slot| (slot, bytes)))
 }
 impl Receiver {
+    pub(super) fn order_down(&mut self, permit: mpsc::OwnedPermit<super::inbox::Input>) {
+        debug_assert!(self.2.is_none());
+        self.2 = Some(permit);
+    }
+
     pub fn id(&self) -> ClientId {
         self.1
     }

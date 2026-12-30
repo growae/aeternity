@@ -23,6 +23,7 @@ pub enum Case {
     ClientLossOpen,
     PeerLossOpen,
     ClientLossParked,
+    OrderedLoss(usize),
     StopRecovery,
     Duplicate,
 }
@@ -638,6 +639,15 @@ pub(super) async fn run(
             .id,
         bh.id()
     );
+    if let Case::OrderedLoss(count) = case {
+        transfer(network, &au, &bu, &mut ac, &mut bc).await;
+        boxed_case(|| ordered_loss(count, handle, ar, &au, &commands, ac, at)).await;
+        br.stop();
+        terminal(&mut br).await;
+        manager.shutdown().await;
+        cache_retired(handle, binding.channel).await;
+        return;
+    }
     if matches!(case, Case::PeerLossOpen) {
         // A restored open channel has not completed a fresh funding
         // signature. The native client_may_disconnect flag remains false.
@@ -1034,5 +1044,70 @@ mod shared_pressure {
             }
         })
         .await;
+    }
+}
+
+#[tokio::test]
+async fn restored_client_order_queued_calls_survive_until_the_monitor_event() {
+    test(Case::OrderedLoss(1)).await
+}
+#[tokio::test]
+async fn restored_client_order_full_mailbox_preserves_the_disconnect() {
+    test(Case::OrderedLoss(31)).await
+}
+
+async fn ordered_loss(
+    count: usize,
+    handle: &node::Handle,
+    mut resident: Resident,
+    updates: &updates::Handle,
+    commands: &updates::Commands,
+    client: Receiver,
+    token: Token,
+) {
+    use ae_channels::query::{Reply, Request};
+    use ae_node::channels::client::{Attachment, Error as ClientError};
+    use updates::{CommandError, Reply as Answer};
+    park(updates, &mut resident).await;
+    let original = client.id();
+    let (candidate, _reports) = Attachment::new().unwrap();
+    let mut competitor = commands
+        .reconnect_client(candidate, token, deadline())
+        .unwrap();
+    let mut early: Vec<_> = (0..count)
+        .map(|_| updates.query(Request::Round, 1024, deadline()).unwrap())
+        .collect();
+    if count == 31 {
+        assert!(matches!(
+            commands.query(Request::Round, 1024, deadline()),
+            Err(CommandError::Capacity)
+        ));
+    }
+    drop(client);
+    let mut late = (count < 31).then(|| commands.query(Request::Round, 1024, deadline()).unwrap());
+    resident.resume(handle, Default::default()).unwrap();
+    let answer = competitor.wait(deadline()).await;
+    assert!(
+        matches!(&answer,Err(CommandError::Client(error)) if matches!(error.as_ref(),ClientError::ExistingClient(id) if *id==original)),
+        "{answer:?}"
+    );
+    for ticket in &mut early {
+        assert!(
+            matches!(ticket.wait(deadline()).await.unwrap(), Answer::Query(Reply::Round(round)) if round==2u64.into())
+        );
+    }
+    terminal(&mut resident).await;
+    let Status::Failed(error) = resident.status() else {
+        panic!("restored owner survived queued monitor loss")
+    };
+    assert!(matches!(
+        error.as_ref(),
+        service::Error::Updates(updates::Error::ClientDisconnected)
+    ));
+    if let Some(ticket) = &mut late {
+        assert!(matches!(
+            ticket.wait(deadline()).await,
+            Err(CommandError::Closed)
+        ));
     }
 }

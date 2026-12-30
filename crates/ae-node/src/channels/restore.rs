@@ -37,7 +37,7 @@ pub struct Restored {
 impl Restored {
     pub fn commands(&self, maximum: usize) -> Commands {
         let control = self.inbox.control.as_ref().expect("restored command owner");
-        Commands::new(control.sender.clone(), control.bytes.clone(), maximum)
+        Commands::for_control(control, maximum)
     }
     pub fn pending_inputs(&self) -> usize {
         self.inbox.pending()
@@ -81,15 +81,11 @@ impl runtime::Handle {
             .state
             .latest_signed()
             .map_err(|_| Error::MissingSignedState)?;
-        let (mut reports, receiver) =
+        let (mut reports, mut receiver) =
             client::Session::restored(&owner, options.report.clone(), &fetched.options)
                 .map_err(Error::Client)?;
-        let control = Control::default();
-        let commands = Commands::new(
-            control.sender.clone(),
-            control.bytes.clone(),
-            super::inbox::BYTES,
-        );
+        let control = Control::restored(&mut receiver);
+        let commands = Commands::for_control(&control, super::inbox::BYTES);
         reports.registration = Some(
             self.information
                 .channel_registry

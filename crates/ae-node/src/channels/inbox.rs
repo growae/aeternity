@@ -26,6 +26,8 @@ pub(super) struct Control {
     pub sender: mpsc::Sender<Input>,
     pub receiver: mpsc::Receiver<Input>,
     pub bytes: Arc<Semaphore>,
+    pub command_slots: Option<Arc<Semaphore>>,
+    ordered_client: Option<super::client::ClientId>,
 }
 impl Default for Control {
     fn default() -> Self {
@@ -34,6 +36,45 @@ impl Default for Control {
             sender,
             receiver,
             bytes: Arc::new(Semaphore::new(BYTES)),
+            command_slots: None,
+            ordered_client: None,
+        }
+    }
+}
+
+impl Control {
+    // Native client DOWN and gen_statem calls share a FIFO. Reserve one
+    // slot for the original restored receiver before exposing its commands.
+    // The ordinary bound remains MAILBOX even after a frontend replacement.
+    pub fn restored(client: &mut super::client::Receiver) -> Self {
+        let (sender, receiver) = mpsc::channel(MAILBOX + 1);
+        client.order_down(sender.clone().try_reserve_owned().expect("fresh mailbox"));
+        Self {
+            sender,
+            receiver,
+            bytes: Arc::new(Semaphore::new(BYTES)),
+            command_slots: Some(Arc::new(Semaphore::new(MAILBOX))),
+            ordered_client: Some(client.id()),
+        }
+    }
+    pub fn orders_down(&self, id: Option<super::client::ClientId>) -> bool {
+        self.ordered_client.is_some() && self.ordered_client == id
+    }
+    pub async fn receive(&mut self, id: Option<super::client::ClientId>) -> Option<Input> {
+        loop {
+            let mut input = self.receiver.recv().await?;
+            match &mut input {
+                Input::Down => {
+                    // A settlement handoff may already have detached this
+                    // receiver. Its queued DOWN must never affect a successor.
+                    if self.ordered_client.take() != id || id.is_none() {
+                        continue;
+                    }
+                }
+                Input::Command(command) => drop(command.mailbox_slot.take()),
+                _ => (),
+            }
+            return Some(input);
         }
     }
 }
