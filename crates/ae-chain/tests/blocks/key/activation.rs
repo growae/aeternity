@@ -32,6 +32,86 @@ fn roots(v: &J) -> Roots {
     }
 }
 
+// Values from the opening account proofs and the original reward and
+// oracle-refund callbacks. Decouple these checks from the overall root.
+fn reward_case(height: u64) -> &'static J {
+    static PAYMENTS: LazyLock<J> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../fixtures/mainnet_matured_rewards.json")).unwrap()
+    });
+    PAYMENTS.get(height.to_string()).unwrap()
+}
+
+fn check_account_balances<S: NodeReader>(height: u64, accounts: &Accounts<S>, column: &str) {
+    for row in reward_case(height)["accounts"].as_array().unwrap() {
+        let key = AccountPublicKey(bytes(&row["key"]).try_into().unwrap());
+        let account = accounts.lookup(key).unwrap().unwrap();
+        assert_eq!(
+            account.balance(),
+            &unsigned(&row[column]),
+            "{height} {key:?}"
+        );
+        assert_eq!(
+            account.nonce(),
+            &Unsigned::from(row["nonce"].as_u64().unwrap())
+        );
+        assert_eq!(
+            account.flags(),
+            &Unsigned::from(row["flags"].as_u64().unwrap())
+        );
+    }
+}
+
+fn check_matured_reward(
+    height: u64,
+    recent: &[ae_codec::headers::KeyHeader],
+    award: &rewards::Award,
+) {
+    let row = reward_case(height);
+    let closing = recent[1].common.height;
+    assert_eq!(closing + 180, height);
+    let subsidy = unsigned(&row["subsidy"]);
+    assert_eq!(
+        ae_protocol::coinbase::mining_reward(&closing.into()),
+        subsidy
+    );
+    if height >= 283_820 {
+        // The subsidy fell from 177 to 176 AE after these fees were earned.
+        // At 283831 and 283832 the two beneficiaries also reverse roles.
+        assert_ne!(
+            ae_protocol::coinbase::mining_reward(&height.into()),
+            subsidy
+        );
+    }
+    assert_eq!(award.distribution.first, unsigned(&row["gross"][0]));
+    assert_eq!(award.distribution.second, unsigned(&row["gross"][1]));
+    assert_eq!(award.distribution.locked, num_bigint::BigInt::ZERO);
+    let expected: Vec<_> = row["shares"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|share| {
+            (
+                AccountPublicKey(bytes(&share[0]).try_into().unwrap()),
+                unsigned(&share[1]),
+            )
+        })
+        .collect();
+    assert_eq!(award.beneficiaries, expected);
+    for (header, (recipient, _)) in recent[..2].iter().zip(&expected) {
+        assert_eq!(header.beneficiary, recipient.0);
+        assert_ne!(header.miner, recipient.0);
+    }
+    if height == 161_737 {
+        // The two developer contributions are each rounded down. Pooling
+        // the shares first would give the developer one extra aetto.
+        let combined = magnitude(&award.distribution.first) + magnitude(&award.distribution.second);
+        assert_eq!(
+            combined * 109u64 / 1_000u64,
+            magnitude(&expected[2].1) + 1u64
+        );
+    }
+}
+
 fn historical_keys<'a>(
     wires: impl Iterator<Item = &'a J>,
     height: u64,
@@ -132,6 +212,7 @@ fn fortuna_and_lima_reproduce_mainnet_state_with_pruning_and_delayed_rewards() {
                 fate: vm.fate,
                 ..transactions::Config::primitives(&network)
             };
+            check_account_balances(height, &state.accounts, "before");
             // The migration must roll back even if the missing fee is zero.
             let error =
                 transition::pow_key(&current, &mut state, &parent, &history, &config, &rules)
@@ -142,6 +223,7 @@ fn fortuna_and_lima_reproduce_mainnet_state_with_pruning_and_delayed_rewards() {
             );
             assert_eq!(Roots::of(&state), opening);
 
+            check_account_balances(height, &state.accounts, "before");
             history.get_mut(&ids[1]).unwrap().fees =
                 Some(row["reward_fees"].as_u64().unwrap().into());
             let result =
@@ -149,6 +231,8 @@ fn fortuna_and_lima_reproduce_mainnet_state_with_pruning_and_delayed_rewards() {
                     .unwrap();
             let award = result.reward().unwrap();
             assert_eq!((award.first, award.second), (ids[0], ids[1]));
+            check_matured_reward(height, &recent, award);
+            check_account_balances(height, &state.accounts, "after");
             assert_eq!(result.closed_generation_fees(), &Unsigned::from(0u64));
             assert_eq!(result.state_hash().0, current.common.state_hash);
             let actual = Roots::of(&state);
@@ -236,6 +320,9 @@ fn replay_lima_keys(fixture: &J, heights: [u64; 3]) {
             Unsigned::from(total - fees)
         );
 
+        // Includes the non-payable oracle sender. Six unanswered queries
+        // refund it at 283820. Stale and answered queries pay nothing.
+        check_account_balances(height, &state.accounts, "before");
         let opening_bid = row.get("auction").map(|raw| {
             let bid = state.names.auction(auction).unwrap().unwrap();
             assert_eq!(bid.serialize().unwrap(), bytes(raw));
@@ -262,11 +349,14 @@ fn replay_lima_keys(fixture: &J, heights: [u64; 3]) {
         assert!(matches!(err, transition::Error::StateHash { .. }));
         assert_eq!(Roots::of(&state), opening);
 
+        check_account_balances(height, &state.accounts, "before");
         history.get_mut(&ids[1]).unwrap().fees = Some(delayed.into());
         let result =
             transition::pow_key(&current, &mut state, &parent, &history, &config, &rules).unwrap();
         let award = result.reward().unwrap();
         assert_eq!((award.first, award.second), (ids[0], ids[1]));
+        check_matured_reward(height, &recent, award);
+        check_account_balances(height, &state.accounts, "after");
         assert_eq!(result.closed_generation_fees(), &Unsigned::from(total));
         assert_eq!(result.state_hash().0, current.common.state_hash);
         let closing = Roots::of(&state);
