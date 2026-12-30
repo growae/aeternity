@@ -26,10 +26,10 @@ fn empty() -> Trees {
 }
 
 // Mainnet headers are contiguous. The original OTP run supplies the fee
-// closures through 31968 and the two later fraud reports needed for payout.
+// closures through 32508 and the two later fraud reports needed for payout.
 fn headers() -> Vec<KeyHeader> {
     let raw = include_bytes!("fixtures/roma_maturity_headers.bin");
-    assert_eq!(raw.len(), 2115 * 364);
+    assert_eq!(raw.len(), 2655 * 364);
     let mut keys = Vec::new();
     let mut previous = None;
     for bytes in raw.chunks_exact(364) {
@@ -46,7 +46,7 @@ fn headers() -> Vec<KeyHeader> {
         previous = Some(h.hash().unwrap());
         keys.push(h);
     }
-    assert_eq!(keys.len(), 2115);
+    assert_eq!(keys.len(), 2655);
     keys
 }
 
@@ -225,6 +225,107 @@ fn roma_first_437_ae_payment_uses_the_earning_height_and_retains_gas_fees() {
     assert_eq!(rows[7]["accounts"].as_array().unwrap().len(), 2);
 }
 
+fn large_spend(row: &Value, charge: &Value) -> ([u8; 32], u64) {
+    let raw = bytes(&charge["raw"]);
+    let tx = ae_tx::SignedTransaction::<ae_tx::Transaction>::decode(&raw).unwrap();
+    assert_eq!(tx.encode(), raw);
+    assert_eq!(hex::encode(tx.hash().0), charge["hash"]);
+
+    let ae_tx::TransactionLeaf::Spend(spend) = tx.transaction().leaf() else {
+        panic!("expected a spend")
+    };
+    let height = row["height"].as_u64().unwrap() - 1;
+    tx.verify_signers(
+        &[spend.sender()],
+        &NetworkProfile::mainnet(),
+        ae_protocol::Protocol::Roma,
+        false,
+    )
+    .unwrap();
+    let price = tx
+        .transaction()
+        .view()
+        .pricing(&height.into(), ae_protocol::Protocol::Roma);
+    let minimum = charge["minimum"].as_u64().unwrap();
+    assert_eq!(price.minimum_fee, minimum.into());
+    let fee = spend.fee().to_u64().unwrap();
+    assert_eq!(fee, charge["fee"]);
+    assert!(fee > minimum);
+    (tx.hash().0, fee)
+}
+
+#[test]
+fn roma_pays_435_ae_only_at_32551_and_splits_large_spends_across_beneficiaries() {
+    let rows: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/roma_subsidy_435.json")).unwrap();
+    // Every nonzero fee group for payments 32,149 through 32,688 plus
+    // zero-fee controls at the change in rate and its delayed payment.
+    assert_eq!(rows.len(), 125);
+    let mut fees = Vec::new();
+    let mut payments = Vec::new();
+    let mut hashes = std::collections::BTreeSet::new();
+    for row in &rows {
+        let height = row["paid_at"].as_u64().unwrap();
+        let total = row["closed"].as_u64().unwrap();
+        if total != 0 {
+            fees.push(total);
+        }
+        for charge in row["large"].as_array().unwrap() {
+            let (hash, fee) = large_spend(row, charge);
+            assert!(hashes.insert(hash));
+            let recipients = expected_events(row);
+            payments.push((height, fee, total - fee, recipients.len()));
+            if height == 32629 {
+                let mut amounts = recipients
+                    .into_iter()
+                    .map(|event| {
+                        let rosetta::BlockEvent::Reward { amount, .. } = event else {
+                            panic!("expected reward")
+                        };
+                        amount
+                    })
+                    .collect::<Vec<_>>();
+                amounts.sort_unstable();
+                assert_eq!(
+                    amounts,
+                    [
+                        Unsigned::from(2_000_000_000_000_000u64),
+                        Unsigned::from(435u64)
+                            .mul_u64(1_000_000_000_000_000_000)
+                            .add(&Unsigned::from(3_000_000_000_000_000u64))
+                    ]
+                );
+            }
+        }
+    }
+    assert_eq!(fees.len(), 118);
+    assert_eq!(fees.into_iter().sum::<u64>(), 10_003_000_058_928_200);
+    assert_eq!(
+        payments,
+        [
+            (32_442, 1_000_000_000_000, 140_000, 1),
+            (32_464, 1_000_000_000_000, 204_000, 2),
+            (32_465, 1_000_000_000_000, 85_000, 2),
+            (32_554, 5_000_000_000_000_000, 0, 1),
+            (32_629, 5_000_000_000_000_000, 0, 2),
+        ]
+    );
+    for height in [32_370, 32_371, 32_372, 32_550, 32_551, 32_552] {
+        let row = rows.iter().find(|r| r["paid_at"] == height).unwrap();
+        assert_eq!(row["closed"], 0);
+        let events = expected_events(row);
+        let [rosetta::BlockEvent::Reward { amount, .. }] = events.as_slice() else {
+            panic!("expected one payment")
+        };
+        let rate = if height < 32_551 { 436u64 } else { 435 };
+        assert_eq!(
+            *amount,
+            Unsigned::from(rate).mul_u64(1_000_000_000_000_000_000)
+        );
+    }
+    assert_eq!(check_awards(&rows), (0, 173, 0, vec![]));
+}
+
 #[test]
 fn roma_large_spend_fees_merge_both_shares_without_substituting_the_minimum() {
     let rows: Vec<Value> =
@@ -245,31 +346,8 @@ fn roma_large_spend_fees_merge_both_shares_without_substituting_the_minimum() {
         assert_eq!(row["accounts"].as_array().unwrap().len(), 1);
         let mut sum = 0;
         for charge in large {
-            let raw = bytes(&charge["raw"]);
-            let tx = ae_tx::SignedTransaction::<ae_tx::Transaction>::decode(&raw).unwrap();
-            assert_eq!(tx.encode(), raw);
-            assert_eq!(hex::encode(tx.hash().0), charge["hash"]);
-            assert!(hashes.insert(tx.hash().0));
-            let ae_tx::TransactionLeaf::Spend(spend) = tx.transaction().leaf() else {
-                panic!("expected a spend")
-            };
-            let height = row["height"].as_u64().unwrap() - 1;
-            tx.verify_signers(
-                &[spend.sender()],
-                &NetworkProfile::mainnet(),
-                ae_protocol::Protocol::Roma,
-                false,
-            )
-            .unwrap();
-            let price = tx
-                .transaction()
-                .view()
-                .pricing(&height.into(), ae_protocol::Protocol::Roma);
-            let minimum = charge["minimum"].as_u64().unwrap();
-            assert_eq!(price.minimum_fee, minimum.into());
-            let fee = spend.fee().to_u64().unwrap();
-            assert_eq!(fee, charge["fee"]);
-            assert!(fee > minimum);
+            let (hash, fee) = large_spend(row, charge);
+            assert!(hashes.insert(hash));
             sum += fee;
         }
         payments.push((
@@ -545,7 +623,8 @@ fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
                 ..=30_495 => 439u64,
                 30_496..=31_122 => 438,
                 31_123..=31_747 => 437,
-                _ => 436,
+                31_748..=32_370 => 436,
+                _ => 435,
             };
             Unsigned::from(rate).mul_u64(1_000_000_000_000_000_000)
         };
@@ -562,6 +641,13 @@ fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
             .unwrap()
             .0;
         assert_eq!(award.distribution.first, first);
+        // A single beneficiary can receive both shares, so matching the
+        // account root alone cannot establish the split.
+        let second = closed_fees - first.to_u64().unwrap();
+        assert_eq!(
+            award.distribution.second,
+            subsidy(earned).add(&Unsigned::from(second))
+        );
         // Omit each individual receipt. A merged beneficiary must still see
         // the sum of every call's gas after both fee shares are rounded.
         let receipts = row["calls"].as_array().unwrap();
@@ -583,10 +669,10 @@ fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
                 subsidy(earned).add(&2_856_752u64.into())
             );
         }
-        if current >= 31_928 {
-            assert_eq!(subsidy(current), subsidy(earned));
-        } else if current >= 31_748 {
-            assert_ne!(subsidy(current), subsidy(earned));
+        if current >= 31_748 {
+            let delayed =
+                (31_748..31_928).contains(&current) || (32_371..32_551).contains(&current);
+            assert_eq!(subsidy(current) != subsidy(earned), delayed);
         }
         assert_eq!(before.roots(), expected);
         let schedule = rewards::Schedule {
