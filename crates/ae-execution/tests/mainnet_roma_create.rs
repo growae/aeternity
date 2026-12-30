@@ -987,3 +987,124 @@ fn unsigned_roma_create_variants_match_the_initializer_gas_boundary() {
         }
     }
 }
+
+#[test]
+fn signed_roma_token_creation_mint_transfer_and_balance_read_keep_historical_roots() {
+    let fixture: J =
+        serde_json::from_str(include_str!("fixtures/roma_token_lifecycle.json")).unwrap();
+    let mut contracts = Vec::new();
+    let mut recipient = None;
+    let mut seen = Vec::new();
+    let unit = |amount: u64| {
+        let mut raw = [0u8; 32];
+        raw[24..].copy_from_slice(&amount.to_be_bytes());
+        raw
+    };
+    let mixed = replay_roma_blocks(&fixture, |height, row, tx, call, before, trees| {
+        let call = call.unwrap();
+        let n = call.nonce.to_u64().unwrap();
+        let TransactionLeaf::Contract(op) = tx.transaction().leaf() else {
+            panic!("expected a Roma contract transaction")
+        };
+        let caller = AccountPublicKey(call.caller.value);
+        let address = AccountPublicKey(call.contract);
+        assert_eq!(call.return_type, ae_state::calls::ReturnType::Ok);
+        assert_eq!(call.serialize().unwrap(), bytes(&row["receipt"]));
+        assert_eq!(trees.calls.root_hash().unwrap().0, key(&row["call_root"]));
+        assert_eq!(
+            trees.contracts.root_hash().unwrap().0,
+            key(&row["contract_root"])
+        );
+        let old = before.accounts.lookup(caller).unwrap().unwrap();
+        let new = trees.accounts.lookup(caller).unwrap().unwrap();
+        assert_eq!(new.serialize().unwrap(), bytes(&row["caller"]));
+        let contract = trees.accounts.lookup(address).unwrap().unwrap();
+        assert_eq!(contract.serialize().unwrap(), bytes(&row["contract"]));
+        assert_eq!(new.nonce(), &call.nonce);
+        assert_eq!(op.amount(), &1.into());
+        assert_eq!(call.gas_price, 1.into());
+        let deposit = if n <= 29 { 4u64 } else { 0 };
+        assert_eq!(
+            new.balance()
+                .add(op.fee())
+                .add(&call.gas_used)
+                .add(&(deposit + 1).into()),
+            *old.balance()
+        );
+        seen.push((height, n, call.gas_used.to_u64().unwrap()));
+        if n <= 29 {
+            assert_eq!(
+                tx.transaction().leaf().kind(),
+                TransactionKind::ContractCreate
+            );
+            assert!(call.return_value.is_empty());
+            assert!(before.accounts.lookup(address).unwrap().is_none());
+            assert_eq!(contract.balance(), &1.into());
+            assert!(!contracts.contains(&address));
+            contracts.push(address);
+            return;
+        }
+        assert_eq!(address, contracts[1]);
+        assert_eq!(contract.balance(), &Unsigned::from(n - 28));
+        let data = op.operation().call_data();
+        assert_eq!(
+            before.contracts.root_hash() == trees.contracts.root_hash(),
+            matches!(n, 30 | 31 | 34)
+        );
+        match n {
+            30 | 31 => {
+                let value: &[u8] = if n == 30 { b"AE Test tokne" } else { b"AET" };
+                let mut expected = [0u8; 96];
+                expected[31] = 32;
+                expected[63] = value.len() as u8;
+                expected[64..64 + value.len()].copy_from_slice(value);
+                assert_eq!(call.return_value.as_slice(), expected);
+            }
+            32..=34 => {
+                const MINT: u64 = 10_000_000_000_000_000_000;
+                let target: [u8; 32] = data[96..128].try_into().unwrap();
+                if n == 32 {
+                    assert_eq!(target, caller.0);
+                    assert_eq!(&data[128..], unit(MINT));
+                } else if n == 33 {
+                    assert_ne!(target, caller.0);
+                    assert_eq!(&data[128..], unit(1314));
+                    recipient = Some(target);
+                } else {
+                    assert_eq!(Some(target), recipient);
+                }
+                assert_eq!(call.return_value, unit(if n == 34 { 1314 } else { 1 }));
+                let store = trees
+                    .contracts
+                    .read_store(call.contract)
+                    .unwrap()
+                    .contents()
+                    .unwrap();
+                let balance =
+                    |account: [u8; 32]| store.get(&[unit(0), account].concat()).unwrap().clone();
+                assert_eq!(
+                    balance(caller.0),
+                    unit(if n == 32 { MINT } else { MINT - 1314 })
+                );
+                if let Some(other) = recipient {
+                    assert_eq!(balance(other), unit(1314));
+                }
+            }
+            _ => panic!("unexpected nonce {n}"),
+        }
+    });
+    assert_eq!(mixed, 0);
+    assert_eq!(contracts.len(), 2);
+    assert_eq!(
+        seen,
+        [
+            (31893, 28, 3020),
+            (31897, 29, 3415),
+            (31897, 30, 1207),
+            (31897, 31, 1237),
+            (31907, 32, 3913),
+            (31907, 33, 7132),
+            (31914, 34, 2109)
+        ]
+    );
+}
