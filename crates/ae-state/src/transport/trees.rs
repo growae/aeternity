@@ -193,37 +193,22 @@ impl<A: NodeWriter, S: NodeWriter + Clone> Trees<A, S> {
         indexes: Indexes<'_>,
         b: Budget,
     ) -> Result<Self, Error> {
-        let fields = b.decode(
-            bytes,
-            ObjectTag::StateTrees,
-            &[
-                FieldType::Binary,
-                FieldType::Binary,
-                FieldType::Binary,
-                FieldType::Binary,
-                FieldType::Binary,
-                FieldType::Binary,
-            ],
+        let [contracts, calls, channels, names, oracles, accounts] =
+            b.binary_fields(bytes, ObjectTag::StateTrees)?;
+        let c = mtree::deserialize(
+            contracts,
+            ObjectTag::ContractsMtree,
+            state_store.clone(),
+            &b,
         )?;
-        let mut fields = fields.into_iter();
-        let mut next = || match fields.next() {
-            Some(Value::Binary(bytes)) => Ok(bytes),
-            _ => Err(Error::InvalidValue),
-        };
-        let c = mtree::deserialize(&next()?, ObjectTag::ContractsMtree, state_store.clone(), &b)?;
-        let calls = mtree::deserialize(&next()?, ObjectTag::CallsMtree, state_store.clone(), &b)?;
+        let calls = mtree::deserialize(calls, ObjectTag::CallsMtree, state_store.clone(), &b)?;
         let channels = Channels::from(mtree::deserialize(
-            &next()?,
+            channels,
             ObjectTag::ChannelsMtree,
             state_store.clone(),
             &b,
         )?);
-        let n = mtree::deserialize(
-            &next()?,
-            ObjectTag::NameserviceMtree,
-            state_store.clone(),
-            &b,
-        )?;
+        let n = mtree::deserialize(names, ObjectTag::NameserviceMtree, state_store.clone(), &b)?;
         let names = match indexes {
             Indexes::Rebuild(config) => Names::from_transport(n, state_store.clone(), config, &b)?,
             Indexes::Exact { names, .. } => {
@@ -236,7 +221,7 @@ impl<A: NodeWriter, S: NodeWriter + Clone> Trees<A, S> {
                 )?
             }
         };
-        let o = mtree::deserialize(&next()?, ObjectTag::OraclesMtree, state_store.clone(), &b)?;
+        let o = mtree::deserialize(oracles, ObjectTag::OraclesMtree, state_store.clone(), &b)?;
         let oracles = match indexes {
             Indexes::Rebuild(_) => Oracles::from_transport(o, state_store, &b)?,
             Indexes::Exact { oracles, .. } => {
@@ -249,7 +234,7 @@ impl<A: NodeWriter, S: NodeWriter + Clone> Trees<A, S> {
                 )?
             }
         };
-        let a = mtree::deserialize(&next()?, ObjectTag::AccountsMtree, accounts_store, &b)?;
+        let a = mtree::deserialize(accounts, ObjectTag::AccountsMtree, accounts_store, &b)?;
         Ok(Self {
             accounts: Accounts::from_root(a.root_hash(), a.into_store()).map_err(Error::from)?,
             calls: Calls::from_root(calls.root_hash(), calls.into_store()).map_err(Error::from)?,

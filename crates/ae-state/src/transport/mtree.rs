@@ -51,32 +51,27 @@ pub(super) fn deserialize<S: NodeWriter>(
     store: S,
     b: &Budget,
 ) -> Result<Trie<S>, Error> {
-    let mut wrapper = b.decode(bytes, tag, &[T::Binary])?.into_iter();
-    let Some(V::Binary(mtree)) = wrapper.next() else {
-        return Err(Error::InvalidValue);
+    use rlp::Rlp;
+    let [mtree] = b.binary_fields(bytes, tag)?;
+    let fields = b.checked_fields(mtree, ObjectTag::Mtree, 1)?;
+    let [Rlp::List(values)] = fields.as_slice() else {
+        return Err(object::ObjectError::WrongType.into());
     };
-    let mut content = b
-        .decode(&mtree, ObjectTag::Mtree, &[T::List(Box::new(T::Binary))])?
-        .into_iter();
-    let Some(V::List(values)) = content.next() else {
-        return Err(Error::InvalidValue);
-    };
+    // A malformed outer list takes precedence over any inner row error.
+    if values.iter().any(|item| !matches!(item, Rlp::Bytes(_))) {
+        return Err(object::ObjectError::WrongType.into());
+    }
     let mut tree = Trie::new(WriteBudget { store, budget: b });
     // aeu_mtrees exports in descending order. Preserve ordered insert
     // semantics for noncanonical input, including empty values.
     let mut pending: Vec<(Nibbles, Vec<u8>)> = Vec::new();
-    for v in values {
-        let V::Binary(bytes) = v else {
-            return Err(Error::InvalidValue);
+    for row in values {
+        let Rlp::Bytes(bytes) = row else {
+            return Err(object::ObjectError::WrongType.into());
         };
-        let mut fields = b
-            .decode(&bytes, ObjectTag::MtreeValue, &[T::Binary, T::Binary])?
-            .into_iter();
-        let (Some(V::Binary(key)), Some(V::Binary(value))) = (fields.next(), fields.next()) else {
-            return Err(Error::InvalidValue);
-        };
-        b.entry(&key)?;
-        let key = Nibbles::from_bytes(&key);
+        let [key, value] = b.binary_fields(bytes, ObjectTag::MtreeValue)?;
+        b.entry(key)?;
+        let key = Nibbles::from_bytes(key);
         if !b.preserve_cache_history
             && !value.is_empty()
             && !key.as_slice().is_empty()
@@ -84,9 +79,9 @@ pub(super) fn deserialize<S: NodeWriter>(
             && pending.last().is_none_or(|(prev, _)| *prev > key)
         {
             b.charge(key.as_slice().len())?;
-            b.charge(value.capacity())?;
+            b.charge(value.len())?;
             reserve_row(&mut pending, b)?;
-            pending.push((key, value));
+            pending.push((key, value.to_vec()));
             continue;
         }
         if !pending.is_empty() {
@@ -94,7 +89,7 @@ pub(super) fn deserialize<S: NodeWriter>(
             tree = Trie::from_sorted_bytes(tree.into_store(), &pending)?;
             pending.clear();
         }
-        if !tree.insert_if_absent(&key, ae_trie::Value::Bytes(value))? {
+        if !tree.insert_if_absent(&key, ae_trie::Value::Bytes(value.to_vec()))? {
             return Err(Error::AlreadyPresent);
         }
     }

@@ -418,3 +418,74 @@ fn exported_rows_match_object_encoding_across_rlp_length_boundaries() {
         Err(Error::ResourceLimit)
     );
 }
+
+#[test]
+fn state_import_checks_all_binary_fields_before_decoding_subtrees() {
+    use rlp::Rlp::{Bytes, List};
+    let tag = ae_types::Unsigned::from(ObjectTag::StateTrees as u64);
+    let version = ae_types::Unsigned::from(0u64);
+    let mut fields = vec![Bytes(tag.as_bytes()), Bytes(version.as_bytes())];
+    fields.extend([Bytes(&[]), Bytes(&[]), Bytes(&[]), Bytes(&[]), Bytes(&[])]);
+    let decode = |fields: &[_]| {
+        let data = rlp::encode_list(fields);
+        crate::Trees::deserialize_from_binary(
+            &data,
+            MemoryStore::default(),
+            MemoryStore::default(),
+            Config::default(),
+        )
+        .err()
+        .unwrap()
+    };
+    assert_eq!(
+        decode(&fields),
+        Error::Object(object::ObjectError::FieldCount)
+    );
+    fields.push(List(vec![]));
+    assert_eq!(
+        decode(&fields),
+        Error::Object(object::ObjectError::WrongType)
+    );
+}
+
+#[test]
+fn mtree_outer_type_error_precedes_inner_row_errors_and_exhausted_entry_budget() {
+    use rlp::Rlp::{Bytes, List};
+    let tag = ae_types::Unsigned::from(ObjectTag::Mtree as u64);
+    let version = ae_types::Unsigned::from(1u64);
+    let wrapper = ObjectTag::AccountsMtree;
+    let load = |rows| {
+        let inner =
+            rlp::encode_list(&[Bytes(tag.as_bytes()), Bytes(version.as_bytes()), List(rows)]);
+        let wire = encode(
+            wrapper,
+            vec![("accounts", FieldType::Binary, Value::Binary(inner))],
+        )
+        .unwrap();
+        mtree::deserialize(
+            &wire,
+            wrapper,
+            MemoryStore::default(),
+            &Budget::new(Limits {
+                max_entries: 0,
+                ..Limits::default()
+            }),
+        )
+        .unwrap_err()
+    };
+    let first = encode(
+        ObjectTag::MtreeValue,
+        vec![
+            ("key", FieldType::Binary, Value::Binary(vec![1])),
+            ("value", FieldType::Binary, Value::Binary(vec![2])),
+        ],
+    )
+    .unwrap();
+    assert_eq!(load(vec![Bytes(&first)]), Error::ResourceLimit);
+    for row in [Bytes(&first), Bytes(&[])] {
+        assert_eq!(
+            load(vec![row, List(vec![])]),
+            Error::Object(object::ObjectError::WrongType)
+        );
+    }
+}

@@ -137,31 +137,50 @@ impl Budget {
         );
         self.charge(key.len().saturating_add(1))
     }
-    pub(crate) fn decode(
+    fn checked_fields<'a>(
         &self,
-        bytes: &[u8],
+        bytes: &'a [u8],
         tag: ObjectTag,
-        schema: &[FieldType],
-    ) -> Result<Vec<Value>, Error> {
-        self.charge(bytes.len())?;
-        let e = object::decode_envelope_with_limits(
-            bytes,
-            rlp::DecodeLimits {
-                max_input_bytes: self.limits.max_input_bytes,
-                max_items: self.limits.max_items,
-                max_depth: self.limits.max_depth,
-            },
-        )?;
+        count: usize,
+    ) -> Result<Vec<rlp::Rlp<'a>>, Error> {
+        let e = self.envelope(bytes)?;
         if e.tag != tag {
             return Err(object::ObjectError::WrongTag.into());
         }
         if e.version != version(tag).into() {
             return Err(object::ObjectError::WrongVersion.into());
         }
-        if e.fields.len() != schema.len() {
+        if e.fields.len() != count {
             return Err(object::ObjectError::FieldCount.into());
         }
-        e.fields
+        Ok(e.fields)
+    }
+
+    // State exports wrap entire subtrees and individual rows as binaries.
+    // Borrow these slices from the input while retaining the work charges
+    // and checking the complete schema before the caller starts importing.
+    fn binary_fields<'a, const N: usize>(
+        &self,
+        bytes: &'a [u8],
+        tag: ObjectTag,
+    ) -> Result<[&'a [u8]; N], Error> {
+        let mut fields = [&[][..]; N];
+        for (out, field) in fields.iter_mut().zip(self.checked_fields(bytes, tag, N)?) {
+            let rlp::Rlp::Bytes(data) = field else {
+                return Err(object::ObjectError::WrongType.into());
+            };
+            *out = data;
+        }
+        Ok(fields)
+    }
+
+    pub(crate) fn decode(
+        &self,
+        bytes: &[u8],
+        tag: ObjectTag,
+        schema: &[FieldType],
+    ) -> Result<Vec<Value>, Error> {
+        self.checked_fields(bytes, tag, schema.len())?
             .iter()
             .zip(schema)
             .map(|(v, t)| Ok(object::decode_field(t, v)?))
