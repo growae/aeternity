@@ -104,7 +104,7 @@ pub(super) async fn checks(
         handle
             .check_channel_reestablish(genesis, bad, Default::default(), deadline())
             .await,
-        Err(check::Error::NativeException)
+        Err(check::Error::MissingChannel)
     ));
     let unknown = Signed::new(
         initial.latest_signed().unwrap().1.transaction().clone(),

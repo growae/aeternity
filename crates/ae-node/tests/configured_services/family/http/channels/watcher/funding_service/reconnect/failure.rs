@@ -53,6 +53,7 @@ pub(super) async fn ack_exception(
     token: &Token,
     info: bool,
     debug: bool,
+    case: Case,
 ) {
     if info {
         let died = receiver
@@ -65,13 +66,22 @@ pub(super) async fn ack_exception(
         let Payload::Died(reason) = &died.info else {
             panic!("expected callback death")
         };
-        let expected = native(None);
-        let fields = &expected["reason"]["tuple"];
-        let (tag, value, input, tail) =
-            reason.trailing_binary_term().expect("trailing binary term");
-        assert_eq!(fields[0]["atom"], tag);
-        for (part, index) in [(value, 1), (input, 2), (tail, 3)] {
-            assert_eq!(fields[index]["binary"], hex::encode(part));
+        match case {
+            Case::DecodeBytes(bytes) => decode_term(reason, bytes),
+            Case::LostChannel => assert_eq!(
+                reason.missing_channel_term(),
+                Some(("badmatch", ("error", "not_found")))
+            ),
+            _ => {
+                let expected = native(None);
+                let fields = &expected["reason"]["tuple"];
+                let (tag, value, input, tail) =
+                    reason.trailing_binary_term().expect("trailing binary term");
+                assert_eq!(fields[0]["atom"], tag);
+                for (part, index) in [(value, 1), (input, 2), (tail, 3)] {
+                    assert_eq!(fields[index]["binary"], hex::encode(part));
+                }
+            }
         }
     }
     if debug {
@@ -313,4 +323,52 @@ pub(super) async fn interrupted_after_close(running: &mut owner::Running) -> Box
         }
     })
     .await
+}
+
+// OTP 26 aesc_fsm:reestablish_init/3 and terminate/3, fa2a6d7.
+// The inner list's sibling byte is outside the failed pattern match.
+pub(super) const ACK_INPUTS: [&[u8]; 7] = [
+    &[0xc4, 1, 0xc2, 2, 3, 5],
+    &[0x84, 4, 2],
+    &[0xc3, 0xc1, 0x81, 10],
+    &[0xc3, 0xb9, 5, 1, 3],
+    &[0xb9, 255],
+    &[0xb8, 0],
+    &[],
+];
+pub(super) async fn lost_channel(running: &mut owner::Running) {
+    let owner::Outcome::Failed(owner::Error::Validation(error)) =
+        running.finish(deadline()).await.unwrap()
+    else {
+        panic!("expected raised lookup")
+    };
+    assert!(matches!(error.as_ref(), reestablish::Error::MissingChannel));
+}
+fn decode_term(reason: &ae_node::channels::client::ExitReason, bytes: &[u8]) {
+    use ae_codec::rlp::Rlp::{Bytes, List};
+    use ae_node::channels::client::ExitReason;
+    match bytes {
+        [0xc4, ..] => {
+            let (tag, value, input, tail) = reason.trailing_list_term().expect("trailing list");
+            assert_eq!((tag, input, tail), ("trailing", bytes, &[5u8][..]));
+            assert_eq!(
+                value,
+                vec![Bytes(&[1]), List(vec![Bytes(&[2]), Bytes(&[3])])]
+            );
+        }
+        [0xb8, 0] => assert_eq!(
+            *reason,
+            ExitReason::Exception("leading_zeroes_in_size".into())
+        ),
+        [] => assert_eq!(*reason, ExitReason::Exception("function_clause".into())),
+        _ => {
+            let expected: &[u8] = match bytes {
+                [0x84, ..] => &[4, 2],
+                [0xb9, ..] => &[255],
+                [0xc3, ..] => &[],
+                _ => panic!("unexpected packet"),
+            };
+            assert_eq!(reason.badmatch_binary_term(), Some(("badmatch", expected)));
+        }
+    }
 }

@@ -533,7 +533,10 @@ impl Session {
                         && self.role == Role::Initiator
                         && matches!(
                             cause.as_ref(),
-                            reestablish::Error::Decode(_) | reestablish::Error::NativeException
+                            reestablish::Error::Decode(_)
+                                | reestablish::Error::MissingChannel
+                                | reestablish::Error::StateException(_)
+                                | reestablish::Error::NativeException
                         ) =>
                 {
                     let reason = self.acknowledgement_exit(&cause);

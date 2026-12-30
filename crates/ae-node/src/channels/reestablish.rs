@@ -21,6 +21,8 @@ pub enum Error {
     Timeout,
     Genesis,
     Native(&'static str),
+    MissingChannel,
+    StateException(&'static str),
     NativeException,
     Decode(ae_tx::Error),
     Node(watch::Error),
@@ -136,6 +138,8 @@ fn failure(error: core::Error<Error>) -> Error {
     match error {
         core::Error::Native(s) => Error::Native(s),
         core::Error::Decode(e) => Error::Decode(e),
+        core::Error::MissingChannel => Error::MissingChannel,
+        core::Error::StateException(reason) => Error::StateException(reason),
         core::Error::NativeException => Error::NativeException,
         core::Error::Backend(e) => e,
     }

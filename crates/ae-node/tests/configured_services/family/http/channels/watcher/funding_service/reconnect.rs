@@ -40,6 +40,8 @@ pub(super) enum Case {
     BadAckFullHistory,
     BadAckNoClient,
     DecodeAck,
+    DecodeBytes(&'static [u8]),
+    LostChannel,
     DecodeAckPolicy { info: bool, debug: bool },
     BadRequest,
     Rollback,
@@ -48,6 +50,7 @@ pub(super) enum Case {
 impl Case {
     fn ack_exception(self) -> Option<(bool, bool)> {
         match self {
+            Self::DecodeBytes(_) | Self::LostChannel => Some((true, true)),
             Self::DecodeAck => Some((true, false)),
             Self::DecodeAckPolicy { info, debug } => Some((info, debug)),
             _ => None,
@@ -161,6 +164,9 @@ pub(super) async fn run(
     match case {
         Case::BadAck | Case::BadAckMutedError => {
             failure::debug_on_restart(a.channel.cache(), matches!(case, Case::BadAck)).await;
+        }
+        Case::DecodeBytes(_) | Case::LostChannel => {
+            failure::debug_on_restart(a.channel.cache(), true).await
         }
         Case::DecodeAckPolicy { info, debug } => {
             failure::reports_on_restart(a.channel.cache(), true, info, debug).await
@@ -480,6 +486,8 @@ pub(super) async fn run(
             | Case::BadAckFullHistory
             | Case::BadAckNoClient
             | Case::DecodeAck
+            | Case::DecodeBytes(_)
+            | Case::LostChannel
             | Case::DecodeAckPolicy { .. }
     ) {
         boxed_case(|| async {
@@ -512,16 +520,30 @@ pub(super) async fn run(
                 frame.message().unwrap(),
                 codec::Message::ChannelReestablish(m) if m.tx == raw
             ));
+            if matches!(case, Case::LostChannel) {
+                // The request was already sent before the funding block was detached.
+                database
+                    .rollback(
+                        ae_chain::repository::rollback::Target::Height(0),
+                        Default::default(),
+                    )
+                    .unwrap();
+            }
             transport
                 .sender()
                 .try_send(
                     &codec::Message::ChannelReestablishAck(codec::Reestablish {
-                        chain_hash: &[0xee; 32],
-                        channel_id: &binding.channel,
-                        tx: if case.ack_exception().is_some() {
-                            b"malformed"
+                        chain_hash: if matches!(case, Case::LostChannel) {
+                            &binding.chain
                         } else {
-                            &raw
+                            &[0xee; 32]
+                        },
+                        channel_id: &binding.channel,
+                        tx: match case {
+                            Case::DecodeBytes(bytes) => bytes,
+                            Case::LostChannel => &raw,
+                            _ if case.ack_exception().is_some() => b"malformed",
+                            _ => &raw,
                         },
                     }),
                     deadline(),
@@ -566,6 +588,8 @@ pub(super) async fn run(
             }
             if matches!(case, Case::BadAckFullHistory) {
                 failure::delivery_failed(&mut running).await;
+            } else if matches!(case, Case::LostChannel) {
+                failure::lost_channel(&mut running).await;
             } else {
                 failure::failed(
                     &mut running,
@@ -584,7 +608,7 @@ pub(super) async fn run(
                 failure::terminal(&mut ac, binding.channel, case).await;
             }
             if let Some((info, debug)) = case.ack_exception() {
-                failure::ack_exception(&mut ac, binding.channel, &at, info, debug).await;
+                failure::ack_exception(&mut ac, binding.channel, &at, info, debug, case).await;
             }
             failure::retired(&mut transport, &mut ac).await;
             let (restored, _) = handle
@@ -597,6 +621,13 @@ pub(super) async fn run(
             );
             assert!(restored.owner.authenticate(at, deadline()).await.unwrap());
             assert!(!restored.owner.authenticate(old, deadline()).await.unwrap());
+            if matches!(case, Case::LostChannel) {
+                // Cache ownership survives even though the canonical funding transaction is gone.
+                drop(restored);
+                drop(b);
+                transport.shutdown().await;
+                return;
+            }
             // The failed actor has retired; a fresh owner uses the rotated token.
             let mut recovery = handle
                 .start_channel_recovery(restored, Default::default(), deadline())
@@ -713,4 +744,15 @@ pub(super) async fn run(
         }
     })
     .await;
+}
+
+#[tokio::test]
+async fn reconnect_raised_ack_tracks_nested_rlp_boundaries_and_list_terms() {
+    for bytes in failure::ACK_INPUTS {
+        super::run(super::Case::Reconnect(Case::DecodeBytes(bytes))).await;
+    }
+}
+#[tokio::test]
+async fn reconnect_raised_ack_preserves_missing_channel_after_rollback() {
+    super::run(super::Case::Reconnect(Case::LostChannel)).await;
 }

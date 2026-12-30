@@ -15,6 +15,8 @@ pub enum Error<E> {
     // Native acknowledgement decoding and missing-channel matches raise;
     // incoming request decoding instead returns invalid_reestablish.
     Decode(ae_tx::Error),
+    MissingChannel,
+    StateException(&'static str),
     NativeException,
     Backend(E),
 }
@@ -104,7 +106,7 @@ pub fn acknowledgement<C: Context>(
     let channel = context
         .channel(expected_channel)
         .map_err(Error::Backend)?
-        .ok_or(Error::NativeException)?;
+        .ok_or(Error::MissingChannel)?;
     if offchain(&signed) {
         if !context
             .authenticate(expected_channel, &channel, &signed)
@@ -119,7 +121,10 @@ pub fn acknowledgement<C: Context>(
             Location::Missing => return Err(Error::Native("on_chain_transaction_rejected")),
         }
     }
-    let (_, old) = state.latest_signed().map_err(|_| Error::NativeException)?;
+    let (_, old) = state.latest_signed().map_err(|error| match error {
+        state::Error::Native(reason) => Error::StateException(reason),
+        _ => Error::NativeException,
+    })?;
     if signed.encode() != old.encode() {
         return Err(Error::Native("offchain_state_mismatch"));
     }

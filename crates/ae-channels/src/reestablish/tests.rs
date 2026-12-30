@@ -128,7 +128,11 @@ fn original_reestablish_validation_order_errors_and_depth_defaults_match() {
                     assert_eq!(expected["exception"], "error");
                     assert_eq!(expected["reason"], "trailing");
                 }
-                Err(Error::NativeException) => {
+                Err(Error::NativeException | Error::StateException(_)) => {
+                    panic!("unexpected exception: {row}")
+                }
+                Err(Error::MissingChannel) => {
+                    assert!(!context.present);
                     assert_eq!(expected["exception"], "error");
                     assert_eq!(expected["reason"], "badmatch");
                 }
@@ -258,4 +262,48 @@ fn closing_ga_reestablishment_checks_current_state_and_force_progress_location()
             previous = Some(raw);
         }
     }
+}
+
+#[test]
+fn acknowledgement_with_no_local_signed_transaction_raises_after_location() {
+    use ae_execution::channels::state::Initial;
+    use ae_types::AccountPublicKey;
+    let data = fixture();
+    let row = data["ack"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| {
+            row["trace"] == serde_json::json!(["genesis", "channel", "location"])
+                && row["location"] == "block"
+        })
+        .unwrap();
+    let tx = hex::decode(row["tx"].as_str().unwrap()).unwrap();
+    let mut context = Reference {
+        present: true,
+        location: Location::Confirmed,
+        trace: vec![],
+    };
+    let initial = State::new(&Initial {
+        initiator: AccountPublicKey(key(1)),
+        responder: AccountPublicKey(key(2)),
+        initiator_amount: 10.into(),
+        responder_amount: 10.into(),
+        push_amount: 0.into(),
+    })
+    .unwrap();
+    let check = acknowledgement(
+        &mut context,
+        Message {
+            chain: &key(0),
+            channel: &key(9),
+            transaction: &tx,
+        },
+        key(9),
+        &initial,
+        &Preference::default(),
+        Default::default(),
+    );
+    assert!(matches!(check, Err(Error::StateException("no_tx"))));
+    assert_eq!(context.trace, ["genesis", "channel", "location"]);
 }

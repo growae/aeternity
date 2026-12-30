@@ -23,6 +23,12 @@ pub enum ExitReason {
     // aeser_rlp keeps the decoded binary, input and unused suffix in
     // {trailing, Value, Input, Rest}. Keep just one copy of the input.
     TrailingBinary(Arc<[u8]>),
+    // Keep the encoded list once. Decode only when the caller inspects it.
+    TrailingList(Arc<[u8]>),
+    BadmatchBinary(Arc<[u8]>),
+    MissingChannel,
+    // A raised callback for which the backend did not return a native term.
+    UnclassifiedException,
     // Retain the decoder's typed cause when no native term is available.
     TransactionDecode(ae_tx::Error),
     IllegalField { field: &'static str, value: BigInt },
@@ -44,6 +50,29 @@ impl ExitReason {
         };
         (!rest.is_empty()).then_some(("trailing", value, input, rest))
     }
+    pub fn trailing_list_term(
+        &self,
+    ) -> Option<(&'static str, Vec<ae_codec::rlp::Rlp<'_>>, &[u8], &[u8])> {
+        let Self::TrailingList(input) = self else {
+            return None;
+        };
+        if input.first().is_none_or(|b| *b < 0xc0) {
+            return None;
+        }
+        let (ae_codec::rlp::Rlp::List(value), rest) = ae_codec::rlp::decode_one(input).ok()? else {
+            return None;
+        };
+        (!rest.is_empty()).then_some(("trailing", value, input, rest))
+    }
+    pub fn badmatch_binary_term(&self) -> Option<(&'static str, &[u8])> {
+        let Self::BadmatchBinary(bytes) = self else {
+            return None;
+        };
+        Some(("badmatch", bytes))
+    }
+    pub fn missing_channel_term(&self) -> Option<(&'static str, (&'static str, &'static str))> {
+        matches!(self, Self::MissingChannel).then_some(("badmatch", ("error", "not_found")))
+    }
     pub fn illegal_field_term(&self) -> Option<IllegalFieldTerm<'_>> {
         match self {
             Self::IllegalField { field, value } => {
@@ -57,6 +86,10 @@ impl ExitReason {
             self,
             Self::Exception(_)
                 | Self::TrailingBinary(_)
+                | Self::TrailingList(_)
+                | Self::BadmatchBinary(_)
+                | Self::MissingChannel
+                | Self::UnclassifiedException
                 | Self::TransactionDecode(_)
                 | Self::IllegalField { .. }
                 | Self::IllegalTemplateOrValues(_)
@@ -67,7 +100,10 @@ impl ExitReason {
             Self::Atom(s) | Self::Error(s) | Self::Exception(s) | Self::Local(s) => {
                 s.len().saturating_add(64)
             }
-            Self::TrailingBinary(bytes) => bytes.len().saturating_add(64),
+            Self::MissingChannel | Self::UnclassifiedException => 64,
+            Self::TrailingList(bytes)
+            | Self::BadmatchBinary(bytes)
+            | Self::TrailingBinary(bytes) => bytes.len().saturating_add(64),
             Self::TransactionDecode(_) => std::mem::size_of::<ae_tx::Error>().saturating_add(64),
             Self::IllegalTemplateOrValues(fields) => match fields.as_ref() {
                 UpdateFieldMismatch::ExtraBinary(bytes) => 64usize.saturating_add(bytes.len()),
