@@ -5,16 +5,13 @@ use std::{collections::BTreeMap, sync::Arc};
 #[path = "../../../tests/common/pending_transactions.rs"]
 mod fixture;
 
-fn replay(i: &Value) -> Response {
+fn replay(i: &Value) -> Result<transaction::PendingPage, Response> {
     let updates = Arc::new(tokio::sync::Semaphore::new(usize::from(
         i["failure"] != "overload",
     )));
-    let _permit = match internal::admit(i["failure"] != "unstable", updates) {
-        Ok(p) => p,
-        Err(r) => return r,
-    };
+    let _permit = internal::admit(i["failure"] != "unstable", updates)?;
     if i["kind"] != "real" {
-        return Response::internal();
+        return Err(Response::internal());
     }
     // Reconstruct the controlled tables. The policy crate independently
     // compares its actual complete/visited merge with these native captures.
@@ -37,7 +34,9 @@ fn original_pending_dispatch_preserves_complete_transaction_clients_and_failures
     let rows = f["dispatch"].as_array().unwrap();
     assert_eq!(rows.len(), 88);
     for row in rows {
-        let r = replay(&row["input"]);
+        let r = replay(&row["input"])
+            .map(|page| Response::json(200, page.body))
+            .unwrap_or_else(|error| error);
         assert_eq!(
             u64::from(r.status),
             row["code"],
@@ -69,22 +68,16 @@ fn native_pending_http_preserves_version_queries_schemas_and_response_errors() {
         assert_eq!(row["logic_reads"], u64::from(strings.is_ok()));
         let mut response = match strings {
             Err(r) => r,
-            Ok(strings) => {
-                let response = if input["kind"] == "real" {
-                    replay(&input["core"])
-                } else {
-                    Response::json(
-                        input["code"].as_u64().unwrap() as u16,
-                        input["body"].clone(),
-                    )
-                };
-                internal::finish(
-                    internal::Operation::PendingTransactions,
-                    v3,
-                    strings,
-                    response,
-                )
-            }
+            Ok(strings) if input["kind"] == "real" => finish(replay(&input["core"]), v3, strings),
+            Ok(strings) => internal::finish(
+                internal::Operation::PendingTransactions,
+                v3,
+                strings,
+                Response::json(
+                    input["code"].as_u64().unwrap() as u16,
+                    input["body"].clone(),
+                ),
+            ),
         };
         response.stamp(
             &Config::default(),
@@ -151,12 +144,7 @@ mod oracle_pages;
 fn pending_oracle_pool_preserves_complete_native_pages() {
     oracle_pages::check(|pool, _, v3, strings| {
         let page = pool.pending(Default::default()).unwrap();
-        let response = internal::finish(
-            internal::Operation::PendingTransactions,
-            v3,
-            strings,
-            render(&page),
-        );
+        let response = finish(render(&page), v3, strings);
         (response.status, response.body)
     });
 }

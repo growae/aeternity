@@ -209,6 +209,46 @@ mod pending_oracle;
 
 #[tokio::test]
 async fn pending_oracle_escaped_pages_reach_both_listeners_intact() {
+    pending_oracle_listeners(
+        128,
+        Some([
+            (
+                11_543_758,
+                "7bc3c84220a250c873262ca5c5ee088260dfa3436f48a1b23105f0fb44371ee7",
+            ),
+            (
+                11_543_926,
+                "f53dfbddbe887d55cc0caa4554558a54c560ee7d0adc4f58223eee0735d988bb",
+            ),
+        ]),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn pending_oracle_large_escaped_pages_match_complete_native_responses() {
+    pending_oracle_listeners(
+        256,
+        Some([
+            (
+                23_078_112,
+                "8cfa1ddbf95781264bc3a27e49d60f662257d9df715cdd37400dac9941f8f133",
+            ),
+            (
+                23_078_280,
+                "677f8e221a7fbab0cf6f2c1b35d3354bceafbfd75f03c36c5a89906dd65423c8",
+            ),
+        ]),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn pending_oracle_over_budget_returns_an_error_without_a_partial_page() {
+    pending_oracle_listeners(512, None).await;
+}
+
+async fn pending_oracle_listeners(kib: usize, expected: Option<[(usize, &str); 2]>) {
     let lab = Lab::new();
     let sender = ae_types::AccountPublicKey([1; 32]);
     let account = api::encode(ApiType::AccountPubkey, sender.as_ref());
@@ -224,7 +264,7 @@ async fn pending_oracle_escaped_pages_reach_both_listeners_intact() {
     ready(&mut h).await;
     let workers = h.pow().unwrap().workers().unwrap();
     let pool = workers.bindings().admission.current().unwrap().client;
-    let query = vec![0; 128 << 10];
+    let query = vec![0; kib << 10];
     for nonce in 1..=12 {
         pool.force_push(pending_oracle::oracle(sender, &query, nonce))
             .unwrap()
@@ -246,17 +286,11 @@ async fn pending_oracle_escaped_pages_reach_both_listeners_intact() {
     };
     // Compare the complete wire bodies from the original handlers, including
     // encoded_tx, escaped query bytes and the integer formatting of each API.
-    let numbers = "7bc3c84220a250c873262ca5c5ee088260dfa3436f48a1b23105f0fb44371ee7";
-    let strings = "f53dfbddbe887d55cc0caa4554558a54c560ee7d0adc4f58223eee0735d988bb";
     for (address, route) in [
         (public.status().address, format!("accounts/{account}")),
         (debug.status().address, "debug".into()),
     ] {
-        for (version, as_strings, length, expected) in [
-            ("v2", false, 11_543_758, numbers),
-            ("v3", false, 11_543_758, numbers),
-            ("v3", true, 11_543_926, strings),
-        ] {
+        for (version, as_strings) in [("v2", false), ("v3", false), ("v3", true)] {
             let path =
                 format!("/{version}/{route}/transactions/pending?int-as-string={as_strings}");
             let (status, _, body) = request(
@@ -264,9 +298,15 @@ async fn pending_oracle_escaped_pages_reach_both_listeners_intact() {
                 &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
             )
             .await;
-            assert_eq!(status, 200, "{path}");
-            assert_eq!(body.len(), length, "{path}");
-            assert_eq!(hex::encode(ae_crypto::sha256(&body).0), expected, "{path}");
+            if let Some(pages) = expected {
+                let (length, digest) = pages[usize::from(as_strings)];
+                assert_eq!(status, 200, "{path}");
+                assert_eq!(body.len(), length, "{path}");
+                assert_eq!(hex::encode(ae_crypto::sha256(&body).0), digest, "{path}");
+            } else {
+                assert_eq!(status, 503, "{path}");
+                assert_eq!(body, br#"{"reason":"Temporary overload"}"#, "{path}");
+            }
             assert_eq!(db.pool_view().unwrap().revision(), revision);
         }
     }

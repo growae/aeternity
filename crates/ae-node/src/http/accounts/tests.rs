@@ -198,7 +198,15 @@ fn native_account_dispatcher_prefixes_errors_fields_pending_and_nonce_strategies
                 // Dispatcher emits 410 before the v2 wrapper rejects it.
                 Reply::StateError(e) => state_error(&op, e),
                 reply => body(&op, reply)
-                    .map(|body| Response::json(200, body))
+                    .map(|body| {
+                        Response::json(
+                            200,
+                            match body {
+                                Body::Json(value) => value,
+                                Body::Pending(page) => page.body,
+                            },
+                        )
+                    })
                     .unwrap_or_else(|r| r),
             }
         })();

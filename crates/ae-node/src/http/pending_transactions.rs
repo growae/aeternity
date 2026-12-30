@@ -24,18 +24,30 @@ fn failure(error: worker::Error) -> Response {
         _ => Response::internal(),
     }
 }
-fn render(txs: &[std::sync::Arc<ae_mempool::pool::Signed>]) -> Response {
-    match transaction::pending_list(
+fn render(
+    txs: &[std::sync::Arc<ae_mempool::pool::Signed>],
+) -> Result<transaction::PendingPage, Response> {
+    transaction::pending_list(
         txs,
         transaction::Limits {
             json_bytes: 8 << 20,
             work_bytes: 64 << 20,
             ..Default::default()
         },
-    ) {
-        Ok(body) => Response::json(200, body),
-        Err(transaction::Error::ResourceLimit) => Response::unavailable(true),
-        Err(_) => Response::internal(),
+    )
+    .map_err(|error| match error {
+        transaction::Error::ResourceLimit => Response::unavailable(true),
+        _ => Response::internal(),
+    })
+}
+
+fn finish(page: Result<transaction::PendingPage, Response>, v3: bool, strings: bool) -> Response {
+    let operation = internal::Operation::PendingTransactions;
+    match page {
+        // Convert and validate the original Value. Serializing and parsing a
+        // first response here would retain a second copy of the escaped page.
+        Ok(page) => page.finish(&format!("{}:200", operation.id()), v3, strings),
+        Err(response) => internal::finish(operation, v3, strings, response),
     }
 }
 pub(super) async fn query(
@@ -77,16 +89,11 @@ pub(super) async fn query(
                 || !owner.status().ready
                 || captured.as_ref().is_some_and(|p| !current(&owner, p))
             {
-                Response::unavailable(false)
+                Err(Response::unavailable(false))
             } else {
-                result.map(|held| render(&held.value)).unwrap_or_else(|r| r)
+                result.and_then(|held| render(&held.value))
             };
-            internal::finish(
-                internal::Operation::PendingTransactions,
-                v3,
-                strings,
-                response,
-            )
+            finish(response, v3, strings)
         })
         .map_err(post::cpu_error)?;
     let reply = tokio::time::timeout_at(deadline, pending.retained())

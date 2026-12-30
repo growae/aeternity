@@ -199,10 +199,7 @@ fn mined_list_shares_only_block_metadata_and_preserves_limits() {
         json!({"transactions": expected}),
     );
     // Compare the cumulative credits to rendering each item independently.
-    let budget = Budget {
-        json: Cell::new(limits.json_bytes),
-        work: Cell::new(limits.work_bytes),
-    };
+    let budget = Budget::strict(limits.json_bytes, limits.work_bytes);
     let mut object = Object::new(&budget).unwrap();
     let items = budget
         .array(&txs, |tx| {
@@ -246,10 +243,7 @@ fn numeric_fields_keep_unsigned_precision_and_exact_resource_costs() {
         let work = width * width;
         for small in [true, false] {
             let render = |bytes, units| {
-                let budget = Budget {
-                    json: Cell::new(bytes),
-                    work: Cell::new(units),
-                };
+                let budget = Budget::strict(bytes, units);
                 let mut object = Object::new(&budget)?;
                 if small {
                     object.small("n", value)?;
@@ -272,10 +266,7 @@ fn numeric_fields_keep_unsigned_precision_and_exact_resource_costs() {
     ] {
         let field = Unsigned::from_decimal(decimal).unwrap();
         let width = field.as_bytes().len();
-        let budget = Budget {
-            json: Cell::new(64 + 3 * width),
-            work: Cell::new(width * width),
-        };
+        let budget = Budget::strict(64 + 3 * width, width * width);
         assert_eq!(budget.number(&field).unwrap().to_string(), decimal);
         assert_eq!((budget.json.get(), budget.work.get()), (0, 0));
     }
@@ -296,10 +287,7 @@ fn pending_oracle_text_charges_normalized_json_before_emission() {
         let width = encoded.len() - 2 + 64;
         let work = 2 * raw.len();
         let render = |bytes, work| {
-            let budget = Budget {
-                json: Cell::new(bytes),
-                work: Cell::new(work),
-            };
+            let budget = Budget::strict(bytes, work);
             budget.string(&raw)
         };
         assert_eq!(render(width, work).unwrap(), Value::String(expected));
@@ -316,10 +304,7 @@ fn pending_list_shares_only_unused_reservation_after_work() {
         vec![],
     )];
     let limits = Limits::default();
-    let budget = Budget {
-        json: Cell::new(limits.json_bytes),
-        work: Cell::new(limits.work_bytes),
-    };
+    let budget = Budget::strict(limits.json_bytes, limits.work_bytes);
     let expected = list_with(&txs, Location::Pending, limits, &budget).unwrap();
     let json = limits.json_bytes - budget.json.get();
     let work = limits.work_bytes - budget.work.get();
@@ -329,25 +314,25 @@ fn pending_list_shares_only_unused_reservation_after_work() {
         ..limits
     };
     // A previously accepted request can still use every byte of both credits.
-    assert_eq!(pending_list(&txs, original).unwrap(), expected);
+    assert_eq!(pending_list(&txs, original).unwrap().body, expected);
     let short = Limits {
         work_bytes: work - 1,
         ..limits
     };
     assert_eq!(pending_list(&txs, short), Err(Error::ResourceLimit));
 
-    // One less JSON credit requires the full three growing buffers to fit.
+    // One less JSON credit requires both tree growth and the fixed output buffer to fit.
     let base = json - 1;
     let pooled = Limits {
         json_bytes: base,
-        work_bytes: work + 6 * json - 2 * base,
+        work_bytes: work + 3 * json - 2 * base,
         ..limits
     };
     assert_eq!(
         list(&txs, Location::Pending, pooled),
         Err(Error::ResourceLimit)
     );
-    assert_eq!(pending_list(&txs, pooled).unwrap(), expected);
+    assert_eq!(pending_list(&txs, pooled).unwrap().body, expected);
     let short = Limits {
         work_bytes: pooled.work_bytes - 1,
         ..pooled

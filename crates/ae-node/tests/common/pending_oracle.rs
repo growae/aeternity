@@ -54,8 +54,12 @@ pub(super) fn check(request: impl Fn(&Pool, AccountPublicKey, bool, bool) -> (u1
             "7bc3c84220a250c873262ca5c5ee088260dfa3436f48a1b23105f0fb44371ee7",
             "f53dfbddbe887d55cc0caa4554558a54c560ee7d0adc4f58223eee0735d988bb",
         ),
+        (
+            vec![0; 256 << 10],
+            "8cfa1ddbf95781264bc3a27e49d60f662257d9df715cdd37400dac9941f8f133",
+            "677f8e221a7fbab0cf6f2c1b35d3354bceafbfd75f03c36c5a89906dd65423c8",
+        ),
     ] {
-        assert_eq!(query.len(), 128 << 10);
         let pool = pool(sender, &query);
         for (v3, as_strings, expected) in [
             (false, false, numbers),
@@ -69,7 +73,7 @@ pub(super) fn check(request: impl Fn(&Pool, AccountPublicKey, bool, bool) -> (u1
     }
     // This larger snapshot fits the pool read but exceeds the combined
     // response and work allowance. Never return a truncated success.
-    let pool = pool(sender, &vec![0; 256 << 10]);
+    let pool = pool(sender, &vec![0; 512 << 10]);
     for (v3, strings) in [(false, false), (true, false), (true, true)] {
         let (status, body) = request(&pool, sender, v3, strings);
         assert_eq!(status, 503);

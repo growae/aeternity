@@ -258,24 +258,31 @@ fn finish_error(response: Response, v3: bool) -> Response {
         response
     }
 }
-fn body(operation: &Operation, reply: Reply) -> Result<Value, Response> {
+enum Body {
+    Json(Value),
+    Pending(transaction::PendingPage),
+}
+fn body(operation: &Operation, reply: Reply) -> Result<Body, Response> {
     match reply {
-        Reply::Account(info) => account_body(info),
-        Reply::Nonce(n) => number(&n).map(|n| json!({"next_nonce":n})),
-        Reply::Pending(txs) => transaction::pending_list(&txs, limits()).map_err(|e| {
-            if e == transaction::Error::ResourceLimit {
-                Response::unavailable(true)
-            } else {
-                Response::internal()
-            }
-        }),
+        Reply::Account(info) => account_body(info).map(Body::Json),
+        Reply::Nonce(n) => number(&n).map(|n| Body::Json(json!({"next_nonce":n}))),
+        Reply::Pending(txs) => transaction::pending_list(&txs, limits())
+            .map(Body::Pending)
+            .map_err(|e| {
+                if e == transaction::Error::ResourceLimit {
+                    Response::unavailable(true)
+                } else {
+                    Response::internal()
+                }
+            }),
         Reply::StateError(e) => Err(state_error(operation, e)),
         Reply::PoolError(e) => Err(pool_error(e)),
     }
 }
 fn render(operation: &Operation, reply: Reply, v3: bool, strings: bool) -> Response {
     match body(operation, reply) {
-        Ok(body) => finish(operation, body, v3, strings),
+        Ok(Body::Json(body)) => finish(operation, body, v3, strings),
+        Ok(Body::Pending(page)) => page.finish(operation.name(), v3, strings),
         Err(r) => finish_error(r, v3),
     }
 }

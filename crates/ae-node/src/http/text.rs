@@ -29,20 +29,23 @@ pub(super) fn binary(bytes: &[u8]) -> String {
     output
 }
 
-// Width inside the quotes after JSON escaping and escape_separators.
+// Normalized UTF-8 length and additional bytes after JSON and JSX escapes.
 // Walk the same normalized chunks as binary without allocating the text.
-pub(super) fn json_width(bytes: &[u8]) -> usize {
-    let mut width = 0usize;
+pub(super) fn json_widths(bytes: &[u8]) -> (usize, usize) {
+    let mut text = 0usize;
+    let mut extra = 0usize;
     visit(bytes, |chunk| {
+        text = text.saturating_add(chunk.len());
         for c in chunk.chars() {
-            width = width.saturating_add(match c {
-                '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
-                '\0'..='\u{1f}' | '\u{2028}' | '\u{2029}' => 6,
-                _ => c.len_utf8(),
+            extra = extra.saturating_add(match c {
+                '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 1,
+                '\0'..='\u{1f}' => 5,
+                '\u{2028}' | '\u{2029}' => 3,
+                _ => 0,
             });
         }
     });
-    width
+    (text, extra)
 }
 
 fn visit(mut bytes: &[u8], mut append: impl FnMut(&str)) {

@@ -7,10 +7,7 @@ use ae_state::calls::{Call, ReturnType};
 mod tests;
 
 fn budget(limits: Limits) -> Budget {
-    Budget {
-        json: Cell::new(limits.json_bytes),
-        work: Cell::new(limits.work_bytes),
-    }
+    Budget::strict(limits.json_bytes, limits.work_bytes)
 }
 fn return_type(value: ReturnType) -> &'static str {
     match value {
