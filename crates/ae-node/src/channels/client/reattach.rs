@@ -153,7 +153,7 @@ impl Session {
         self.check_owner()?;
         // Owned permits also hold the original sender. Release them at
         // the same commit point as the old endpoint.
-        self.funding_exit = Box::default();
+        self.exit_slots = Box::default();
         self.sender = attachment.sender;
         self.client_id = attachment.id;
         self.connected = true;

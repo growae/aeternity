@@ -47,11 +47,16 @@ impl Restored {
     }
     pub(super) async fn terminate(self, reason: client::ExitReason, deadline: Instant) {
         let Self {
-            reports,
+            mut reports,
             owner,
             inbox,
             ..
         } = self;
+        // No resume or successful handoff is possible past this point.
+        // Keep local shutdown on its original bounded delivery path.
+        if !matches!(reason, client::ExitReason::Local(_)) {
+            reports.release_exit_slots();
+        }
         let _ = reports.terminate(reason, deadline).await;
         drop((owner, inbox));
     }

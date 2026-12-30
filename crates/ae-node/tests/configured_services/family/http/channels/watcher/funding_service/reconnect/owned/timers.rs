@@ -17,6 +17,8 @@ pub enum Case {
     Rearm,
     Resume,
     Backpressure,
+    QueuedTimeout(usize),
+    QueuedDisconnect(usize),
     HistoryPressure,
     Ack,
     AckDisconnect(bool),
@@ -31,11 +33,14 @@ impl Case {
             config.reports.log_keep = 64;
         }
         let state = match self {
-            Self::Ack | Self::AckDisconnect(_) => "reestablish_init",
+            Self::Ack | Self::AckDisconnect(_) | Self::QueuedDisconnect(_) => "reestablish_init",
             Self::Connect => "awaiting_connect",
             _ => "awaiting_reestablish",
         };
-        let config = if matches!(self, Self::Ack | Self::AckDisconnect(_) | Self::Connect) {
+        let config = if matches!(
+            self,
+            Self::Ack | Self::AckDisconnect(_) | Self::QueuedDisconnect(_) | Self::Connect
+        ) {
             a
         } else {
             b
@@ -44,7 +49,7 @@ impl Case {
             config.reports.log_keep = 512;
         }
         let value = match self {
-            Self::Infinity | Self::AckDisconnect(_) => Value::Infinity,
+            Self::Infinity | Self::AckDisconnect(_) | Self::QueuedDisconnect(_) => Value::Infinity,
             Self::ZeroKeep => Value::Milliseconds(0.into()),
             Self::Invalid(false) => Value::Invalid,
             Self::Invalid(true) => Value::Milliseconds((-1).into()),
@@ -58,7 +63,7 @@ impl Case {
         }
         config.reports.keep_running = Some(matches!(
             self,
-            Self::Keep | Self::ZeroKeep | Self::AckDisconnect(_)
+            Self::Keep | Self::ZeroKeep | Self::AckDisconnect(_) | Self::QueuedDisconnect(_)
         ));
     }
 }
@@ -88,6 +93,43 @@ async fn restored_retained_resume_preserves_the_absolute_idle_deadline() {
 #[tokio::test]
 async fn restored_timeout_report_survives_repeated_operational_backpressure() {
     test(Case::Backpressure).await;
+}
+#[tokio::test]
+async fn restored_exit_queue_preserves_died_and_debug_after_timeout() {
+    test(Case::QueuedTimeout(30)).await;
+}
+#[tokio::test]
+async fn restored_exit_queue_preserves_debug_after_timeout_and_died() {
+    test(Case::QueuedTimeout(29)).await;
+}
+#[tokio::test]
+async fn restored_exit_queue_preserves_died_and_debug_after_peer_disconnect() {
+    test(Case::QueuedDisconnect(31)).await;
+}
+#[tokio::test]
+async fn restored_exit_queue_preserves_debug_after_peer_disconnect_and_died() {
+    test(Case::QueuedDisconnect(30)).await;
+}
+
+async fn queue_before_reconnect(restored: &mut Restored, count: usize) {
+    for n in 0..count {
+        assert!(
+            restored
+                .reports
+                .report("info", Payload::Info(n.to_string()), None, deadline())
+                .await
+                .unwrap()
+        );
+    }
+}
+async fn drain_before_reconnect(client: &mut Receiver, count: usize, token: &Token) {
+    for n in 0..count {
+        assert_eq!(
+            client.recv(deadline()).await.unwrap().message.info,
+            Payload::Info(n.to_string())
+        );
+    }
+    up(client, token).await;
 }
 #[tokio::test]
 async fn restored_inband_history_pressure_preserves_idle_timeout_and_join() {
@@ -204,9 +246,9 @@ pub(super) async fn run(
         budget: budget.clone(),
         config: Default::default(),
     };
-    if let Case::AckDisconnect(debug) = case {
+    if matches!(case, Case::AckDisconnect(_) | Case::QueuedDisconnect(_)) {
         drop(b);
-        boxed_case(|| disconnect_before_ack(handle, listener, a, peer, at, &mut ac, debug)).await;
+        boxed_case(|| disconnect_before_ack(handle, listener, a, peer, at, &mut ac, case)).await;
         manager.shutdown().await;
         assert_eq!(admission.admitted().unwrap(), 0);
         cache_retired(handle, binding.channel).await;
@@ -336,6 +378,21 @@ pub(super) async fn run(
         return;
     }
     let mut b = b;
+    if let Case::QueuedTimeout(held) = case {
+        drop(a);
+        queue_before_reconnect(&mut b, held).await;
+        let (_, mut resident) = owned(handle, b, Peer::Accept(listener), bt.clone());
+        // FsmUp and timeout occupy the last ordinary slots. No client
+        // reads may be needed to finish the listener and release its lease.
+        terminal(&mut resident).await;
+        timeout_status(&resident, "awaiting_reestablish");
+        manager.shutdown().await;
+        assert_eq!(admission.admitted().unwrap(), 0);
+        cache_retired(handle, binding.channel).await;
+        drain_before_reconnect(&mut bc, held, &bt).await;
+        timeout_reports(&mut bc, "awaiting_reestablish").await;
+        return;
+    }
     if matches!(case, Case::Backpressure) {
         for _ in 0..31 {
             b.reports
@@ -458,23 +515,34 @@ pub(super) async fn run(
 async fn disconnect_before_ack(
     handle: &node::Handle,
     listener: Listener,
-    restored: Restored,
+    mut restored: Restored,
     peer: Peer,
     token: Token,
     client: &mut Receiver,
-    debug: bool,
+    case: Case,
 ) {
     let binding = listener.binding();
     let raw = restored.state.latest_signed().unwrap().1.encode();
-    let (service, mut resident) = super::start(
-        handle,
-        service::restored::Request {
-            restored,
-            peer,
-            token: token.clone(),
-        },
-    );
-    up(client, &token).await;
+    let (held, debug) = match case {
+        Case::QueuedDisconnect(count) => (count, true),
+        Case::AckDisconnect(debug) => (0, debug),
+        _ => unreachable!(),
+    };
+    let (service, mut resident) = if held != 0 {
+        queue_before_reconnect(&mut restored, held).await;
+        owned(handle, restored, peer, token.clone())
+    } else {
+        let pair = super::start(
+            handle,
+            service::restored::Request {
+                restored,
+                peer,
+                token: token.clone(),
+            },
+        );
+        up(client, &token).await;
+        pair
+    };
     let (transport, frame) = listener.wait(deadline()).await.unwrap();
     let request = frame.message().unwrap();
     assert!(matches!(&request, codec::Message::ChannelReestablish(body)
@@ -515,6 +583,10 @@ async fn disconnect_before_ack(
         if matches!(e.as_ref(), owner::Error::Opening(ae_channels::opening::Error::Closed))),
         "{error:?}"
     );
+    if held != 0 {
+        cache_retired(handle, binding.channel).await;
+        drain_before_reconnect(client, held, &token).await;
+    }
     assert_eq!(
         client.recv(deadline()).await.unwrap().message.info,
         Payload::Died(ExitReason::Atom("disconnect".into()))

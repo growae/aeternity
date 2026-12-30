@@ -425,8 +425,8 @@ async fn funding_exit_queue_preserves_normal_slot_and_byte_limits() {
         .acquire_many_owned(credits.available_permits() as u32)
         .await
         .unwrap();
-    session.begin_funding_exit();
-    session.begin_funding_exit();
+    session.release_exit_slots();
+    session.release_exit_slots();
     assert_eq!(session.sender.capacity(), 3);
     assert!(matches!(
         session
@@ -486,6 +486,6 @@ async fn funding_exit_queue_handoff_releases_original_sender_on_client_replaceme
         Payload::FsmUp(_)
     ));
     assert_eq!(session.sender.capacity(), MAILBOX);
-    session.begin_funding_exit();
+    session.release_exit_slots();
     assert_eq!(session.sender.capacity(), MAILBOX);
 }

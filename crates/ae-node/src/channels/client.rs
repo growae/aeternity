@@ -240,7 +240,7 @@ pub struct Session {
     policy: Policy,
     sender: mpsc::Sender<Received>,
     // Unavailable to ordinary reports, even after a successful handoff.
-    funding_exit: Box<[mpsc::OwnedPermit<Received>]>,
+    exit_slots: Box<[mpsc::OwnedPermit<Received>]>,
     connected: bool,
     client_id: ClientId,
     bytes: Arc<Semaphore>,
@@ -383,7 +383,9 @@ impl Session {
         policy: Policy,
         options: &cache::Options,
     ) -> Result<(Self, Receiver), Error> {
-        let (mut session, receiver) = Self::new(policy, None)?;
+        // The timeout or rejection notice may still be resumed. Withhold
+        // only the two final slots until the restored owner commits to exit.
+        let (mut session, receiver) = Self::with_exit_slots(policy, None, 2)?;
         session.restore_last_change(options)?;
         session.bind(owner)?;
         Ok((session, receiver))
@@ -433,7 +435,7 @@ impl Session {
         let (attachment, receiver) = Attachment::with_capacity(MAILBOX + slots)?;
         let client_id = attachment.id();
         let sender = attachment.sender;
-        let funding_exit = (0..slots)
+        let exit_slots = (0..slots)
             .map(|_| {
                 sender
                     .clone()
@@ -445,7 +447,7 @@ impl Session {
             Self {
                 policy,
                 sender,
-                funding_exit,
+                exit_slots,
                 connected: true,
                 client_id,
                 registration: None,
@@ -467,10 +469,10 @@ impl Session {
             receiver,
         ))
     }
-    // Called only on a terminal funding path. The same FIFO and byte
+    // Release only for a terminal outcome. The same FIFO and byte
     // semaphore still account for every report, including the snapshot.
-    pub(super) fn begin_funding_exit(&mut self) {
-        self.funding_exit = Box::default();
+    pub(super) fn release_exit_slots(&mut self) {
+        self.exit_slots = Box::default();
     }
     pub fn policy(&self) -> &Policy {
         &self.policy

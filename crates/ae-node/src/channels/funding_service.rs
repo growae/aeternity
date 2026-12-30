@@ -554,7 +554,7 @@ impl Driver {
         if action == ae_channels::lifecycle::Disconnect::Reestablish {
             // OTP delivers the notice before fallback fails without a stable
             // state. Its final debug log still belongs to the previous state.
-            reports.begin_funding_exit();
+            reports.release_exit_slots();
             FundingReport::PeerDisconnected
                 .deliver(reports, timeout)
                 .await?;
@@ -573,7 +573,7 @@ impl Driver {
         reports
             .begin_closed_stop(reason)
             .map_err(|e| Error::Client(Box::new(e)))?;
-        reports.begin_funding_exit();
+        reports.release_exit_slots();
         FundingReport::Info(reason.report())
             .deliver(reports, timeout)
             .await
@@ -588,7 +588,7 @@ impl Driver {
         self.reports
             .log_closed_timeout(Some(state))
             .map_err(|e| Error::Client(Box::new(e)))?;
-        self.reports.begin_funding_exit();
+        self.reports.release_exit_slots();
         FundingReport::Info("timeout")
             .deliver(&mut self.reports, self.config.operation_timeout)
             .await
@@ -1282,7 +1282,7 @@ impl Driver {
                         let channel = exchange.channel().ok_or(Error::Configuration)?;
                         let sender = exchange.opening().sender();
                         let mut close = client::PeerClose::new(stop.report());
-                        self.reports.begin_funding_exit();
+                        self.reports.release_exit_slots();
                         FundingReport::PeerError(&mut close)
                             .deliver(&mut self.reports, self.config.operation_timeout)
                             .await?;
