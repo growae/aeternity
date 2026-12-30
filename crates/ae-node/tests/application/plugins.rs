@@ -1603,3 +1603,48 @@ async fn configured_file_host_publishes_only_successful_checks_and_preserves_wor
     assert!(journal[0].starts_with("start:main:"));
     assert!(journal[1].starts_with("stop:main:"));
 }
+
+#[tokio::test]
+async fn plugin_direct_scope_leaves_an_installed_grandchild_idle_until_selected() {
+    let lab = lab();
+    package(&lab, "outer", "1", true, json!([{"name":"bridge"}]));
+    package(&lab, "bridge", "1", true, json!([{"name":"leaf"}]));
+    package(&lab, "leaf", "1", true, json!([]));
+    package(&lab, "healthy", "1", true, json!([]));
+    select(&lab, &["outer", "healthy"]);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    active(&handle, "healthy").await;
+    let snapshot = handle.status();
+    assert_eq!(snapshot.packages.len(), 3);
+    for name in ["outer", "bridge"] {
+        let item = snapshot.packages.iter().find(|p| p.name == name).unwrap();
+        assert_eq!(item.phase, Phase::Failed);
+        assert!(item.joined && item.process_id.is_none());
+        assert_eq!(
+            item.failure,
+            Some(plugins::Error::DependencyFailed("leaf".into()))
+        );
+    }
+    assert!(
+        matches!(handle.call("leaf","state",json!({})),Err(plugins::Error::Missing(name)) if name=="leaf")
+    );
+    assert_eq!(
+        call(&handle, "healthy", "increment", json!({})).await["counter"],
+        1
+    );
+    assert!(running.handle().status().ready);
+    assert!(within(running.shutdown()).await.is_err());
+    assert!(handle.status().joined);
+    drop(handle);
+
+    // The same files can start when the bridge becomes an explicit root.
+    select(&lab, &["outer", "bridge", "healthy"]);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    active(&handle, "healthy").await;
+    for name in ["leaf", "bridge", "outer"] {
+        assert_eq!(call(&handle, name, "state", json!({})).await["name"], name);
+    }
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+}

@@ -1661,3 +1661,100 @@ fn plugin_schema_defaults_follow_root_and_nested_native_fallbacks() {
         );
     }
 }
+
+#[test]
+fn plugin_direct_scope_keeps_unselected_installed_descendants_out_of_startup() {
+    let temp = Temp::new();
+    temp.package("outer", "1", json!({"dependencies":[{"name":"bridge"}]}));
+    temp.package("bridge", "1", json!({"dependencies":[{"name":"leaf"}]}));
+    temp.package("second", "1", json!({"dependencies":[{"name":"leaf"}]}));
+    temp.package(
+        "leaf",
+        "1",
+        json!({"suggestions":[{"path":["logging","level"],"value":"info"}]}),
+    );
+    let prepare = |names: &[&str], limits| {
+        let entries: Vec<_> = names.iter().map(|name| json!({"name":name})).collect();
+        let input = Configuration::from_value(json!({"system":{"plugins":entries}})).unwrap();
+        Plan::prepare(
+            &input,
+            temp.context(),
+            temp.0.clone(),
+            BTreeMap::new(),
+            limits,
+        )
+    };
+    let names = |plan: &Plan| plan.packages().map(|p| p.name.clone()).collect::<Vec<_>>();
+    let (config, plan) = prepare(&["outer"], Limits::default()).unwrap();
+    assert_eq!(names(&plan), ["bridge", "outer"]);
+    assert!(config.get(&["logging", "level"]).is_none());
+    for blocked in ["bridge", "outer"] {
+        assert_eq!(plan.unavailable_dependencies[blocked], "leaf");
+    }
+    let tight = Limits {
+        active_packages: 2,
+        ..Default::default()
+    };
+    assert!(prepare(&["outer"], tight.clone()).is_ok());
+    assert!(matches!(
+        prepare(
+            &["outer"],
+            Limits {
+                dependency_edges: 1,
+                ..tight
+            }
+        ),
+        Err(Error::Limit("dependency edges"))
+    ));
+    for (selection, expected) in [
+        (["outer", "bridge"], vec!["leaf", "bridge", "outer"]),
+        (["outer", "leaf"], vec!["leaf", "bridge", "outer"]),
+        (
+            ["outer", "second"],
+            vec!["leaf", "bridge", "outer", "second"],
+        ),
+        (
+            ["second", "outer"],
+            vec!["leaf", "second", "bridge", "outer"],
+        ),
+    ] {
+        let (config, plan) = prepare(&selection, Limits::default()).unwrap();
+        assert_eq!(names(&plan), expected);
+        assert!(plan.unavailable_dependencies.is_empty());
+        assert_eq!(config.get(&["logging", "level"]), Some(&json!("info")));
+    }
+    // Explicit catalog resolution still traverses the complete package graph.
+    let limits = Limits::default();
+    let catalog = Catalog::discover(&temp.0.join("plugins"), &limits).unwrap();
+    let all = catalog.resolve(&["outer".into()], &limits).unwrap();
+    assert_eq!(
+        all.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        ["leaf", "bridge", "outer"]
+    );
+}
+
+#[test]
+fn plugin_direct_scope_skips_unstaged_requirements_but_checks_shared_edges() {
+    let temp = Temp::new();
+    temp.package("outer", "1", json!({"dependencies":[{"name":"bridge"}]}));
+    temp.package(
+        "bridge",
+        "1",
+        json!({"dependencies":[{"name":"leaf","version":"2"}]}),
+    );
+    temp.package("leaf", "1", json!({}));
+    let limits = Limits::default();
+    let catalog = Catalog::discover(&temp.0.join("plugins"), &limits).unwrap();
+    let selected = catalog
+        .resolve_configured(&["outer".into()], &limits)
+        .unwrap();
+    assert_eq!(
+        selected.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        ["bridge", "outer"]
+    );
+    for names in [["outer", "bridge"], ["outer", "leaf"]] {
+        assert!(
+            matches!(catalog.resolve_configured(&names.map(String::from),&limits),Err(Error::VersionConflict(name)) if name=="leaf")
+        );
+    }
+}

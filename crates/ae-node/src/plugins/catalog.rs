@@ -72,6 +72,12 @@ impl Package {
 pub struct Catalog {
     packages: BTreeMap<String, BTreeMap<Version, Arc<Package>>>,
 }
+#[derive(Clone, Copy)]
+enum Selection<'a> {
+    All,
+    Direct(&'a BTreeSet<&'a str>),
+    Staged(&'a BTreeMap<&'a str, &'a Version>),
+}
 impl Catalog {
     fn contains(&self, name: &str) -> bool {
         self.packages.contains_key(name)
@@ -264,7 +270,7 @@ impl Catalog {
         Ok(Self { packages })
     }
     pub fn resolve(&self, names: &[String], limits: &Limits) -> Result<Vec<Arc<Package>>, Error> {
-        self.resolve_roots(names, limits, None)
+        self.resolve_roots(names, limits, Selection::All)
     }
     pub(super) fn resolve_configured(
         &self,
@@ -272,20 +278,28 @@ impl Catalog {
         limits: &Limits,
     ) -> Result<Vec<Arc<Package>>, Error> {
         let configured = names.iter().map(String::as_str).collect();
-        self.resolve_roots(names, limits, Some(&configured))
+        // aeu_plugins:select_dirs/2 collects only the configured applications
+        // and their direct dependencies. Startup can use any package in that
+        // set, including dependencies of a root listed later in the config.
+        let packages = self.resolve_roots(names, limits, Selection::Direct(&configured))?;
+        let staged = packages
+            .iter()
+            .map(|p| (p.name.as_str(), &p.version))
+            .collect();
+        self.resolve_roots(names, limits, Selection::Staged(&staged))
     }
     fn resolve_roots(
         &self,
         names: &[String],
         limits: &Limits,
-        configured: Option<&BTreeSet<&str>>,
+        selection: Selection<'_>,
     ) -> Result<Vec<Arc<Package>>, Error> {
         let mut selected = BTreeMap::new();
         let mut visiting = BTreeSet::new();
         let mut output = Vec::new();
         let mut edges = 0;
         for name in names {
-            if configured.is_some() && !self.contains(name) {
+            if !matches!(selection, Selection::All) && !self.contains(name) {
                 continue;
             }
             self.visit(
@@ -296,7 +310,7 @@ impl Catalog {
                 &mut visiting,
                 &mut output,
                 &mut edges,
-                configured,
+                selection,
             )?;
         }
         Ok(output)
@@ -311,7 +325,7 @@ impl Catalog {
         visiting: &mut BTreeSet<String>,
         output: &mut Vec<Arc<Package>>,
         edges: &mut usize,
-        configured: Option<&BTreeSet<&str>>,
+        selection: Selection<'_>,
     ) -> Result<(), Error> {
         if visiting.contains(name) {
             return Err(Error::DependencyCycle(name.into()));
@@ -326,6 +340,16 @@ impl Catalog {
         if selected.len() >= limits.active_packages {
             return Err(Error::Limit("active packages"));
         }
+        let required = match selection {
+            Selection::Staged(staged) => {
+                let version = staged[name];
+                if required.is_some_and(|r| r != version) {
+                    return Err(Error::VersionConflict(name.into()));
+                }
+                Some(version)
+            }
+            _ => required,
+        };
         let versions = self
             .packages
             .get(name)
@@ -346,14 +370,20 @@ impl Catalog {
                 .checked_add(1)
                 .filter(|n| *n <= limits.dependency_edges)
                 .ok_or(Error::Limit("dependency edges"))?;
-            // aeu_plugins:select_dirs/2 checks only the direct, unlisted
-            // dependencies of requested roots. The application starter sees
-            // the other missing edges. Retain them in the package manifest.
-            if let Some(roots) = configured
-                && !self.contains(name)
-                && (roots.contains(name.as_str()) || !roots.contains(package.name.as_str()))
-            {
-                continue;
+            match selection {
+                Selection::Direct(roots) => {
+                    // Missing configured names and dependencies of non-roots
+                    // remain in the manifest for the application starter.
+                    if roots.contains(name.as_str()) {
+                        if !self.contains(name) {
+                            continue;
+                        }
+                    } else if !roots.contains(package.name.as_str()) {
+                        continue;
+                    }
+                }
+                Selection::Staged(staged) if !staged.contains_key(name.as_str()) => continue,
+                _ => {}
             }
             self.visit(
                 name,
@@ -363,7 +393,7 @@ impl Catalog {
                 visiting,
                 output,
                 edges,
-                configured,
+                selection,
             )?;
         }
         visiting.remove(name);
