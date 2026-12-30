@@ -35,6 +35,7 @@ struct Replay {
     signed: usize,
     events: usize,
     name_changes: Vec<(u64, bool)>,
+    expiry_only: Vec<(u64, String)>,
     closed: BigInt,
     peak: (u64, u64, usize),
     gas_total: u64,
@@ -48,6 +49,7 @@ struct Replay {
     reward_changes: usize,
 }
 
+const KEY_33048: &str = "91540ae01df671999bd16f58bc11e17ef5552cc7344b12f4922ca751c076d33d";
 const KEY_32868: &str = "7424e90aa6a0a418708550a521ea0de31f879ae1bd1050e7ee616968bd8b1bfa";
 
 #[test]
@@ -66,6 +68,7 @@ fn roma_generation_fees_and_preclaims_preserve_every_state_root() {
     assert_eq!((r.micros, r.signed, r.events), (949, 2096, 4187));
     assert_eq!(r.name_changes, [(32_867, true); 5]);
     assert!(r.creations.is_empty());
+    assert!(r.expiry_only.is_empty());
     assert_eq!(r.reward_changes, 0);
     assert_eq!(r.closed, BigInt::from(5_005_000_043_063_440u64));
     assert_eq!(r.peak, (1_378_620, 32_746, 80));
@@ -115,6 +118,7 @@ fn roma_claims_and_aevm_creations_across_the_subsidy_change() {
     );
     assert_eq!(r.creations, [(33_018, 35), (33_027, 36)]);
     assert_eq!(r.closed, BigInt::from(3_968_540u64 + 2 * 193));
+    assert!(r.expiry_only.is_empty());
     assert_eq!(r.reward_changes, 56);
     assert_eq!(r.peak, (1_680_600, 33_027, 1));
     assert_eq!(r.gas_total, 3_885_220);
@@ -127,14 +131,54 @@ fn roma_claims_and_aevm_creations_across_the_subsidy_change() {
         r.cache_hash,
         "f581d41cb687133ac12660343ae0018a0953b80a96de104d5ab948c63bec8d30"
     );
-    assert_eq!(
-        r.closing,
-        "91540ae01df671999bd16f58bc11e17ef5552cc7344b12f4922ca751c076d33d"
-    );
+    assert_eq!(r.closing, KEY_33048);
 }
 
 // The opening witness contains only trie nodes fetched during execution.
 // Child references preserve the hashes of untouched parts of mainnet state.
+#[test]
+fn roma_prunes_spent_preclaims_and_pays_the_lower_delayed_subsidy() {
+    let fixture = include_bytes!("fixtures/roma_33048_33228.rlp");
+    assert_eq!(
+        hex::encode(blake2b_256(fixture).0),
+        "9b655dea3b9b09f016d0969541b68170d1d32c37e1521bca41bd30438a12a610"
+    );
+    let r = replay(fixture, 33_048, KEY_33048, 4_388);
+    assert_eq!((r.micros, r.signed, r.events), (799, 1_897, 3_794));
+    assert!(r.name_changes.is_empty() && r.creations.is_empty());
+    assert_eq!(
+        r.expiry_only,
+        [
+            (
+                33_168,
+                String::from("0a4efbe0ceced627e6d04be6c069fd147269f67e185ae12ea6987ae555900577")
+            ),
+            (
+                33_172,
+                String::from("8105cf184ff493cab45822f36449c21fa4f578a98284af9b9680a9b175963cfd")
+            ),
+            (
+                33_190,
+                String::from("d9e783e0d171f3c3654d8a377ad072da6d69a2a598b874e22190c53a7b0dd133")
+            ),
+        ]
+    );
+    assert_eq!(r.cache_hash, r.expiry_only[2].1);
+    assert_eq!(r.closed, BigInt::from(3_000_039_143_100u64));
+    assert_eq!(r.reward_changes, 124);
+    assert_eq!(r.peak, (870_580, 33_198, 50));
+    assert_eq!(r.gas_total, 32_761_920);
+    assert_eq!((r.finite, r.wide, r.high_fee), (91, 1, 3));
+    assert_eq!(
+        r.budget_hash,
+        "eed84a626393900e14e7d963c09ac15bfdcdcbbaae2037cceaca2b8b27c984b4"
+    );
+    assert_eq!(
+        r.closing,
+        "13f6e774c3777bf61dd99b747ac2cf571cba47cf876a7209e41fc1e05597154b"
+    );
+}
+
 fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -> Replay {
     let first_header = opening - ae_protocol::coinbase::REWARD_DELAY;
     let Rlp::List(parts) = rlp::decode(fixture).unwrap() else {
@@ -240,6 +284,7 @@ fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -
     let (mut finite, mut wide, mut high_fee) = (0, 0, 0);
     let (mut micros, mut signed, mut events) = (0, 0, 0);
     let mut name_changes = Vec::new();
+    let mut expiry_only = Vec::new();
     let mut creations = Vec::new();
     let mut gas_fees = 0u64;
     let mut reward_changes = 0;
@@ -269,25 +314,31 @@ fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -
                 closed += BigInt::from(amount.to_u64().unwrap());
                 gas_fees = 0;
                 assert!(trees.calls.root_hash().is_none());
-                // At 32,993 the current subsidy drops to 434 AE. The delayed
-                // payout still uses the 435 AE subsidy at the earning height.
-                if k.common.height >= 32_993 {
-                    let earning = k.common.height - ae_protocol::coinbase::REWARD_DELAY;
-                    let source = keys[(earning - first_header) as usize].hash().unwrap();
-                    let earned_fees = history[&source].fees.as_ref().unwrap().to_u64().unwrap();
-                    let award = &effect.reward().unwrap().distribution;
-                    assert_eq!(award.first.to_u64(), Ok(earned_fees * 2 / 5));
-                    assert_eq!(
-                        award.second,
-                        ae_types::Unsigned::from(435u64)
-                            .mul_u64(1_000_000_000_000_000_000)
-                            .add(&ae_types::Unsigned::from(earned_fees - earned_fees * 2 / 5))
-                    );
-                    assert_eq!(
-                        ae_protocol::coinbase::mining_reward(&k.common.height.into()),
-                        ae_types::Unsigned::from(434u64).mul_u64(1_000_000_000_000_000_000)
-                    );
-                    reward_changes += 1;
+                // The reward drops at earning height 32,993 and is first paid at 33,173.
+                let earning = k.common.height - ae_protocol::coinbase::REWARD_DELAY;
+                let source = keys[(earning - first_header) as usize].hash().unwrap();
+                let earned_fees = history[&source].fees.as_ref().unwrap().to_u64().unwrap();
+                let award = &effect.reward().unwrap().distribution;
+                let subsidy = |height| {
+                    let ae = if height < 32_993 { 435u64 } else { 434 };
+                    ae_types::Unsigned::from(ae).mul_u64(1_000_000_000_000_000_000)
+                };
+                assert_eq!(award.first.to_u64(), Ok(earned_fees * 2 / 5));
+                assert_eq!(
+                    award.second,
+                    subsidy(earning)
+                        .add(&ae_types::Unsigned::from(earned_fees - earned_fees * 2 / 5))
+                );
+                assert_eq!(
+                    ae_protocol::coinbase::mining_reward(&k.common.height.into()),
+                    subsidy(k.common.height)
+                );
+                reward_changes += usize::from(subsidy(earning) != subsidy(k.common.height));
+                match k.common.height {
+                    // Each closing fee total includes 193 gas paid for a creation.
+                    33_199 => assert_eq!(earned_fees, 1_680_680 + 193),
+                    33_208 => assert_eq!(earned_fees, 1_698_760 + 193),
+                    _ => {}
                 }
                 fees = BigInt::ZERO;
                 history.insert(
@@ -367,8 +418,13 @@ fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -
         let expiry_changed = old_expiry != trees.names.cache_root_hash();
         if changed {
             name_changes.push((previous.common().height, expiry_changed));
-        } else {
-            assert!(!expiry_changed);
+        } else if expiry_changed {
+            // A spent preclaim can retain an expiry entry until the next pruning pass.
+            assert!(matches!(previous, Header::Key(_)));
+            expiry_only.push((
+                previous.common().height,
+                hex::encode(trees.names.cache_root_hash().unwrap().0),
+            ));
         }
     }
     assert_eq!(keys.len(), 361);
@@ -379,6 +435,7 @@ fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -
         signed,
         events,
         name_changes,
+        expiry_only,
         closed,
         peak,
         gas_total,
