@@ -8,6 +8,8 @@ pub enum Case {
     Flow,
     Abandoned,
     Handoff,
+    Signing(usize),
+    LostSigner,
     Ordered(usize),
 }
 async fn run(which: Case) {
@@ -224,4 +226,64 @@ pub(super) async fn ordered(
         active = accepted;
     }
     handoff.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn funding_client_order_signature_before_loss_keeps_the_funded_owner() {
+    run(Case::Signing(0)).await;
+}
+
+#[tokio::test]
+async fn funding_client_order_full_mailbox_keeps_the_last_funding_signature() {
+    run(Case::Signing(30)).await;
+}
+
+#[tokio::test]
+async fn funding_client_order_loss_before_signature_never_grants_detachment() {
+    run(Case::LostSigner).await;
+}
+
+pub(super) async fn sign_then_detach(
+    commands: &updates::Commands,
+    receiver: &mut Receiver,
+    signed: ae_execution::channels::state::Signed,
+    token: &Token,
+    count: usize,
+) {
+    use updates::{CommandError, Reply};
+    let id = receiver.id();
+    let (first, _unused) = Attachment::new().unwrap();
+    let (next, winner) = Attachment::new().unwrap();
+    // No await between admission and dropping the monitored client.
+    // The cast grants permission to disconnect only if validated first.
+    let mut signed = commands
+        .submit_signature(Tag::Create, signed, deadline())
+        .unwrap();
+    let mut earlier = commands
+        .reconnect_client(first, token.clone(), deadline())
+        .unwrap();
+    let mut other: Vec<_> = (0..count)
+        .map(|_| commands.change_log_keep(64, deadline()).unwrap())
+        .collect();
+    drop(std::mem::replace(receiver, winner));
+    let attach = || commands.reconnect_client(next.clone(), token.clone(), deadline());
+    let late = match attach() {
+        Ok(ticket) if count == 0 => Some(ticket),
+        Err(CommandError::Capacity) if count == 30 => None,
+        _ => panic!("unexpected mailbox capacity"),
+    };
+    let result = signed.wait(deadline()).await;
+    assert!(matches!(&result, Ok(Reply::Done)), "signature {result:?}");
+    let result = earlier.wait(deadline()).await;
+    assert!(
+        matches!(&result,Err(CommandError::Client(error)) if matches!(error.as_ref(),ClientError::ExistingClient(old) if *old==id)),
+        "earlier {result:?}"
+    );
+    for ticket in &mut other {
+        assert!(matches!(ticket.wait(deadline()).await, Ok(Reply::Done)));
+    }
+    let mut late = late.unwrap_or_else(|| attach().unwrap());
+    assert!(matches!(late.wait(deadline()).await, Ok(Reply::Done)));
+    assert!(up(receiver).await.matches(token));
+    existing(commands, receiver.id(), token).await;
 }

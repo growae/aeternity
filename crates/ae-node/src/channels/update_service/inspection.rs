@@ -75,7 +75,7 @@ impl Driver {
         // events.len includes ready and postponed inputs. The inspection
         // command itself has already left the control receiver.
         snapshot.driver_events = self.inbox.events.len();
-        snapshot.driver_commands = self.inbox.control.as_ref().map_or(0, |c| c.receiver.len());
+        snapshot.driver_commands = self.inbox.control.as_ref().map_or(0, |c| c.pending());
         snapshot.driver_rejection = self.rejection.is_some();
         Ok(snapshot)
     }

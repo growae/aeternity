@@ -157,7 +157,11 @@ impl Driver {
                     }
                 });
             if result.is_ok() {
-                self.client_down = false;
+                self.inbox
+                    .control
+                    .as_mut()
+                    .expect("command owner")
+                    .monitor(&self.reports);
             }
             command.answer(result);
             return Ok(());

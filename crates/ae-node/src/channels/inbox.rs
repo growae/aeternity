@@ -25,6 +25,7 @@ impl Input {
 pub(super) struct Control {
     pub sender: mpsc::Sender<Input>,
     pub receiver: mpsc::Receiver<Input>,
+    head: Option<Box<Input>>,
     pub bytes: Arc<Semaphore>,
     pub command_slots: Arc<Semaphore>,
     ordered_client: Option<(super::client::ClientId, Arc<super::client::Down>)>,
@@ -37,6 +38,7 @@ impl Default for Control {
         Self {
             sender,
             receiver,
+            head: None,
             bytes: Arc::new(Semaphore::new(BYTES)),
             command_slots: Arc::new(Semaphore::new(MAILBOX)),
             ordered_client: None,
@@ -74,9 +76,34 @@ impl Control {
             .as_ref()
             .is_some_and(|(client, _)| Some(*client) == id)
     }
+    pub fn pending(&self) -> usize {
+        self.receiver.len() + usize::from(self.head.is_some())
+    }
+    // Retrying a validated peer operation can require the signer before
+    // the next normal poll. Observe only a DOWN at the front of the FIFO.
+    // A preceding command keeps its queue slot, byte credits and priority.
+    pub fn take_leading_down(&mut self, id: Option<super::client::ClientId>) -> bool {
+        if self.head.is_some() || !self.orders_down(id) {
+            return false;
+        }
+        match self.receiver.try_recv() {
+            Ok(Input::Down) => {
+                self.ordered_client = None;
+                true
+            }
+            Ok(input) => {
+                self.head = Some(Box::new(input));
+                false
+            }
+            Err(_) => false,
+        }
+    }
     pub async fn receive(&mut self, id: Option<super::client::ClientId>) -> Option<Input> {
         loop {
-            let mut input = self.receiver.recv().await?;
+            let mut input = match self.head.take() {
+                Some(input) => *input,
+                None => self.receiver.recv().await?,
+            };
             match &mut input {
                 Input::Down => {
                     // A settlement handoff may already have detached this
@@ -175,7 +202,7 @@ impl Inbox {
         });
     }
     pub fn pending(&self) -> usize {
-        self.events.len() + self.control.as_ref().map_or(0, |c| c.receiver.len())
+        self.events.len() + self.control.as_ref().map_or(0, Control::pending)
     }
     pub fn event(&mut self, state: Option<&'static str>) -> Result<Option<funding::Event>, ()> {
         if let Some(state) = state {

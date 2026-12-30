@@ -343,7 +343,6 @@ impl runtime::Handle {
             },
             role,
             may_disconnect: false,
-            client_down: false,
             opening_ledger: None,
             participants,
             opening_sender: None,
@@ -395,7 +394,6 @@ struct Driver {
     inbox: Inbox,
     role: Role,
     may_disconnect: bool,
-    client_down: bool,
     opening_ledger: Option<Arc<ae_execution::channels::state::State>>,
     participants: Option<([u8; 32], [u8; 32])>,
     opening_sender: Option<ae_channels::noise::session::Sender>,
@@ -683,7 +681,6 @@ impl Driver {
         if !self.may_disconnect {
             return Err(Error::ClientDisconnected);
         }
-        self.client_down = true;
         Ok(())
     }
     async fn request(&mut self, exchange: &mut Exchange) -> Result<(), Error> {
@@ -843,11 +840,19 @@ impl Driver {
         });
         owned.opening_history = None;
         self.opening_ledger = None;
+        // A valid create signature grants the permission to disconnect.
+        // Queue client loss with the signature so a later DOWN cannot
+        // preempt that callback, even across the funding watch handoff.
+        if !self.reports.connected() {
+            self.disconnect().await?;
+        }
+        self.inbox
+            .control
+            .as_mut()
+            .expect("command owner")
+            .monitor(&self.reports);
         let exchange = owned.exchange.as_mut().expect("funding exchange");
         loop {
-            if !self.client_down && !self.reports.connected() {
-                self.disconnect().await?;
-            }
             self.request(exchange).await?;
             if let Some(channel) = exchange.channel() {
                 self.reports
@@ -878,8 +883,7 @@ impl Driver {
                 Input::Timeout(state.into())
             } else {
                 tokio::select! {
-                    command=self.inbox.control.as_mut().expect("command owner").receive(None)=>command.ok_or(Error::Closed)?,
-                    _=self.reports.client_closed(),if !self.client_down=>Input::Down,
+                    command=self.inbox.control.as_mut().expect("command owner").receive(self.reports.client_id())=>command.ok_or(Error::Closed)?,
                     peer=exchange.receive()=>match peer {
                         Some(frame)=>Input::Peer(frame),
                         None=>{
@@ -1070,9 +1074,6 @@ impl Driver {
             .arm_timer()
             .map_err(|e| Error::Funding(Box::new(e)))?;
         loop {
-            if !self.client_down && !self.reports.connected() {
-                self.disconnect().await?;
-            }
             let phase = funding.exchange().phase();
             let deadline = self.deadline();
             let input = if funding.has_assumed_depth() {
@@ -1105,8 +1106,7 @@ impl Driver {
                         },
                         Err(error)=>return Err(Error::Funding(Box::new(error))),
                     },
-                    command=self.inbox.control.as_mut().expect("command owner").receive(None)=>command.ok_or(Error::Closed)?,
-                    _=self.reports.client_closed(),if !self.client_down=>Input::Down,
+                    command=self.inbox.control.as_mut().expect("command owner").receive(self.reports.client_id())=>command.ok_or(Error::Closed)?,
                 }
             };
             match input {

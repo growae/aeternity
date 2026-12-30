@@ -1152,19 +1152,19 @@ impl Driver {
     }
     async fn settle_internal(&mut self) -> Result<Option<round::Error>, Error> {
         loop {
-            // An ordered DOWN stays behind all earlier commands even across
-            // handoff. Other endpoints still use their direct monitor.
-            let reports = self.session.reports();
-            if !self.client_down
-                && !reports.connected()
-                && !self
-                    .inbox
-                    .control
-                    .as_ref()
-                    .expect("command owner")
-                    .orders_down(reports.client_id())
-            {
-                self.client_disconnected()?;
+            if !self.client_down && !self.session.reports().connected() {
+                let id = self.session.reports().client_id();
+                let control = self.inbox.control.as_mut().expect("command owner");
+                // A retained peer proposal may need a fresh signing request
+                // before the event loop polls again. Honor an already queued
+                // signer exit without jumping ahead of older client calls.
+                if !control.orders_down(id)
+                    || (self.session.phase() == Phase::AwaitingSignature
+                        && self.session.signing_action().is_none()
+                        && control.take_leading_down(id))
+                {
+                    self.client_disconnected()?;
+                }
             }
             if let Some(rejected) = &self.rejection {
                 if !rejected.reported {

@@ -74,3 +74,63 @@ fn combined_ready_and_postponed_capacity_preserves_and_releases_owned_credits() 
     assert_eq!(bytes.available_permits(), 3);
     assert!(queue.replay("alpha").is_none());
 }
+
+use crate::channels::{
+    client,
+    update_service::{CommandError, Commands, Reply},
+};
+use tokio::time::{Duration, Instant, timeout_at};
+
+#[tokio::test]
+async fn funding_client_order_peek_retains_capacity_and_earlier_calls() {
+    let (reports, receiver) = client::Session::new(Default::default(), None).unwrap();
+    let id = reports.client_id();
+    let mut control = Control::default();
+    control.monitor(&reports);
+    let commands = Commands::for_control(&control, 1024);
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut tickets: Vec<_> = (0..MAILBOX)
+        .map(|_| commands.prune_local_calls(end).unwrap())
+        .collect();
+    drop(receiver);
+    assert_eq!(control.pending(), MAILBOX + 1);
+    assert!(!control.take_leading_down(id));
+    assert_eq!(control.pending(), MAILBOX + 1);
+    assert!(matches!(
+        commands.prune_local_calls(end),
+        Err(CommandError::Capacity)
+    ));
+    for t in &mut tickets {
+        let Some(Input::Command(command)) = timeout_at(end, control.receive(id)).await.unwrap()
+        else {
+            panic!()
+        };
+        command.answer(Ok(Reply::Done));
+        t.wait(end).await.unwrap();
+    }
+    assert!(control.take_leading_down(id));
+    assert!(!control.take_leading_down(id));
+    assert_eq!(control.pending(), 0);
+    assert_eq!(control.bytes.available_permits(), BYTES);
+}
+
+#[tokio::test]
+async fn funding_client_order_only_detaches_leading_monitored_signer() {
+    let (reports, receiver) = client::Session::new(Default::default(), None).unwrap();
+    let id = reports.client_id();
+    let mut control = Control::default();
+    control.monitor(&reports);
+    let commands = Commands::for_control(&control, 1024);
+    let end = Instant::now() + Duration::from_secs(5);
+    drop(receiver);
+    let mut ticket = commands.prune_local_calls(end).unwrap();
+    assert!(!control.take_leading_down(None));
+    assert!(control.take_leading_down(id));
+    assert_eq!(control.pending(), 1);
+    let Some(Input::Command(command)) = timeout_at(end, control.receive(id)).await.unwrap() else {
+        panic!()
+    };
+    command.answer(Ok(Reply::Done));
+    ticket.wait(end).await.unwrap();
+    assert_eq!(control.pending(), 0);
+}

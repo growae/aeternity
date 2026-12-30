@@ -282,13 +282,46 @@ pub(super) async fn run(
         reattach::existing(a.handle.commands(), ac.id(), a_token.as_ref().unwrap()).await;
     }
     let signed = sign(&request, network, false);
-    a.handle
-        .commands()
-        .submit_signature(Tag::Create, signed, deadline())
-        .unwrap()
-        .wait(deadline())
-        .await
-        .unwrap();
+    if let Case::Reattach(reattach::Case::Signing(count)) = case {
+        boxed_case(|| {
+            reattach::sign_then_detach(
+                a.handle.commands(),
+                &mut ac,
+                signed,
+                a_token.as_ref().unwrap(),
+                count,
+            )
+        })
+        .await;
+    } else if matches!(case, Case::Reattach(reattach::Case::LostSigner)) {
+        drop(ac);
+        let mut late = a
+            .handle
+            .commands()
+            .submit_signature(Tag::Create, signed, deadline())
+            .unwrap();
+        assert!(matches!(
+            a.finish(deadline()).await,
+            Err(service::Error::Funding(
+                ae_node::channels::funding_service::Error::ClientDisconnected
+            ))
+        ));
+        assert!(matches!(
+            late.wait(deadline()).await,
+            Err(updates::CommandError::Closed)
+        ));
+        b.stop();
+        let _ = b.finish(deadline()).await;
+        return;
+    } else {
+        a.handle
+            .commands()
+            .submit_signature(Tag::Create, signed, deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap();
+    }
     if matches!(case, Case::Early(early::Case::Calls)) {
         for ticket in &mut queued {
             assert!(matches!(
