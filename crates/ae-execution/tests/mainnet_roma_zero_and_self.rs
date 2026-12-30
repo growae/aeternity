@@ -32,7 +32,7 @@ fn check_accounts(trees: &Trees, block: &J, stage: usize) {
 }
 
 fn replay(index: usize, height: u64) -> (Trees, J) {
-    let blocks: [J; 2] =
+    let blocks: [J; 3] =
         serde_json::from_str(include_str!("fixtures/mainnet_roma_zero_and_self.json")).unwrap();
     let block = &blocks[index];
     let decode =
@@ -148,4 +148,42 @@ fn roma_two_self_payments_increment_the_nonce_twice_and_only_charge_fees() {
         account.balance().add(&38_820u64.into()),
         Unsigned::from_decimal("33299999999046246200").unwrap()
     );
+}
+
+#[test]
+fn roma_third_nonce_byte_increases_the_minimum_spend_fee() {
+    let (trees, txs) = replay(2, 31_143);
+    let owner = AccountPublicKey(key(&txs[0]["sender"]));
+    let context = Context::transaction(31_143, Protocol::Roma);
+    let txs = txs.as_array().unwrap();
+    assert_eq!(txs.len(), 3);
+    let expected = [
+        (&[0xff, 0xfe][..], 220, 19_400_u64),
+        (&[0xff, 0xff][..], 220, 19_400_u64),
+        (&[0x01, 0x00, 0x00][..], 221, 19_420_u64),
+    ];
+    for (raw, (nonce, size, fee)) in txs.iter().zip(expected) {
+        let envelope = SignedTransaction::<ae_tx::Spend>::decode(&bytes(&raw["signed"])).unwrap();
+        let tx = envelope.transaction();
+        assert_eq!(tx.sender(), owner);
+        assert_eq!(key(&raw["recipient"]), owner.0);
+        assert_eq!(tx.amount(), &Unsigned::from(20_000_u64));
+        assert_eq!(tx.payload().len(), 134);
+        assert_eq!(tx.nonce().as_bytes(), nonce);
+        assert_eq!(tx.wire_size(), size);
+        let minimum = ae_execution::spend_minimum_fee(tx, &context);
+        assert_eq!(minimum, Unsigned::from(fee));
+        assert_eq!(tx.fee(), &minimum);
+    }
+    // Keep the third spend's payload and fee while changing only the nonce width.
+    let last = SignedTransaction::<ae_tx::Spend>::decode(&bytes(&txs[2]["signed"])).unwrap();
+    let mut shorter = last.transaction().clone();
+    shorter.set_nonce(65_535_u64.into());
+    assert_eq!(shorter.wire_size(), 220);
+    assert_eq!(
+        ae_execution::spend_minimum_fee(&shorter, &context),
+        Unsigned::from(19_400_u64)
+    );
+    let account = trees.accounts.lookup(owner).unwrap().unwrap();
+    assert_eq!(account.nonce(), &Unsigned::from(65_536_u64));
 }
