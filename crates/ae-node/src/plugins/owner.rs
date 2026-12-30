@@ -13,7 +13,7 @@ use crate::{
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread::JoinHandle,
@@ -411,6 +411,26 @@ fn rollback_order<'a>(
     order
 }
 
+type WorkerResult = Result<Option<mpsc::Receiver<Call>>, Error>;
+type RollbackResult<'a> = Vec<(&'a Arc<super::Package>, WorkerResult)>;
+type Worker<'a> = (
+    &'a Arc<super::Package>,
+    watch::Sender<bool>,
+    tokio::task::JoinHandle<WorkerResult>,
+);
+
+// Keep a whole rollback group unavailable until every previous process
+// has stopped in reverse order. In particular, a relay must not be able
+// to start a second copy of a prerequisite still draining its last call.
+async fn finish_rollback<'a>(workers: Vec<Worker<'a>>) -> RollbackResult<'a> {
+    let mut finished = Vec::with_capacity(workers.len());
+    for (package, stop, task) in workers {
+        stop.send_replace(true);
+        finished.push((package, task.await.unwrap_or(Err(Error::Join))));
+    }
+    finished
+}
+
 async fn supervise(
     plan: Plan,
     cache: updates::Client,
@@ -450,14 +470,17 @@ async fn supervise(
     let mut waiting = BTreeMap::<&str, Vec<_>>::new();
     let mut settled = BTreeMap::new();
     let mut sequence = 0usize;
-    let mut rollbacks = Vec::new();
+    let mut rollbacks = FuturesUnordered::new();
+    let mut retiring = BTreeSet::new();
     let mut starting = FuturesUnordered::new();
     // Each runnable application makes an independent ensure_all_started
     // request. A consumer reaching an edge for the first time can demand
-    // a new start after an earlier explicit refusal. Existing waiters
-    // share the original result. No timers or background retries.
+    // a new start after an explicit refusal or clean rollback. Existing
+    // waiters share one result. A restarted chain can revisit an edge,
+    // so bound total additional starts as well as simultaneous workers.
     let mut attempted = BTreeMap::new();
-    let mut declined = BTreeMap::new();
+    let mut restartable = BTreeMap::new();
+    let mut remaining_starts = plan.limits.dependency_edges;
     while shared.usable() {
         let (completed, failed) = if let Some(package) = pending.pop_front() {
             let dependency = {
@@ -467,6 +490,7 @@ async fn supervise(
                 package
                     .plugin_dependencies()
                     .find_map(|(name, _)| match state.packages.get(name) {
+                        Some(_) if retiring.contains(name.as_str()) => Some(Err(name.as_str())),
                         Some(status)
                             if !settled.contains_key(name.as_str())
                                 && !matches!(status.phase, Phase::Active | Phase::Data) =>
@@ -475,7 +499,8 @@ async fn supervise(
                         }
                         Some(_)
                             if package.executable.is_some()
-                                && declined.contains_key(name.as_str())
+                                && remaining_starts > 0
+                                && restartable.contains_key(name.as_str())
                                 && !attempted
                                     .contains_key(&(package.name.as_str(), name.as_str())) =>
                         {
@@ -495,10 +520,15 @@ async fn supervise(
             };
             let failure = match dependency {
                 Some(Err(name)) => {
-                    attempted.insert((package.name.as_str(), name), sequence);
-                    if let Some(retry) = declined.remove(name) {
-                        settled.remove(name);
-                        pending.push_front(retry);
+                    // Waiting for a stop is not itself a start attempt.
+                    // Recheck the dependency after the old worker joins.
+                    if !retiring.contains(name) {
+                        attempted.insert((package.name.as_str(), name), sequence);
+                        if let Some(retry) = restartable.remove(name) {
+                            remaining_starts -= 1;
+                            settled.remove(name);
+                            pending.push_front(retry);
+                        }
                     }
                     waiting.entry(name).or_default().push(package);
                     continue;
@@ -552,15 +582,40 @@ async fn supervise(
                 ));
                 // Consumers are spawned only after their dependencies are
                 // ready, so reverse spawn order remains a valid stop order.
-                workers.push((package.name.as_str(), stop, task));
+                workers.push((package, stop, task));
                 starting.push(async move { (package, started.await.unwrap_or(Err(Error::Join))) });
                 continue;
             }
             (package.name.as_str(), package.executable.is_some())
         } else {
-            let Some((package, started)) = starting.next().await else {
-                debug_assert!(waiting.is_empty());
-                break;
+            let (package, started) = tokio::select! {
+                Some(outcome) = starting.next() => outcome,
+                Some(group) = rollbacks.next() => {
+                    let group: RollbackResult<'_> = group;
+                    for (stopped, result) in group {
+                        let name = stopped.name.as_str();
+                        retiring.remove(name);
+                        match result {
+                            Ok(Some(calls)) => {
+                                receivers.insert(stopped.name.clone(), calls);
+                                restartable.insert(name, stopped);
+                                // Any new activation must acquire its own
+                                // prerequisites in declaration order.
+                                attempted.retain(|(consumer, _), _| *consumer != name);
+                            }
+                            Ok(None) => {}
+                            Err(error) => { first_error.get_or_insert(error); }
+                        }
+                        if let Some(dependents) = waiting.remove(name) {
+                            pending.extend(dependents);
+                        }
+                    }
+                    continue;
+                }
+                else => {
+                    debug_assert!(waiting.is_empty() && retiring.is_empty());
+                    break;
+                }
             };
             let name = package.name.as_str();
             let failed = started.is_err();
@@ -570,12 +625,12 @@ async fn supervise(
                     // Only a clean pre-Ready refusal returns an unused queue.
                     let index = workers
                         .iter()
-                        .position(|(n, _, _)| *n == name)
+                        .position(|(p, _, _)| p.name == name)
                         .expect("starting worker");
                     let (_, _, worker) = workers.remove(index);
                     if let Ok(Ok(Some(calls))) = worker.await {
                         receivers.insert(package.name.clone(), calls);
-                        declined.insert(name, package);
+                        restartable.insert(name, package);
                     }
                 }
                 first_error.get_or_insert(error);
@@ -587,7 +642,7 @@ async fn supervise(
         if failed {
             let mut rollback = Vec::new();
             for name in rollback_order(&plan, completed, &attempted, &settled) {
-                let Some(index) = workers.iter().position(|(n, _, _)| *n == name) else {
+                let Some(index) = workers.iter().position(|(p, _, _)| p.name == name) else {
                     continue;
                 };
                 // Admission and call acceptance use the same lock. Preserve
@@ -600,23 +655,12 @@ async fn supervise(
                     }
                 });
                 if active {
-                    let (_, stop, worker) = workers.remove(index);
-                    rollback.push((stop, worker));
+                    retiring.insert(name);
+                    rollback.push(workers.remove(index));
                 }
             }
             if !rollback.is_empty() {
-                // Each task takes exclusive ownership of its workers. Join
-                // them in order without delaying unrelated startup branches.
-                rollbacks.push(tokio::spawn(async move {
-                    let mut first = None;
-                    for (stop, worker) in rollback {
-                        stop.send_replace(true);
-                        if let Err(error) = worker.await.unwrap_or(Err(Error::Join)) {
-                            first.get_or_insert(error);
-                        }
-                    }
-                    first.map_or(Ok(()), Err)
-                }));
+                rollbacks.push(finish_rollback(rollback));
             }
         }
         if let Some(dependents) = waiting.remove(completed) {
@@ -633,9 +677,11 @@ async fn supervise(
         tokio::select! { _ = closing.changed() => {}, _ = tokio::time::sleep(Duration::from_millis(5)) => {} }
     }
     shared.close();
-    for task in rollbacks {
-        if let Err(error) = task.await.unwrap_or(Err(Error::Join)) {
-            first_error.get_or_insert(error);
+    while let Some(group) = rollbacks.next().await {
+        for (_, result) in group {
+            if let Err(error) = result {
+                first_error.get_or_insert(error);
+            }
         }
     }
     // Close all admission first, then settle and join in reverse dependency
@@ -702,7 +748,7 @@ async fn process(
     ready: oneshot::Sender<Result<(), Error>>,
     incoming_bytes: Arc<Semaphore>,
     outgoing_bytes: Arc<Semaphore>,
-) -> Result<Option<mpsc::Receiver<Call>>, Error> {
+) -> WorkerResult {
     let name = host.package.name.clone();
     shared.update(&name, |s| {
         s.phase = Phase::Starting;
@@ -783,9 +829,11 @@ async fn process(
             }
         }
     }
-    // Admission starts at Ready. A refused start has never accepted a
-    // call, so its original bounded channel can serve a fresh demand.
-    if !declined {
+    // A refusal precedes admission. A rollback closes admission under
+    // the state lock and drains accepted tickets before reaching here.
+    // Preserve the same empty channel only for these two transitions.
+    let rolled_back = result.is_ok() && *stop.borrow() && shared.usable() && calls.is_empty();
+    if !declined && !rolled_back {
         calls.close();
         while let Some(call) = calls.recv().await {
             complete(call, Err(Error::NotStarted), &shared, &name);
@@ -843,7 +891,7 @@ async fn process(
     if let Err(error) = &result {
         Host::report(host.logging.as_ref(), &name, Err(error));
     }
-    if declined && joined.is_ok() {
+    if (declined || (rolled_back && result.is_ok())) && joined.is_ok() {
         return Ok(Some(calls));
     }
     result.map(|()| None)

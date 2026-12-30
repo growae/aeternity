@@ -3672,3 +3672,260 @@ async fn plugin_startup_rollback_closes_admission_but_delivers_accepted_calls_on
         1
     );
 }
+
+fn plugin_event_count(lab: &Lab, action: &str, name: &str) -> usize {
+    let prefix = format!("{action}:{name}:");
+    events(lab)
+        .iter()
+        .filter(|row| row.starts_with(&prefix))
+        .count()
+}
+
+async fn after_first_plugin_rollback(
+    lab: &Lab,
+    other: Value,
+) -> (application::Running, plugins::Handle) {
+    for name in ["slow", "second", "fast"] {
+        package(lab, name, "1", true, json!([]));
+    }
+    package(
+        lab,
+        "main",
+        "1",
+        true,
+        json!([{"name":"slow"},{"name":"missing"}]),
+    );
+    package(lab, "other", "1", true, other);
+    select(lab, &["main", "other", "slow", "second", "fast", "missing"]);
+    hold_plugin_starts(lab, &["slow", "second"]);
+    let running = launch(plan(lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    while_plugin_starts_held(lab, &handle, &["slow", "second"], "fast").await;
+    release_plugin(lab, "slow", false);
+    assert_rolled_back(&handle, "slow").await;
+    assert_eq!(stopped_plugins(lab), ["slow"]);
+    assert!(matches!(
+        handle.call("slow", "state", json!({})),
+        Err(plugins::Error::Unavailable)
+    ));
+    (running, handle)
+}
+
+#[tokio::test]
+async fn plugin_rollback_reactivation_restarts_nested_dependencies_once_for_shared_demand() {
+    let lab = lab();
+    for name in ["slow", "second", "fast"] {
+        package(&lab, name, "1", true, json!([]));
+    }
+    package(&lab, "relay", "1", true, json!([{"name":"slow"}]));
+    package(
+        &lab,
+        "main",
+        "1",
+        true,
+        json!([{"name":"relay"},{"name":"missing"}]),
+    );
+    for name in ["other", "third"] {
+        package(
+            &lab,
+            name,
+            "1",
+            true,
+            json!([{"name":"second"},{"name":"relay"}]),
+        );
+    }
+    mark_optional_applications(&lab, "other", &["relay"]);
+    select(
+        &lab,
+        &[
+            "main", "relay", "slow", "second", "fast", "other", "third", "missing",
+        ],
+    );
+    hold_plugin_starts(&lab, &["slow", "second"]);
+    let limits = plugins::Limits {
+        active_packages: 8,
+        dependency_edges: 7,
+        queued_calls: 1,
+        ..Default::default()
+    };
+    let running = launch(plan(&lab, limits).open().unwrap()).await;
+    let handle = running.plugins();
+    while_plugin_starts_held(&lab, &handle, &["slow", "second"], "fast").await;
+    release_plugin(&lab, "slow", false);
+    assert_rolled_back(&handle, "slow").await;
+    assert_eq!(stopped_plugins(&lab), ["relay", "slow"]);
+    release_plugin(&lab, "second", false);
+    wait_for_plugin_start_results(&handle).await;
+    let snapshot = handle.status();
+    let status = |name: &str| snapshot.packages.iter().find(|p| p.name == name).unwrap();
+    assert_eq!(
+        status("main").failure,
+        Some(plugins::Error::DependencyFailed("missing".into()))
+    );
+    assert!(status("main").joined && status("main").process_id.is_none());
+    for name in ["slow", "relay", "other", "third", "second", "fast"] {
+        assert_eq!(status(name).phase, Phase::Active, "{name}");
+        assert!(status(name).failure.is_none() && !status(name).joined);
+        assert_eq!(
+            call(&handle, name, "increment", json!({})).await["counter"],
+            1
+        );
+    }
+    assert!(within(running.shutdown()).await.is_err());
+    for name in ["slow", "relay"] {
+        assert_eq!(plugin_event_count(&lab, "start", name), 2);
+        assert_eq!(plugin_event_count(&lab, "stop", name), 2);
+    }
+    let rows = stopped_plugins(&lab);
+    let last = |name: &str| rows.iter().rposition(|n| n == name).unwrap();
+    assert!(last("relay") < last("slow"));
+    for name in ["other", "third"] {
+        assert!(last(name) < last("relay"));
+    }
+    assert!(handle.status().packages.iter().all(|p| p.joined));
+}
+
+#[tokio::test]
+async fn plugin_rollback_reactivation_waits_for_cleanup_and_never_replays_old_tickets() {
+    let lab = lab();
+    for name in ["slow", "second", "bad", "fast"] {
+        package(&lab, name, "1", true, json!([]));
+    }
+    package(
+        &lab,
+        "main",
+        "1",
+        true,
+        json!([{"name":"slow"},{"name":"bad"}]),
+    );
+    package(
+        &lab,
+        "other",
+        "1",
+        true,
+        json!([{"name":"second"},{"name":"slow"}]),
+    );
+    select(&lab, &["main", "other", "slow", "second", "bad", "fast"]);
+    hold_plugin_starts(&lab, &["slow", "second", "bad"]);
+    let limits = plugins::Limits {
+        active_packages: 6,
+        dependency_edges: 4,
+        queued_calls: 1,
+        ..Default::default()
+    };
+    let running = launch(plan(&lab, limits).open().unwrap()).await;
+    let handle = running.plugins();
+    while_plugin_starts_held(&lab, &handle, &["slow", "second", "bad"], "fast").await;
+    release_plugin(&lab, "slow", false);
+    active(&handle, "slow").await;
+    let gate = lab.0.join("old_call");
+    let first = handle
+        .call("slow", "hold_increment", json!({"gate":gate}))
+        .unwrap();
+    until(|| gate.with_extension("entered").exists()).await;
+    let queued = handle.call("slow", "increment", json!({})).unwrap();
+    release_plugin(&lab, "bad", true);
+    until(|| {
+        handle
+            .status()
+            .packages
+            .iter()
+            .any(|p| p.name == "slow" && p.phase == Phase::Stopping)
+    })
+    .await;
+    release_plugin(&lab, "second", false);
+    active(&handle, "second").await;
+    assert_eq!(
+        call(&handle, "fast", "increment", json!({})).await["counter"],
+        1
+    );
+    assert_eq!(plugin_event_count(&lab, "start", "slow"), 1);
+    assert!(matches!(
+        handle.call("slow", "increment", json!({})),
+        Err(plugins::Error::Unavailable)
+    ));
+    std::fs::write(gate, b"release").unwrap();
+    assert_eq!(
+        within(first.wait()).await.unwrap().result.unwrap()["counter"],
+        1
+    );
+    assert_eq!(
+        within(queued.wait()).await.unwrap().result.unwrap()["counter"],
+        2
+    );
+    wait_for_plugin_start_results(&handle).await;
+    assert_eq!(plugin_event_count(&lab, "start", "slow"), 2);
+    assert_eq!(plugin_event_count(&lab, "stop", "slow"), 1);
+    assert_eq!(
+        call(&handle, "other", "increment", json!({})).await["counter"],
+        1
+    );
+    assert_eq!(
+        call(&handle, "slow", "increment", json!({})).await["counter"],
+        3
+    );
+    let snapshot = handle.status();
+    let slow = snapshot.packages.iter().find(|p| p.name == "slow").unwrap();
+    assert_eq!(
+        (slow.accepted, slow.completed, slow.in_flight),
+        (3, 3, None)
+    );
+    assert!(within(running.shutdown()).await.is_err());
+    assert_eq!(plugin_event_count(&lab, "call", "slow"), 3);
+    assert_eq!(plugin_event_count(&lab, "stop", "slow"), 2);
+}
+
+#[tokio::test]
+async fn plugin_rollback_reactivation_can_unwind_the_replacement_in_reverse_order() {
+    let lab = lab();
+    let (running, handle) = after_first_plugin_rollback(
+        &lab,
+        json!([{"name":"second"},{"name":"slow"},{"name":"missing"}]),
+    )
+    .await;
+    release_plugin(&lab, "second", false);
+    wait_for_plugin_start_results(&handle).await;
+    let snapshot = handle.status();
+    for name in ["main", "other"] {
+        let package = snapshot.packages.iter().find(|p| p.name == name).unwrap();
+        assert_eq!(
+            package.failure,
+            Some(plugins::Error::DependencyFailed("missing".into()))
+        );
+    }
+    assert_rolled_back(&handle, "second").await;
+    assert_eq!(stopped_plugins(&lab), ["slow", "slow", "second"]);
+    assert_eq!(plugin_event_count(&lab, "start", "slow"), 2);
+    assert!(within(running.shutdown()).await.is_err());
+    assert_eq!(stopped_plugins(&lab), ["slow", "slow", "second", "fast"]);
+}
+
+#[tokio::test]
+async fn plugin_rollback_reactivation_needs_fresh_demand_after_a_successful_gate() {
+    for decline in [false, true] {
+        let lab = lab();
+        let next = if decline { "slow" } else { "fast" };
+        let (running, handle) =
+            after_first_plugin_rollback(&lab, json!([{"name":"second"},{"name":next}])).await;
+        release_plugin(&lab, "second", decline);
+        wait_for_plugin_start_results(&handle).await;
+        assert_rolled_back(&handle, "slow").await;
+        let snapshot = handle.status();
+        let other = snapshot
+            .packages
+            .iter()
+            .find(|p| p.name == "other")
+            .unwrap();
+        if decline {
+            assert_eq!(
+                other.failure,
+                Some(plugins::Error::DependencyFailed("second".into()))
+            );
+        } else {
+            assert_eq!(other.phase, Phase::Active);
+        }
+        assert!(within(running.shutdown()).await.is_err());
+        assert_eq!(plugin_event_count(&lab, "start", "slow"), 1);
+        assert_eq!(plugin_event_count(&lab, "stop", "slow"), 1);
+    }
+}
