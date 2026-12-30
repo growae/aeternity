@@ -2569,3 +2569,155 @@ fn plugin_descriptor_selection_preserves_ties_limits_and_ambiguity_errors() {
         Err(Error::Manifest("duplicate package version"))
     ));
 }
+
+fn prepare_optional_plugins(temp: &Temp, names: &[&str]) -> Result<(Configuration, Plan), Error> {
+    let entries: Vec<_> = names.iter().map(|n| json!({"name":n})).collect();
+    let input = Configuration::from_value(json!({"system":{"plugins":entries}})).unwrap();
+    Plan::prepare(
+        &input,
+        temp.context(),
+        temp.0.clone(),
+        BTreeMap::new(),
+        Limits::default(),
+    )
+}
+
+#[test]
+fn plugin_optional_application_distinguishes_direct_discovery_from_activation() {
+    let temp = Temp::new();
+    temp.package(
+        "main",
+        "1",
+        json!({
+            "dependencies":[{"name":"missing","version":"2"}],
+            "optional_applications":["missing","missing","unrelated"],
+            "suggestions":[{"path":["logging","level"],"value":"info"}]
+        }),
+    );
+    temp.package("unrelated", "1", json!({}));
+    // The original plugin loader still requires every unlisted direct dependency.
+    assert!(
+        matches!(prepare_optional_plugins(&temp,&["main"]),Err(Error::Missing(name)) if name=="missing")
+    );
+    for names in [["main", "missing"], ["missing", "main"]] {
+        let (config, plan) = prepare_optional_plugins(&temp, &names).unwrap();
+        assert_eq!(config.get(&["logging", "level"]), Some(&json!("info")));
+        assert_eq!(plan.packages().count(), 1);
+        let main = plan.packages().next().unwrap();
+        assert_eq!(main.name, "main");
+        assert_eq!(
+            main.dependencies,
+            [("missing".to_string(), Some(Version::parse("2").unwrap()))]
+        );
+    }
+    let limits = Limits::default();
+    let catalog = Catalog::discover(&temp.0.join("plugins"), &limits).unwrap();
+    assert_eq!(catalog.resolve(&["main".into()], &limits).unwrap().len(), 1);
+    assert!(
+        matches!(catalog.resolve(&["missing".into()],&limits),Err(Error::Missing(name)) if name=="missing")
+    );
+    // Availability makes a pin binding again. An optional declaration cannot
+    // turn a version mismatch into a missing package.
+    temp.package("missing", "1", json!({}));
+    assert!(
+        matches!(prepare_optional_plugins(&temp,&["main"]),Err(Error::VersionConflict(name)) if name=="missing")
+    );
+    temp.package("missing", "2", json!({}));
+    let (_, plan) = prepare_optional_plugins(&temp, &["main"]).unwrap();
+    assert_eq!(
+        plan.packages().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        ["missing", "main"]
+    );
+}
+
+#[test]
+fn plugin_optional_application_resolves_against_staged_names_for_plan_suggestions() {
+    let temp = Temp::new();
+    temp.package(
+        "main",
+        "1",
+        json!({
+            "dependencies":[{"name":"library"}],
+            "suggestions":[{"path":["logging","level"],"value":"debug"}]
+        }),
+    );
+    temp.package(
+        "library",
+        "1",
+        json!({
+            "dependencies":[{"name":"extra"}],
+            "optional_applications":["extra"],
+            "suggestions":[{"path":["logging","level"],"value":"info"}]
+        }),
+    );
+    let (config, plan) = prepare_optional_plugins(&temp, &["main"]).unwrap();
+    assert_eq!(config.get(&["logging", "level"]), Some(&json!("info")));
+    assert!(plan.unavailable_dependencies.is_empty());
+    assert!(
+        matches!(prepare_optional_plugins(&temp,&["main","library"]),Err(Error::Missing(name)) if name=="extra")
+    );
+    temp.package(
+        "extra",
+        "1",
+        json!({"dependencies":[{"name":"unavailable"}]}),
+    );
+    let (config, plan) = prepare_optional_plugins(&temp, &["main"]).unwrap();
+    assert_eq!(config.get(&["logging", "level"]), Some(&json!("info")));
+    assert_eq!(plan.packages().count(), 2);
+    let (config, plan) =
+        prepare_optional_plugins(&temp, &["main", "extra", "unavailable"]).unwrap();
+    assert_eq!(config.get(&["logging", "level"]), None);
+    for name in ["extra", "library", "main"] {
+        assert_eq!(
+            plan.unavailable_dependencies.get(name).map(String::as_str),
+            Some("unavailable")
+        );
+    }
+}
+
+#[test]
+fn plugin_optional_application_validates_only_selected_metadata_and_keeps_limits() {
+    let temp = Temp::new();
+    temp.package("healthy", "1", json!({}));
+    let root = temp.0.join("plugins");
+    for (invalid, reason) in [
+        (json!("bad"), "optional applications"),
+        (json!(null), "optional applications"),
+        (json!([1]), "optional application name"),
+        (json!([""]), "package name"),
+    ] {
+        temp.package("main", "1", json!({"optional_applications":invalid}));
+        assert_eq!(
+            prepare_optional_plugins(&temp, &["healthy"])
+                .unwrap()
+                .1
+                .packages()
+                .count(),
+            1
+        );
+        assert!(
+            matches!(prepare_optional_plugins(&temp,&["main"]),Err(Error::Manifest(message)) if message==reason)
+        );
+        assert!(
+            matches!(Catalog::discover(&root,&Limits::default()),Err(Error::Manifest(message)) if message==reason)
+        );
+    }
+    let limits = Limits {
+        dependency_edges: 1,
+        ..Default::default()
+    };
+    temp.package(
+        "main",
+        "1",
+        json!({"optional_applications":["unused","unused"]}),
+    );
+    assert!(matches!(
+        Catalog::configured(&root, &["main".into()], &limits),
+        Err(Error::Limit("optional applications"))
+    ));
+    temp.package("main","1",json!({"dependencies":[{"name":"extra"},{"name":"missing"}],"optional_applications":["extra"]}));
+    assert!(matches!(
+        Catalog::configured(&root, &["main".into()], &limits),
+        Err(Error::Limit("dependency edges"))
+    ));
+}

@@ -416,7 +416,12 @@ async fn supervise(
                     state
                         .packages
                         .get(name)
-                        .is_none_or(|s| !matches!(s.phase, Phase::Active | Phase::Data))
+                        // A missing optional application is skipped. A staged
+                        // dependency must still have started successfully.
+                        .map_or_else(
+                            || !package.optional_applications.contains(name),
+                            |s| !matches!(s.phase, Phase::Active | Phase::Data),
+                        )
                         .then(|| name.clone())
                 })
             })

@@ -217,10 +217,11 @@ impl Plan {
         let mut unavailable_dependencies = BTreeMap::<String, String>::new();
         for package in &packages {
             if let Some(missing) = package.dependencies.iter().find_map(|(name, _)| {
-                unavailable_dependencies
-                    .get(name)
-                    .cloned()
-                    .or_else(|| (!installed.contains(name.as_str())).then(|| name.clone()))
+                unavailable_dependencies.get(name).cloned().or_else(|| {
+                    (!installed.contains(name.as_str())
+                        && !package.optional_applications.contains(name))
+                    .then(|| name.clone())
+                })
             }) {
                 unavailable_dependencies.insert(package.name.clone(), missing);
                 continue;

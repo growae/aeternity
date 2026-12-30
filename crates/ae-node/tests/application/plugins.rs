@@ -2628,3 +2628,130 @@ async fn plugin_descriptor_selection_activates_the_latest_dependency_and_serves_
         );
     }
 }
+
+fn mark_optional_applications(lab: &Lab, package: &str, names: &[&str]) {
+    let path = lab.0.join(format!("plugins/{package}-1/plugin.json"));
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["optional_applications"] = json!(names);
+    std::fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn plugin_optional_application_is_local_to_each_consumer() {
+    let lab = lab();
+    for name in ["main", "worker"] {
+        package(&lab, name, "1", true, json!([{"name":"missing"}]));
+    }
+    mark_optional_applications(&lab, "worker", &["missing"]);
+    package(&lab, "healthy", "1", true, json!([]));
+    select(&lab, &["main", "worker", "missing", "healthy"]);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    active(&handle, "healthy").await;
+    let snapshot = handle.status();
+    let status = |name: &str| snapshot.packages.iter().find(|p| p.name == name).unwrap();
+    assert_eq!(snapshot.packages.len(), 3);
+    assert_eq!(
+        status("main").failure,
+        Some(plugins::Error::DependencyFailed("missing".into()))
+    );
+    assert!(status("main").joined && status("main").process_id.is_none());
+    assert_eq!(status("worker").phase, Phase::Active);
+    assert_eq!(
+        call(&handle, "worker", "increment", json!({})).await["counter"],
+        1
+    );
+    assert!(running.handle().status().ready);
+    assert!(within(running.shutdown()).await.is_err());
+    assert!(handle.status().packages.iter().all(|p| p.joined));
+    assert!(events(&lab).iter().all(|event| !event.contains(":main:")));
+}
+
+#[tokio::test]
+async fn plugin_optional_application_uses_the_active_set_for_auto_staged_dependencies() {
+    for runnable in [false, true] {
+        let lab = lab();
+        package(&lab, "library", "1", runnable, json!([{"name":"extra"}]));
+        mark_optional_applications(&lab, "library", &["extra"]);
+        package(&lab, "main", "1", true, json!([{"name":"library"}]));
+        // Present on disk but only a transitive dependency, outside the
+        // loader's staged set. Neither its descriptor nor its worker is used.
+        package(&lab, "extra", "1", false, json!(false));
+        select(&lab, &["main"]);
+        let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+        let handle = running.plugins();
+        until(|| {
+            handle
+                .status()
+                .packages
+                .iter()
+                .all(|p| matches!(p.phase, Phase::Active | Phase::Data | Phase::Failed))
+        })
+        .await;
+        let snapshot = handle.status();
+        assert_eq!(snapshot.packages.len(), 2);
+        let library = snapshot
+            .packages
+            .iter()
+            .find(|p| p.name == "library")
+            .unwrap();
+        assert_eq!(
+            library.phase,
+            if runnable { Phase::Active } else { Phase::Data }
+        );
+        assert!(snapshot.packages.iter().all(|p| p.failure.is_none()));
+        assert_eq!(
+            call(&handle, "main", "increment", json!({})).await["counter"],
+            1
+        );
+        assert!(within(running.shutdown()).await.unwrap().status().joined);
+        assert!(handle.status().packages.iter().all(|p| p.joined));
+    }
+}
+
+#[tokio::test]
+async fn plugin_optional_application_keeps_the_first_actual_start_failure() {
+    let lab = lab();
+    package(&lab, "bad", "1", true, json!([]));
+    package(
+        &lab,
+        "main",
+        "1",
+        true,
+        json!([{"name":"missing"},{"name":"bad"}]),
+    );
+    mark_optional_applications(&lab, "main", &["missing", "bad"]);
+    package(
+        &lab,
+        "worker",
+        "1",
+        true,
+        json!([{"name":"missing"},{"name":"absent"}]),
+    );
+    mark_optional_applications(&lab, "worker", &["missing"]);
+    package(&lab, "healthy", "1", true, json!([]));
+    select_with_declined_worker(
+        &lab,
+        &["main", "worker", "missing", "absent", "bad", "healthy"],
+    );
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    active(&handle, "healthy").await;
+    let snapshot = handle.status();
+    let status = |name: &str| snapshot.packages.iter().find(|p| p.name == name).unwrap();
+    assert_eq!(status("bad").failure, Some(plugins::Error::StartFailed));
+    for (name, cause) in [("main", "bad"), ("worker", "absent")] {
+        let p = status(name);
+        assert_eq!(
+            p.failure,
+            Some(plugins::Error::DependencyFailed(cause.into()))
+        );
+        assert!(p.joined && p.process_id.is_none());
+    }
+    assert_eq!(
+        call(&handle, "healthy", "increment", json!({})).await["counter"],
+        1
+    );
+    assert!(within(running.shutdown()).await.is_err());
+    assert!(handle.status().packages.iter().all(|p| p.joined));
+}

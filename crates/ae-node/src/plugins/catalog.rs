@@ -70,6 +70,9 @@ pub struct Package {
     pub directory: PathBuf,
     pub executable: Option<PathBuf>,
     pub dependencies: Vec<(String, Option<Version>)>,
+    // OTP optional_applications modifies startup of existing dependency edges.
+    // It does not introduce extra applications to select.
+    pub optional_applications: BTreeSet<String>,
     pub(crate) schema: Option<Value>,
     pub(crate) environment_prefix: String,
     pub(crate) suggestions: Vec<(Vec<String>, Value)>,
@@ -299,6 +302,21 @@ impl Catalog {
                 dependencies.push((dependency, version));
             }
         }
+        let mut optional_applications = BTreeSet::new();
+        if let Some(entries) = value.get("optional_applications") {
+            let names = entries
+                .as_array()
+                .ok_or(Error::Manifest("optional applications"))?;
+            if names.len() > limits.dependency_edges {
+                return Err(Error::Limit("optional applications"));
+            }
+            for entry in names {
+                let app = entry
+                    .as_str()
+                    .ok_or(Error::Manifest("optional application name"))?;
+                optional_applications.insert(self::name(app)?);
+            }
+        }
         let schema = if let Some(path) = value.get("configuration").and_then(|c| c.get("schema")) {
             let path = relative(
                 &directory,
@@ -371,6 +389,7 @@ impl Catalog {
             directory,
             executable,
             dependencies,
+            optional_applications,
             schema,
             environment_prefix,
             suggestions,
@@ -494,7 +513,15 @@ impl Catalog {
                 .filter(|n| *n <= limits.dependency_edges)
                 .ok_or(Error::Limit("dependency edges"))?;
             match selection {
+                Selection::All
+                    if !self.contains(name) && package.optional_applications.contains(name) =>
+                {
+                    continue;
+                }
                 Selection::Direct(roots) => {
+                    // aeu_plugins:select_dirs reads dependencies before OTP's
+                    // optional_applications check. An unlisted, missing direct
+                    // dependency still fails this preflight.
                     // Missing configured names and dependencies of non-roots
                     // remain in the manifest for the application starter.
                     if roots.contains(name.as_str()) {
