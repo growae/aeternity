@@ -339,6 +339,7 @@ impl<S> Owner<S> {
                 Err(
                     error @ (Error::StatisticsMetricConflict(_)
                     | Error::MetricRegistrationTimeout(_)
+                    | Error::MetricRegistrationUnavailable(_)
                     | Error::Configuration(CacheError::Publication(
                         PublishError::Resolution(_),
                     ))),

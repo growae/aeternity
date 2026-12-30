@@ -48,6 +48,7 @@ pub enum Error {
     StatisticsMetricConflict(&'static str),
     StartupMetricConflict(&'static str),
     MetricRegistrationTimeout(&'static str),
+    MetricRegistrationUnavailable(&'static str),
     PublisherMetricConflict(&'static str),
     StatisticsProtocol,
     RestartExhausted,

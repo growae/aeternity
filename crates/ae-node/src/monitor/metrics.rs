@@ -200,12 +200,20 @@ impl Metrics {
             };
             pending.started = None;
             if let Err(error) = result {
-                let conflict = error == registry::Error::TypeMismatch;
-                self.failure("create", suffix, error);
-                // exometer_admin:ensure/3 raises type_mismatch. The worker
-                // exits before creating any remaining metrics.
-                if conflict {
-                    return Poll::Ready(Err(conflict_error(suffix)));
+                self.failure("create", suffix, &error);
+                // exometer_admin:ensure/3 exits on type mismatch or loss
+                // of the admin process. An attached registry closing before
+                // admission or dropping a queued reply aborts this worker.
+                match error {
+                    registry::Error::TypeMismatch => {
+                        return Poll::Ready(Err(conflict_error(suffix)));
+                    }
+                    registry::Error::Closed => {
+                        return Poll::Ready(Err(super::Error::MetricRegistrationUnavailable(
+                            suffix,
+                        )));
+                    }
+                    _ => (),
                 }
             }
             pending.next += 1;
