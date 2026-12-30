@@ -452,6 +452,7 @@ fn roma_continuous_execution_carries_roots_and_delayed_fees_between_windows() {
         include_bytes!("fixtures/roma_35568_35748.rlp"),
         include_bytes!("fixtures/roma_35748_35928.rlp"),
         include_bytes!("fixtures/roma_35928_36108.rlp"),
+        include_bytes!("fixtures/roma_36108_36288.rlp"),
     ];
     let r = replay_windows(
         fixtures,
@@ -459,10 +460,10 @@ fn roma_continuous_execution_carries_roots_and_delayed_fees_between_windows() {
         "2b06698bf09ef1f27b4b81f4e5b34d00b66cb1055dca0285f49f456a641df587",
         4483,
     );
-    assert_eq!((r.micros, r.signed), (12_626, 48_445));
+    assert_eq!((r.micros, r.signed), (13_552, 49_518));
     assert_eq!(
         r.closing,
-        "e7ff093d054eecba89f57759988ea4493c47d8a844fdbb626a15b942e89588b7"
+        "99eae0ef727a4380e394aed4a4de118b5e49b74334147624003be02069929a88"
     );
 }
 
@@ -1320,6 +1321,144 @@ fn roma_stale_preclaims_channel_reserves_and_delayed_call_gas() {
     );
 }
 
+#[test]
+fn roma_name_protection_creation_and_call_across_the_delayed_subsidy_change() {
+    let fixture = include_bytes!("fixtures/roma_36108_36288.rlp");
+    assert_eq!(
+        hex::encode(blake2b_256(fixture).0),
+        "72df6abb3e97c9322a846f616fe5b45f243a4abae4dc93f9e8e0622f2f768fde"
+    );
+    let r = replay(
+        fixture,
+        36_108,
+        "e7ff093d054eecba89f57759988ea4493c47d8a844fdbb626a15b942e89588b7",
+        2_087,
+    );
+    assert_eq!((r.micros, r.signed, r.events), (926, 1_073, 1_839));
+    assert_eq!(
+        r.closed,
+        BigInt::from(10_001_000_029_198_540u64 + 193 + 192)
+    );
+    assert_eq!(r.peak, (2_033_300, 36_207, 1));
+    assert_eq!(r.gas_total, 21_767_020);
+    assert_eq!((r.finite, r.wide, r.high_fee), (1_036, 2, 3));
+    assert_eq!(
+        r.budget_hash,
+        "00dd60bd8d84e1b76ba1e28e0d53991cbf7cd68f0c4f1c7be5365517b585c231"
+    );
+    assert_eq!(r.creations, [(36_207, 6)]);
+    assert_eq!(
+        r.receipts,
+        [
+            (
+                36_207,
+                6,
+                193,
+                "e2ea6f00ac01b3d651964d95d9a2662c7a108187a5ff86fd26d33ecee90ed5be".to_owned()
+            ),
+            (
+                36_207,
+                7,
+                192,
+                "09ae40b81650194a26be924238b19db7524a175512779c395b30a122689e14fa".to_owned()
+            )
+        ]
+    );
+    assert_eq!(r.payments.count, 0);
+    // The last delayed 430 AE payout arrives at 36,256.
+    assert_eq!(r.reward_changes, 148);
+    assert!(r.oracle_changes.is_empty() && r.oracle_cache.is_none());
+    assert_eq!(r.name_changes.len(), 780);
+    assert_eq!(
+        r.name_changes
+            .iter()
+            .filter(|(_, changed)| *changed)
+            .count(),
+        638
+    );
+    // Thirteen pruning passes clear 41 spent commitments without a registry change.
+    assert_eq!(
+        r.expiry_only.iter().map(|(h, _)| *h).collect::<Vec<_>>(),
+        [
+            36_123, 36_124, 36_125, 36_127, 36_129, 36_140, 36_141, 36_147, 36_151, 36_153, 36_154,
+            36_155, 36_157
+        ]
+    );
+    assert_eq!(
+        hex::encode(ae_crypto::sha256(&serde_json::to_vec(&r.expiry_only).unwrap()).0),
+        "f74d6a6483ee6178e8d60e100b57b2fbc74aa2e1e3dcc01d8fcc48bfc5a91b27"
+    );
+    assert_eq!(
+        r.cache_hash,
+        "efedfcddedc96a8c1067093fb09ac007c78ef0743255a1b07a3f0c13bac1beaa"
+    );
+    assert_eq!(
+        r.closing,
+        "99eae0ef727a4380e394aed4a4de118b5e49b74334147624003be02069929a88"
+    );
+}
+
+fn check_roma_name_protection(
+    trees: &Trees<Overlay<MemoryStore>, Overlay<MemoryStore>>,
+    height: u64,
+) {
+    let id = ae_state::names::hashing::name_hash(b"philipp.test").0;
+    let current = trees.names.name(id).unwrap().unwrap();
+    let protected = height == 36_217;
+    let expected = if protected {
+        "556eb20c90d7e1285265e4ca4ae7dc1e717a672d832b2250c18cca863ffb9254"
+    } else {
+        "5291634220cb1c624a572c4994d87e56fa487196f9ba0b3dc1257ac8b0d34a61"
+    };
+    assert_eq!(
+        hex::encode(blake2b_256(&current.serialize().unwrap()).0),
+        expected
+    );
+    assert_eq!(current.pointers.len(), 1);
+    assert_eq!(current.client_ttl.to_u64(), Ok(36_000));
+
+    // A prior TTL left a second entry. Rebuild only this name and its two deadlines.
+    let mut sample = ae_state::names::Names::new(MemoryStore::default(), MemoryStore::default());
+    let mut record = current.clone();
+    record.status = b"claimed".to_vec();
+    record.expires_by = 50_194u64.into();
+    sample.enter_name(&record).unwrap();
+    record.expires_by = 36_216u64.into();
+    sample.enter_name(&record).unwrap();
+    let prune = |names: &mut ae_state::names::Names, h| {
+        assert!(
+            names
+                .prune(h, ae_protocol::Protocol::Roma)
+                .unwrap()
+                .is_empty()
+        )
+    };
+    prune(&mut sample, height);
+    assert_eq!(sample.name(id).unwrap(), Some(current));
+    assert_eq!(sample.cache().iter().count(), 2);
+    for kv in sample.cache().iter() {
+        let (key, value) = kv.unwrap();
+        assert_eq!(trees.names.cache().get(&key).unwrap(), Some(value));
+    }
+    if protected {
+        assert_eq!(
+            hex::encode(trees.names.cache_root_hash().unwrap().0),
+            "dab53dddfadaa2b8e2c58a151aa4a96a859c9b92b95d0a788a6aee73c240b337"
+        );
+        // Advance the isolated copy through deletion and the later stale deadline.
+        for (h, exists, count) in [
+            (38_232, true, 2),
+            (38_233, false, 1),
+            (50_194, false, 1),
+            (50_195, false, 0),
+        ] {
+            prune(&mut sample, h);
+            assert_eq!(sample.name(id).unwrap().is_some(), exists);
+            assert_eq!(sample.cache().iter().count(), count);
+        }
+    }
+}
+
 fn check_roma_channel(
     trees: &Trees<Overlay<MemoryStore>, Overlay<MemoryStore>>,
     initiator: AccountPublicKey,
@@ -1894,6 +2033,7 @@ fn replay_windows(
                         key::pow_key(k, &mut trees, &parent, &history, &config, &rules).unwrap();
                     assert_eq!(effect.hash(), block.hash().unwrap());
                     match k.common.height {
+                        36_216 | 36_217 => check_roma_name_protection(&trees, k.common.height),
                         35_921 | 35_922 => {
                             // The last oracle remains usable through its expiry height. No queries await a refund.
                             assert!(trees.oracles.query_ids(operator.0).unwrap().is_empty());
@@ -2025,6 +2165,18 @@ fn replay_windows(
                         }
                     }
                     let amount = effect.closed_generation_fees().clone();
+                    match k.common.height {
+                        // Four one-transaction microblocks follow the preceding window's closing key.
+                        36_109 => assert_eq!(amount.to_u64(), Ok(80_000)),
+                        36_208 => {
+                            assert_eq!(gas_fees, 193 + 192);
+                            assert_eq!(
+                                amount.to_u64(),
+                                Ok(60_000 + 3_192_360 + 2_899_380 + 193 + 192)
+                            );
+                        }
+                        _ => {}
+                    }
                     assert_eq!(BigInt::from(amount.to_u64().unwrap()), &fees + gas_fees);
                     closed += BigInt::from(amount.to_u64().unwrap());
                     gas_fees = 0;
@@ -2119,6 +2271,18 @@ fn replay_windows(
                                 prior.beneficiary == history[&source].header.beneficiary,
                                 shared
                             );
+                        }
+                        36_277 | 36_278 => {
+                            assert_eq!(
+                                earned_fees,
+                                if k.common.height == 36_277 {
+                                    5_000_000_001_673_870u64
+                                } else {
+                                    5_001_000_002_143_320
+                                }
+                            );
+                            let prior = &keys[(earning - first_header - 1) as usize];
+                            assert_eq!(prior.beneficiary, history[&source].header.beneficiary);
                         }
                         35_972 | 35_987 | 36_003 | 36_040 | 36_053 | 36_081 => {
                             let expected = match k.common.height {
@@ -2314,7 +2478,7 @@ fn replay_windows(
                     }
                     // Check the spend-only windows after each signed transaction.
                     // The final block balance alone can hide an incorrect intermediate credit.
-                    if fixtures.len() == 1 && (34_488..36_108).contains(&height) {
+                    if fixtures.len() == 1 && (34_488..36_288).contains(&height) {
                         // Compare the original node's state after every signed transaction.
                         // The expiry roots are not committed by the header's aggregate hash.
                         let ctx =
@@ -2611,7 +2775,7 @@ fn replay_windows(
             }
             previous = block.header();
             assert_eq!(previous.common().state_hash, trees.roots().hash().0);
-            if (34_308..=36_108).contains(&previous.common().height) {
+            if (34_308..=36_288).contains(&previous.common().height) {
                 let changed = old_registry != trees.roots().oracles;
                 // An answer in the same generation can reuse the query's expiry key.
                 let reused = changed
@@ -2667,10 +2831,14 @@ fn replay_windows(
     if fixtures.len() == 1
         && matches!(
             first_header + ae_protocol::coinbase::REWARD_DELAY,
-            34_488 | 34_668 | 34_848 | 35_028 | 35_208 | 35_388 | 35_568 | 35_748 | 35_928
+            34_488 | 34_668 | 34_848 | 35_028 | 35_208 | 35_388 | 35_568 | 35_748 | 35_928 | 36_108
         )
     {
         let (count, expected) = match first_header + ae_protocol::coinbase::REWARD_DELAY {
+            36_108 => (
+                1_073,
+                "8a81c3a82a5a407beeb2b2bed6a5fd1fd0bd0dbf8d496e7194e6460a3dd10be9",
+            ),
             35_928 => {
                 assert_eq!(next_channel_nonce, 74);
                 assert_eq!(
