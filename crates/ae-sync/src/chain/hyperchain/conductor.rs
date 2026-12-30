@@ -94,6 +94,10 @@ pub enum Error {
     PoolRestartLimit,
     Supervision(eoe_runtime::Output),
 }
+fn cache_delivery_departure(error: &Error, parent: Option<&cache::Runtime>) -> bool {
+    matches!(error, Error::Delivery(e) if delivery::cache_departure(e))
+        && parent.is_some_and(cache::Runtime::replacement_pending)
+}
 fn eoe_departure(error: &Error) -> bool {
     use owner::candidate;
     match error {
@@ -885,6 +889,12 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
         }
         let result = self.advance(production, now);
         if let Err(e) = &result {
+            // The cache may close after poll_cache and before delivery. Leave
+            // its outbox intact for the supervisor to settle after joining
+            // this generation and charge the shared restart budget.
+            if cache_delivery_departure(e, self.services.parent.as_ref()) {
+                return Ok(Progress::Advanced);
+            }
             if self.services.pool.replacement_pending()
                 && matches!(
                     e,

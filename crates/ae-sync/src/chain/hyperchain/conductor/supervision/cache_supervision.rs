@@ -203,6 +203,56 @@ mod tests {
         .unwrap()
     }
     #[test]
+    fn cache_delivery_departure_requires_a_restarting_parent_and_matching_error() {
+        use delivery::{Error as Failure, Target};
+
+        let mailbox = mailbox();
+        let parent = mailbox.client();
+        let (connector, factory) = ConnectorFactory::start(
+            Arc::new(Backend),
+            0,
+            [0; 16],
+            cache::Route::new(parent.clone()),
+            connector::Config {
+                fetch_interval: None,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/erlang_cache_supervision.json"
+        ))
+        .unwrap();
+        let service = mailbox
+            .spawn(Targets, factory.link(), order::profile(&fixture["profile"]))
+            .unwrap();
+        let closed = Error::Delivery(Failure::Closed(Target::Cache));
+        assert!(!cache_delivery_departure(&closed, None));
+        assert!(!cache_delivery_departure(&closed, Some(&service)));
+        parent.request_stop();
+        assert!(parent.is_closed());
+        for error in [
+            closed,
+            Error::Delivery(Failure::ReceiptLost(Target::Cache)),
+            Error::Delivery(Failure::Cache(cache::Error::Closed)),
+        ] {
+            assert!(cache_delivery_departure(&error, Some(&service)));
+        }
+        for error in [
+            Error::Delivery(Failure::UnexpectedReply(Target::Cache)),
+            Error::Delivery(Failure::Cache(cache::Error::ResourceLimit)),
+            Error::Delivery(Failure::Closed(Target::Eoe)),
+            Error::Delivery(Failure::ReceiptLost(Target::Eoe)),
+            Error::Delivery(Failure::ResourceLimit),
+            Error::ConsensusRestartLimit,
+        ] {
+            assert!(!cache_delivery_departure(&error, Some(&service)));
+        }
+        service.shutdown().unwrap();
+        connector.shutdown().unwrap();
+    }
+
+    #[test]
     fn cache_start_errors_and_panics_count_without_publishing_a_replacement() {
         for panic in [false, true] {
             let mailbox = mailbox();

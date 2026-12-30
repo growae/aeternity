@@ -173,14 +173,7 @@ impl<O: MapOrder + Clone, A, C> Delivery<O, A, C> {
         } else {
             None
         };
-        if matches!(
-            self.halted,
-            Some(
-                Error::Closed(Target::Cache)
-                    | Error::ReceiptLost(Target::Cache)
-                    | Error::Cache(cache::Error::Closed)
-            )
-        ) {
+        if self.halted.as_ref().is_some_and(cache_departure) {
             self.halted = None;
         }
         Ok(retired)
@@ -331,6 +324,14 @@ impl<O: MapOrder + Clone, A, C> Delivery<O, A, C> {
         });
         Ok(Progress::Submitted)
     }
+}
+pub(crate) fn cache_departure(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Closed(Target::Cache)
+            | Error::ReceiptLost(Target::Cache)
+            | Error::Cache(cache::Error::Closed)
+    )
 }
 pub(crate) fn eoe_departure(error: &Error) -> bool {
     matches!(
