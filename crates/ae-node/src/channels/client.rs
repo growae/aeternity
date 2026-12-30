@@ -374,9 +374,6 @@ impl Session {
     pub(super) fn monitor(&self) -> Monitor {
         Monitor(self.sender.clone())
     }
-    pub(super) async fn client_closed(&self) {
-        self.sender.closed().await;
-    }
     pub(super) async fn report_funding_transaction(
         &mut self,
         signed: &SignedTransaction<Transaction>,

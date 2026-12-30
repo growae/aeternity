@@ -134,3 +134,44 @@ async fn funding_client_order_only_detaches_leading_monitored_signer() {
     ticket.wait(end).await.unwrap();
     assert_eq!(control.pending(), 0);
 }
+
+#[tokio::test]
+async fn opening_client_order_ready_drain_respects_retained_calls_and_releases_credits() {
+    let (reports, receiver) = client::Session::new(Default::default(), None).unwrap();
+    let id = reports.client_id();
+    let mut control = Control::default();
+    control.monitor(&reports);
+    let commands = Commands::for_control(&control, 1024);
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut first = commands.prune_local_calls(end).unwrap();
+    drop(receiver);
+    let mut last = commands.change_log_keep(64, end).unwrap();
+    assert!(!control.take_leading_down(id));
+    assert_eq!(control.pending(), 3);
+    let Some(Input::Command(call)) = control.try_receive(id) else {
+        panic!()
+    };
+    assert_eq!(control.command_slots.available_permits(), MAILBOX - 1);
+    call.answer(Err(CommandError::NotReady));
+    assert!(matches!(first.wait(end).await, Err(CommandError::NotReady)));
+    assert!(matches!(control.try_receive(id), Some(Input::Down)));
+    assert!(!control.orders_down(id));
+    assert_eq!(control.pending(), 1);
+    drop(control);
+    assert!(matches!(last.wait(end).await, Err(CommandError::Closed)));
+    assert!(matches!(
+        commands.change_log_keep(64, end),
+        Err(CommandError::Closed)
+    ));
+}
+#[tokio::test]
+async fn opening_client_order_ready_drain_skips_stale_monitor_without_waiting() {
+    let (reports, receiver) = client::Session::new(Default::default(), None).unwrap();
+    let mut control = Control::default();
+    control.monitor(&reports);
+    drop(receiver);
+    assert!(control.try_receive(None).is_none());
+    assert_eq!(control.pending(), 0);
+    assert!(!control.orders_down(reports.client_id()));
+    assert_eq!(control.command_slots.available_permits(), MAILBOX);
+}

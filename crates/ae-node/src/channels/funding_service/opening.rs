@@ -122,6 +122,7 @@ impl Driver {
     }
     async fn opening_input(&mut self, state: State, input: Input) -> Result<(), Error> {
         match input {
+            Input::Down => Err(self.stop_opening(state, Stop::ClientDisconnected).await),
             Input::FundingSignature(command) => self.opening_command(state, command).await,
             Input::Command(command) => {
                 self.client_command(state.name(), None, command).await?;
@@ -165,11 +166,10 @@ impl Driver {
                     self.clock.on_event();
                     return result.map_err(Error::Opening);
                 },
-                command=self.inbox.control.as_mut().expect("command owner").receive(None)=>{
+                command=self.inbox.control.as_mut().expect("command owner").receive(self.reports.client_id())=>{
                     self.clock.on_event();
                     self.opening_input(state, command.ok_or(Error::Closed)?).await?;
                 },
-                _=self.reports.client_closed()=>return Err(self.stop_opening(state, Stop::ClientDisconnected).await),
                 _=self.clock.wait()=> {
                     self.clock.on_event();
                     self.opening_timeout(state).await?;
@@ -230,31 +230,26 @@ impl Driver {
             // A peer forwards its first open only after the attach reply. Any
             // already-queued client command precedes that forwarding event.
             if self.clock.zero().is_none() {
+                // Drain only the snapshot taken after the attach reply.
+                // A queued DOWN belongs at its position among the calls.
                 let ready = self
                     .inbox
                     .control
                     .as_ref()
                     .expect("command owner")
-                    .receiver
-                    .len();
+                    .pending();
                 for _ in 0..ready {
-                    let Ok(command) = self
+                    let Some(input) = self
                         .inbox
                         .control
                         .as_mut()
                         .expect("command owner")
-                        .receiver
-                        .try_recv()
+                        .try_receive(self.reports.client_id())
                     else {
                         break;
                     };
                     self.clock.on_event();
-                    self.opening_input(State::AwaitingOpen, command).await?;
-                }
-                if !self.reports.connected() {
-                    return Err(self
-                        .stop_opening(State::AwaitingOpen, Stop::ClientDisconnected)
-                        .await);
+                    self.opening_input(State::AwaitingOpen, input).await?;
                 }
             }
             if let Some(receiving) = owned.receiving.as_mut() {
@@ -401,8 +396,7 @@ impl Driver {
                         Some(frame)=>Queued::Peer(frame),
                         None=>return Err(self.stop_opening(state, Stop::PeerDisconnected).await),
                     },
-                    command=self.inbox.control.as_mut().expect("command owner").receive(None)=>command.ok_or(Error::Closed)?,
-                    _=self.reports.client_closed()=>return Err(self.stop_opening(state, Stop::ClientDisconnected).await),
+                    command=self.inbox.control.as_mut().expect("command owner").receive(self.reports.client_id())=>command.ok_or(Error::Closed)?,
                     _=self.clock.wait()=>{
                         self.clock.on_event();
                         self.opening_timeout(state).await?;
@@ -412,13 +406,8 @@ impl Driver {
             };
             self.clock.on_event();
             let frame = match input {
-                Queued::FundingSignature(command) => {
-                    self.opening_command(state, command).await?;
-                    continue;
-                }
-                Queued::Command(command) => {
-                    self.client_command(state.name(), None, command).await?;
-                    self.arm_opening(state)?;
+                input @ (Queued::FundingSignature(_) | Queued::Command(_) | Queued::Down) => {
+                    self.opening_input(state, input).await?;
                     continue;
                 }
                 Queued::Peer(frame) => frame,

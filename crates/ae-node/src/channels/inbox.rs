@@ -98,25 +98,48 @@ impl Control {
             Err(_) => false,
         }
     }
+    fn dispatched(
+        &mut self,
+        mut input: Input,
+        id: Option<super::client::ClientId>,
+    ) -> Option<Input> {
+        match &mut input {
+            Input::Down => {
+                // A settlement handoff may already have detached this
+                // receiver. Its queued DOWN must never affect a successor.
+                if self.ordered_client.take().map(|(client, _)| client) != id || id.is_none() {
+                    return None;
+                }
+            }
+            Input::Command(command) => drop(command.mailbox_slot.take()),
+            Input::FundingSignature(command) => drop(command.mailbox_slot.take()),
+            _ => (),
+        }
+        Some(input)
+    }
+    // The attach callback takes a bounded snapshot before the peer can
+    // forward its open. Apply normal monitor and credit handling without
+    // waiting for the next call if the queue has drained.
+    pub fn try_receive(&mut self, id: Option<super::client::ClientId>) -> Option<Input> {
+        loop {
+            let input = match self.head.take() {
+                Some(input) => *input,
+                None => self.receiver.try_recv().ok()?,
+            };
+            if let Some(input) = self.dispatched(input, id) {
+                return Some(input);
+            }
+        }
+    }
     pub async fn receive(&mut self, id: Option<super::client::ClientId>) -> Option<Input> {
         loop {
-            let mut input = match self.head.take() {
+            let input = match self.head.take() {
                 Some(input) => *input,
                 None => self.receiver.recv().await?,
             };
-            match &mut input {
-                Input::Down => {
-                    // A settlement handoff may already have detached this
-                    // receiver. Its queued DOWN must never affect a successor.
-                    if self.ordered_client.take().map(|(client, _)| client) != id || id.is_none() {
-                        continue;
-                    }
-                }
-                Input::Command(command) => drop(command.mailbox_slot.take()),
-                Input::FundingSignature(command) => drop(command.mailbox_slot.take()),
-                _ => (),
+            if let Some(input) = self.dispatched(input, id) {
+                return Some(input);
             }
-            return Some(input);
         }
     }
 }

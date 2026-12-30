@@ -10,6 +10,8 @@ pub(in super::super) enum Case {
     MissingSignature,
     ExpiredThenSignature,
     ClientDrop,
+    Waiting,
+    Ordered { missing: bool, signed_first: bool },
     Stop,
     Shutdown,
 }
@@ -99,6 +101,23 @@ pub(super) async fn run(case: Case, handle: &ae_node::runtime::Handle, input: su
         .unwrap(),
         ..Default::default()
     };
+    if matches!(case, Case::Waiting | Case::Ordered { .. }) {
+        boxed_case(|| {
+            ordered(
+                case,
+                handle,
+                super::Input {
+                    listener,
+                    setup,
+                    admission,
+                    budget,
+                },
+                config,
+            )
+        })
+        .await;
+        return;
+    }
     let importer = handle.importer().unwrap();
     // Hold the shared executor's entire byte allowance. Wildcard account reads
     // wait without opening a database snapshot or blocking this runtime.
@@ -307,4 +326,182 @@ pub(super) async fn run(case: Case, handle: &ae_node::runtime::Handle, input: su
             Err(Error::Stopped)
         ));
     }
+}
+
+#[tokio::test]
+async fn opening_client_order_listener_answers_only_earlier_calls() {
+    check(Case::Waiting).await;
+}
+#[tokio::test]
+async fn opening_client_order_accepted_lookup_preserves_earlier_exit() {
+    check(Case::Ordered {
+        missing: false,
+        signed_first: false,
+    })
+    .await;
+}
+#[tokio::test]
+async fn opening_client_order_rejected_lookup_preserves_earlier_exit() {
+    check(Case::Ordered {
+        missing: true,
+        signed_first: false,
+    })
+    .await;
+}
+#[tokio::test]
+async fn opening_client_order_signature_before_exit_keeps_protocol_close() {
+    for missing in [false, true] {
+        check(Case::Ordered {
+            missing,
+            signed_first: true,
+        })
+        .await;
+    }
+}
+
+async fn ordered(
+    case: Case,
+    handle: &ae_node::runtime::Handle,
+    input: super::Input,
+    funding: Config,
+) {
+    use ae_node::channels::{
+        service,
+        update_service::{CommandError as CallError, Reply},
+    };
+    let super::Input {
+        listener,
+        mut setup,
+        admission,
+        budget,
+    } = input;
+    let address = listener.local_addr();
+    let (mut owner, mut client) = handle
+        .start_channel_service(
+            Request::Accept(Box::new(listener)),
+            service::Config {
+                funding,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    up(&mut client).await;
+    let commands = owner.handle.commands().clone();
+    if matches!(case, Case::Waiting) {
+        let mut calls: Vec<_> = (0..31)
+            .map(|_| commands.change_log_keep(64, deadline()).unwrap())
+            .collect();
+        drop(client);
+        let mut late = commands.change_log_keep(64, deadline()).unwrap();
+        for call in &mut calls {
+            assert!(matches!(
+                call.wait(deadline()).await,
+                Err(CallError::NotReady)
+            ));
+        }
+        assert!(matches!(
+            owner.finish(deadline()).await,
+            Err(service::Error::Funding(Error::ClientDisconnected))
+        ));
+        assert!(matches!(
+            late.wait(deadline()).await,
+            Err(CallError::Closed)
+        ));
+        return;
+    }
+    let Case::Ordered {
+        missing,
+        signed_first,
+    } = case
+    else {
+        unreachable!()
+    };
+    if missing {
+        setup.terms.initiator = [13; 32];
+    }
+    // Keep the account read in the attach callback until all 32 calls
+    // and the client monitor notification are waiting for the owner.
+    let importer = handle.importer().unwrap();
+    let held = importer.service_work_wait(128 << 20).await.unwrap();
+    let mut peer = opening::connect_pending(
+        address,
+        setup,
+        &admission,
+        budget,
+        Default::default(),
+        deadline(),
+    )
+    .await
+    .unwrap();
+    peer.sender()
+        .try_send(&peer.open([9; 32]).unwrap(), deadline())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    assert!(matches!(
+        owner
+            .finish(Instant::now() + Duration::from_millis(750))
+            .await,
+        Err(service::Error::Timeout)
+    ));
+    let mut calls: Vec<_> = (0..30)
+        .map(|_| commands.change_log_keep(64, deadline()).unwrap())
+        .collect();
+    let submit = || {
+        commands
+            .submit_signature(Tag::Create, signed(), deadline())
+            .unwrap()
+    };
+    let mut signature = if signed_first {
+        let ticket = submit();
+        drop(client);
+        ticket
+    } else {
+        drop(client);
+        submit()
+    };
+    let mut late = commands.change_log_keep(64, deadline()).unwrap();
+    assert!(matches!(
+        commands.change_log_keep(64, deadline()),
+        Err(CallError::Capacity)
+    ));
+    assert!(matches!(
+        calls[0]
+            .wait(Instant::now() + Duration::from_millis(30))
+            .await,
+        Err(CallError::Timeout)
+    ));
+    drop(held);
+    for call in &mut calls {
+        assert!(matches!(
+            call.wait(deadline()).await,
+            Err(CallError::NotReady)
+        ));
+    }
+    let result = signature.wait(deadline()).await;
+    let end = owner.finish(deadline()).await;
+    assert!(matches!(
+        late.wait(deadline()).await,
+        Err(CallError::Closed)
+    ));
+    if signed_first {
+        assert!(matches!(result, Ok(Reply::Done)));
+        assert!(matches!(
+            end,
+            Err(service::Error::Funding(Error::Opening(
+                opening::Error::Protocol
+            )))
+        ));
+    } else {
+        assert!(
+            matches!(&result, Err(CallError::Closed)),
+            "signature after exit {result:?}"
+        );
+        assert!(matches!(
+            end,
+            Err(service::Error::Funding(Error::ClientDisconnected))
+        ));
+    }
+    peer.shutdown().await;
 }

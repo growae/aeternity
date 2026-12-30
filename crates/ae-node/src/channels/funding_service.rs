@@ -310,7 +310,11 @@ impl runtime::Handle {
         let (mut reports, receiver) =
             client::Session::new_funding(config.reports.clone(), token.clone())
                 .map_err(|e| Error::Client(Box::new(e)))?;
-        let control = inbox::Control::default();
+        // Register before either handle escapes. A client can exit while
+        // attachment is blocked or before this owner is first scheduled.
+        // Keep the same queue through opening, funding and updates.
+        let mut control = inbox::Control::default();
+        control.monitor(&reports);
         let handle = Handle {
             sender: control.sender.clone(),
             bytes: control.bytes.clone(),
@@ -840,17 +844,6 @@ impl Driver {
         });
         owned.opening_history = None;
         self.opening_ledger = None;
-        // A valid create signature grants the permission to disconnect.
-        // Queue client loss with the signature so a later DOWN cannot
-        // preempt that callback, even across the funding watch handoff.
-        if !self.reports.connected() {
-            self.disconnect().await?;
-        }
-        self.inbox
-            .control
-            .as_mut()
-            .expect("command owner")
-            .monitor(&self.reports);
         let exchange = owned.exchange.as_mut().expect("funding exchange");
         loop {
             self.request(exchange).await?;
