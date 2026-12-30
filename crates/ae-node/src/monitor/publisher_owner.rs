@@ -56,8 +56,30 @@ pub(super) struct Timers {
     active: Option<TimerSlot>,
 }
 impl Timers {
+    pub fn autostart(
+        &mut self,
+        reserved: Option<(Instant, TimerSlot)>,
+        slots: &Arc<AtomicUsize>,
+    ) -> Result<(), Error> {
+        // The prepared reservation predates explicit commands. A newly
+        // enabled automatic Start arrives after those already queued.
+        match reserved {
+            Some(start) => self.starts.push_front(start),
+            None => self.start(Instant::now(), TimerSlot::reserve(slots)?),
+        }
+        Ok(())
+    }
     pub fn start(&mut self, arrived: Instant, slot: TimerSlot) {
-        self.starts.push_back((arrived, slot));
+        // A late autostart can already be queued when we drain older
+        // commands accepted during watcher setup. Insert by arrival time
+        // so it cannot hide a manual Start ahead of a waiting Single.
+        // Keep equal arrivals FIFO and never preempt a pending ensure.
+        let position = self
+            .starts
+            .iter()
+            .rposition(|(at, _)| *at <= arrived)
+            .map_or(usize::from(self.registering()), |i| i + 1);
+        self.starts.insert(position, (arrived, slot));
     }
     pub fn running(&self) -> bool {
         self.active.is_some() || !self.starts.is_empty() || !self.deadlines.is_empty()
@@ -479,6 +501,28 @@ impl RestartBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn startup_autostart_mailbox_keeps_registration_owner_and_ties() {
+        let slots: Vec<_> = (0..4).map(|_| Arc::new(AtomicUsize::new(0))).collect();
+        let mut timers = Timers::default();
+        let t = Instant::now();
+        let later = t + Duration::from_nanos(1);
+        timers.start(later, TimerSlot::reserve(&slots[0]).unwrap());
+        assert!(matches!(
+            timers.try_activate(|| later, None, |_| std::task::Poll::Pending),
+            Ok(true)
+        ));
+        timers.start(later, TimerSlot::reserve(&slots[1]).unwrap());
+        timers.start(t, TimerSlot::reserve(&slots[2]).unwrap());
+        timers.start(t, TimerSlot::reserve(&slots[3]).unwrap());
+        for ((_, slot), expected) in timers.starts.iter().zip([0, 2, 3, 1]) {
+            assert!(Arc::ptr_eq(&slot.0, &slots[expected]));
+        }
+        assert_eq!(timers.starts.len(), 4);
+        timers.stop();
+        assert!(slots.iter().all(|count| count.load(Ordering::Acquire) == 0));
+    }
+
     #[test]
     fn periodic_timers_preserve_coincident_starts_and_completion_relative_deadlines() {
         let slots = Arc::new(AtomicUsize::new(0));

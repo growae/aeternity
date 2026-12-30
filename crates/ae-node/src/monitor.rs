@@ -481,6 +481,14 @@ impl Engine {
     fn observation_initialized(&self) -> bool {
         self.observation.revision.is_some() && self.observation.last_height.is_some()
     }
+    fn publisher_autostart(&self) -> Result<bool, Error> {
+        match &self.parent.information.configuration {
+            Some(source) => source
+                .monitoring_publisher_autostart()
+                .map_err(Error::Configuration),
+            None => Ok(self.settings.autostart),
+        }
+    }
     fn publisher_policy(&self) -> Result<Arc<crate::configuration::monitor::Policy>, Error> {
         match &self.parent.information.configuration {
             Some(source) => source.monitoring_policy().map_err(Error::Configuration),
@@ -606,13 +614,7 @@ impl Engine {
         if stopped {
             return;
         }
-        let autostart = match &self.parent.information.configuration {
-            Some(source) => source
-                .monitoring_publisher_autostart()
-                .map_err(Error::Configuration),
-            None => Ok(self.settings.autostart),
-        };
-        match autostart {
+        match self.publisher_autostart() {
             Ok(true) => timers.start(arrived, slot),
             Ok(false) => (),
             Err(error) => self.record(error),
@@ -681,9 +683,10 @@ impl Engine {
     ) {
         use std::collections::VecDeque;
         let mut timers = publisher_owner::Timers::default();
-        if let Some((arrived, slot)) = autostart {
-            timers.start(arrived, slot);
-        }
+        // Preparation reserves capacity, not the decision to start. A late
+        // enable has no reservation and competes for a free timer slot.
+        let mut reserved = autostart;
+        let mut initializing_publisher = true;
         let mut attached = false;
         let mut startup = None;
         let mut publisher = publisher_owner::Publisher::new(self);
@@ -712,7 +715,11 @@ impl Engine {
                             Err(error) => self.record(error),
                         }
                     }
-                    Request::Stop => timers.stop(),
+                    Request::Stop => {
+                        initializing_publisher = false;
+                        reserved = None;
+                        timers.stop();
+                    }
                     Request::Single(arrived, sender) => {
                         pending.push_back(publisher_owner::Reply {
                             arrived,
@@ -766,7 +773,7 @@ impl Engine {
                 if ready && startup.is_none() {
                     // Finish any earlier publication before processing the
                     // start's metric creation, as in the serial publisher.
-                    if !publisher.busy() {
+                    if !initializing_publisher && !publisher.busy() {
                         more_starts = match timers.try_activate(Instant::now, single, |pending| {
                             let result = self.metrics.poll_publisher(
                                 pending,
@@ -805,6 +812,28 @@ impl Engine {
                     let publication = publisher.observation_job();
                     if let Err(error) = self.observe(publication.as_deref()) {
                         self.record(error);
+                    }
+                    // aemon_sup starts the publisher after the watcher has
+                    // its top key height. A replacement also needs committed
+                    // inputs before consulting the live configuration.
+                    if initializing_publisher
+                        && self.observation_initialized()
+                        && self.state.publication_active().is_ok()
+                    {
+                        initializing_publisher = false;
+                        let reservation = reserved.take();
+                        let start = self.publisher_autostart().and_then(|enabled| {
+                            if enabled {
+                                timers.autostart(reservation, &self.state.timer_slots)?;
+                            }
+                            Ok(())
+                        });
+                        if let Err(error) = start {
+                            self.record(error);
+                        }
+                        // First process the resulting mailbox in order, including
+                        // any Single or explicit Start accepted during startup.
+                        more_starts = timers.running();
                     }
                 }
                 if startup.is_none() && !publisher.busy() && !more_starts {
@@ -851,7 +880,7 @@ impl Engine {
             }
             {
                 let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
-                status.publishing = timers.running();
+                status.publishing = reserved.is_some() || timers.running();
                 status.publisher_registering = timers.registering();
                 status.publication_in_flight = publisher.busy();
                 status.queued = self.observation.queue.len();

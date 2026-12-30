@@ -71,12 +71,16 @@ struct Node {
     running: Option<runtime::Running>,
     handle: runtime::Handle,
     database: Arc<Database>,
+    configuration: Option<crate::configuration::updates::Owner>,
 }
 impl Node {
     async fn start(persist: bool) -> Self {
         Self::start_configured(persist, false).await
     }
     async fn start_configured(persist: bool, metrics: bool) -> Self {
+        Self::start_with_cache(persist, metrics, None).await
+    }
+    async fn start_with_cache(persist: bool, metrics: bool, auto: Option<bool>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let directory = std::env::temp_dir().join(format!(
             "ae-monitor-baseline-{}-{}",
@@ -101,6 +105,17 @@ impl Node {
         });
         if metrics {
             value["metrics"] = json!({"host":"127.0.0.1","port":0});
+        }
+        if let Some(autostart) = auto {
+            // Retain a live configuration source but bind the monitor separately.
+            let mut bytes = vec![41; 32];
+            bytes.extend(signer().public_key().0);
+            value["monitoring"] = json!({"active":false,"publisher":{
+                "pubkey":api::encode(ApiType::AccountPubkey,&signer().public_key().0),
+                "privkey":api::encode(ApiType::Signature,&bytes),
+                "autostart":autostart,"interval":3_600_000,
+                "amount":20_000,"fee":100_000_000_000_000u64,"ttl":10
+            }});
         }
         let config = Configuration::from_value(value).unwrap();
         let context = Context::new(Directories {
@@ -163,6 +178,19 @@ impl Node {
                 .configure_metrics(&config.resolve(&context).unwrap(), &mut settings)
                 .unwrap();
         }
+        let configuration = auto.map(|_| {
+            let parent =
+                ae_sync::resilience::Parent::new(database.clone(), Default::default()).unwrap();
+            settings.retain_resilience(&parent);
+            let live = crate::configuration::updates::Owner::new(
+                config,
+                Arc::new(context),
+                parent.source(),
+            )
+            .unwrap();
+            prepared.retain_http_configuration(live.client());
+            live
+        });
         let running = prepared
             .launch(settings, || Ok(Default::default()))
             .unwrap();
@@ -180,6 +208,7 @@ impl Node {
             running: Some(running),
             handle,
             database,
+            configuration,
         }
     }
     fn owner(&self, settings: Settings, permit: Permit, parent: &continuity::Parent) -> Owner {
@@ -865,4 +894,262 @@ async fn registration_backlog_statistics_timeout_retries_the_permanent_worker() 
     assert_eq!(monitor.status().statistics.requests, 2);
     within(owner.finish()).await.unwrap();
     node.stop().await;
+}
+
+fn set_autostart(node: &Node, enabled: bool) {
+    let live = node.configuration.as_ref().unwrap().client();
+    let patch = Configuration::from_value(json!({
+        "monitoring":{"publisher":{"autostart":enabled}}
+    }))
+    .unwrap();
+    live.update(patch, false, None, || true).unwrap();
+    assert_eq!(live.monitoring_publisher_autostart(), Ok(enabled));
+}
+
+async fn startup_switch(initial: bool, enabled: bool) {
+    let node = Node::start_with_cache(false, true, Some(initial)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(initial, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    // OTP enters the watcher after all observer ensures and before publisher init.
+    let mut watcher = monitor.observation_probe().hold_next();
+    owner.bind(node.handle.clone());
+    within(watcher.entered()).await.unwrap();
+    set_autostart(&node, enabled);
+    let mut next = monitor.observation_probe().hold_next();
+    watcher.release().unwrap();
+    within(next.entered()).await.unwrap();
+    let initialized = monitor.status();
+    // Once the publisher exists a configuration update alone must neither
+    // cancel its outstanding Start nor enqueue another one.
+    set_autostart(&node, !enabled);
+    next.release().unwrap();
+    if !initialized.publishing {
+        monitor.start_publishing().unwrap();
+    }
+    until(|| monitor.status().submitted == 1).await;
+    monitor.stop_publishing().unwrap();
+    until(|| !monitor.status().publishing).await;
+    let state = monitor.status();
+    let pool = within(node.pool().peek(10, None, None).unwrap())
+        .await
+        .unwrap();
+    within(owner.finish()).await.unwrap();
+    node.stop().await;
+    assert!(initialized.revision.is_some());
+    assert_eq!(
+        initialized.publishing, enabled,
+        "publisher init read stale autostart"
+    );
+    assert_eq!(
+        (
+            state.publication_attempts,
+            state.submitted,
+            state.metric_errors
+        ),
+        (1, 1, 0)
+    );
+    assert_eq!(pool.len(), 1);
+    assert_eq!(state.last_transaction, Some(pool[0].hash()));
+    assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 0);
+    assert!(monitor.status().joined);
+}
+
+#[tokio::test]
+async fn startup_autostart_enables_at_watcher_completion() {
+    startup_switch(false, true).await;
+}
+
+#[tokio::test]
+async fn startup_autostart_disables_at_watcher_completion() {
+    startup_switch(true, false).await;
+}
+
+#[tokio::test]
+async fn startup_autostart_keeps_unchanged_choices() {
+    startup_switch(false, false).await;
+    startup_switch(true, true).await;
+}
+
+#[tokio::test]
+async fn startup_autostart_waits_for_commit_and_honors_stop() {
+    use ae_sync::{
+        observe::registry,
+        routing::{Name, Part},
+    };
+    for stop in [false, true] {
+        let node = Node::start_with_cache(false, true, Some(false)).await;
+        let parent = continuity::Parent::default();
+        let issuer = Issuer::default();
+        let permit = issuer.bind().unwrap();
+        let mut owner = node.owner(settings(true, true), permit.clone(), &parent);
+        let monitor = owner.handle();
+        let registry = node.handle.metrics().unwrap().registry().unwrap();
+        let name: Name = ["ae", "epoch", "aemon", "publisher", "balance"]
+            .into_iter()
+            .map(Part::atom)
+            .collect();
+        owner.bind(node.handle.clone());
+        until(|| monitor.status().revision.is_some()).await;
+        issuer.ready(&permit).unwrap();
+        if stop {
+            monitor.stop_publishing().unwrap();
+            until(|| monitor.status().outstanding_commands == 0).await;
+        }
+        let mut before = monitor.observation_probe().hold_next();
+        within(before.entered()).await.unwrap();
+        assert_eq!(registry.metric_info(&name), Err(registry::Error::NotFound));
+        assert_eq!(monitor.status().publication_attempts, 0);
+        assert_eq!(
+            monitor.timer_slots.load(Ordering::Acquire),
+            usize::from(!stop)
+        );
+        set_autostart(&node, true);
+        issuer.commit().unwrap();
+        let mut after = monitor.observation_probe().hold_next();
+        before.release().unwrap();
+        within(after.entered()).await.unwrap();
+        assert_eq!(monitor.status().publishing, !stop);
+        if stop {
+            assert_eq!(registry.metric_info(&name), Err(registry::Error::NotFound));
+            monitor.start_publishing().unwrap();
+        }
+        after.release().unwrap();
+        until(|| monitor.status().submitted == 1).await;
+        assert!(registry.metric_info(&name).is_ok());
+        within(owner.finish()).await.unwrap();
+        assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 0);
+        assert_eq!(monitor.status().publication_attempts, 1);
+        node.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn startup_autostart_disable_preserves_explicit_start() {
+    let node = Node::start_with_cache(false, true, Some(true)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(true, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    monitor.start_publishing().unwrap();
+    let mut watcher = monitor.observation_probe().hold_next();
+    owner.bind(node.handle.clone());
+    within(watcher.entered()).await.unwrap();
+    assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 2);
+    assert_eq!(monitor.status().outstanding_commands, 0);
+    set_autostart(&node, false);
+    watcher.release().unwrap();
+    until(|| monitor.status().submitted == 1).await;
+    assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 1);
+    within(owner.finish()).await.unwrap();
+    assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 0);
+    assert_eq!(monitor.status().publication_attempts, 1);
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn startup_autostart_late_enable_cannot_displace_reserved_slots() {
+    let node = Node::start_with_cache(false, true, Some(false)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    let slots: Vec<_> = (0..MAX_PUBLISHER_TIMERS)
+        .map(|_| publisher_owner::TimerSlot::reserve(&monitor.timer_slots).unwrap())
+        .collect();
+    let mut watcher = monitor.observation_probe().hold_next();
+    owner.bind(node.handle.clone());
+    within(watcher.entered()).await.unwrap();
+    set_autostart(&node, true);
+    watcher.release().unwrap();
+    until(|| monitor.status().revision.is_some()).await;
+    let status = monitor.status();
+    assert_eq!(status.last_error, Some(Error::Capacity));
+    assert!(!status.publishing);
+    assert_eq!(monitor.start_publishing(), Err(Error::Capacity));
+    assert_eq!(
+        monitor.timer_slots.load(Ordering::Acquire),
+        MAX_PUBLISHER_TIMERS
+    );
+    drop(slots);
+    monitor.start_publishing().unwrap();
+    until(|| monitor.status().submitted == 1).await;
+    within(owner.finish()).await.unwrap();
+    assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 0);
+    assert_eq!(monitor.status().publication_attempts, 1);
+    node.stop().await;
+}
+
+async fn startup_mailbox(start_first: bool) {
+    use ae_sync::{
+        observe::registry,
+        routing::{Name, Part},
+    };
+    let node = Node::start_with_cache(false, true, Some(false)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    let registry = node.handle.metrics().unwrap().registry().unwrap();
+    let name: Name = ["ae", "epoch", "aemon", "publisher", "balance"]
+        .into_iter()
+        .map(Part::atom)
+        .collect();
+    let mut watcher = monitor.observation_probe().hold_next();
+    let mut job = monitor
+        .publication_probe()
+        .hold_next(PublicationPoint::BeforePreparation);
+    owner.bind(node.handle.clone());
+    within(watcher.entered()).await.unwrap();
+    // Both commands arrive before the newly enabled automatic Start, but
+    // the coordinator can only drain their mailbox on its next iteration.
+    if start_first {
+        monitor.start_publishing().unwrap();
+    }
+    let mut single = Box::pin(monitor.single_transaction());
+    poll_fn(|cx| {
+        assert!(single.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    if !start_first {
+        monitor.start_publishing().unwrap();
+    }
+    assert_eq!(monitor.status().outstanding_commands, 2);
+    set_autostart(&node, true);
+    watcher.release().unwrap();
+    within(job.entered()).await.unwrap();
+    let info = registry.metric_info(&name);
+    assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 2);
+    // Cancel both periodic chains at the Single boundary. Only the Single
+    // should reach admission and its receipt must survive Stop.
+    monitor.stop_publishing().unwrap();
+    until(|| monitor.status().outstanding_commands == 1 && !monitor.status().publishing).await;
+    job.release().unwrap();
+    let hash = within(single).await.unwrap();
+    let pool = within(node.pool().peek(10, None, None).unwrap())
+        .await
+        .unwrap();
+    within(owner.finish()).await.unwrap();
+    node.stop().await;
+    assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 0);
+    assert_eq!(monitor.status().publication_attempts, 1);
+    assert_eq!(monitor.status().submitted, 1);
+    assert_eq!(pool.len(), 1);
+    assert_eq!(pool[0].hash(), hash);
+    if start_first {
+        assert!(
+            info.is_ok(),
+            "older manual Start must register before the Single"
+        );
+    } else {
+        assert_eq!(info, Err(registry::Error::NotFound));
+    }
+}
+
+#[tokio::test]
+async fn startup_autostart_mailbox_manual_then_single() {
+    startup_mailbox(true).await;
+}
+
+#[tokio::test]
+async fn startup_autostart_mailbox_single_then_manual() {
+    startup_mailbox(false).await;
 }
