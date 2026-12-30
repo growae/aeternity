@@ -185,12 +185,21 @@ async fn effective_mode_selects_the_monitor_without_disabling_metrics() {
                 registry.get_value(&posted, &points),
                 Err(registry::Error::NotFound)
             );
-            assert!(
-                within(pool(&running).peek(10, None, None).unwrap())
-                    .await
-                    .unwrap()
-                    .is_empty()
-            );
+            // A concurrent commit can invalidate the view used by peek. Only
+            // retry a conflicted read, never a nonempty result.
+            let mut retries = 0;
+            let pending = loop {
+                match within(pool(&running).peek(10, None, None).unwrap()).await {
+                    Err(worker::Error::Service(ae_storage::pool::Failure::Repository(
+                        ae_chain::repository::Error::Conflict,
+                    ))) if retries < 4 => {
+                        retries += 1;
+                        tokio::task::yield_now().await;
+                    }
+                    result => break result.unwrap(),
+                }
+            };
+            assert!(pending.is_empty());
         }
         stop(running).await;
         assert!(registry.info().joined);

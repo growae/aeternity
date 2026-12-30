@@ -247,6 +247,10 @@ async fn pending_query_phase_crosses_reload_without_reemitting_completed_prefix(
     probe.fail_next_query(ObservationQuery::PreviousTime);
     query.release().unwrap();
     within(retry.entered()).await.unwrap();
+    // Keep the time query pending while the independent statistics worker
+    // finishes this generation in the original owner.
+    retry =
+        statistics_complete_while_refused(&monitor, retry, ObservationQuery::PreviousTime).await;
     assert_eq!(monitor.status().revision, Some(before));
     assert_eq!(
         monitor.status().observation.unwrap().stage,
