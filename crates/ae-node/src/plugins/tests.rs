@@ -2846,3 +2846,122 @@ fn plugin_host_application_counts_all_edges_in_the_resolved_graph() {
         );
     }
 }
+
+#[test]
+fn plugin_missing_dependencies_groups_shared_and_optional_direct_names() {
+    let temp = Temp::new();
+    temp.package(
+        "main",
+        "1",
+        json!({
+            "dependencies":[{"name":"kernel"},{"name":"zebra"},{"name":"alpha"},{"name":"zebra"}],
+            "optional_applications":["zebra","alpha"]
+        }),
+    );
+    temp.package(
+        "worker",
+        "1",
+        json!({"dependencies":[{"name":"middling"},{"name":"alpha"},{"name":"stdlib"}]}),
+    );
+    let failure = |names: &[&str]| {
+        let error = prepare_optional_plugins(&temp, names).err().unwrap();
+        format!("{error:?}")
+    };
+    for roots in [
+        &["main", "worker"][..],
+        &["worker", "main"],
+        &["main", "absent", "worker"],
+    ] {
+        assert_eq!(
+            failure(roots),
+            r#"MissingDependencies(["alpha", "middling", "zebra"])"#
+        );
+    }
+    assert_eq!(
+        failure(&["main"]),
+        r#"MissingDependencies(["alpha", "zebra"])"#
+    );
+    // Naming an absent package defers it to startup. Having the package
+    // installed removes it from the report as well.
+    let remaining = r#"MissingDependencies(["middling", "zebra"])"#;
+    assert_eq!(failure(&["main", "alpha", "worker"]), remaining);
+    temp.package("alpha", "1", json!({}));
+    assert_eq!(failure(&["main", "worker"]), remaining);
+    assert!(matches!(
+        prepare_optional_plugins(&temp, &["main"]),
+        Err(Error::Missing(name)) if name == "zebra"
+    ));
+}
+
+#[test]
+fn plugin_missing_dependencies_limits_selection_to_configured_roots() {
+    let temp = Temp::new();
+    temp.package(
+        "main",
+        "1",
+        json!({"dependencies":[{"name":"library"},{"name":"zebra"},{"name":"alpha"}]}),
+    );
+    temp.package(
+        "library",
+        "1",
+        json!({"dependencies":[{"name":"hidden"},{"name":"zebra"}]}),
+    );
+    for (roots, expected) in [
+        (&["main"][..], r#"MissingDependencies(["alpha", "zebra"])"#),
+        (
+            &["main", "library"],
+            r#"MissingDependencies(["alpha", "hidden", "zebra"])"#,
+        ),
+    ] {
+        let error = prepare_optional_plugins(&temp, roots).err().unwrap();
+        assert_eq!(format!("{error:?}"), expected);
+    }
+    assert!(matches!(
+        prepare_optional_plugins(&temp, &["main", "zebra"]),
+        Err(Error::Missing(name)) if name == "alpha"
+    ));
+    for name in ["alpha", "zebra"] {
+        temp.package(name, "1", json!({}));
+    }
+    let (_, plan) = prepare_optional_plugins(&temp, &["main"]).unwrap();
+    for name in ["library", "main"] {
+        assert_eq!(
+            plan.unavailable_dependencies.get(name).map(String::as_str),
+            Some("hidden")
+        );
+    }
+}
+
+#[test]
+fn plugin_missing_dependencies_respects_edge_limits_pins_and_strict_resolution() {
+    let temp = Temp::new();
+    temp.package(
+        "main",
+        "1",
+        json!({"dependencies":[{"name":"zebra"},{"name":"alpha"},{"name":"zebra"},{"name":"kernel","version":"1"}]}),
+    );
+    let root = temp.0.join("plugins");
+    let names = ["main".to_owned()];
+    let limits = Limits {
+        dependency_edges: 3,
+        ..Default::default()
+    };
+    assert!(matches!(
+        Catalog::configured(&root, &names, &limits),
+        Err(Error::Limit("dependency edges"))
+    ));
+    let limits = Limits {
+        dependency_edges: 4,
+        ..Default::default()
+    };
+    let error = Catalog::configured(&root, &names, &limits).err().unwrap();
+    assert_eq!(
+        format!("{error:?}"),
+        r#"MissingDependencies(["alpha", "kernel", "zebra"])"#
+    );
+    let catalog = Catalog::discover(&root, &limits).unwrap();
+    assert!(matches!(
+        catalog.resolve(&names, &limits),
+        Err(Error::Missing(name)) if name == "zebra"
+    ));
+}

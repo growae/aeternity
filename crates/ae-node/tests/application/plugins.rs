@@ -2868,3 +2868,89 @@ async fn plugin_host_application_retains_real_dependency_errors_and_optional_omi
     assert!(within(running.shutdown()).await.is_err());
     assert!(handle.status().packages.iter().all(|p| p.joined));
 }
+
+#[tokio::test]
+async fn plugin_missing_dependencies_reports_one_complete_plan_error_then_recovers() {
+    let lab = lab();
+    package(
+        &lab,
+        "main",
+        "1",
+        true,
+        json!([{"name":"library"},{"name":"zebra"},{"name":"alpha"}]),
+    );
+    package(
+        &lab,
+        "library",
+        "1",
+        false,
+        json!([{"name":"hidden"},{"name":"zebra"}]),
+    );
+    package(
+        &lab,
+        "worker",
+        "1",
+        true,
+        json!([{"name":"middling"},{"name":"alpha"}]),
+    );
+    let failed_plan = |names: &[&str], detail: &str| {
+        select(&lab, names);
+        let context =
+            configuration::resolution::Context::new(configuration::resolution::Directories {
+                home: lab.0.to_str().unwrap().into(),
+                data: lab.0.join("plugin-data").to_str().unwrap().into(),
+                log: lab.0.join("logs").to_str().unwrap().into(),
+            })
+            .unwrap();
+        let options = application::Options::new(
+            lab.0.clone(),
+            lab.0.join("chain"),
+            ae_node::http::DryRunConfig::new(
+                PathBuf::from(env!("CARGO_BIN_EXE_ae-dry-run-worker")),
+                lab.0.join("dry-run"),
+            ),
+        );
+        let error = application::Plan::load(
+            &Configuration::from_value(lab.config()).unwrap(),
+            Arc::new(context),
+            &configuration::execution::Specification::from_value(&profile::default_value())
+                .unwrap(),
+            options,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.phase, "plugin planning");
+        assert_eq!(error.detail(), detail);
+        assert!(events(&lab).is_empty());
+    };
+    // The direct and transitive references to zebra coincide. The
+    // library's other dependency is first reported when it is a root.
+    let failed = r#"MissingDependencies(["alpha", "middling", "zebra"])"#;
+    failed_plan(&["main", "worker"], failed);
+    failed_plan(&["worker", "main"], failed);
+    failed_plan(
+        &["main", "worker", "library"],
+        r#"MissingDependencies(["alpha", "hidden", "middling", "zebra"])"#,
+    );
+    package(&lab, "alpha", "1", false, json!([]));
+    failed_plan(
+        &["main", "worker"],
+        r#"MissingDependencies(["middling", "zebra"])"#,
+    );
+    package(&lab, "middling", "1", false, json!([]));
+    failed_plan(&["main", "worker"], r#"Missing("zebra")"#);
+    package(&lab, "zebra", "1", false, json!([]));
+    package(&lab, "hidden", "1", false, json!([]));
+    select(&lab, &["main", "worker", "hidden"]);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    for name in ["main", "worker"] {
+        active(&handle, name).await;
+        assert_eq!(
+            call(&handle, name, "increment", json!({})).await["counter"],
+            1
+        );
+    }
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+    assert!(handle.status().packages.iter().all(|p| p.joined));
+}

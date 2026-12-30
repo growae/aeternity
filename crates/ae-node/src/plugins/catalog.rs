@@ -453,6 +453,24 @@ impl Catalog {
         // and their direct dependencies. Startup can use any package in that
         // set, including dependencies of a root listed later in the config.
         let packages = self.resolve_roots(names, limits, Selection::Direct(&configured))?;
+        // select_dirs/2 reports the complete sorted set of unlisted direct
+        // dependencies, including optional applications, before activation.
+        // Explicitly named and transitive omissions are handled at startup.
+        let missing: BTreeSet<_> = packages
+            .iter()
+            .filter(|p| configured.contains(p.name.as_str()))
+            .flat_map(|p| p.plugin_dependencies())
+            .map(|(name, _)| name.as_str())
+            .filter(|name| !configured.contains(name) && !self.contains(name))
+            .collect();
+        if missing.len() > 1 {
+            return Err(Error::MissingDependencies(
+                missing.into_iter().map(str::to_owned).collect(),
+            ));
+        }
+        if let Some(name) = missing.into_iter().next() {
+            return Err(Error::Missing(name.to_owned()));
+        }
         let staged = packages.iter().map(|p| (p.name.as_str(), p)).collect();
         self.resolve_roots(names, limits, Selection::Staged(&staged))
     }
@@ -536,16 +554,12 @@ impl Catalog {
                     continue;
                 }
                 Selection::Direct(roots) => {
-                    // aeu_plugins:select_dirs reads dependencies before OTP's
-                    // optional_applications check. An unlisted, missing direct
-                    // dependency still fails this preflight.
-                    // Missing configured names and dependencies of non-roots
-                    // remain in the manifest for the application starter.
-                    if roots.contains(name.as_str()) {
-                        if !self.contains(name) {
-                            continue;
-                        }
-                    } else if !roots.contains(package.name.as_str()) {
+                    // Defer missing-name checks until all configured roots
+                    // and their available direct dependencies are known.
+                    if !self.contains(name)
+                        || (!roots.contains(name.as_str())
+                            && !roots.contains(package.name.as_str()))
+                    {
                         continue;
                     }
                 }

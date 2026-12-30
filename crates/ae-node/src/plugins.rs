@@ -89,6 +89,7 @@ pub enum Error {
     Manifest(&'static str),
     LegacyRuntimeUnsupported,
     Missing(String),
+    MissingDependencies(Vec<String>),
     VersionConflict(String),
     DependencyCycle(String),
     ChangedPackage(String),
