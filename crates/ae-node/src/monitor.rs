@@ -47,6 +47,7 @@ pub enum Error {
     StatisticsStartFailed,
     StatisticsMetricConflict(&'static str),
     StartupMetricConflict(&'static str),
+    PublisherMetricConflict(&'static str),
     StatisticsProtocol,
     RestartExhausted,
     JoinFailed,
@@ -127,6 +128,8 @@ pub struct Handle {
     #[cfg(feature = "test-support")]
     publisher_completion: test_support::ObservationProbe,
     #[cfg(feature = "test-support")]
+    publisher_replacement: test_support::ObservationProbe,
+    #[cfg(feature = "test-support")]
     statistics: test_support::StatisticsProbe,
     #[cfg(feature = "test-support")]
     statistics_initialization: test_support::ObservationProbe,
@@ -141,6 +144,10 @@ impl Handle {
     #[cfg(feature = "test-support")]
     pub fn hold_next_statistics_initialization(&self) -> test_support::ObservationHold {
         self.statistics_initialization.hold_next()
+    }
+    #[cfg(feature = "test-support")]
+    pub fn hold_next_publisher_replacement(&self) -> test_support::ObservationHold {
+        self.publisher_replacement.hold_next()
     }
     #[cfg(feature = "test-support")]
     pub fn hold_next_publisher_completion(&self) -> test_support::ObservationHold {
@@ -262,6 +269,8 @@ impl Owner {
             observation: Default::default(),
             #[cfg(feature = "test-support")]
             publisher_completion: Default::default(),
+            #[cfg(feature = "test-support")]
+            publisher_replacement: Default::default(),
             #[cfg(feature = "test-support")]
             statistics: Default::default(),
             #[cfg(feature = "test-support")]
@@ -538,6 +547,66 @@ impl Engine {
             crate::configuration::resolution::Error::Field("monitoring_publisher_interval"),
         ))
     }
+    fn replace_publisher(
+        &mut self,
+        publisher: &publisher_owner::Publisher,
+        timers: &mut publisher_owner::Timers,
+        pending: &mut std::collections::VecDeque<publisher_owner::Reply>,
+        receiver: &mpsc::Receiver<Command>,
+        error: Error,
+        slot: publisher_owner::TimerSlot,
+    ) {
+        debug_assert!(!publisher.busy());
+        #[cfg(feature = "test-support")]
+        self.state.publisher_replacement.before_observation();
+        // Capture the old mailbox before replying. Retaining the credits
+        // makes this drain finite even if new callers are arriving.
+        let old: Vec<_> = receiver.try_iter().take(8).collect();
+        let arrived = Instant::now();
+        let closing = self.state.closing.load(Ordering::Acquire);
+        let reason = if closing {
+            Error::Closed
+        } else {
+            error.clone()
+        };
+        let mut stopped = false;
+        for command in old {
+            match command.request {
+                Request::Single(_, sender) => {
+                    let _ = sender.send(Err(reason.clone()));
+                }
+                Request::Stop => stopped = true,
+                Request::Start(_, _) => (),
+            }
+        }
+        // No dispatched job reaches this path. A previously admitted pool
+        // submission must finish and return its own receipt before Start.
+        for reply in pending.drain(..) {
+            let _ = reply.sender.send(Err(reason.clone()));
+        }
+        if closing {
+            return;
+        }
+        self.record(error);
+        if !publisher.allowed_restart(&mut self.restarts) {
+            self.fail(Error::RestartExhausted);
+            return;
+        }
+        if stopped {
+            return;
+        }
+        let autostart = match &self.parent.information.configuration {
+            Some(source) => source
+                .monitoring_publisher_autostart()
+                .map_err(Error::Configuration),
+            None => Ok(self.settings.autostart),
+        };
+        match autostart {
+            Ok(true) => timers.start(arrived, slot),
+            Ok(false) => (),
+            Err(error) => self.record(error),
+        }
+    }
     fn poll_statistics(&mut self) {
         self.statistics
             .retain(|query| self.observation.window.accepts_statistics(query));
@@ -680,8 +749,25 @@ impl Engine {
                     // Finish any earlier publication before processing the
                     // start's metric creation, as in the serial publisher.
                     if !publisher.busy() {
-                        more_starts = timers
-                            .activate(Instant::now(), single, || self.metrics.start_publisher());
+                        more_starts = match timers
+                            .try_activate(Instant::now(), single, || self.metrics.start_publisher())
+                        {
+                            Ok(more) => more,
+                            Err((error, slot)) => {
+                                self.replace_publisher(
+                                    &publisher,
+                                    &mut timers,
+                                    &mut pending,
+                                    &receiver,
+                                    error,
+                                    slot,
+                                );
+                                if self.state.closing.load(Ordering::Acquire) {
+                                    continue;
+                                }
+                                true
+                            }
+                        };
                     }
                     #[cfg(feature = "test-support")]
                     self.state.observation.before_observation();
@@ -765,6 +851,7 @@ impl Engine {
         }
         let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
         status.publication_in_flight = false;
+        status.publishing = false;
         status.queued = self.observation.queue.len();
         status.metric_errors = self.metrics.errors;
     }

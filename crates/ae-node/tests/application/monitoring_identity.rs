@@ -941,6 +941,309 @@ async fn statistics_conflict_case(repair: bool) {
 }
 
 #[cfg(feature = "test-support")]
+const PUBLISHER_METRICS: [&str; 5] = [
+    "publisher.balance",
+    "publisher.post_tx.success",
+    "publisher.post_tx.max_adjustment",
+    "publisher.post_tx.nonce_too_low",
+    "publisher.post_tx.nonce_too_high",
+];
+#[cfg(feature = "test-support")]
+fn publisher_metric(index: usize) -> ae_sync::routing::Name {
+    ["ae", "epoch", "aemon"]
+        .into_iter()
+        .chain(PUBLISHER_METRICS[index].split('.'))
+        .map(ae_sync::routing::Part::atom)
+        .collect()
+}
+
+#[cfg(feature = "test-support")]
+async fn conflicting_publisher_metric(
+    running: &application::Running,
+    index: usize,
+) -> ae_sync::observe::registry::Client {
+    use ae_sync::observe::registry::{Kind, Value};
+    let registry = running.handle().metrics().unwrap().registry().unwrap();
+    let wrong = if index == 0 {
+        Kind::Counter
+    } else {
+        Kind::Gauge
+    };
+    let name = publisher_metric(index);
+    within(registry.create(&name, wrong, true).unwrap())
+        .await
+        .unwrap();
+    registry.update(&name, &Value::Integer(73.into())).unwrap();
+    registry
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn publisher_conflict_stops_at_each_wrong_type_and_requires_a_fresh_manual_start() {
+    use ae_sync::observe::{
+        registry::{self, Reading, Value as MetricValue},
+        reporter::Points,
+    };
+    for index in 0..PUBLISHER_METRICS.len() {
+        let lab = lab(false, true);
+        let running = launch(&lab).await;
+        let monitor = running.handle().monitoring().unwrap();
+        let registry = conflicting_publisher_metric(&running, index).await;
+        monitor.start_publishing().unwrap();
+        until(|| {
+            let state = monitor.status();
+            state.publisher_restarts > 0 || state.submitted > 0 || state.failure.is_some()
+        })
+        .await;
+        let state = monitor.status();
+        assert_eq!(state.submitted, 0, "failed registration sent a post");
+        assert_eq!(state.publisher_restarts, 1);
+        let state = publisher_frontier(&monitor, 0).await;
+        assert_eq!(
+            (
+                state.publication_attempts,
+                state.outstanding_commands,
+                state.queued
+            ),
+            (0, 0, 0)
+        );
+        assert!(!state.publishing && !state.publication_in_flight);
+        assert!(state.failure.is_none() && state.publisher_joined);
+        assert_eq!(state.metric_errors, 1);
+        assert_eq!(
+            state.last_error,
+            Some(monitor::Error::PublisherMetricConflict(
+                PUBLISHER_METRICS[index]
+            ))
+        );
+        for pos in 0..PUBLISHER_METRICS.len() {
+            let info = registry.metric_info(&publisher_metric(pos));
+            if pos <= index {
+                assert!(info.is_ok());
+            } else {
+                assert_eq!(info, Err(registry::Error::NotFound));
+            }
+        }
+        let name = publisher_metric(index);
+        let Reading::Values(values) = registry
+            .get_value(&name, &Points::default_points())
+            .unwrap()
+        else {
+            panic!("conflicting scalar disabled")
+        };
+        assert_eq!(values[0].1, MetricValue::Integer(73.into()));
+        within(registry.delete(&name).unwrap()).await.unwrap();
+        // Clearing the collision leaves the replacement idle until Start.
+        let state = publisher_frontier(&monitor, 0).await;
+        assert_eq!(state.publication_attempts, 0);
+        monitor.start_publishing().unwrap();
+        until(|| monitor.status().submitted == 1).await;
+        monitor.stop_publishing().unwrap();
+        until(|| !monitor.status().publishing).await;
+        for pos in 0..PUBLISHER_METRICS.len() {
+            assert!(registry.metric_info(&publisher_metric(pos)).is_ok());
+        }
+        let state = monitor.status();
+        assert_eq!(
+            (
+                state.publisher_restarts,
+                state.publication_attempts,
+                state.queued
+            ),
+            (1, 1, 1)
+        );
+        transaction(&running, state.last_transaction.unwrap(), A, 1).await;
+        stop(running).await;
+        assert!(monitor.status().joined);
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn publisher_conflict_honors_the_prior_receipt_and_rejects_queued_work() {
+    use monitor::test_support::PublicationPoint;
+    let lab = lab(true, true);
+    let running = launch(&lab).await;
+    let monitor = running.handle().monitoring().unwrap();
+    let registry = conflicting_publisher_metric(&running, 2).await;
+    let mut held = monitor
+        .publication_probe()
+        .hold_next(PublicationPoint::BeforeReceipt);
+    let client = monitor.clone();
+    let first = tokio::spawn(async move { client.single_transaction().await });
+    within(held.entered()).await.unwrap();
+    monitor.start_publishing().unwrap();
+    let mut pending = Box::pin(monitor.single_transaction());
+    poll_pending(pending.as_mut()).await;
+    monitor.start_publishing().unwrap();
+    until(|| monitor.status().outstanding_commands == 2).await;
+    held.release().unwrap();
+    let hash = within(first).await.unwrap().unwrap();
+    let result = within(pending).await;
+    assert_eq!(
+        result,
+        Err(monitor::Error::PublisherMetricConflict(
+            PUBLISHER_METRICS[2]
+        ))
+    );
+    transaction(&running, hash, A, 1).await;
+    let state = publisher_frontier(&monitor, 1).await;
+    assert_eq!(
+        (
+            state.publisher_restarts,
+            state.publication_attempts,
+            state.queued
+        ),
+        (1, 1, 1)
+    );
+    assert_eq!(state.outstanding_commands, 0);
+    assert!(!state.publishing && !state.publication_in_flight);
+    within(registry.delete(&publisher_metric(2)).unwrap())
+        .await
+        .unwrap();
+    publish(&running, A, 2).await;
+    assert_eq!(monitor.status().submitted, 2);
+    stop(running).await;
+    assert!(monitor.status().publisher_joined && monitor.status().joined);
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn publisher_conflict_reads_live_autostart_and_exhausts_the_restart_limit() {
+    let lab = lab(false, true);
+    let running = launch(&lab).await;
+    let monitor = running.handle().monitoring().unwrap();
+    let _registry = conflicting_publisher_metric(&running, 2).await;
+    patch(&running, json!({"autostart":true}));
+    monitor.start_publishing().unwrap();
+    until(|| {
+        let state = monitor.status();
+        state.failure.is_some() || state.submitted > 0
+    })
+    .await;
+    let state = monitor.status();
+    assert_eq!(
+        state.submitted, 0,
+        "automatic restart published through conflicting metrics"
+    );
+    assert_eq!(state.failure, Some(monitor::Error::RestartExhausted));
+    assert!(within(running.shutdown()).await.is_err());
+    let state = monitor.status();
+    assert_eq!(state.metric_errors, 6);
+    assert_eq!(state.publisher_restarts, 5);
+    assert_eq!(state.outstanding_commands, 0);
+    assert_eq!(state.publication_attempts, 0);
+    assert!(state.publisher_joined && state.joined);
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn publisher_conflict_repair_allows_one_automatic_post_on_the_next_replacement() {
+    let lab = lab(false, true);
+    let running = launch(&lab).await;
+    let monitor = running.handle().monitoring().unwrap();
+    let registry = conflicting_publisher_metric(&running, 2).await;
+    let mut first = monitor.hold_next_publisher_replacement();
+    monitor.start_publishing().unwrap();
+    within(first.entered()).await.unwrap();
+    patch(&running, json!({"autostart":true}));
+    let mut second = monitor.hold_next_publisher_replacement();
+    first.release().unwrap();
+    within(second.entered()).await.unwrap();
+    assert_eq!(monitor.status().publisher_restarts, 1);
+    assert_eq!(monitor.status().publication_attempts, 0);
+    within(registry.delete(&publisher_metric(2)).unwrap())
+        .await
+        .unwrap();
+    second.release().unwrap();
+    let state = publisher_frontier(&monitor, 1).await;
+    assert_eq!(
+        (
+            state.publisher_restarts,
+            state.publication_attempts,
+            state.queued
+        ),
+        (2, 1, 1)
+    );
+    assert_eq!(state.metric_errors, 2);
+    assert!(state.publishing && !state.publication_in_flight);
+    monitor.stop_publishing().unwrap();
+    until(|| !monitor.status().publishing).await;
+    transaction(&running, state.last_transaction.unwrap(), A, 1).await;
+    stop(running).await;
+    assert!(monitor.status().joined);
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn publisher_conflict_stop_during_registration_cancels_prior_and_automatic_posts() {
+    let lab = lab(false, true);
+    let running = launch(&lab).await;
+    let monitor = running.handle().monitoring().unwrap();
+    monitor.start_publishing().unwrap();
+    let prior = publisher_frontier(&monitor, 1).await;
+    assert!(prior.publishing);
+    let registry = running.handle().metrics().unwrap().registry().unwrap();
+    within(registry.delete(&publisher_metric(2)).unwrap())
+        .await
+        .unwrap();
+    conflicting_publisher_metric(&running, 2).await;
+    patch(&running, json!({"autostart":true}));
+    let mut held = monitor.hold_next_publisher_replacement();
+    monitor.start_publishing().unwrap();
+    within(held.entered()).await.unwrap();
+    let mut queued = Box::pin(monitor.single_transaction());
+    poll_pending(queued.as_mut()).await;
+    monitor.start_publishing().unwrap();
+    monitor.stop_publishing().unwrap();
+    assert_eq!(monitor.status().outstanding_commands, 3);
+    held.release().unwrap();
+    assert_eq!(
+        within(queued).await,
+        Err(monitor::Error::PublisherMetricConflict(
+            PUBLISHER_METRICS[2]
+        ))
+    );
+    let state = publisher_frontier(&monitor, 1).await;
+    assert_eq!(state.publisher_restarts, 1);
+    assert_eq!(state.publication_attempts, 1);
+    assert_eq!(state.outstanding_commands, 0);
+    assert!(!state.publishing && !state.publication_in_flight);
+    assert!(state.failure.is_none());
+    stop(running).await;
+    assert!(monitor.status().joined);
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn publisher_conflict_shutdown_keeps_closed_precedence_for_accepted_callers() {
+    let lab = lab(false, true);
+    let running = launch(&lab).await;
+    let monitor = running.handle().monitoring().unwrap();
+    let _registry = conflicting_publisher_metric(&running, 0).await;
+    let mut held = monitor.hold_next_publisher_replacement();
+    monitor.start_publishing().unwrap();
+    within(held.entered()).await.unwrap();
+    let mut queued = Box::pin(monitor.single_transaction());
+    poll_pending(queued.as_mut()).await;
+    let closing = tokio::spawn(running.shutdown());
+    until(|| monitor.status().joining).await;
+    held.release().unwrap();
+    assert_eq!(within(queued).await, Err(monitor::Error::Closed));
+    assert!(within(closing).await.unwrap().unwrap().status().joined);
+    let state = monitor.status();
+    assert_eq!(
+        (
+            state.publisher_restarts,
+            state.publication_attempts,
+            state.outstanding_commands
+        ),
+        (0, 0, 0)
+    );
+    assert!(state.joined && state.publisher_joined && !state.publishing);
+}
+
+#[cfg(feature = "test-support")]
 async fn poll_pending<F: std::future::Future>(mut future: std::pin::Pin<&mut F>) {
     std::future::poll_fn(|cx| {
         assert!(

@@ -121,7 +121,7 @@ async fn registry_failures_log_exact_action_and_metric_and_preserve_good_updates
         .unwrap();
     let mut metrics = within(tokio::task::spawn_blocking(move || {
         metrics.install().unwrap();
-        metrics.start_publisher();
+        metrics.start_publisher().unwrap();
         metrics
     }))
     .await
@@ -215,7 +215,7 @@ async fn missing_publisher_balance_updates_only_an_existing_error_counter() {
     let log = logger.handle();
     let mut metrics = within(tokio::task::spawn_blocking(move || {
         let mut metrics = installed(Some(worker), Some(log));
-        metrics.start_publisher();
+        metrics.start_publisher().unwrap();
         metrics
     }))
     .await
@@ -266,7 +266,7 @@ async fn publisher_post_failures_update_only_the_native_reason_counter() {
     let worker_client = client.clone();
     let mut metrics = within(tokio::task::spawn_blocking(move || {
         let mut metrics = installed(Some(worker_client), None);
-        metrics.start_publisher();
+        metrics.start_publisher().unwrap();
         metrics
     }))
     .await
@@ -385,7 +385,7 @@ async fn publisher_start_only_ensures_its_own_metrics_and_jobs_preserve_deletion
     metrics.value(success, 7);
     let start = |mut metrics: Metrics| {
         tokio::task::spawn_blocking(move || {
-            metrics.start_publisher();
+            metrics.start_publisher().unwrap();
             metrics
         })
     };

@@ -164,6 +164,12 @@ pub(crate) fn statistics_account(
     Ok(bytes.try_into().ok().map(AccountPublicKey))
 }
 
+// Replacement publishers consult the active autostart setting without
+// evaluating unrelated amounts, fees or timers.
+pub(crate) fn publisher_autostart(resolved: &Resolved<'_>) -> Result<bool, Error> {
+    Input::select(resolved, Field::Autostart).boolean("monitoring_publisher_autostart")
+}
+
 // Publisher identity is captured once for a dispatched job.
 pub(crate) struct PublisherIdentity {
     pub public_key: AccountPublicKey,
@@ -236,9 +242,7 @@ impl Settings {
         };
         let PublisherIdentity { secret, .. } =
             PublisherIdentity::with_public(resolved, public_key)?;
-        let autostart = secret.is_some()
-            && Input::select(resolved, Field::Autostart)
-                .boolean("monitoring_publisher_autostart")?;
+        let autostart = secret.is_some() && publisher_autostart(resolved)?;
         let policy = Policy::resolve(resolved);
         // Keep the established eager JSON/embedding domain, but native captured
         // numeric getters are not consumed by activation. No captured field is

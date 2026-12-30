@@ -39,29 +39,31 @@ impl Metrics {
         }
     }
 
-    fn ensure_scalars(&mut self, metrics: &[(&str, Kind)]) {
-        if let Some(c) = self.client.clone() {
-            for &(suffix, kind) in metrics {
-                if let Err(error) = c
-                    .ensure(&name(suffix), kind, true)
-                    .and_then(|t| t.blocking_wait())
-                {
-                    self.failure("create", suffix, error);
-                }
-            }
-        }
-    }
-
-    // aemon_publisher creates this group on start. Neither a single_tx nor
-    // a timer callback re-creates missing metrics between starts.
-    pub fn start_publisher(&mut self) {
-        self.ensure_scalars(&[
+    // aemon_publisher creates this group only on Start. A type mismatch
+    // aborts the handler before it can enqueue a post.
+    pub fn start_publisher(&mut self) -> Result<(), super::Error> {
+        let Some(client) = self.client.clone() else {
+            return Ok(());
+        };
+        for (suffix, kind) in [
             ("publisher.balance", Kind::Gauge),
             ("publisher.post_tx.success", Kind::Counter),
             ("publisher.post_tx.max_adjustment", Kind::Counter),
             ("publisher.post_tx.nonce_too_low", Kind::Counter),
             ("publisher.post_tx.nonce_too_high", Kind::Counter),
-        ]);
+        ] {
+            if let Err(error) = client
+                .ensure(&name(suffix), kind, true)
+                .and_then(|ticket| ticket.blocking_wait())
+            {
+                let conflict = error == registry::Error::TypeMismatch;
+                self.failure("create", suffix, error);
+                if conflict {
+                    return Err(super::Error::PublisherMetricConflict(suffix));
+                }
+            }
+        }
+        Ok(())
     }
 
     // aemon_sup starts TTL, on-chain and statistics in sequence. An

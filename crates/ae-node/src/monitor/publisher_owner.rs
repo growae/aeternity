@@ -82,21 +82,40 @@ impl Timers {
     }
     // Return true when another batch of earlier Starts must be processed
     // before dispatch. Limit registry work to eight Starts per observer poll.
-    pub fn activate(
+    pub fn try_activate(
+        &mut self,
+        now: Instant,
+        single: Option<Instant>,
+        mut register: impl FnMut() -> Result<(), Error>,
+    ) -> Result<bool, (Error, TimerSlot)> {
+        for _ in 0..8 {
+            if !self.start_ready(single) {
+                return Ok(false);
+            }
+            let (_, slot) = self.starts.pop_front().expect("ready Start");
+            if let Err(error) = register() {
+                // This publisher's queued Starts and scheduled self-posts
+                // belong to the failed process. Keep one credit until the
+                // replacement has made its own autostart decision.
+                self.stop();
+                return Err((error, slot));
+            }
+            self.deadlines.entry(now).or_default().push_back(slot);
+        }
+        Ok(self.start_ready(single))
+    }
+    #[cfg(test)]
+    fn activate(
         &mut self,
         now: Instant,
         single: Option<Instant>,
         mut register: impl FnMut(),
     ) -> bool {
-        for _ in 0..8 {
-            if !self.start_ready(single) {
-                return false;
-            }
-            let (_, slot) = self.starts.pop_front().expect("ready Start");
+        self.try_activate(now, single, || {
             register();
-            self.deadlines.entry(now).or_default().push_back(slot);
-        }
-        self.start_ready(single)
+            Ok(())
+        })
+        .unwrap_or_else(|_| unreachable!())
     }
     pub fn became_due(&self, since: Instant, now: Instant) -> bool {
         self.next().is_some_and(|due| since <= due && due <= now)
@@ -277,7 +296,7 @@ impl Publisher {
             .failure = Some(error);
         self.parent.request_shutdown();
     }
-    fn allowed_restart(&self, restarts: &mut RestartBudget) -> bool {
+    pub(super) fn allowed_restart(&self, restarts: &mut RestartBudget) -> bool {
         if !restarts.allow(Instant::now()) {
             return false;
         }
