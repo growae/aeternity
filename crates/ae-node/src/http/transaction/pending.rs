@@ -39,20 +39,39 @@ pub fn pending_list<T: Borrow<SignedTransaction<Transaction>>>(
     let body = list_with(txs, Location::Pending, limits, &budget)?;
     let tree = ceiling - budget.json.get();
     let pending = budget.pending.unwrap();
+    let work = limits.work_bytes - budget.work.get();
+    let output_limit = output_limit(&pending, tree, work, limits.json_bytes)?;
+    Ok(PendingPage { body, output_limit })
+}
+
+fn output_limit(
+    pending: &PendingBudget,
+    tree: usize,
+    work: usize,
+    base: usize,
+) -> Result<usize, Error> {
     let output_limit = tree
         .checked_add(pending.escape_bytes.get())
         .ok_or(Error::ResourceLimit)?;
 
-    // The wire and encoding temporaries for different transactions never
-    // coexist. Keep the largest row's work allowance alongside the entire
-    // tree and output. No work credit is restored to the renderer.
-    let work = limits.work_bytes - budget.work.get();
-    let released = work - pending.peak_row_work.get();
-    let room = pending.remaining.get().saturating_add(released);
-    if output_limit > limits.json_bytes.max(room) {
+    // Preserve the ordinary page bound with a full row of scratch and
+    // twice the tree charge. Escape expansion is needed only after every
+    // row has been built. At that point all wire temporaries are gone and
+    // immutable strings retain only their actual capacities. These credits
+    // never increase the renderer's cumulative work or tree allowances.
+    let ordinary = pending
+        .remaining
+        .get()
+        .saturating_add(work - pending.peak_row_work.get());
+    let expanded = pending
+        .remaining
+        .get()
+        .saturating_add(work)
+        .saturating_add(pending.unused_growth.get());
+    if tree > base.max(ordinary) || output_limit > base.max(expanded) {
         return Err(Error::ResourceLimit);
     }
-    Ok(PendingPage { body, output_limit })
+    Ok(output_limit)
 }
 
 impl PendingPage {
@@ -233,5 +252,38 @@ mod tests {
         assert_eq!(encode(empty, wire.len() - 1), None);
         let extra = serde_json::json!({"transactions":[], "extra":true});
         assert_eq!(encode(extra, 256), None);
+    }
+
+    #[test]
+    fn pending_list_escape_credit_counts_only_unused_string_growth() {
+        let budget = Budget {
+            pending: Some(PendingBudget::default()),
+            ..Budget::strict(200, 400)
+        };
+        let pending = budget.pending.as_ref().unwrap();
+        let mut text = String::with_capacity(100);
+        text.push_str(&"x".repeat(80));
+        let unused = (2 * text.len()).saturating_sub(text.capacity());
+        // Surplus field credit is metadata. Only the string counts here.
+        let value = budget.finalized(text, 144);
+        assert_eq!(pending.unused_growth.get(), unused);
+        assert_eq!(value.as_str().unwrap().len(), 80);
+        // Exactly 200 tree + 400 work units, no unspent construction
+        // capacity, with one quarter of the work in the largest row.
+        pending.peak_row_work.set(100);
+        pending.escape_bytes.set(200 + unused);
+        assert_eq!(output_limit(pending, 200, 400, 1), Ok(400 + unused));
+        pending.escape_bytes.set(201 + unused);
+        assert_eq!(
+            output_limit(pending, 200, 400, 1),
+            Err(Error::ResourceLimit)
+        );
+        // Retain the ordinary bound even if the expansion check alone fits.
+        pending.escape_bytes.set(0);
+        pending.peak_row_work.set(201);
+        assert_eq!(
+            output_limit(pending, 200, 400, 1),
+            Err(Error::ResourceLimit)
+        );
     }
 }

@@ -262,11 +262,69 @@ async fn pending_oracle_full_half_megabyte_queries_match_original_responses() {
 }
 
 #[tokio::test]
+async fn pending_oracle_640_kib_queries_match_native_on_both_listeners() {
+    pending_oracle_listeners(
+        640,
+        Some([
+            (
+                57_681_114,
+                "1bffa74612a8233502e1cde4396d41f0536fb6195f1d5216752d51589ef3d55c",
+            ),
+            (
+                57_681_282,
+                "3669a30fc839ef3ae3cc4c1182ea242a4f2349784133fec9af58e7705689f3a4",
+            ),
+        ]),
+    )
+    .await;
+}
+#[tokio::test]
+async fn pending_oracle_near_pool_limit_match_native_on_both_listeners() {
+    pending_oracle_listeners(
+        682,
+        Some([
+            (
+                61_465_820,
+                "f3b57b7eac27aa8721fc46c03559f16a34c1b13457e379026e02bbe5fa9e9c67",
+            ),
+            (
+                61_465_988,
+                "bccad003e5167f6f68dbc2fa64bc6a4cd5a65e573befcde42e323eca9eaa0684",
+            ),
+        ]),
+    )
+    .await;
+}
+#[tokio::test]
+async fn pending_oracle_mixed_lengths_and_js_separators_match_native_on_both_listeners() {
+    check_pending_oracle_listeners(
+        pending_oracle::mixed_query,
+        Some([
+            (
+                58_086_456,
+                "e364da25eed01634e01def35eb2666aecbe74203c9bb13a4feb740c3e3bffdfb",
+            ),
+            (
+                58_086_624,
+                "c3a66424b0da5eab6e33b2a1f68ffa6a6e79c64c13c2e9049bc5a2d2e29ce227",
+            ),
+        ]),
+    )
+    .await;
+}
+#[tokio::test]
 async fn pending_oracle_over_budget_returns_an_error_without_a_partial_page() {
-    pending_oracle_listeners(640, None).await;
+    pending_oracle_listeners(704, None).await;
 }
 
 async fn pending_oracle_listeners(kib: usize, expected: Option<[(usize, &str); 2]>) {
+    check_pending_oracle_listeners(|_| vec![0; kib << 10], expected).await;
+}
+
+async fn check_pending_oracle_listeners(
+    query: impl Fn(u8) -> Vec<u8>,
+    expected: Option<[(usize, &str); 2]>,
+) {
     let lab = Lab::new();
     let sender = ae_types::AccountPublicKey([1; 32]);
     let account = api::encode(ApiType::AccountPubkey, sender.as_ref());
@@ -282,9 +340,8 @@ async fn pending_oracle_listeners(kib: usize, expected: Option<[(usize, &str); 2
     ready(&mut h).await;
     let workers = h.pow().unwrap().workers().unwrap();
     let pool = workers.bindings().admission.current().unwrap().client;
-    let query = vec![0; kib << 10];
     for nonce in 1..=12 {
-        pool.force_push(pending_oracle::oracle(sender, &query, nonce))
+        pool.force_push(pending_oracle::oracle(sender, &query(nonce), nonce))
             .unwrap()
             .await
             .unwrap();
@@ -305,7 +362,7 @@ async fn pending_oracle_listeners(kib: usize, expected: Option<[(usize, &str); 2
         panic!("expected both pending transaction listeners");
     };
     #[cfg(feature = "test-support")]
-    if kib == 512 {
+    if let Some([(length, digest), _]) = expected {
         let mut writing = output.hold_next();
         let address = public.status().address;
         let get = format!(
@@ -323,7 +380,6 @@ async fn pending_oracle_listeners(kib: usize, expected: Option<[(usize, &str); 2
         assert!(!pending.is_finished());
         assert!(writing.release());
         let (status, _, body) = within(pending).await.unwrap();
-        let (length, digest) = expected.unwrap()[0];
         assert_eq!((status, body.len()), (200, length));
         assert_eq!(hex::encode(ae_crypto::sha256(&body).0), digest);
         within(async {

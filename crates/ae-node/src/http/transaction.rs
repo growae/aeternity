@@ -55,6 +55,7 @@ pub enum Location {
 struct PendingBudget {
     remaining: Cell<usize>,
     escape_bytes: Cell<usize>,
+    unused_growth: Cell<usize>,
     peak_row_work: Cell<usize>,
 }
 
@@ -106,31 +107,43 @@ impl Budget {
         }
         Self::take(&self.json, n)
     }
+    // These finalized strings are moved into the Value tree and never
+    // modified by integer conversion. Only their measured spare growth
+    // allowance can cover JSON escapes, never per-field metadata credit.
+    fn finalized(&self, text: String, width: usize) -> Value {
+        if let Some(pending) = &self.pending {
+            let charged = width.min(text.len());
+            let unused = charged.saturating_mul(2).saturating_sub(text.capacity());
+            pending
+                .unused_growth
+                .set(pending.unused_growth.get().saturating_add(unused));
+        }
+        Value::String(text)
+    }
     fn string(&self, raw: &[u8]) -> Result<Value, Error> {
         self.work(raw.len())?;
-        // A pending oracle query includes both plain text and encoded_tx.
-        // Keep the small field allowance, but measure large strings before
-        // allocating so ordinary text is not charged as all control bytes.
-        let width = if raw.len() <= 64 {
-            raw.len() * 6
+        // Keep the small field allowance. For large fields the width pass
+        // measures both retained UTF-8 and expansion in the output buffer.
+        if raw.len() <= 64 {
+            self.charge(raw.len() * 6 + 64)?;
+            return Ok(Value::String(super::text::binary(raw)));
+        }
+        self.work(raw.len())?;
+        let (text, extra) = super::text::json_widths(raw);
+        let width = if let Some(pending) = &self.pending {
+            let escapes = &pending.escape_bytes;
+            escapes.set(
+                escapes
+                    .get()
+                    .checked_add(extra)
+                    .ok_or(Error::ResourceLimit)?,
+            );
+            text
         } else {
-            self.work(raw.len())?;
-            let (text, extra) = super::text::json_widths(raw);
-            if let Some(pending) = &self.pending {
-                let escapes = &pending.escape_bytes;
-                escapes.set(
-                    escapes
-                        .get()
-                        .checked_add(extra)
-                        .ok_or(Error::ResourceLimit)?,
-                );
-                text
-            } else {
-                text.saturating_add(extra)
-            }
+            text.saturating_add(extra)
         };
         self.charge(width.saturating_add(64))?;
-        Ok(Value::String(super::text::binary(raw)))
+        Ok(self.finalized(super::text::binary_sized(raw, text), text))
     }
     fn number_cost(&self, width: usize) -> Result<(), Error> {
         self.charge(width.saturating_mul(3).saturating_add(64))?;
@@ -144,7 +157,7 @@ impl Budget {
         let decimal = BigUint::from_bytes_be(n.as_bytes()).to_str_radix(10);
         Ok(serde_json::from_str(&decimal).expect("unsigned integer JSON"))
     }
-    fn encoded_cost(&self, kind: ApiType, bytes: &[u8]) -> Result<(), Error> {
+    fn encoded_cost(&self, kind: ApiType, bytes: &[u8]) -> Result<usize, Error> {
         let size = bytes.len();
         let checked = size.saturating_add(4);
         let mut width = size.saturating_mul(2);
@@ -158,11 +171,12 @@ impl Budget {
             checked.saturating_pow(2)
         };
         self.charge(width.saturating_add(128))?;
-        self.work(work)
+        self.work(work)?;
+        Ok(width)
     }
     fn encoded(&self, kind: ApiType, bytes: &[u8]) -> Result<Value, Error> {
-        self.encoded_cost(kind, bytes)?;
-        Ok(Value::String(api::encode(kind, bytes)))
+        let width = self.encoded_cost(kind, bytes)?;
+        Ok(self.finalized(api::encode(kind, bytes), width))
     }
     fn id(&self, id: Id) -> Result<Value, Error> {
         self.charge(160)?;

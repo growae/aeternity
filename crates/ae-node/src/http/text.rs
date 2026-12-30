@@ -24,7 +24,13 @@
 // Call this at JSON emission, after parsing/lookup against the original bytes.
 // Each input byte produces at most three UTF-8 output bytes.
 pub(super) fn binary(bytes: &[u8]) -> String {
-    let mut output = String::with_capacity(bytes.len());
+    binary_sized(bytes, bytes.len())
+}
+
+// The transaction renderer already knows the normalized UTF-8 length.
+// Reserve exactly that size even if replacement characters expand it.
+pub(super) fn binary_sized(bytes: &[u8], capacity: usize) -> String {
+    let mut output = String::with_capacity(capacity);
     visit(bytes, |chunk| output.push_str(chunk));
     output
 }
