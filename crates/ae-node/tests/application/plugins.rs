@@ -3929,3 +3929,221 @@ async fn plugin_rollback_reactivation_needs_fresh_demand_after_a_successful_gate
         assert_eq!(plugin_event_count(&lab, "stop", "slow"), 1);
     }
 }
+
+// The first two requests for flaky decline. The main worker never saw
+// Start, but its prerequisite slow must still stop on the failed request.
+async fn blocked_plugin_branch(
+    lab: &Lab,
+    mode: &str,
+    other: Value,
+    nested: bool,
+) -> (application::Running, plugins::Handle) {
+    for name in ["slow", "flaky", "fast", "second"] {
+        package(lab, name, "1", true, json!([]));
+    }
+    package(
+        lab,
+        "main",
+        "1",
+        true,
+        json!([{"name":"slow"},{"name":"flaky"}]),
+    );
+    package(lab, "other", "1", true, other);
+    let mut roots = vec![
+        "main", "slow", "fast", "flaky", "second", "other", "missing",
+    ];
+    if nested {
+        package(lab, "relay", "1", true, json!([{"name":"main"}]));
+        package(
+            lab,
+            "third",
+            "1",
+            true,
+            json!([{"name":"second"},{"name":"relay"}]),
+        );
+        mark_optional_applications(lab, "other", &["relay"]);
+        roots.extend(["relay", "third"]);
+    }
+    select(lab, &roots);
+    hold_plugin_starts(lab, &["slow", "second"]);
+    let mut config = lab.config();
+    config["system"]["plugins"][3]["config"]["mode"] = json!(mode);
+    lab.write("node.json", &config);
+    let running = launch(plan(lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    while_plugin_starts_held(lab, &handle, &["slow", "second"], "fast").await;
+    until(|| {
+        handle
+            .status()
+            .packages
+            .iter()
+            .any(|p| p.name == "flaky" && p.joined)
+    })
+    .await;
+    assert_eq!(plugin_attempts(lab), 1);
+    release_plugin(lab, "slow", false);
+    assert_rolled_back(&handle, "slow").await;
+    for name in ["main", "relay"]
+        .into_iter()
+        .take(if nested { 2 } else { 1 })
+    {
+        until(|| {
+            handle
+                .status()
+                .packages
+                .iter()
+                .any(|p| p.name == name && p.joined)
+        })
+        .await;
+        let snapshot = handle.status();
+        let row = snapshot.packages.iter().find(|p| p.name == name).unwrap();
+        assert_eq!(
+            row.failure,
+            Some(plugins::Error::DependencyFailed("flaky".into()))
+        );
+        assert!(row.process_id.is_none());
+        assert_eq!(plugin_event_count(lab, "start", name), 0);
+    }
+    assert_eq!(plugin_attempts(lab), 2);
+    assert_eq!(stopped_plugins(lab), ["slow"]);
+    assert_eq!(handle.status().failure, Some(plugins::Error::StartFailed));
+    (running, handle)
+}
+
+#[tokio::test]
+async fn plugin_transitive_reactivation_revisits_unstarted_workers_for_shared_demand() {
+    let lab = lab();
+    let (running, handle) = blocked_plugin_branch(
+        &lab,
+        "decline_twice",
+        json!([{"name":"second"},{"name":"relay"}]),
+        true,
+    )
+    .await;
+    release_plugin(&lab, "second", false);
+    wait_for_plugin_start_results(&handle).await;
+    let status = handle.status();
+    assert_eq!(plugin_attempts(&lab), 3);
+    for p in &status.packages {
+        assert_eq!(p.phase, Phase::Active, "{}", p.name);
+        assert!(p.failure.is_none() && !p.joined);
+        assert_eq!(
+            call(&handle, &p.name, "increment", json!({})).await["counter"],
+            1
+        );
+    }
+    assert!(within(running.shutdown()).await.is_err());
+    assert_eq!(handle.status().failure, Some(plugins::Error::StartFailed));
+    assert!(handle.status().packages.iter().all(|p| p.joined));
+    for name in [
+        "fast", "flaky", "main", "second", "other", "relay", "third", "slow",
+    ] {
+        let count = if name == "slow" { 2 } else { 1 };
+        assert_eq!(plugin_event_count(&lab, "start", name), count);
+        assert_eq!(plugin_event_count(&lab, "stop", name), count);
+    }
+    let stops = stopped_plugins(&lab);
+    let last = |name: &str| stops.iter().rposition(|s| s == name).unwrap();
+    assert!(last("other") < last("relay") && last("third") < last("relay"));
+    assert!(last("relay") < last("main"));
+    assert!(last("main") < last("slow") && last("main") < last("flaky"));
+}
+
+#[tokio::test]
+async fn plugin_transitive_reactivation_preserves_the_new_failure_and_unwinds_both_levels() {
+    let lab = lab();
+    let (running, handle) = blocked_plugin_branch(
+        &lab,
+        "decline_twice",
+        json!([{"name":"second"},{"name":"main"},{"name":"missing"}]),
+        false,
+    )
+    .await;
+    release_plugin(&lab, "second", false);
+    wait_for_plugin_start_results(&handle).await;
+    assert_rolled_back(&handle, "second").await;
+    let status = handle.status();
+    let other = status.packages.iter().find(|p| p.name == "other").unwrap();
+    assert_eq!(
+        other.failure,
+        Some(plugins::Error::DependencyFailed("missing".into()))
+    );
+    assert_eq!(
+        stopped_plugins(&lab),
+        ["slow", "main", "flaky", "slow", "second"]
+    );
+    assert_eq!(plugin_attempts(&lab), 3);
+    assert_eq!(
+        call(&handle, "fast", "increment", json!({})).await["counter"],
+        1
+    );
+    assert!(within(running.shutdown()).await.is_err());
+    assert_eq!(handle.status().failure, Some(plugins::Error::StartFailed));
+}
+
+#[tokio::test]
+async fn plugin_transitive_reactivation_stops_after_a_fresh_refusal() {
+    let lab = lab();
+    let (running, handle) = blocked_plugin_branch(
+        &lab,
+        "decline_always",
+        json!([{"name":"second"},{"name":"main"}]),
+        false,
+    )
+    .await;
+    release_plugin(&lab, "second", false);
+    wait_for_plugin_start_results(&handle).await;
+    assert_rolled_back(&handle, "second").await;
+    assert_rolled_back(&handle, "slow").await;
+    assert_eq!(plugin_attempts(&lab), 3);
+    assert_eq!(plugin_event_count(&lab, "start", "main"), 0);
+    assert_eq!(plugin_event_count(&lab, "stop", "slow"), 2);
+    let status = handle.status();
+    for name in ["main", "other"] {
+        let p = status.packages.iter().find(|p| p.name == name).unwrap();
+        assert_eq!(
+            p.failure,
+            Some(plugins::Error::DependencyFailed("flaky".into()))
+        );
+    }
+    assert!(within(running.shutdown()).await.is_err());
+}
+
+#[tokio::test]
+async fn plugin_transitive_reactivation_requires_a_request_that_reaches_the_branch() {
+    for blocked in [false, true] {
+        let lab = lab();
+        let next = if blocked { "main" } else { "fast" };
+        let (running, handle) = blocked_plugin_branch(
+            &lab,
+            "decline_twice",
+            json!([{"name":"second"},{"name":next}]),
+            false,
+        )
+        .await;
+        release_plugin(&lab, "second", blocked);
+        wait_for_plugin_start_results(&handle).await;
+        assert_eq!(plugin_attempts(&lab), 2);
+        assert_eq!(stopped_plugins(&lab), ["slow"]);
+        assert_eq!(plugin_event_count(&lab, "start", "main"), 0);
+        if blocked {
+            let snapshot = handle.status();
+            let p = snapshot
+                .packages
+                .iter()
+                .find(|p| p.name == "other")
+                .unwrap();
+            assert_eq!(
+                p.failure,
+                Some(plugins::Error::DependencyFailed("second".into()))
+            );
+        } else {
+            assert_eq!(
+                call(&handle, "other", "increment", json!({})).await["counter"],
+                1
+            );
+        }
+        assert!(within(running.shutdown()).await.is_err());
+        assert!(handle.status().packages.iter().all(|p| p.joined));
+    }
+}

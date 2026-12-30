@@ -422,13 +422,16 @@ type Worker<'a> = (
 // Keep a whole rollback group unavailable until every previous process
 // has stopped in reverse order. In particular, a relay must not be able
 // to start a second copy of a prerequisite still draining its last call.
-async fn finish_rollback<'a>(workers: Vec<Worker<'a>>) -> RollbackResult<'a> {
+async fn finish_rollback<'a>(
+    failed: &'a str,
+    workers: Vec<Worker<'a>>,
+) -> (&'a str, RollbackResult<'a>) {
     let mut finished = Vec::with_capacity(workers.len());
     for (package, stop, task) in workers {
         stop.send_replace(true);
         finished.push((package, task.await.unwrap_or(Err(Error::Join))));
     }
-    finished
+    (failed, finished)
 }
 
 async fn supervise(
@@ -475,7 +478,7 @@ async fn supervise(
     let mut starting = FuturesUnordered::new();
     // Each runnable application makes an independent ensure_all_started
     // request. A consumer reaching an edge for the first time can demand
-    // a new start after an explicit refusal or clean rollback. Existing
+    // a new start after a refusal, blocked start or clean rollback. Existing
     // waiters share one result. A restarted chain can revisit an edge,
     // so bound total additional starts as well as simultaneous workers.
     let mut attempted = BTreeMap::new();
@@ -513,9 +516,9 @@ async fn supervise(
                                 (!matches!(status.phase, Phase::Active | Phase::Data))
                                     .then(|| name.clone())
                             })
-                            .map(Ok),
+                            .map(|cause| Ok((cause, restartable.contains_key(name.as_str())))),
                         None => (!package.optional_applications.contains(name))
-                            .then(|| Ok(name.clone())),
+                            .then(|| Ok((name.clone(), false))),
                     })
             };
             let failure = match dependency {
@@ -527,13 +530,25 @@ async fn supervise(
                         if let Some(retry) = restartable.remove(name) {
                             remaining_starts -= 1;
                             settled.remove(name);
+                            // This is a new ensure request. Discard only this
+                            // application's previous traversal and failure.
+                            // Its existing waiters still share one attempt.
+                            attempted.retain(|(consumer, _), _| *consumer != name);
+                            Arc::make_mut(&mut unavailable).remove(name);
                             pending.push_front(retry);
                         }
                     }
                     waiting.entry(name).or_default().push(package);
                     continue;
                 }
-                Some(Ok(name)) => {
+                Some(Ok((name, retryable))) => {
+                    // A blocked consumer never spawned a worker. Its unused
+                    // queue can serve a later request through another branch,
+                    // even when several consumers lie between it and the
+                    // declined leaf. A missing dependency remains terminal.
+                    if retryable && package.executable.is_some() {
+                        restartable.insert(package.name.as_str(), package);
+                    }
                     // A data application can be loaded even when a runnable
                     // consumer must report a failure through it.
                     Arc::make_mut(&mut unavailable).insert(package.name.clone(), name.clone());
@@ -590,7 +605,7 @@ async fn supervise(
         } else {
             let (package, started) = tokio::select! {
                 Some(outcome) = starting.next() => outcome,
-                Some(group) = rollbacks.next() => {
+                Some((failed, group)) = rollbacks.next() => {
                     let group: RollbackResult<'_> = group;
                     for (stopped, result) in group {
                         let name = stopped.name.as_str();
@@ -599,9 +614,6 @@ async fn supervise(
                             Ok(Some(calls)) => {
                                 receivers.insert(stopped.name.clone(), calls);
                                 restartable.insert(name, stopped);
-                                // Any new activation must acquire its own
-                                // prerequisites in declaration order.
-                                attempted.retain(|(consumer, _), _| *consumer != name);
                             }
                             Ok(None) => {}
                             Err(error) => { first_error.get_or_insert(error); }
@@ -609,6 +621,10 @@ async fn supervise(
                         if let Some(dependents) = waiting.remove(name) {
                             pending.extend(dependents);
                         }
+                    }
+                    retiring.remove(failed);
+                    if let Some(dependents) = waiting.remove(failed) {
+                        pending.extend(dependents);
                     }
                     continue;
                 }
@@ -660,7 +676,12 @@ async fn supervise(
                 }
             }
             if !rollback.is_empty() {
-                rollbacks.push(finish_rollback(rollback));
+                // Finish an inner rollback before its callers unwind their
+                // own prerequisites or request another traversal. Independent
+                // groups and unrelated workers remain schedulable.
+                retiring.insert(completed);
+                rollbacks.push(finish_rollback(completed, rollback));
+                continue;
             }
         }
         if let Some(dependents) = waiting.remove(completed) {
@@ -677,7 +698,7 @@ async fn supervise(
         tokio::select! { _ = closing.changed() => {}, _ = tokio::time::sleep(Duration::from_millis(5)) => {} }
     }
     shared.close();
-    while let Some(group) = rollbacks.next().await {
+    while let Some((_, group)) = rollbacks.next().await {
         for (_, result) in group {
             if let Err(error) = result {
                 first_error.get_or_insert(error);
