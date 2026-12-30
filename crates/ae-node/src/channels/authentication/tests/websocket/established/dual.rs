@@ -112,11 +112,21 @@ pub(super) async fn cached(world: &mut Established) {
     let state = world.state().await;
     recovery::leave(world).await;
     world.world.b = recovery::returning(world, true).await;
-    let next_b = token(&next(&mut world.world.b).await);
+    let next_b = startup_token(
+        &world.world.fixture,
+        "cached",
+        "responder",
+        &next(&mut world.world.b).await,
+    );
     assert_ne!(next_b, world.world.b_token);
     world.world.b_token = next_b;
     world.world.a = recovery::returning(world, false).await;
-    let next_a = token(&next(&mut world.world.a).await);
+    let next_a = startup_token(
+        &world.world.fixture,
+        "cached",
+        "initiator",
+        &next(&mut world.world.a).await,
+    );
     assert_ne!(next_a, world.world.a_token);
     world.world.a_token = next_a;
     event(&mut world.world.a, "channels.update").await;

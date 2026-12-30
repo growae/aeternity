@@ -213,35 +213,46 @@ async fn configured_ga_channel_records_phases_frontends_and_listener_ownership()
 
 #[tokio::test]
 async fn full_lifecycle_recording_leaves_websocket_requests_and_ga_updates_running() {
-    let mut world = recorded(
-        3,
-        Limits {
-            records: 1,
-            ..Default::default()
-        },
-    )
-    .await;
-    let application = world
-        .world
-        .fixture
-        .node
-        .handle
-        .information
-        .channel_services
-        .clone();
-    assert_eq!(application.recording().status()["stop"], "record_limit");
-    ping(&mut world.world.a).await;
-    let before = world.state().await;
-    let signed = world.begin().await;
-    signature(&mut world.world.a, "channels.update", &signed).await;
-    world.complete().await;
-    assert_ne!(world.state().await, before);
-    let rows = export(application.recording(), "full");
-    assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0]["stop"], "record_limit");
-    assert_eq!(rows[1]["event"]["component"], "websocket");
-    assert_eq!(rows[1]["event"]["name"], "started");
-    world.stop().await;
+    // The fixture reserves the real listener before the responder connects.
+    // Fill the recorder both at bind and at WebSocket startup.
+    let expected = [
+        ("listener", "bound"),
+        ("listener", "started"),
+        ("websocket", "started"),
+    ];
+    for records in [1, expected.len()] {
+        let mut world = recorded(
+            3,
+            Limits {
+                records,
+                ..Default::default()
+            },
+        )
+        .await;
+        let application = world
+            .world
+            .fixture
+            .node
+            .handle
+            .information
+            .channel_services
+            .clone();
+        assert_eq!(application.recording().status()["stop"], "record_limit");
+        ping(&mut world.world.a).await;
+        let before = world.state().await;
+        let signed = world.begin().await;
+        signature(&mut world.world.a, "channels.update", &signed).await;
+        world.complete().await;
+        assert_ne!(world.state().await, before);
+        let rows = export(application.recording(), "full");
+        assert_eq!(rows.len(), records + 2);
+        assert_eq!(rows[0]["stop"], "record_limit");
+        for (row, (component, name)) in rows[1..=records].iter().zip(expected) {
+            assert_eq!(row["event"]["component"], component);
+            assert_eq!(row["event"]["name"], name);
+        }
+        world.stop().await;
+    }
 }
 
 #[tokio::test]

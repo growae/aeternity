@@ -24,6 +24,15 @@ fn token(up: &J) -> String {
     assert_eq!(up["params"]["data"]["event"], "fsm_up", "{up}");
     up["params"]["data"]["fsm_id"].as_str().unwrap().into()
 }
+fn startup_token(fixture: &Fixture, phase: &str, role: &str, up: &J) -> String {
+    if up["params"]["data"]["event"] != "fsm_up" {
+        panic!(
+            "{phase} {role} expected fsm_up, received {up}, channels={:?}",
+            fixture.node.handle.channels()
+        );
+    }
+    token(up)
+}
 fn native() -> J {
     serde_json::from_str(include_str!(
         "../../../../tests/fixtures/erlang_channel_signature_cast.json"
@@ -76,6 +85,50 @@ async fn ping(socket: &mut Socket) {
     assert_eq!(reply["id"], "ping", "{reply}");
     assert_eq!(reply["result"], json!({"action":"system","tag":"pong"}));
 }
+async fn listen_websocket(
+    fixture: &mut Fixture,
+    operation_timeout: Duration,
+) -> std::net::SocketAddr {
+    fixture
+        .node
+        .running
+        .as_mut()
+        .unwrap()
+        .listen_configured_http(
+            crate::http::ConfiguredLimits {
+                timeout: operation_timeout,
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap()[4]
+        .status()
+        .address
+}
+
+async fn connect_fresh(
+    address: std::net::SocketAddr,
+    role: &str,
+    port: u16,
+    (initiator, responder): (ae_types::AccountPublicKey, ae_types::AccountPublicKey),
+    keep_responder: bool,
+    [initiator_amount, responder_amount]: [u64; 2],
+    (depth_strategy, depth_value): (&str, u64),
+) -> Socket {
+    let keep = role == "responder" && keep_responder;
+    let query = format!(
+        "protocol=json-rpc&role={role}&host=127.0.0.1&port={port}&initiator_id={}&responder_id={}&initiator_amount={initiator_amount}&responder_amount={responder_amount}&channel_reserve=1&push_amount=0&lock_period=5&minimum_depth_strategy={depth_strategy}&minimum_depth={depth_value}&keep_running={keep}&fee=100000000000000&log_keep=64",
+        api::encode(ApiType::AccountPubkey, &initiator.0),
+        api::encode(ApiType::AccountPubkey, &responder.0)
+    );
+    let stream = TcpStream::connect(address).await.unwrap();
+    tokio_tungstenite::client_async(format!("ws://{address}/channel?{query}"), stream)
+        .await
+        .unwrap()
+        .0
+}
+
 impl World {
     async fn new(abi: u64) -> Self {
         Self::with_timeout(abi, Duration::from_secs(10)).await
@@ -124,50 +177,48 @@ impl World {
         operation_timeout: Duration,
         (initiator, responder): (ae_types::AccountPublicKey, ae_types::AccountPublicKey),
         keep_responder: bool,
-        [initiator_amount, responder_amount]: [u64; 2],
-        (depth_strategy, depth_value): (&str, u64),
+        amounts: [u64; 2],
+        depth: (&str, u64),
     ) -> Self {
-        let address = fixture
-            .node
-            .running
-            .as_mut()
-            .unwrap()
-            .listen_configured_http(
-                crate::http::ConfiguredLimits {
-                    timeout: operation_timeout,
-                    ..Default::default()
-                },
-                None,
-            )
-            .await
-            .unwrap()[4]
-            .status()
-            .address;
-        let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = reserved.local_addr().unwrap().port();
-        drop(reserved);
-        let query = |role| {
-            let keep = role == "responder" && keep_responder;
-            format!(
-                "protocol=json-rpc&role={role}&host=127.0.0.1&port={port}&initiator_id={}&responder_id={}&initiator_amount={initiator_amount}&responder_amount={responder_amount}&channel_reserve=1&push_amount=0&lock_period=5&minimum_depth_strategy={depth_strategy}&minimum_depth={depth_value}&keep_running={keep}&fee=100000000000000&log_keep=64",
-                api::encode(ApiType::AccountPubkey, &initiator.0),
-                api::encode(ApiType::AccountPubkey, &responder.0)
+        let address = listen_websocket(&mut fixture, operation_timeout).await;
+        // Keep the actual listener bound until the responder owns it. Closing a
+        // temporary socket first lets a concurrent fixture take the same port.
+        let services = &fixture.node.handle.information.channel_services;
+        let reservation = services.reserve_responder_listener();
+        let listener = reservation.local_addr();
+        let connect = |role| {
+            connect_fresh(
+                address,
+                role,
+                listener.port(),
+                (initiator, responder),
+                keep_responder,
+                amounts,
+                depth,
             )
         };
-        let connect = |query: String| async move {
-            let stream = TcpStream::connect(address).await.unwrap();
-            tokio_tungstenite::client_async(format!("ws://{address}/channel?{query}"), stream)
-                .await
+        let mut b = connect("responder").await;
+        let b_token = startup_token(&fixture, "fresh", "responder", &next(&mut b).await);
+        assert!(reservation.is_live());
+        let owners = || {
+            services
+                .status()
                 .unwrap()
-                .0
+                .listeners
+                .bindings
+                .into_iter()
+                .find(|binding| binding.address == listener)
+                .expect("responder listener")
+                .owners
         };
-        let mut b = connect(query("responder")).await;
-        let b_token = token(&next(&mut b).await);
+        assert_eq!(owners(), 2);
+        drop(reservation);
+        assert_eq!(owners(), 1);
         let hub = &fixture.node.handle.information.channel_registry;
         let existing = hub.retained_residents().unwrap();
         assert_eq!(existing.len(), 1);
-        let mut a = connect(query("initiator")).await;
-        let a_token = token(&next(&mut a).await);
+        let mut a = connect("initiator").await;
+        let a_token = startup_token(&fixture, "fresh", "initiator", &next(&mut a).await);
         let report = event(&mut a, "channels.sign.initiator_sign").await;
         assert_eq!(
             event(&mut b, "channels.info").await["params"]["data"]["event"],

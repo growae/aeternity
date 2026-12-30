@@ -10,6 +10,16 @@ mod recording;
 mod socket_cleanup;
 mod task_loss;
 
+impl Handle {
+    pub(in crate::channels) fn reserve_responder_listener(&self) -> manager::Lease {
+        let settings = &self.0.settings;
+        settings
+            .listeners
+            .acquire(std::net::SocketAddr::new(settings.bind, 0))
+            .expect("reserve an ephemeral channel listener")
+    }
+}
+
 #[derive(Default)]
 pub(super) struct TaskControl(Mutex<TaskState>);
 #[derive(Default)]
