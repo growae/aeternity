@@ -902,7 +902,21 @@ impl Driver {
                                 self.deadline(),
                             )
                             .await
-                            .map_err(|e| Error::Authentication(Box::new(e)))?;
+                            .map_err(|e| {
+                                if let AsyncError::Protocol(core::exchange::Failure::Update(
+                                    error,
+                                )) = &e
+                                {
+                                    let limits =
+                                        self.config.authentication.decode(Decode::default());
+                                    owned.update_exit = client::ExitReason::update_frame_exit(
+                                        error,
+                                        &message.updates,
+                                        limits.transaction.rlp,
+                                    );
+                                }
+                                Error::Authentication(Box::new(e))
+                            })?;
                         self.reports
                             .set_channel(exchange.channel().ok_or(Error::Configuration)?)
                             .map_err(|e| Error::Client(Box::new(e)))?;

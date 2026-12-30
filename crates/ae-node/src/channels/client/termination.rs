@@ -1,5 +1,6 @@
 use super::*;
 use crate::channels::run_limit::RunLimit;
+use ae_codec::rlp::{self, DecodeError, DecodeLimits, Rlp};
 use ae_tx::channels::UpdateFieldMismatch;
 use num_bigint::BigInt;
 
@@ -41,6 +42,54 @@ pub enum ExitReason {
     Local(String),
 }
 impl ExitReason {
+    // Revisit a failed decode only with its original limits. An intact
+    // frame lets the caller continue to the next record or nested envelope.
+    // A different failure or a local resource limit has no native term.
+    pub(in crate::channels) fn inspect_frame<'a>(
+        input: &'a [u8],
+        limits: DecodeLimits,
+        expected: Option<DecodeError>,
+    ) -> Option<Result<Rlp<'a>, Self>> {
+        let reason = match rlp::decode_one_detailed(input, limits) {
+            Ok(frame) if frame.tail.is_empty() => return Some(Ok(frame.value)),
+            Ok(frame) if expected == Some(DecodeError::TrailingBytes) => match frame.value {
+                Rlp::Bytes(_) => Self::TrailingBinary(Arc::from(input)),
+                Rlp::List(_) => Self::TrailingList(Arc::from(input)),
+            },
+            Err(failure) if expected == Some(failure.error) => match failure.error {
+                DecodeError::Truncated | DecodeError::LengthOverflow => {
+                    Self::BadmatchBinary(Arc::from(failure.remainder?))
+                }
+                DecodeError::LeadingZeroLength => Self::Exception("leading_zeroes_in_size".into()),
+                DecodeError::EmptyInput => Self::Exception("function_clause".into()),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some(Err(reason))
+    }
+
+    pub(in crate::channels) fn update_frame_exit(
+        error: &ae_tx::Error,
+        records: &[&[u8]],
+        limits: DecodeLimits,
+    ) -> Option<Self> {
+        let ae_tx::Error::Object(ae_codec::object::ObjectError::Rlp(cause)) = error else {
+            return None;
+        };
+        if *cause == DecodeError::ResourceLimit {
+            return None;
+        }
+        // The funding exchange retains only the cause. Stop at the same
+        // first failed record and copy just the bytes needed for the term.
+        for record in records {
+            if let Err(reason) = Self::inspect_frame(record, limits, Some(*cause))? {
+                return Some(reason);
+            }
+        }
+        None
+    }
+
     pub fn trailing_binary_term(&self) -> Option<(&'static str, &[u8], &[u8], &[u8])> {
         let Self::TrailingBinary(input) = self else {
             return None;

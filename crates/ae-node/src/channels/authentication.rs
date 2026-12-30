@@ -77,7 +77,7 @@ impl Default for Limits {
     }
 }
 impl Limits {
-    fn decode(self, mut decode: Decode<'_>) -> Decode<'_> {
+    pub(super) fn decode(self, mut decode: Decode<'_>) -> Decode<'_> {
         decode.transaction.rlp.max_input_bytes = decode
             .transaction
             .rlp

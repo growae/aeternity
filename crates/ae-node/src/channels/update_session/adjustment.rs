@@ -336,6 +336,13 @@ impl Session {
             changes.push(
                 Update::decode_with_limits(update, self.config.execution.transaction.rlp).map_err(
                     |error| {
+                        if let Some(reason) = client::ExitReason::update_frame_exit(
+                            &error,
+                            &[*update],
+                            self.config.execution.transaction.rlp,
+                        ) {
+                            return Error::AdjustmentException(reason);
+                        }
                         if matches!(error, ae_tx::Error::UnsupportedVersion) {
                             return Error::AdjustmentException(client::ExitReason::Exception(
                                 "function_clause".into(),

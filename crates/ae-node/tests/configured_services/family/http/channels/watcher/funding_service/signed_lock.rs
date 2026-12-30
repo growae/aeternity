@@ -347,6 +347,19 @@ async fn funding_rejections_distinguish_transaction_decode_errors_in_both_callba
     }
 }
 #[tokio::test]
+async fn peer_funding_update_frames_preserve_native_exit_and_history() {
+    for record in adjustment_flow::Record::FRAMES {
+        for info in [true, false] {
+            super::run(Case::SignedLock(Options::Early(
+                Early::UpdateRecord(record),
+                info,
+            )))
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn funding_rejections_preserve_update_record_exceptions_before_transaction_decoding() {
     use adjustment_flow::Record;
     for record in [
@@ -1283,6 +1296,12 @@ impl Early {
                 Self::WrongUpdate | Self::UpdateRecord(adjustment_flow::Record::LegacyMeta),
                 AsyncError::Protocol(Failure::Update(ae_tx::Error::UnsupportedVersion)),
             ) => (),
+            (Self::UpdateRecord(record), AsyncError::Protocol(Failure::Update(error))) => {
+                assert_eq!(
+                    error,
+                    &ae_tx::channels::Update::decode(&record.sample().0).unwrap_err()
+                );
+            }
             (Self::UpdateRecord(record), AsyncError::Protocol(Failure::UpdateFields(fields))) => {
                 assert_eq!(
                     ExitReason::IllegalTemplateOrValues(fields.clone()),

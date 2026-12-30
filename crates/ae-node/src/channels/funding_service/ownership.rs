@@ -11,6 +11,7 @@ type Operation<T> = Pin<Box<dyn Future<Output = Result<T, core::Error>> + Send>>
 pub(super) struct Owned {
     pub start: Option<opening::Start>,
     pub opening_history: Option<client::Prepared>,
+    pub update_exit: Option<client::ExitReason>,
     pub connecting: Option<Operation<core::Pending>>,
     pub responder: Option<Box<core::Responder>>,
     pub attaching: Option<Operation<core::AttachmentOutcome>>,
@@ -160,7 +161,10 @@ impl Driver {
             }),
             Err(error) => {
                 let reason = match &error {
-                    Error::Authentication(error) => self.peer_funding_exit(error).await,
+                    Error::Authentication(error) => match owned.update_exit.take() {
+                        Some(reason) => reason,
+                        None => self.peer_funding_exit(error).await,
+                    },
                     Error::Exchange(failure) => {
                         if let Some((reason, channel, sender)) = owned.rejected_lock(failure) {
                             // The terminal owner still holds the client and transport.

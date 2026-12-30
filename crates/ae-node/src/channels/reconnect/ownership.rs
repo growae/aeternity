@@ -64,7 +64,7 @@ fn transaction_exit(
     use ae_codec::{
         object::{ObjectError, ObjectTag},
         rlp::{
-            self, DecodeError,
+            DecodeError,
             Rlp::{Bytes, List},
         },
     };
@@ -81,30 +81,10 @@ fn transaction_exit(
     let mut layers = limits.max_layers;
     let mut signed = true;
     loop {
-        let decoded = match rlp::decode_one_detailed(input, limits.rlp) {
-            Ok(v) => v,
-            Err(failure) if Some(failure.error) == expected => {
-                return match failure.error {
-                    DecodeError::Truncated | DecodeError::LengthOverflow => {
-                        Some(ExitReason::BadmatchBinary(Arc::from(failure.remainder?)))
-                    }
-                    DecodeError::LeadingZeroLength => {
-                        Some(ExitReason::Exception("leading_zeroes_in_size".into()))
-                    }
-                    DecodeError::EmptyInput => {
-                        Some(ExitReason::Exception("function_clause".into()))
-                    }
-                    _ => None,
-                };
-            }
-            Err(_) => return None,
+        let decoded = match ExitReason::inspect_frame(input, limits.rlp, expected)? {
+            Ok(value) => value,
+            Err(reason) => return Some(reason),
         };
-        if !decoded.tail.is_empty() {
-            return (expected == Some(DecodeError::TrailingBytes)).then(|| match decoded.value {
-                Bytes(_) => ExitReason::TrailingBinary(Arc::from(input)),
-                List(_) => ExitReason::TrailingList(Arc::from(input)),
-            });
-        }
         // Native checks all four template fields before comparing the tag,
         // version or signature lengths. The inner signed envelope can fail
         // independently of an enclosing fee payer or GA transaction.
@@ -114,7 +94,7 @@ fn transaction_exit(
         {
             return (error == &cause).then(|| ExitReason::SignedEnvelope(Arc::from(input)));
         }
-        let List(fields) = decoded.value else {
+        let List(fields) = decoded else {
             return None;
         };
         input = if signed {

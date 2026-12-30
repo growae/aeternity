@@ -427,8 +427,23 @@ pub(super) enum Record {
     MissingMeta,
     MissingAmount,
     ExtraMeta,
+    JoinedMeta,
+    ScalarPrefix,
+    ShortValue,
+    ShortHeader,
+    LeadingZero,
+    Empty,
 }
 impl Record {
+    pub(super) const FRAMES: [Self; 6] = [
+        Self::JoinedMeta,
+        Self::ScalarPrefix,
+        Self::ShortValue,
+        Self::ShortHeader,
+        Self::LeadingZero,
+        Self::Empty,
+    ];
+
     pub(super) fn sample(self) -> (Vec<u8>, ae_node::channels::client::ExitReason) {
         use ae_codec::{
             object::{Field, FieldType},
@@ -450,6 +465,40 @@ impl Record {
             panic!("update record")
         };
         let reason = match self {
+            Self::JoinedMeta => {
+                // OTP encoded op_meta(<<"prior">>) twice in one update slot.
+                assert_eq!(hex::encode(&bytes), "ca82024002857072696f72");
+                let pair = bytes.repeat(2);
+                let reason = ExitReason::TrailingList(Arc::from(pair.as_slice()));
+                assert_eq!(
+                    reason.trailing_list_term(),
+                    Some(("trailing", fields, pair.as_slice(), bytes.as_slice()))
+                );
+                return (pair, reason);
+            }
+            Self::ScalarPrefix => {
+                let joined = [&[7][..], bytes.as_slice()].concat();
+                let reason = ExitReason::TrailingBinary(Arc::from(joined.as_slice()));
+                assert_eq!(
+                    reason.trailing_binary_term(),
+                    Some(("trailing", &[7][..], joined.as_slice(), bytes.as_slice()))
+                );
+                return (joined, reason);
+            }
+            Self::ShortValue => {
+                return (
+                    vec![0x84, 2, 3],
+                    ExitReason::BadmatchBinary(Arc::from([2, 3])),
+                );
+            }
+            Self::ShortHeader => return (vec![0xff], ExitReason::BadmatchBinary(Arc::from([]))),
+            Self::LeadingZero => {
+                return (
+                    vec![0xb8, 0],
+                    ExitReason::Exception("leading_zeroes_in_size".into()),
+                );
+            }
+            Self::Empty => return (vec![], ExitReason::Exception("function_clause".into())),
             Self::LegacyMeta => {
                 fields[1] = Rlp::Bytes(&[1]);
                 ExitReason::Exception("function_clause".into())
@@ -491,6 +540,20 @@ impl Record {
             }
         };
         (rlp::encode(&Rlp::List(fields)), reason)
+    }
+}
+
+#[tokio::test]
+async fn peer_adjustment_update_frames_preserve_native_exit_and_history() {
+    for role in [Role::Initiator, Role::Responder] {
+        for kind in [Change::Deposit, Change::Withdraw] {
+            for record in Record::FRAMES {
+                super::run(super::Case::AdjustmentFailure(Failure::Record(
+                    role, kind, record,
+                )))
+                .await;
+            }
+        }
     }
 }
 
@@ -1427,9 +1490,12 @@ pub(super) async fn failure(
                     deadline(),
                 )
                 .unwrap();
-            assert!(matches!(
-                a.finish(deadline()).await,
-                Err(service::Error::ProtocolError)
+            let Err(service::Error::Round(error)) = a.finish(deadline()).await else {
+                panic!("expected the update decoder to terminate before transaction validation")
+            };
+            assert!(matches!(error.as_ref(),
+                ae_node::channels::update_session::Error::AdjustmentException(reason)
+                if reason.badmatch_binary_term()==Some(("badmatch",&[][..]))
             ));
         }
         Failure::Protocol {
