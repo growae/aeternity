@@ -50,6 +50,9 @@ pub enum Update {
 pub enum UpdateFieldMismatch {
     Missing(Vec<Field>),
     ExtraBinary(Vec<u8>),
+    // One RLP list of the unconsumed values, preserving nested lists and
+    // empty binaries without retaining the input or a decoded tree.
+    ExtraValues(Vec<u8>),
 }
 impl UpdateFieldMismatch {
     pub fn from_error(error: &Error, bytes: &[u8], limits: DecodeLimits) -> Option<Self> {
@@ -67,8 +70,9 @@ impl UpdateFieldMismatch {
             return Some(Self::Missing(schema.split_off(envelope.fields.len())));
         }
         match &envelope.fields[schema.len()..] {
+            [] => None,
             [ae_codec::rlp::Rlp::Bytes(value)] => Some(Self::ExtraBinary(value.to_vec())),
-            _ => None,
+            values => Some(Self::ExtraValues(ae_codec::rlp::encode_list(values))),
         }
     }
 }

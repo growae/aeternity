@@ -300,6 +300,78 @@ fn wrapped_force_progress_preserves_explicit_name_atom_profile() {
 }
 
 #[test]
+fn nested_update_suffix_preserves_only_unconsumed_values_within_decode_limits() {
+    use ae_codec::{
+        object::ObjectError,
+        rlp::{self, DecodeLimits, Rlp},
+    };
+    use ae_tx::{Error, channels::UpdateFieldMismatch};
+    let prefix = Update::Meta {
+        data: b"prior".to_vec(),
+    }
+    .encode();
+    let Rlp::List(fields) = rlp::decode(&prefix).unwrap() else {
+        unreachable!()
+    };
+    let count = Error::Object(ObjectError::FieldCount);
+    for extra in [
+        vec![Rlp::List(vec![])],
+        vec![Rlp::Bytes(&[5]), Rlp::Bytes(&[6])],
+        vec![Rlp::List(vec![Rlp::Bytes(&[1]), Rlp::Bytes(&[2])])],
+        vec![
+            Rlp::Bytes(b"memo"),
+            Rlp::Bytes(b""),
+            Rlp::List(vec![
+                Rlp::List(vec![Rlp::Bytes(&[3, 4])]),
+                Rlp::List(vec![]),
+            ]),
+        ],
+    ] {
+        let mut record = fields.clone();
+        record.extend_from_slice(&extra);
+        let raw = rlp::encode_list(&record);
+        // Normal transaction decoding continues to reject all these records.
+        assert_eq!(Update::decode(&raw), Err(count.clone()));
+        let diagnose = |limits| UpdateFieldMismatch::from_error(&count, &raw, limits);
+        let Some(UpdateFieldMismatch::ExtraValues(values)) = diagnose(DecodeLimits::default())
+        else {
+            panic!("missing trailing values")
+        };
+        assert_eq!(rlp::decode(&values).unwrap(), Rlp::List(extra));
+        assert!(values.len() < raw.len());
+        for limits in [
+            DecodeLimits {
+                max_input_bytes: raw.len() - 1,
+                ..Default::default()
+            },
+            DecodeLimits {
+                max_items: fields.len(),
+                ..Default::default()
+            },
+            DecodeLimits {
+                max_depth: 0,
+                ..Default::default()
+            },
+        ] {
+            assert_eq!(diagnose(limits), None);
+        }
+        assert_eq!(
+            UpdateFieldMismatch::from_error(&Error::ResourceLimit, &raw, Default::default()),
+            None
+        );
+    }
+    // An earlier field failure has priority over any unconsumed suffix.
+    let mut invalid = fields;
+    invalid[2] = Rlp::List(vec![]);
+    invalid.push(Rlp::List(vec![]));
+    let raw = rlp::encode_list(&invalid);
+    assert_eq!(
+        UpdateFieldMismatch::from_error(&count, &raw, Default::default()),
+        None
+    );
+}
+
+#[test]
 fn update_record_diagnostics_retain_only_the_unconsumed_fields_and_obey_decode_limits() {
     use ae_codec::{
         object::ObjectError,

@@ -347,6 +347,19 @@ async fn funding_rejections_distinguish_transaction_decode_errors_in_both_callba
     }
 }
 #[tokio::test]
+async fn nested_update_suffix_survives_funding_termination_with_or_without_info() {
+    for record in adjustment_flow::Record::SUFFIXES {
+        for info in [true, false] {
+            super::run(Case::SignedLock(Options::Early(
+                Early::UpdateRecord(record),
+                info,
+            )))
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn peer_funding_update_frames_preserve_native_exit_and_history() {
     for record in adjustment_flow::Record::FRAMES {
         for info in [true, false] {

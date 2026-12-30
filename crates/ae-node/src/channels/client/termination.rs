@@ -175,7 +175,8 @@ impl ExitReason {
             | Self::TrailingBinary(bytes) => bytes.len().saturating_add(64),
             Self::TransactionDecode(_) => std::mem::size_of::<ae_tx::Error>().saturating_add(64),
             Self::IllegalTemplateOrValues(fields) => match fields.as_ref() {
-                UpdateFieldMismatch::ExtraBinary(bytes) => 64usize.saturating_add(bytes.len()),
+                UpdateFieldMismatch::ExtraBinary(bytes)
+                | UpdateFieldMismatch::ExtraValues(bytes) => 64usize.saturating_add(bytes.len()),
                 UpdateFieldMismatch::Missing(template) => {
                     template.iter().fold(64usize, |n, field| {
                         // The only nested update field is a single list of integers.

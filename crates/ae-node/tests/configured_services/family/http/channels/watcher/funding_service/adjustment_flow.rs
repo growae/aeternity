@@ -427,6 +427,10 @@ pub(super) enum Record {
     MissingMeta,
     MissingAmount,
     ExtraMeta,
+    ExtraEmptyList,
+    ExtraBinaries,
+    ExtraList,
+    ExtraMixed,
     JoinedMeta,
     ScalarPrefix,
     ShortValue,
@@ -435,6 +439,12 @@ pub(super) enum Record {
     Empty,
 }
 impl Record {
+    pub(super) const SUFFIXES: [Self; 4] = [
+        Self::ExtraEmptyList,
+        Self::ExtraBinaries,
+        Self::ExtraList,
+        Self::ExtraMixed,
+    ];
     pub(super) const FRAMES: [Self; 6] = [
         Self::JoinedMeta,
         Self::ScalarPrefix,
@@ -532,6 +542,29 @@ impl Record {
                     },
                 ])))
             }
+            Self::ExtraEmptyList | Self::ExtraBinaries | Self::ExtraList | Self::ExtraMixed => {
+                // One list containing exactly the values left by the native
+                // metadata template, after the "prior" field was consumed.
+                let suffix = match self {
+                    Self::ExtraEmptyList => "c1c0",
+                    Self::ExtraBinaries => "c20506",
+                    Self::ExtraList => "c3c20102",
+                    Self::ExtraMixed => "cc846d656d6f80c5c3820304c0",
+                    _ => unreachable!(),
+                };
+                let encoded = hex::decode(suffix).unwrap();
+                let Rlp::List(values) = rlp::decode(&encoded).unwrap() else {
+                    unreachable!()
+                };
+                fields.extend(values);
+                let record = rlp::encode_list(&fields);
+                return (
+                    record,
+                    ExitReason::IllegalTemplateOrValues(Arc::new(
+                        UpdateFieldMismatch::ExtraValues(encoded),
+                    )),
+                );
+            }
             Self::ExtraMeta => {
                 fields.push(Rlp::Bytes(&[5]));
                 ExitReason::IllegalTemplateOrValues(Arc::new(UpdateFieldMismatch::ExtraBinary(
@@ -540,6 +573,20 @@ impl Record {
             }
         };
         (rlp::encode(&Rlp::List(fields)), reason)
+    }
+}
+
+#[tokio::test]
+async fn nested_update_suffix_survives_adjustment_termination_in_both_roles() {
+    for role in [Role::Initiator, Role::Responder] {
+        for kind in [Change::Deposit, Change::Withdraw] {
+            for record in Record::SUFFIXES {
+                super::run(super::Case::AdjustmentFailure(Failure::Record(
+                    role, kind, record,
+                )))
+                .await;
+            }
+        }
     }
 }
 
