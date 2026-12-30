@@ -26,10 +26,10 @@ fn empty() -> Trees {
 }
 
 // Mainnet headers are contiguous. The original OTP run supplies the fee
-// closures through 31788 and the two later fraud reports needed for payout.
+// closures through 31968 and the two later fraud reports needed for payout.
 fn headers() -> Vec<KeyHeader> {
     let raw = include_bytes!("fixtures/roma_maturity_headers.bin");
-    assert_eq!(raw.len(), 1935 * 364);
+    assert_eq!(raw.len(), 2115 * 364);
     let mut keys = Vec::new();
     let mut previous = None;
     for bytes in raw.chunks_exact(364) {
@@ -46,7 +46,7 @@ fn headers() -> Vec<KeyHeader> {
         previous = Some(h.hash().unwrap());
         keys.push(h);
     }
-    assert_eq!(keys.len(), 1935);
+    assert_eq!(keys.len(), 2115);
     keys
 }
 
@@ -348,6 +348,82 @@ fn roma_delays_the_436_ae_subsidy_until_31928_and_pays_every_fee_group() {
     assert_eq!(check_awards(&rows), (0, 35, 0, vec![]));
 }
 
+#[test]
+fn roma_token_receipts_round_each_payment_before_combining_beneficiaries() {
+    let rows: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/roma_token_maturities.json")).unwrap();
+    assert_eq!(rows.len(), 59);
+    let mut groups = Vec::new();
+    let mut spends = Vec::new();
+    let mut sum = 0;
+    for row in &rows {
+        let paid = row["paid_at"].as_u64().unwrap();
+        let closed = row["closed"].as_u64().unwrap();
+        sum += closed;
+        let recipients = expected_events(row).len();
+        if !row["calls"].as_array().unwrap().is_empty() {
+            let (amount, reverted) = close(row);
+            assert_eq!(reverted, 0);
+            let gas = amount.to_u64().unwrap() - row["fees"].as_u64().unwrap();
+            groups.push((
+                paid,
+                gas,
+                closed * 2 / 5,
+                closed - closed * 2 / 5,
+                recipients,
+            ));
+        }
+        for charge in row["large"].as_array().unwrap() {
+            let raw = bytes(&charge["raw"]);
+            let signed = ae_tx::SignedTransaction::<ae_tx::Transaction>::decode(&raw).unwrap();
+            assert_eq!(signed.encode(), raw);
+            assert_eq!(hex::encode(signed.hash().0), charge["hash"]);
+            let ae_tx::TransactionLeaf::Spend(spend) = signed.transaction().leaf() else {
+                panic!("expected a spend")
+            };
+            let height = row["height"].as_u64().unwrap() - 1;
+            signed
+                .verify_signers(
+                    &[spend.sender()],
+                    &NetworkProfile::mainnet(),
+                    ae_protocol::Protocol::Roma,
+                    false,
+                )
+                .unwrap();
+            let price = signed
+                .transaction()
+                .view()
+                .pricing(&height.into(), ae_protocol::Protocol::Roma);
+            let fee = spend.fee().to_u64().unwrap();
+            assert_eq!(fee, charge["fee"]);
+            assert_eq!(
+                price.minimum_fee,
+                charge["minimum"].as_u64().unwrap().into()
+            );
+            spends.push((paid, fee, closed - fee, recipients));
+        }
+    }
+    assert_eq!(
+        groups,
+        [
+            (32_074, 3_020, 739_176, 1_108_764, 1),
+            (32_078, 5_859, 2_378_831, 3_568_248, 1),
+            (32_088, 11_045, 1_638_782, 2_458_173, 1),
+            (32_095, 2_109, 814_195, 1_221_294, 2),
+        ]
+    );
+    assert_eq!(
+        spends,
+        [
+            (31_984, 5_000_000_000_000_000, 0, 1),
+            (32_116, 5_000_000_000_000_000, 1_757_870, 1),
+            (32_117, 1_000_000_000_000, 0, 2),
+        ]
+    );
+    assert_eq!(sum, 10_001_000_037_758_993);
+    assert_eq!(check_awards(&rows), (7, 78, 2, vec![]));
+}
+
 fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
     let headers = headers();
     let mut history = rewards::History::new();
@@ -486,10 +562,11 @@ fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
             .unwrap()
             .0;
         assert_eq!(award.distribution.first, first);
-        if let [first, second] = row["calls"].as_array().unwrap().as_slice() {
-            // Omit each receipt separately, including when both gas charges
-            // differ. The award must no longer match the archived accounts.
-            for receipt in [first, second] {
+        // Omit each individual receipt. A merged beneficiary must still see
+        // the sum of every call's gas after both fee shares are rounded.
+        let receipts = row["calls"].as_array().unwrap();
+        if receipts.len() > 1 {
+            for receipt in receipts {
                 let call = Call::deserialize([0; 32], &bytes(receipt)).unwrap();
                 let mut partial = accounts(row, "before");
                 history.get_mut(&closed).unwrap().fees =
