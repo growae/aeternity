@@ -1543,12 +1543,18 @@ impl Driver {
                         continue;
                     }
                     if let Kind::Attach(peer) = &mut command.kind {
-                        // A routed attach is still an attach_responder call. Keep
-                        // its first frame and ticket together through transitions,
-                        // just like the listener's pending attachment.
-                        if state.postpones_unhandled_call() {
-                            self.postpone(state, Input::Command(command))?;
-                            continue;
+                        // Re-evaluate the call after every transition. Only a
+                        // state that accepts it should attempt transport binding.
+                        match peer_attachment(state, self.role, self.session.peer_connected()) {
+                            PeerAttachment::Postpone => {
+                                self.postpone(state, Input::Command(command))?;
+                                continue;
+                            }
+                            PeerAttachment::Reject => {
+                                Self::answer(command, Err(CommandError::UnknownRequest));
+                                continue;
+                            }
+                            PeerAttachment::Accept => (),
                         }
                         let (transport, first) = *peer.take().expect("owned attachment");
                         let result = self

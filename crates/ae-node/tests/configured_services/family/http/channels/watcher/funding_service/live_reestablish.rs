@@ -16,20 +16,70 @@ use ae_node::channels::{
 #[derive(Clone, Copy)]
 pub(super) enum Scenario {
     Repeat,
-    Routed { change: Change, expire: bool },
+    Routed {
+        change: Change,
+        destination: Destination,
+    },
     Interrupted(Interrupted),
-    Settlement { reconnect: bool },
+    Settlement {
+        reconnect: bool,
+    },
     WrongChain,
     UnknownChannel,
     Invalid,
     Unsigned,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Destination {
+    ClosingResponder,
+    Expired,
+    HalfSigned,
+    Refused,
+    ClosingInitiator,
+}
+
+#[tokio::test]
+async fn routed_replay_deposit_signature_keeps_the_half_signed_exchange() {
+    super::run(Case::LiveReestablish(Scenario::Routed {
+        change: Change::Deposit,
+        destination: Destination::HalfSigned,
+    }))
+    .await;
+}
+
+#[tokio::test]
+async fn routed_replay_withdraw_signature_keeps_the_half_signed_exchange() {
+    super::run(Case::LiveReestablish(Scenario::Routed {
+        change: Change::Withdraw,
+        destination: Destination::HalfSigned,
+    }))
+    .await;
+}
+
+#[tokio::test]
+async fn routed_replay_refused_signature_keeps_the_connected_open_channel() {
+    super::run(Case::LiveReestablish(Scenario::Routed {
+        change: Change::Deposit,
+        destination: Destination::Refused,
+    }))
+    .await;
+}
+
+#[tokio::test]
+async fn routed_replay_closing_initiator_keeps_its_existing_peer() {
+    super::run(Case::LiveReestablish(Scenario::Routed {
+        change: Change::Withdraw,
+        destination: Destination::ClosingInitiator,
+    }))
+    .await;
+}
+
 #[tokio::test]
 async fn routed_reconnect_waits_for_deposit_signing_to_leave_the_transition() {
     super::run(Case::LiveReestablish(Scenario::Routed {
         change: Change::Deposit,
-        expire: false,
+        destination: Destination::ClosingResponder,
     }))
     .await;
 }
@@ -38,7 +88,7 @@ async fn routed_reconnect_waits_for_deposit_signing_to_leave_the_transition() {
 async fn routed_reconnect_waits_for_withdraw_signing_to_leave_the_transition() {
     super::run(Case::LiveReestablish(Scenario::Routed {
         change: Change::Withdraw,
-        expire: false,
+        destination: Destination::ClosingResponder,
     }))
     .await;
 }
@@ -47,7 +97,7 @@ async fn routed_reconnect_waits_for_withdraw_signing_to_leave_the_transition() {
 async fn routed_reconnect_expiring_during_signing_keeps_the_current_peer() {
     super::run(Case::LiveReestablish(Scenario::Routed {
         change: Change::Deposit,
-        expire: true,
+        destination: Destination::Expired,
     }))
     .await;
 }
@@ -183,7 +233,7 @@ async fn routed(
     b: Established,
     mut client: Receiver,
     change: Change,
-    expire: bool,
+    destination: Destination,
 ) {
     use ae_channels::opening::reconnect::{self as transport, Listener};
     let binding = Binding {
@@ -236,7 +286,8 @@ async fn routed(
         .unwrap();
     let (transport, first) = listener.wait(deadline()).await.unwrap();
 
-    adjustment_flow::prepare(&owner.handle, &mut client, change, None).await;
+    let request = adjustment_flow::prepare(&owner.handle, &mut client, change, None).await;
+    let expire = destination == Destination::Expired;
     let until = if expire {
         Instant::now() + Duration::from_millis(500)
     } else {
@@ -275,20 +326,67 @@ async fn routed(
     let owner = handle
         .resume_channel_updates(paused, Default::default())
         .unwrap();
-    retirement_overlap::close_responder(
-        handle,
-        network,
-        binding,
-        initial.clone(),
-        &owner.handle,
-        &mut client,
-    )
-    .await;
+    let mut a = a.updates(handle, Default::default()).unwrap();
+    let phase = match destination {
+        Destination::HalfSigned => {
+            let transaction = request.signed().transaction().clone();
+            let mut bytes = network.signing_prefix(false);
+            bytes.extend(transaction.encode());
+            let signed = SignedTransaction::new(transaction, vec![responder().sign(&bytes)]);
+            owner
+                .handle
+                .submit_signature(change.tag(), signed.clone(), deadline())
+                .unwrap()
+                .wait(deadline())
+                .await
+                .unwrap();
+            let frame = receive(&mut a).await;
+            let created = match (change, frame.message().unwrap()) {
+                (Change::Deposit, Message::DepositCreated(m))
+                | (Change::Withdraw, Message::WithdrawCreated(m)) => m,
+                _ => panic!("missing adjustment on the original transport"),
+            };
+            assert_eq!(created.tx, signed.encode().as_slice());
+            Phase::AdjustmentHalf
+        }
+        Destination::Refused => {
+            owner
+                .handle
+                .reject_signature(change.tag(), 42, deadline())
+                .unwrap()
+                .wait(deadline())
+                .await
+                .unwrap();
+            assert!(matches!(
+                client.recv(deadline()).await.unwrap().message.info,
+                Payload::Conflict { code: 42, .. }
+            ));
+            Phase::Open
+        }
+        _ => {
+            retirement_overlap::close_responder(
+                handle,
+                network,
+                binding,
+                initial.clone(),
+                &owner.handle,
+                &mut client,
+            )
+            .await;
+            Phase::Closing
+        }
+    };
 
     if expire {
         assert!(matches!(
             receipt.wait(deadline()).await,
             Err(service::CommandError::Timeout)
+        ));
+        assert!(old.is_running());
+    } else if destination != Destination::ClosingResponder {
+        assert!(matches!(
+            receipt.wait(deadline()).await,
+            Err(service::CommandError::UnknownRequest)
         ));
         assert!(old.is_running());
     } else {
@@ -308,11 +406,11 @@ async fn routed(
     }
     let mut paused = chain_events::take(owner).await;
     let session = &mut paused.session;
-    assert_eq!(session.phase(), Phase::Closing);
+    assert_eq!(session.phase(), phase);
     assert!(session.peer_connected());
     assert_eq!(
         session.reports().signing_request().map(|r| r.tag),
-        expire.then(|| change.tag())
+        (expire || destination == Destination::ClosingInitiator).then(|| change.tag())
     );
     assert_eq!(session.state().hash(), initial.hash());
     assert_eq!(
@@ -391,10 +489,28 @@ pub(super) async fn run(
     network: &ae_protocol::NetworkProfile,
     a: Established,
     b: Established,
-    mut client: Receiver,
+    (initiator, mut client): (Receiver, Receiver),
 ) {
-    if let Scenario::Routed { change, expire } = scenario {
-        return Box::pin(routed(handle, network, a, b, client, change, expire)).await;
+    if let Scenario::Routed {
+        change,
+        destination,
+    } = scenario
+    {
+        let (remote, local, client) = if destination == Destination::ClosingInitiator {
+            (b, a, initiator)
+        } else {
+            (a, b, client)
+        };
+        return Box::pin(routed(
+            handle,
+            network,
+            remote,
+            local,
+            client,
+            change,
+            destination,
+        ))
+        .await;
     }
     let binding = Binding {
         chain: *b.channel.negotiation().chain_hash(),

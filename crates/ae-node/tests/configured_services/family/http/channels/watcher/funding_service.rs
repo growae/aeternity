@@ -1459,7 +1459,14 @@ async fn run_inner(case: Case) {
                     .await;
                 } else if let Case::LiveReestablish(scenario) = case {
                     with_established(pair, |a, b| {
-                        live_reestablish::run(scenario, &handle, &network, a, b, b_client)
+                        live_reestablish::run(
+                            scenario,
+                            &handle,
+                            &network,
+                            a,
+                            b,
+                            (a_client, b_client),
+                        )
                     })
                     .await;
                 } else if let Case::RetirementOverlap(closing) = case {
