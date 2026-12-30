@@ -89,6 +89,10 @@ impl Client {
             .map_err(|e| Error::Publication(PublishError::Resolution(e)))
     }
 
+    pub(crate) fn poll_monitoring_policy(&self) -> std::task::Poll<Result<Arc<Policy>, Error>> {
+        self.poll_monitor(|state| Ok(state.monitoring.clone()))
+    }
+
     pub(crate) fn monitoring_policy(&self) -> Result<Arc<Policy>, Error> {
         let shared = self.0.upgrade().ok_or(Error::Closed)?;
         let state = shared.lock()?;

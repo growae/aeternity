@@ -2047,3 +2047,253 @@ async fn publisher_cache_wait_immediate_start_then_stop_records_errors() {
         assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 0);
     }
 }
+
+// Hold a real interval update after the publisher child has joined and
+// before the owner accounts for its receipt and reads the next interval.
+async fn hold_interval_update(
+    node: &Node,
+    millis: u64,
+) -> (std::sync::mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
+    let live = node.configuration.as_ref().unwrap().client();
+    let (entered, blocked) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let update = tokio::task::spawn_blocking(move || {
+        let patch = Configuration::from_value(json!({"monitoring":{"publisher":{
+            "interval":millis
+        }}}))
+        .unwrap();
+        live.update(patch, false, None, || {
+            entered.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(30)).is_ok()
+        })
+        .unwrap();
+    });
+    within(blocked).await.unwrap();
+    (release, update)
+}
+
+async fn hold_periodic_receipt(
+    node: &Node,
+    monitor: &Handle,
+) -> (test_support::ObservationHold, Hash256) {
+    until(|| monitor.status().revision.is_some()).await;
+    let mut joined = monitor.hold_next_publisher_completion();
+    monitor.start_publishing().unwrap();
+    within(joined.entered()).await.unwrap();
+    let status = monitor.status();
+    assert!(status.publisher_joined);
+    assert_eq!((status.publication_attempts, status.submitted), (1, 0));
+    let pool = within(node.pool().peek(10, None, None).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(pool.len(), 1);
+    (joined, pool[0].hash())
+}
+
+#[tokio::test]
+async fn renewal_cache_wait_stop_releases_slot_before_update_reply() {
+    let node = Node::start_with_cache(false, true, Some(false)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    owner.bind(node.handle.clone());
+    let (joined, hash) = hold_periodic_receipt(&node, &monitor).await;
+    let (release, update) = hold_interval_update(&node, 60_000).await;
+    joined.release().unwrap();
+    until(|| monitor.status().submitted == 1).await;
+    assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 1);
+    monitor.stop_publishing().unwrap();
+    let stopped = tokio::time::timeout(
+        Duration::from_secs(3),
+        until(|| {
+            let state = monitor.status();
+            !state.publishing
+                && !state.publication_in_flight
+                && state.outstanding_commands == 0
+                && monitor.timer_slots.load(Ordering::Acquire) == 0
+        }),
+    )
+    .await
+    .is_ok();
+    release.send(()).unwrap();
+    within(update).await.unwrap();
+    within(owner.finish()).await.unwrap();
+    node.stop().await;
+    assert!(stopped, "Stop was held behind the interval read");
+    let state = monitor.status();
+    assert!(state.joined && state.publisher_joined);
+    assert_eq!(state.last_transaction, Some(hash));
+    assert_eq!(
+        (state.publication_attempts, state.submitted, state.queued),
+        (1, 1, 1)
+    );
+}
+
+#[tokio::test]
+async fn renewal_cache_wait_shutdown_joins_before_update_reply() {
+    let node = Node::start_with_cache(false, true, Some(false)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    owner.bind(node.handle.clone());
+    let (joined, hash) = hold_periodic_receipt(&node, &monitor).await;
+    let (release, update) = hold_interval_update(&node, 60_000).await;
+    joined.release().unwrap();
+    until(|| monitor.status().submitted == 1).await;
+    let mut closing = Box::pin(owner.finish());
+    let result = tokio::time::timeout(Duration::from_secs(3), &mut closing).await;
+    let state = monitor.status();
+    let slots = monitor.timer_slots.load(Ordering::Acquire);
+    release.send(()).unwrap();
+    within(update).await.unwrap();
+    match result {
+        Ok(v) => v.unwrap(),
+        Err(_) => within(closing).await.unwrap(),
+    }
+    node.stop().await;
+    assert!(
+        state.joined && state.publisher_joined && state.statistics.joined,
+        "shutdown waited for a periodic interval"
+    );
+    assert_eq!(slots, 0);
+    assert_eq!(state.last_transaction, Some(hash));
+    assert_eq!(
+        (state.publication_attempts, state.submitted, state.queued),
+        (1, 1, 1)
+    );
+}
+
+#[tokio::test]
+async fn renewal_cache_wait_confirmation_progresses_after_receipt() {
+    let node = Node::start_with_cache(false, true, Some(false)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    owner.bind(node.handle.clone());
+    let (joined, hash) = hold_periodic_receipt(&node, &monitor).await;
+    node.block(Kind::Key).await;
+    node.block(Kind::Micro).await;
+    node.block(Kind::Key).await;
+    let revision = node.database.view().unwrap().status().revision;
+    assert!(
+        node.database
+            .view()
+            .unwrap()
+            .location(hash)
+            .unwrap()
+            .is_some()
+    );
+    let (release, update) = hold_interval_update(&node, 60_000).await;
+    joined.release().unwrap();
+    let observed = tokio::time::timeout(
+        Duration::from_secs(3),
+        until(|| {
+            let state = monitor.status();
+            state.revision == Some(revision) && state.confirmed == 1 && state.queued == 0
+        }),
+    )
+    .await
+    .is_ok();
+    let waiting = monitor.status();
+    release.send(()).unwrap();
+    within(update).await.unwrap();
+    until(|| monitor.status().revision == Some(revision)).await;
+    within(owner.finish()).await.unwrap();
+    node.stop().await;
+    assert!(
+        observed,
+        "an interval read blocked the independent observers"
+    );
+    assert!(waiting.publishing && !waiting.publication_in_flight);
+    let state = monitor.status();
+    assert_eq!(state.last_transaction, Some(hash));
+    assert_eq!(
+        (
+            state.publication_attempts,
+            state.submitted,
+            state.confirmed,
+            state.expired,
+            state.queued
+        ),
+        (1, 1, 1, 0, 0)
+    );
+}
+
+#[tokio::test]
+async fn renewal_cache_wait_new_zero_interval_follows_an_earlier_single() {
+    let node = Node::start_with_cache(false, true, Some(false)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    owner.bind(node.handle.clone());
+    let (joined, first) = hold_periodic_receipt(&node, &monitor).await;
+    let (release, update) = hold_interval_update(&node, 0).await;
+    let mut observing = monitor.observation_probe().hold_next();
+    joined.release().unwrap();
+    within(observing.entered()).await.unwrap();
+    let mut single = Box::pin(monitor.single_transaction());
+    poll_fn(|cx| {
+        assert!(single.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    let probe = monitor.publication_probe();
+    let mut second = probe.hold_next(PublicationPoint::BeforeAdmission);
+    // Force at least one whole command drain while the read is pending.
+    let mut next = monitor.observation_probe().hold_next();
+    observing.release().unwrap();
+    within(next.entered()).await.unwrap();
+    let state = monitor.status();
+    assert!(state.publishing && !state.publication_in_flight);
+    assert_eq!(
+        (
+            state.outstanding_commands,
+            state.publication_attempts,
+            state.submitted
+        ),
+        (1, 1, 1)
+    );
+    assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 1);
+    next.release().unwrap();
+    release.send(()).unwrap();
+    within(update).await.unwrap();
+    within(second.entered()).await.unwrap();
+    let mut third = probe.hold_next(PublicationPoint::BeforeAdmission);
+    second.release().unwrap();
+    within(third.entered()).await.unwrap();
+    let state = monitor.status();
+    assert_eq!((state.outstanding_commands, state.submitted), (0, 2));
+    let requested = within(single).await.unwrap();
+    assert_eq!(state.last_transaction, Some(requested));
+    monitor.stop_publishing().unwrap();
+    until(|| !monitor.status().publishing).await;
+    third.release().unwrap();
+    until(|| monitor.status().submitted == 3 && !monitor.status().publication_in_flight).await;
+    let state = monitor.status();
+    assert_eq!(
+        (
+            state.publication_attempts,
+            state.queued,
+            state.publisher_restarts
+        ),
+        (3, 3, 0)
+    );
+    let pool = within(node.pool().peek(10, None, None).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(pool.len(), 3);
+    for (nonce, hash) in [
+        (1u64, first),
+        (2, requested),
+        (3, state.last_transaction.unwrap()),
+    ] {
+        let tx = pool.iter().find(|tx| tx.hash() == hash).unwrap();
+        let TransactionLeaf::Spend(spend) = tx.transaction().leaf() else {
+            panic!("monitor self-spend")
+        };
+        assert_eq!(spend.nonce(), &nonce.into());
+    }
+    within(owner.finish()).await.unwrap();
+    node.stop().await;
+    assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 0);
+}

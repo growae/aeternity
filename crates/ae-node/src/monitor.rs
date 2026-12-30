@@ -549,14 +549,6 @@ impl Engine {
         }
         Ok(())
     }
-    fn publisher_policy(&self) -> Result<Arc<crate::configuration::monitor::Policy>, Error> {
-        match &self.parent.information.configuration {
-            Some(source) => source.monitoring_policy().map_err(Error::Configuration),
-            None => Ok(Arc::new(crate::configuration::monitor::Policy::fixed(
-                &self.settings,
-            ))),
-        }
-    }
     fn record(&self, error: Error) {
         self.state
             .status
@@ -617,14 +609,29 @@ impl Engine {
             drop(reply.credit);
         }
     }
-    fn schedule(&self) -> Result<Instant, Error> {
-        let interval = self
-            .publisher_policy()?
-            .interval()
-            .map_err(Error::Settings)?;
-        Instant::now().checked_add(interval).ok_or(Error::Settings(
+    fn poll_deadline(&self) -> std::task::Poll<Result<Instant, Error>> {
+        let policy = match &self.parent.information.configuration {
+            Some(source) => {
+                std::task::ready!(source.poll_monitoring_policy()).map_err(Error::Configuration)?
+            }
+            None => Arc::new(crate::configuration::monitor::Policy::fixed(&self.settings)),
+        };
+        let interval = policy.interval().map_err(Error::Settings)?;
+        // aemon_publisher calls timer:send_after only once interval() returns.
+        std::task::Poll::Ready(Instant::now().checked_add(interval).ok_or(Error::Settings(
             crate::configuration::resolution::Error::Field("monitoring_publisher_interval"),
-        ))
+        )))
+    }
+    fn renewal_pending(&self, timers: &mut publisher_owner::Timers) -> bool {
+        match timers.poll_renewal(|| self.poll_deadline()) {
+            std::task::Poll::Pending => true,
+            std::task::Poll::Ready(result) => {
+                if let Err(error) = result {
+                    self.record(error);
+                }
+                false
+            }
+        }
     }
     fn replace_publisher(
         &mut self,
@@ -820,10 +827,8 @@ impl Engine {
                 #[cfg(feature = "test-support")]
                 self.state.publisher_completion.before_observation();
                 self.complete(completion);
-                if let Err(error) = timers.complete(|| self.schedule()) {
-                    self.record(error);
-                }
             }
+            let mut renewing = false;
             let closing = self.state.closing.load(Ordering::Acquire);
             if closing {
                 manual.clear();
@@ -835,6 +840,11 @@ impl Engine {
                     break;
                 }
             } else {
+                // The receipt above has been applied exactly once. Only its
+                // interval read may be retried. The serial publisher waits
+                // for that read, but observation and controls keep running.
+                renewing = !publisher.busy() && self.renewal_pending(&mut timers);
+                let publisher_busy = publisher.busy() || renewing;
                 let ready = self.active().is_ok();
                 let single = pending.front().map(|r| r.arrived);
                 let mut more_starts = !manual.is_empty() || timers.registering();
@@ -859,7 +869,7 @@ impl Engine {
                 if ready && startup.is_none() {
                     // Finish any earlier publication before processing the
                     // start's metric creation, as in the serial publisher.
-                    if !initializing_publisher && !publisher.busy() && manual.is_empty() {
+                    if !initializing_publisher && !publisher_busy && manual.is_empty() {
                         more_starts = match timers.try_activate(Instant::now, single, |pending| {
                             let result = self.metrics.poll_publisher(
                                 pending,
@@ -916,7 +926,7 @@ impl Engine {
                         more_starts = timers.running();
                     }
                 }
-                if startup.is_none() && !publisher.busy() && !more_starts {
+                if startup.is_none() && !publisher_busy && !more_starts {
                     // A fresh observer establishes its actual current cursor before
                     // any new job can publish. Later query errors keep that cursor.
                     let baselined = self.observation_initialized();
@@ -951,9 +961,7 @@ impl Engine {
                                 metric_errors: 0,
                                 confirmation: None,
                             });
-                            if let Err(error) = timers.complete(|| self.schedule()) {
-                                self.record(error);
-                            }
+                            renewing = self.renewal_pending(&mut timers);
                         }
                     }
                 }
@@ -971,7 +979,7 @@ impl Engine {
                     self.observation.window.status(self.observation.revision);
                 status.metric_errors = self.metrics.errors;
             }
-            let pause = if startup.is_some() || !manual.is_empty() {
+            let pause = if startup.is_some() || !manual.is_empty() || renewing {
                 Duration::from_millis(2)
             } else if publisher.busy()
                 || !timers.running()

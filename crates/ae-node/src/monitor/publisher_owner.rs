@@ -159,6 +159,18 @@ impl Timers {
         }
         true
     }
+    // Only the active periodic post owns a renewal. Keep its existing slot
+    // while the setting is unavailable. A Stop can still cancel the slot.
+    pub fn poll_renewal(
+        &mut self,
+        deadline: impl FnOnce() -> std::task::Poll<Result<Instant, Error>>,
+    ) -> std::task::Poll<Result<(), Error>> {
+        if self.active.is_none() {
+            return std::task::Poll::Ready(Ok(()));
+        }
+        let result = std::task::ready!(deadline());
+        std::task::Poll::Ready(self.complete(|| result))
+    }
     pub fn complete(
         &mut self,
         deadline: impl FnOnce() -> Result<Instant, Error>,
@@ -508,6 +520,38 @@ mod tests {
         assert_eq!(timers.starts.len(), 4);
         timers.stop();
         assert!(slots.iter().all(|count| count.load(Ordering::Acquire) == 0));
+    }
+
+    #[test]
+    fn renewal_cache_wait_retains_only_the_active_slot_and_retires_it_once() {
+        use std::task::Poll;
+        let first = Arc::new(AtomicUsize::new(0));
+        let second = Arc::new(AtomicUsize::new(0));
+        let mut timers = Timers::default();
+        let at = Instant::now();
+        timers.start(at, TimerSlot::reserve(&first).unwrap());
+        timers.start(at, TimerSlot::reserve(&second).unwrap());
+        timers.activate(at, None, || ());
+        assert!(timers.take_due(at));
+        for _ in 0..4 {
+            assert!(timers.poll_renewal(|| Poll::Pending).is_pending());
+            assert_eq!(timers.next(), Some(at));
+            assert!(!timers.take_due(at));
+            assert_eq!(first.load(Ordering::Acquire), 1);
+            assert_eq!(second.load(Ordering::Acquire), 1);
+        }
+        assert_eq!(
+            timers.poll_renewal(|| Poll::Ready(Err(Error::Unavailable))),
+            Poll::Ready(Err(Error::Unavailable))
+        );
+        assert_eq!(first.load(Ordering::Acquire), 0);
+        assert!(timers.poll_renewal(|| panic!("expired slot")).is_ready());
+        assert!(timers.take_due(at));
+        assert!(timers.poll_renewal(|| Poll::Pending).is_pending());
+        timers.stop();
+        assert!(timers.poll_renewal(|| panic!("cancelled slot")).is_ready());
+        assert_eq!(second.load(Ordering::Acquire), 0);
+        assert!(!timers.running());
     }
 
     #[test]
