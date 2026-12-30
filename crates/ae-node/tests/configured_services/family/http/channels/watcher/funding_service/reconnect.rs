@@ -773,3 +773,16 @@ async fn reconnect_nested_ack_transaction_uses_the_failing_payload() {
         }
     }
 }
+
+#[tokio::test]
+async fn reconnect_envelope_fields_preserve_otp_order() {
+    for (_, bytes) in &failure::ENVELOPES[..15] {
+        super::run(super::Case::Reconnect(Case::DecodeBytes(bytes))).await;
+    }
+}
+#[tokio::test]
+async fn reconnect_envelope_wrappers_report_the_failing_signed_envelope() {
+    for (_, bytes) in &failure::ENVELOPES[15..] {
+        super::run(super::Case::Reconnect(Case::DecodeBytes(bytes))).await;
+    }
+}

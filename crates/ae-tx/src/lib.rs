@@ -6,6 +6,7 @@ use std::fmt;
 
 pub mod channels;
 mod contracts;
+pub mod envelope;
 mod ga;
 pub mod hc_vote;
 mod names;

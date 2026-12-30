@@ -347,6 +347,13 @@ pub(super) async fn lost_channel(running: &mut owner::Running) {
 fn decode_term(reason: &ae_node::channels::client::ExitReason, bytes: &[u8]) {
     use ae_codec::rlp::Rlp::{Bytes, List};
     use ae_node::channels::client::ExitReason;
+    if let Some((name, _)) = ENVELOPES.iter().find(|(_, input)| input == bytes) {
+        assert!(
+            !matches!(reason, ExitReason::TransactionDecode(_)),
+            "lost original envelope reason for {name}"
+        );
+        return check_envelope(reason, name);
+    }
     if let Some((name, _)) = NESTED_ACKS.iter().find(|(_, input)| input == bytes) {
         return check_nested(reason, name);
     }
@@ -434,4 +441,97 @@ fn check_nested(reason: &ae_node::channels::client::ExitReason, name: &str) {
             );
         }
     }
+}
+
+// Full signed transactions from OTP 26 aesc_fsm at fa2a6d7.
+pub(super) static ENVELOPES: std::sync::LazyLock<Vec<(String, Vec<u8>)>> =
+    std::sync::LazyLock::new(|| {
+        let entries: Vec<(String, String)> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/reestablish_envelopes.json"
+        )))
+        .unwrap();
+        assert_eq!(entries.len(), 20);
+        entries
+            .into_iter()
+            .map(|(name, bytes)| (name, hex::decode(bytes).unwrap()))
+            .collect()
+    });
+fn check_envelope(reason: &ae_node::channels::client::ExitReason, name: &str) {
+    use ae_codec::rlp::Rlp::{Bytes, List};
+    use ae_tx::envelope::{Failure::*, Kind::*, TEMPLATE};
+    let result = reason
+        .signed_envelope_term()
+        .expect("aetx_sign envelope reason");
+    let suffix = match name {
+        "scalar" | "nested_scalar" | "empty_list" => 0,
+        "tag_only" => 1,
+        "no_body" => 2,
+        "missing_transaction" | "ga1_missing" => 3,
+        "extra" | "ga2_extra" => 4,
+        "wrong_tag" | "wrong_version" | "unknown_tag" | "payer_version" => {
+            let (tag, version, frame) = match name {
+                "wrong_tag" => (12, 1, "wrong_tag"),
+                "unknown_tag" => (250, 1, "unknown_tag"),
+                _ => (11, 2, "wrong_version"),
+            };
+            let (_, input) = ENVELOPES.iter().find(|(n, _)| n == frame).unwrap();
+            let tags = [tag];
+            let versions = [version];
+            let decoded = vec![Bytes(&tags), Bytes(&versions), List(vec![]), Bytes(&[3])];
+            assert_eq!(
+                result,
+                IllegalSerialization {
+                    tag: (tag as u64).into(),
+                    version: (version as u64).into(),
+                    decoded,
+                    input
+                }
+            );
+            return;
+        }
+        _ => {
+            let (field, value) = match name {
+                "bad_tag" => (("tag", Integer), List(vec![Bytes(&[5])])),
+                "bad_vsn" => (("vsn", Integer), Bytes(&[0, 2])),
+                "bad_signatures" | "tag_and_field" => (("signatures", Binaries), Bytes(&[4])),
+                "bad_transaction" => (("transaction", Binary), List(vec![])),
+                "bad_element" | "nested_element" => {
+                    assert_eq!(
+                        result,
+                        IllegalField {
+                            field: ("signatures", Binaries),
+                            value: List(vec![Bytes(&[4]), List(vec![]), List(vec![Bytes(&[1])])]),
+                            expected: Binary,
+                            offending: List(vec![])
+                        }
+                    );
+                    return;
+                }
+                _ => panic!("unexpected case {name}"),
+            };
+            assert_eq!(
+                result,
+                IllegalField {
+                    field,
+                    value: value.clone(),
+                    expected: field.1,
+                    offending: value
+                }
+            );
+            return;
+        }
+    };
+    let values = match name {
+        "scalar" | "nested_scalar" => Bytes(&[4]),
+        "extra" | "ga2_extra" => List(vec![Bytes(&[1]), List(vec![Bytes(&[2])])]),
+        _ => List(vec![]),
+    };
+    assert_eq!(
+        result,
+        IllegalTemplateOrValues {
+            remaining: &TEMPLATE[suffix..],
+            values
+        }
+    );
 }

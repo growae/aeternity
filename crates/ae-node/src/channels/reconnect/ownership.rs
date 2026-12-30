@@ -73,7 +73,8 @@ fn transaction_exit(
     let expected = match error {
         ae_tx::Error::Object(ObjectError::Rlp(DecodeError::ResourceLimit)) => return None,
         ae_tx::Error::Object(ObjectError::Rlp(kind)) => Some(*kind),
-        ae_tx::Error::Type(TypeError::InvalidSize { expected: 64, .. }) => None,
+        ae_tx::Error::Object(_)
+        | ae_tx::Error::Type(TypeError::InvalidSize { expected: 64, .. }) => None,
         _ => return None,
     };
     let mut remaining = limits.max_total_bytes;
@@ -103,6 +104,15 @@ fn transaction_exit(
                 Bytes(_) => ExitReason::TrailingBinary(Arc::from(input)),
                 List(_) => ExitReason::TrailingList(Arc::from(input)),
             });
+        }
+        // Native checks all four template fields before comparing the tag,
+        // version or signature lengths. The inner signed envelope can fail
+        // independently of an enclosing fee payer or GA transaction.
+        if signed
+            && expected.is_none()
+            && let Some((cause, _)) = ae_tx::envelope::diagnose(input, limits.rlp)
+        {
+            return (error == &cause).then(|| ExitReason::SignedEnvelope(Arc::from(input)));
         }
         let List(fields) = decoded.value else {
             return None;
