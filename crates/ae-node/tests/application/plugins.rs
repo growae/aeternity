@@ -1717,3 +1717,34 @@ async fn plugin_repeated_selection_keeps_one_worker_and_no_arbitrary_startup_map
     assert!(within(running.shutdown()).await.unwrap().status().joined);
     assert!(handle.status().packages.iter().all(|p| p.joined));
 }
+
+#[tokio::test]
+async fn plugin_selected_version_starts_and_serves_with_invalid_inactive_packages() {
+    let lab = lab();
+    package(&lab, "main", "1.2", false, json!([]));
+    std::fs::write(lab.0.join("plugins/main-1.2/schema.json"), b"{").unwrap();
+    package(&lab, "main", "1.10", true, json!([]));
+    package(&lab, "unused", "1", false, json!(false));
+    select(&lab, &["main"]);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    active(&handle, "main").await;
+    let state = call(&handle, "main", "state", json!({})).await;
+    assert_eq!(state["version"], "1.10");
+    assert_eq!(state["configuration"]["value"], 11);
+    assert_eq!(
+        call(&handle, "main", "increment", json!({})).await["counter"],
+        1
+    );
+    assert_eq!(handle.status().packages.len(), 1);
+    assert!(
+        matches!(handle.call("unused","state",json!({})),Err(plugins::Error::Missing(name)) if name=="unused")
+    );
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+    assert!(handle.status().joined);
+    let pid = state["pid"].as_u64().unwrap();
+    assert_eq!(
+        events(&lab),
+        ["start", "call", "stop"].map(|event| format!("{event}:main:{pid}"))
+    );
+}

@@ -194,7 +194,7 @@ impl Plan {
             if names.is_empty() {
                 Vec::new()
             } else {
-                Catalog::discover(&root, &limits)?.resolve_configured(&names, &limits)?
+                Catalog::configured(&root, &names, &limits)?
             }
         };
         let environment = if packages.is_empty() {

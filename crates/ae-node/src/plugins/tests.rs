@@ -1841,3 +1841,98 @@ fn plugin_repeated_selection_of_absent_packages_keeps_limits_and_missing_edges()
         Err(Error::Limit("selected packages"))
     ));
 }
+
+#[test]
+fn plugin_selected_version_ignores_unselected_and_superseded_package_resources() {
+    let temp = Temp::new();
+    temp.package(
+        "main",
+        "1.2",
+        json!({"runtime":{"kind":"process-v1","executable":"missing"}}),
+    );
+    temp.package(
+        "main",
+        "1.10",
+        json!({"suggestions":[{"path":["logging","level"],"value":"info"}]}),
+    );
+    temp.package("broken", "1", json!({"dependencies":false}));
+    temp.package("worker", "1", json!({"dependencies":[{"name":"main"}]}));
+    temp.package(
+        "pinned",
+        "1",
+        json!({"dependencies":[{"name":"main","version":"1.2"}]}),
+    );
+    let prepare = |name: &str| {
+        let config =
+            Configuration::from_value(json!({"system":{"plugins":[{"name":name}]}})).unwrap();
+        Plan::prepare(
+            &config,
+            temp.context(),
+            temp.0.clone(),
+            BTreeMap::new(),
+            Limits::default(),
+        )
+    };
+    for name in ["main", "worker"] {
+        let (config, plan) = prepare(name).unwrap();
+        let main = plan.packages().next().unwrap();
+        assert_eq!(main.name, "main");
+        assert_eq!(main.version.to_string(), "1.10");
+        assert_eq!(plan.packages().last().unwrap().name, name);
+        assert_eq!(config.get(&["logging", "level"]), Some(&json!("info")));
+        main.verify().unwrap();
+    }
+    assert_eq!(prepare("absent").unwrap().1.packages().count(), 0);
+    assert!(matches!(
+        prepare("pinned"),
+        Err(Error::Io(std::io::ErrorKind::NotFound))
+    ));
+    assert!(matches!(
+        prepare("broken"),
+        Err(Error::Manifest("dependencies"))
+    ));
+    // Explicit discovery still checks the entire catalog.
+    assert!(matches!(
+        Catalog::discover(&temp.0.join("plugins"), &Limits::default()),
+        Err(Error::Manifest("dependencies"))
+    ));
+}
+
+#[test]
+fn plugin_selected_version_rejects_bad_latest_and_keeps_explicit_pins() {
+    let temp = Temp::new();
+    temp.package("data", "1.2", json!({}));
+    temp.package(
+        "data",
+        "1.10",
+        json!({"configuration":{"schema":"missing.json"}}),
+    );
+    temp.package("auto", "1", json!({"dependencies":[{"name":"data"}]}));
+    temp.package(
+        "pinned",
+        "1",
+        json!({"dependencies":[{"name":"data","version":"1.2"}]}),
+    );
+    let prepare = |name: &str| {
+        let config =
+            Configuration::from_value(json!({"system":{"plugins":[{"name":name}]}})).unwrap();
+        Plan::prepare(
+            &config,
+            temp.context(),
+            temp.0.clone(),
+            BTreeMap::new(),
+            Limits::default(),
+        )
+    };
+    for name in ["data", "auto"] {
+        assert!(matches!(
+            prepare(name),
+            Err(Error::Io(std::io::ErrorKind::NotFound))
+        ));
+    }
+    let (_, plan) = prepare("pinned").unwrap();
+    let chosen = plan.packages().next().unwrap();
+    assert_eq!(chosen.version.to_string(), "1.2");
+    temp.package("data", "1.2", json!({"suggestions":[]}));
+    assert!(matches!(chosen.verify(),Err(Error::ChangedPackage(name)) if name=="data"));
+}

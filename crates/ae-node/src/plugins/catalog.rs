@@ -58,32 +58,57 @@ pub struct Package {
     pub(crate) suggestions: Vec<(Vec<String>, Value)>,
     identities: Vec<Identity>,
 }
+impl Identity {
+    fn checked(&self, name: &str) -> Result<Vec<u8>, Error> {
+        let bytes = read(&self.path, self.limit)?;
+        if ae_crypto::blake2b_256(&bytes) != self.digest {
+            return Err(Error::ChangedPackage(name.into()));
+        }
+        Ok(bytes)
+    }
+}
 impl Package {
     pub(crate) fn verify(&self) -> Result<(), Error> {
         for identity in &self.identities {
-            let bytes = read(&identity.path, identity.limit)?;
-            if ae_crypto::blake2b_256(&bytes) != identity.digest {
-                return Err(Error::ChangedPackage(self.name.clone()));
-            }
+            identity.checked(&self.name)?;
         }
         Ok(())
     }
 }
+
+enum Candidate {
+    Loaded(Arc<Package>),
+    Indexed(Identity),
+}
+
 pub struct Catalog {
-    packages: BTreeMap<String, BTreeMap<Version, Arc<Package>>>,
+    packages: BTreeMap<String, BTreeMap<Version, Candidate>>,
 }
 #[derive(Clone, Copy)]
 enum Selection<'a> {
     All,
     Direct(&'a BTreeSet<&'a str>),
-    Staged(&'a BTreeMap<&'a str, &'a Version>),
+    Staged(&'a BTreeMap<&'a str, &'a Arc<Package>>),
 }
 impl Catalog {
     fn contains(&self, name: &str) -> bool {
         self.packages.contains_key(name)
     }
     pub fn discover(root: &Path, limits: &Limits) -> Result<Self, Error> {
-        let mut packages: BTreeMap<String, BTreeMap<Version, Arc<Package>>> = BTreeMap::new();
+        Self::scan(root, limits, true)
+    }
+    pub(super) fn configured(
+        root: &Path,
+        names: &[String],
+        limits: &Limits,
+    ) -> Result<Vec<Arc<Package>>, Error> {
+        // setup:choose_bundles/1 and aeu_plugins:select_dirs/2 choose the
+        // version and application before consulting its descriptor. Rust
+        // needs the manifest header to identify the package, even when idle.
+        Self::scan(root, limits, false)?.resolve_configured(names, limits)
+    }
+    fn scan(root: &Path, limits: &Limits, eager: bool) -> Result<Self, Error> {
+        let mut packages: BTreeMap<String, BTreeMap<Version, Candidate>> = BTreeMap::new();
         let entries = match std::fs::read_dir(root) {
             Ok(entries) => entries,
             Err(error)
@@ -132,132 +157,12 @@ impl Catalog {
                     .and_then(Value::as_str)
                     .ok_or(Error::Manifest("version"))?,
             )?;
-            let mut identities = vec![identity(manifest, &bytes, limits.manifest_bytes)];
-            let executable = match value.get("runtime") {
-                None | Some(Value::Null) => None,
-                Some(runtime) => {
-                    if runtime.get("kind").and_then(Value::as_str) != Some("process-v1") {
-                        return Err(Error::Manifest("runtime"));
-                    }
-                    let path = relative(
-                        &directory,
-                        runtime
-                            .get("executable")
-                            .and_then(Value::as_str)
-                            .ok_or(Error::Manifest("executable"))?,
-                    )?;
-                    let bytes = read(&path, limits.executable_bytes)?;
-                    identities.push(identity(path.clone(), &bytes, limits.executable_bytes));
-                    Some(path)
-                }
+            let manifest = identity(manifest, &bytes, limits.manifest_bytes);
+            let package = if eager {
+                Candidate::Loaded(Self::load(&name, &version, manifest, value, limits)?)
+            } else {
+                Candidate::Indexed(manifest)
             };
-            let mut dependencies = Vec::new();
-            if let Some(entries) = value.get("dependencies") {
-                for entry in entries.as_array().ok_or(Error::Manifest("dependencies"))? {
-                    if dependencies.len() >= limits.dependency_edges {
-                        return Err(Error::Limit("dependency edges"));
-                    }
-                    if let Some(service) = entry.get("service") {
-                        if !matches!(
-                            service.as_str(),
-                            Some("configuration" | "logging" | "node-status")
-                        ) || entry.get("version").and_then(Value::as_u64) != Some(1)
-                        {
-                            return Err(Error::Unsupported("host service dependency"));
-                        }
-                        continue;
-                    }
-                    let dependency = self::name(
-                        entry
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .ok_or(Error::Manifest("dependency name"))?,
-                    )?;
-                    let version = entry
-                        .get("version")
-                        .map(|v| {
-                            Version::parse(v.as_str().ok_or(Error::Manifest("dependency version"))?)
-                        })
-                        .transpose()?;
-                    dependencies.push((dependency, version));
-                }
-            }
-            let schema =
-                if let Some(path) = value.get("configuration").and_then(|c| c.get("schema")) {
-                    let path = relative(
-                        &directory,
-                        path.as_str().ok_or(Error::Manifest("schema path"))?,
-                    )?;
-                    let bytes = read(&path, limits.configuration_bytes)?;
-                    let schema = serde_json::from_slice(&bytes)
-                        .map_err(|_| Error::Manifest("schema JSON"))?;
-                    identities.push(identity(path, &bytes, limits.configuration_bytes));
-                    Some(schema)
-                } else {
-                    None
-                };
-            let environment_prefix = value
-                .get("configuration")
-                .and_then(|c| c.get("environment_prefix"))
-                .map(|p| {
-                    p.as_str()
-                        .map(str::to_owned)
-                        .ok_or(Error::Manifest("environment prefix"))
-                })
-                .transpose()?
-                .unwrap_or_else(|| name.to_uppercase());
-            if environment_prefix.is_empty()
-                || environment_prefix.len() > 128
-                || !environment_prefix
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'_')
-            {
-                return Err(Error::Manifest("environment prefix"));
-            }
-            let mut suggestions = Vec::new();
-            if let Some(entries) = value.get("suggestions") {
-                for entry in entries.as_array().ok_or(Error::Manifest("suggestions"))? {
-                    let path = entry
-                        .get("path")
-                        .and_then(Value::as_array)
-                        .ok_or(Error::Manifest("suggestion path"))?
-                        .iter()
-                        .map(|v| {
-                            v.as_str()
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_owned)
-                                .ok_or(Error::Manifest("suggestion path"))
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
-                    if path.is_empty()
-                        || path.len() > 64
-                        || path.first().is_some_and(|s| s == "system")
-                            && path
-                                .get(1)
-                                .is_some_and(|s| s == "plugins" || s == "plugin_path")
-                    {
-                        return Err(Error::Manifest("recursive plugin suggestion"));
-                    }
-                    suggestions.push((
-                        path,
-                        entry
-                            .get("value")
-                            .ok_or(Error::Manifest("suggestion value"))?
-                            .clone(),
-                    ));
-                }
-            }
-            let package = Arc::new(Package {
-                name: name.clone(),
-                version: version.clone(),
-                directory,
-                executable,
-                dependencies,
-                schema,
-                environment_prefix,
-                suggestions,
-                identities,
-            });
             if packages
                 .entry(name)
                 .or_default()
@@ -268,6 +173,173 @@ impl Catalog {
             }
         }
         Ok(Self { packages })
+    }
+    fn load(
+        name: &str,
+        version: &Version,
+        manifest: Identity,
+        value: Value,
+        limits: &Limits,
+    ) -> Result<Arc<Package>, Error> {
+        let directory = manifest
+            .path
+            .parent()
+            .ok_or(Error::Manifest("package directory"))?
+            .to_owned();
+        let mut identities = vec![manifest];
+        let executable = match value.get("runtime") {
+            None | Some(Value::Null) => None,
+            Some(runtime) => {
+                if runtime.get("kind").and_then(Value::as_str) != Some("process-v1") {
+                    return Err(Error::Manifest("runtime"));
+                }
+                let path = relative(
+                    &directory,
+                    runtime
+                        .get("executable")
+                        .and_then(Value::as_str)
+                        .ok_or(Error::Manifest("executable"))?,
+                )?;
+                let bytes = read(&path, limits.executable_bytes)?;
+                identities.push(identity(path.clone(), &bytes, limits.executable_bytes));
+                Some(path)
+            }
+        };
+        let mut dependencies = Vec::new();
+        if let Some(entries) = value.get("dependencies") {
+            for entry in entries.as_array().ok_or(Error::Manifest("dependencies"))? {
+                if dependencies.len() >= limits.dependency_edges {
+                    return Err(Error::Limit("dependency edges"));
+                }
+                if let Some(service) = entry.get("service") {
+                    if !matches!(
+                        service.as_str(),
+                        Some("configuration" | "logging" | "node-status")
+                    ) || entry.get("version").and_then(Value::as_u64) != Some(1)
+                    {
+                        return Err(Error::Unsupported("host service dependency"));
+                    }
+                    continue;
+                }
+                let dependency = self::name(
+                    entry
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .ok_or(Error::Manifest("dependency name"))?,
+                )?;
+                let version = entry
+                    .get("version")
+                    .map(|v| {
+                        Version::parse(v.as_str().ok_or(Error::Manifest("dependency version"))?)
+                    })
+                    .transpose()?;
+                dependencies.push((dependency, version));
+            }
+        }
+        let schema = if let Some(path) = value.get("configuration").and_then(|c| c.get("schema")) {
+            let path = relative(
+                &directory,
+                path.as_str().ok_or(Error::Manifest("schema path"))?,
+            )?;
+            let bytes = read(&path, limits.configuration_bytes)?;
+            let schema =
+                serde_json::from_slice(&bytes).map_err(|_| Error::Manifest("schema JSON"))?;
+            identities.push(identity(path, &bytes, limits.configuration_bytes));
+            Some(schema)
+        } else {
+            None
+        };
+        let environment_prefix = value
+            .get("configuration")
+            .and_then(|c| c.get("environment_prefix"))
+            .map(|p| {
+                p.as_str()
+                    .map(str::to_owned)
+                    .ok_or(Error::Manifest("environment prefix"))
+            })
+            .transpose()?
+            .unwrap_or_else(|| name.to_uppercase());
+        if environment_prefix.is_empty()
+            || environment_prefix.len() > 128
+            || !environment_prefix
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        {
+            return Err(Error::Manifest("environment prefix"));
+        }
+        let mut suggestions = Vec::new();
+        if let Some(entries) = value.get("suggestions") {
+            for entry in entries.as_array().ok_or(Error::Manifest("suggestions"))? {
+                let path = entry
+                    .get("path")
+                    .and_then(Value::as_array)
+                    .ok_or(Error::Manifest("suggestion path"))?
+                    .iter()
+                    .map(|v| {
+                        v.as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .ok_or(Error::Manifest("suggestion path"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                if path.is_empty()
+                    || path.len() > 64
+                    || path.first().is_some_and(|s| s == "system")
+                        && path
+                            .get(1)
+                            .is_some_and(|s| s == "plugins" || s == "plugin_path")
+                {
+                    return Err(Error::Manifest("recursive plugin suggestion"));
+                }
+                suggestions.push((
+                    path,
+                    entry
+                        .get("value")
+                        .ok_or(Error::Manifest("suggestion value"))?
+                        .clone(),
+                ));
+            }
+        }
+        Ok(Arc::new(Package {
+            name: name.to_owned(),
+            version: version.clone(),
+            directory,
+            executable,
+            dependencies,
+            schema,
+            environment_prefix,
+            suggestions,
+            identities,
+        }))
+    }
+    fn select(
+        &self,
+        name: &str,
+        required: Option<&Version>,
+        limits: &Limits,
+    ) -> Result<Arc<Package>, Error> {
+        let versions = self
+            .packages
+            .get(name)
+            .ok_or_else(|| Error::Missing(name.into()))?;
+        let (version, candidate) = match required {
+            Some(v) => versions
+                .get_key_value(v)
+                .ok_or_else(|| Error::VersionConflict(name.into()))?,
+            None => versions
+                .last_key_value()
+                .ok_or_else(|| Error::Missing(name.into()))?,
+        };
+        match candidate {
+            Candidate::Loaded(package) => Ok(Arc::clone(package)),
+            Candidate::Indexed(manifest) => {
+                // Keep only a bounded identity for unused versions. Recheck
+                // the selected manifest before opening any package resources.
+                let bytes = manifest.checked(name)?;
+                let value = serde_json::from_slice(&bytes).map_err(|_| Error::Manifest("JSON"))?;
+                Self::load(name, version, manifest.clone(), value, limits)
+            }
+        }
     }
     pub fn resolve(&self, names: &[String], limits: &Limits) -> Result<Vec<Arc<Package>>, Error> {
         self.resolve_roots(names, limits, Selection::All)
@@ -282,10 +354,7 @@ impl Catalog {
         // and their direct dependencies. Startup can use any package in that
         // set, including dependencies of a root listed later in the config.
         let packages = self.resolve_roots(names, limits, Selection::Direct(&configured))?;
-        let staged = packages
-            .iter()
-            .map(|p| (p.name.as_str(), &p.version))
-            .collect();
+        let staged = packages.iter().map(|p| (p.name.as_str(), p)).collect();
         self.resolve_roots(names, limits, Selection::Staged(&staged))
     }
     fn resolve_roots(
@@ -340,28 +409,15 @@ impl Catalog {
         if selected.len() >= limits.active_packages {
             return Err(Error::Limit("active packages"));
         }
-        let required = match selection {
+        let package = match selection {
             Selection::Staged(staged) => {
-                let version = staged[name];
-                if required.is_some_and(|r| r != version) {
+                let package = staged[name];
+                if required.is_some_and(|r| r != &package.version) {
                     return Err(Error::VersionConflict(name.into()));
                 }
-                Some(version)
+                Arc::clone(package)
             }
-            _ => required,
-        };
-        let versions = self
-            .packages
-            .get(name)
-            .ok_or_else(|| Error::Missing(name.into()))?;
-        let package = match required {
-            Some(required) => versions
-                .get(required)
-                .ok_or_else(|| Error::VersionConflict(name.into()))?,
-            None => versions
-                .last_key_value()
-                .map(|(_, p)| p)
-                .ok_or_else(|| Error::Missing(name.into()))?,
+            _ => self.select(name, required, limits)?,
         };
         selected.insert(name.into(), package.version.clone());
         visiting.insert(name.into());
@@ -397,7 +453,7 @@ impl Catalog {
             )?;
         }
         visiting.remove(name);
-        output.push(package.clone());
+        output.push(package);
         Ok(())
     }
 }
