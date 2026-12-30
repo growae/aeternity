@@ -871,8 +871,14 @@ async fn stopped_receipt_cannot_postpone_a_fresh_periodic_start() {
             let mut after = monitor.observation_probe().hold_next();
             tick.release().unwrap();
             within(after.entered()).await.unwrap();
-            let status = monitor.status();
             after.release().unwrap();
+            // Registration can span several coordinator ticks. Keep the next
+            // admission held until the publisher has made its dispatch decision.
+            observed(&monitor, "fresh registration resolved", |s| {
+                !s.publisher_registering
+            })
+            .await;
+            let status = monitor.status();
             assert!(
                 status.publishing && status.publication_in_flight,
                 "fresh Start lost: {status:?}"

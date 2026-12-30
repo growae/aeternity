@@ -1244,6 +1244,147 @@ async fn publisher_conflict_shutdown_keeps_closed_precedence_for_accepted_caller
 }
 
 #[cfg(feature = "test-support")]
+#[tokio::test]
+async fn publisher_registration_appends_the_post_after_a_waiting_single() {
+    registration_arrivals(false).await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn publisher_registration_keeps_both_posts_behind_a_queued_start_and_single() {
+    registration_arrivals(true).await;
+}
+
+#[cfg(feature = "test-support")]
+async fn registration_arrivals(repeat: bool) {
+    let lab = lab(false, true);
+    let running = launch(&lab).await;
+    let monitor = running.handle().monitoring().unwrap();
+    let mut registration = monitor.hold_next_publisher_registration();
+    monitor.start_publishing().unwrap();
+    within(registration.entered()).await.unwrap();
+    if repeat {
+        monitor.start_publishing().unwrap();
+    }
+    let mut single = Box::pin(monitor.single_transaction());
+    poll_pending(single.as_mut()).await;
+    registration.release().unwrap();
+
+    // OTP self-sends only after the entire publisher metric group exists.
+    // The caller already in the mailbox owns the first receipt.
+    let hash = within(single).await.unwrap();
+    let count = if repeat { 3 } else { 2 };
+    let state = publisher_frontier(&monitor, count).await;
+    monitor.stop_publishing().unwrap();
+    until(|| !monitor.status().publishing).await;
+    assert_eq!(
+        (state.publication_attempts, state.submitted),
+        (count, count)
+    );
+    assert_eq!(state.outstanding_commands, 0);
+    assert!(state.publishing && !state.publication_in_flight);
+    transaction(&running, hash, A, 1).await;
+    transaction(&running, state.last_transaction.unwrap(), A, count).await;
+    stop(running).await;
+    assert!(monitor.status().joined);
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn publisher_registration_waits_for_an_earlier_single_before_the_next_start() {
+    let lab = lab(false, true);
+    let running = launch(&lab).await;
+    let monitor = running.handle().monitoring().unwrap();
+    let mut first = monitor.hold_next_publisher_registration();
+    monitor.start_publishing().unwrap();
+    within(first.entered()).await.unwrap();
+    let mut single = Box::pin(monitor.single_transaction());
+    poll_pending(single.as_mut()).await;
+    monitor.start_publishing().unwrap();
+    let mut second = monitor.hold_next_publisher_registration();
+    first.release().unwrap();
+    within(second.entered()).await.unwrap();
+    assert_eq!(monitor.status().submitted, 1);
+    let hash = within(single).await.unwrap();
+    transaction(&running, hash, A, 1).await;
+    // The first self-post is already queued, ahead of this later caller.
+    let mut late = Box::pin(monitor.single_transaction());
+    poll_pending(late.as_mut()).await;
+    second.release().unwrap();
+    let later = within(late).await.unwrap();
+    let state = publisher_frontier(&monitor, 4).await;
+    assert_eq!(
+        (state.publication_attempts, state.outstanding_commands),
+        (4, 0)
+    );
+    transaction(&running, later, A, 3).await;
+    transaction(&running, state.last_transaction.unwrap(), A, 4).await;
+    stop(running).await;
+    assert!(monitor.status().joined);
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn publisher_registration_allows_observation_and_stop_without_a_registry_reply() {
+    use ae_sync::chain::on_demand::control::Kind;
+    let lab = lab(false, true);
+    let running = launch(&lab).await;
+    let monitor = running.handle().monitoring().unwrap();
+    let previous = monitor.status().revision;
+    let mut registration = monitor.hold_next_publisher_registration();
+    monitor.start_publishing().unwrap();
+    within(registration.entered()).await.unwrap();
+    blocks(&running, 1, Kind::Key).await;
+    let state = statistics_observed(&running).await;
+    assert!(state.revision > previous);
+    assert!(state.publishing && state.publisher_registering && !state.publication_in_flight);
+    assert_eq!(state.publication_attempts, 0);
+    let mut single = Box::pin(monitor.single_transaction());
+    poll_pending(single.as_mut()).await;
+    monitor.stop_publishing().unwrap();
+    let hash = within(single).await.unwrap();
+    transaction(&running, hash, A, 1).await;
+    let state = publisher_frontier(&monitor, 1).await;
+    assert!(!state.publishing && !state.publisher_registering && !state.publication_in_flight);
+    assert_eq!(state.outstanding_commands, 0);
+    assert!(registration.release().is_err());
+    monitor.start_publishing().unwrap();
+    let state = publisher_frontier(&monitor, 2).await;
+    transaction(&running, state.last_transaction.unwrap(), A, 2).await;
+    assert_eq!(
+        (state.publisher_restarts, state.publication_attempts),
+        (0, 2)
+    );
+    stop(running).await;
+    assert!(monitor.status().joined);
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn publisher_registration_shutdown_closes_pending_callers_without_dispatch() {
+    let lab = lab(false, true);
+    let running = launch(&lab).await;
+    let monitor = running.handle().monitoring().unwrap();
+    let mut registration = monitor.hold_next_publisher_registration();
+    monitor.start_publishing().unwrap();
+    within(registration.entered()).await.unwrap();
+    let mut single = Box::pin(monitor.single_transaction());
+    poll_pending(single.as_mut()).await;
+    let closing = tokio::spawn(running.shutdown());
+    assert_eq!(within(single).await, Err(monitor::Error::Closed));
+    assert!(within(closing).await.unwrap().unwrap().status().joined);
+    assert!(registration.release().is_err());
+    let state = monitor.status();
+    assert!(
+        state.joined && state.publisher_joined && !state.publishing && !state.publisher_registering
+    );
+    assert_eq!(
+        (state.publication_attempts, state.outstanding_commands),
+        (0, 0)
+    );
+}
+
+#[cfg(feature = "test-support")]
 async fn poll_pending<F: std::future::Future>(mut future: std::pin::Pin<&mut F>) {
     std::future::poll_fn(|cx| {
         assert!(
@@ -1266,9 +1407,11 @@ async fn publisher_frontier(monitor: &monitor::Handle, submitted: u64) -> monito
     let mut after = monitor.observation_probe().hold_next();
     before.release().unwrap();
     within(after.entered()).await.unwrap();
-    let status = monitor.status();
     after.release().unwrap();
-    status
+    // A pending registration now spans observation ticks. Wait for its
+    // dispatch decision while retaining the same successor barrier.
+    until(|| !monitor.status().publisher_registering).await;
+    monitor.status()
 }
 
 #[cfg(feature = "test-support")]

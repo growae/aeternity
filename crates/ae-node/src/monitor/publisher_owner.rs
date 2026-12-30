@@ -50,6 +50,7 @@ impl Drop for TimerSlot {
 // completion schedules only its own successor. Keep equal deadlines distinct.
 #[derive(Default)]
 pub(super) struct Timers {
+    registration: Option<metrics::Registration>,
     starts: VecDeque<(Instant, TimerSlot)>,
     deadlines: std::collections::BTreeMap<Instant, VecDeque<TimerSlot>>,
     active: Option<TimerSlot>,
@@ -80,27 +81,36 @@ impl Timers {
             self.next().is_none_or(|due| *arrived <= due) && single.is_none_or(|at| *arrived <= at)
         })
     }
-    // Return true when another batch of earlier Starts must be processed
-    // before dispatch. Limit registry work to eight Starts per observer poll.
+    pub fn registering(&self) -> bool {
+        self.registration.is_some()
+    }
+    // The front Start owns the publisher until its last ensure replies.
+    // aemon_publisher sends post_tx to itself only then, behind callers
+    // that arrived while metrics were being created.
     pub fn try_activate(
         &mut self,
-        now: Instant,
+        mut now: impl FnMut() -> Instant,
         single: Option<Instant>,
-        mut register: impl FnMut() -> Result<(), Error>,
+        mut register: impl FnMut(&mut metrics::Registration) -> std::task::Poll<Result<(), Error>>,
     ) -> Result<bool, (Error, TimerSlot)> {
         for _ in 0..8 {
-            if !self.start_ready(single) {
+            if !self.registering() && !self.start_ready(single) {
                 return Ok(false);
             }
+            let pending = self.registration.get_or_insert_with(Default::default);
+            let std::task::Poll::Ready(result) = register(pending) else {
+                return Ok(true);
+            };
+            self.registration = None;
             let (_, slot) = self.starts.pop_front().expect("ready Start");
-            if let Err(error) = register() {
+            if let Err(error) = result {
                 // This publisher's queued Starts and scheduled self-posts
                 // belong to the failed process. Keep one credit until the
                 // replacement has made its own autostart decision.
                 self.stop();
                 return Err((error, slot));
             }
-            self.deadlines.entry(now).or_default().push_back(slot);
+            self.deadlines.entry(now()).or_default().push_back(slot);
         }
         Ok(self.start_ready(single))
     }
@@ -111,10 +121,14 @@ impl Timers {
         single: Option<Instant>,
         mut register: impl FnMut(),
     ) -> bool {
-        self.try_activate(now, single, || {
-            register();
-            Ok(())
-        })
+        self.try_activate(
+            || now,
+            single,
+            |_| {
+                register();
+                std::task::Poll::Ready(Ok(()))
+            },
+        )
         .unwrap_or_else(|_| unreachable!())
     }
     pub fn became_due(&self, since: Instant, now: Instant) -> bool {
@@ -153,6 +167,7 @@ impl Timers {
     pub fn stop(&mut self) {
         // Discard pending and future timers. An in-flight job still owns its
         // receipt but can no longer overwrite the deadline of a later Start.
+        self.registration = None;
         self.starts.clear();
         self.deadlines.clear();
         self.active = None;

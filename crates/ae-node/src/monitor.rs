@@ -63,6 +63,7 @@ pub struct Status {
     pub joined: bool,
     pub joining: bool,
     pub publishing: bool,
+    pub publisher_registering: bool,
     pub publisher_running: bool,
     pub publisher_joined: bool,
     pub publisher_restarts: u64,
@@ -128,6 +129,8 @@ pub struct Handle {
     #[cfg(feature = "test-support")]
     publisher_completion: test_support::ObservationProbe,
     #[cfg(feature = "test-support")]
+    publisher_registration: test_support::ObservationProbe,
+    #[cfg(feature = "test-support")]
     publisher_replacement: test_support::ObservationProbe,
     #[cfg(feature = "test-support")]
     statistics: test_support::StatisticsProbe,
@@ -144,6 +147,10 @@ impl Handle {
     #[cfg(feature = "test-support")]
     pub fn hold_next_statistics_initialization(&self) -> test_support::ObservationHold {
         self.statistics_initialization.hold_next()
+    }
+    #[cfg(feature = "test-support")]
+    pub fn hold_next_publisher_registration(&self) -> test_support::ObservationHold {
+        self.publisher_registration.hold_next()
     }
     #[cfg(feature = "test-support")]
     pub fn hold_next_publisher_replacement(&self) -> test_support::ObservationHold {
@@ -269,6 +276,8 @@ impl Owner {
             observation: Default::default(),
             #[cfg(feature = "test-support")]
             publisher_completion: Default::default(),
+            #[cfg(feature = "test-support")]
+            publisher_registration: Default::default(),
             #[cfg(feature = "test-support")]
             publisher_replacement: Default::default(),
             #[cfg(feature = "test-support")]
@@ -732,7 +741,7 @@ impl Engine {
             } else {
                 let ready = self.active().is_ok();
                 let single = pending.front().map(|r| r.arrived);
-                let mut more_starts = false;
+                let mut more_starts = timers.registering();
                 if ready {
                     if !initialized {
                         self.metrics = metrics::Metrics::attach(
@@ -749,9 +758,22 @@ impl Engine {
                     // Finish any earlier publication before processing the
                     // start's metric creation, as in the serial publisher.
                     if !publisher.busy() {
-                        more_starts = match timers
-                            .try_activate(Instant::now(), single, || self.metrics.start_publisher())
-                        {
+                        more_starts = match timers.try_activate(Instant::now, single, |pending| {
+                            let result = self.metrics.poll_publisher(
+                                pending,
+                                &mut std::task::Context::from_waker(std::task::Waker::noop()),
+                            );
+                            #[cfg(feature = "test-support")]
+                            if matches!(result, std::task::Poll::Ready(Ok(())))
+                                && self
+                                    .state
+                                    .publisher_registration
+                                    .registration_held(&mut pending.hold)
+                            {
+                                return std::task::Poll::Pending;
+                            }
+                            result
+                        }) {
                             Ok(more) => more,
                             Err((error, slot)) => {
                                 self.replace_publisher(
@@ -821,6 +843,7 @@ impl Engine {
             {
                 let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
                 status.publishing = timers.running();
+                status.publisher_registering = timers.registering();
                 status.publication_in_flight = publisher.busy();
                 status.queued = self.observation.queue.len();
                 status.revision = self.observation.revision;
@@ -836,6 +859,9 @@ impl Engine {
                 || self.state.publication_active().is_err()
             {
                 Duration::from_millis(50)
+            } else if timers.registering() {
+                // One outstanding ensure at a time, with a bounded poll rate.
+                Duration::from_millis(2)
             } else {
                 timers
                     .next()
@@ -852,6 +878,7 @@ impl Engine {
         let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
         status.publication_in_flight = false;
         status.publishing = false;
+        status.publisher_registering = false;
         status.queued = self.observation.queue.len();
         status.metric_errors = self.metrics.errors;
     }

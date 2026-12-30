@@ -15,6 +15,8 @@ const STATISTICS: [(&str, u64); 3] = [
 pub(super) struct Registration {
     next: usize,
     ticket: Option<registry::Ticket<()>>,
+    #[cfg(feature = "test-support")]
+    pub(super) hold: Option<std::sync::mpsc::Receiver<()>>,
 }
 
 #[derive(Default)]
@@ -39,31 +41,34 @@ impl Metrics {
         }
     }
 
-    // aemon_publisher creates this group only on Start. A type mismatch
-    // aborts the handler before it can enqueue a post.
-    pub fn start_publisher(&mut self) -> Result<(), super::Error> {
-        let Some(client) = self.client.clone() else {
-            return Ok(());
-        };
-        for (suffix, kind) in [
-            ("publisher.balance", Kind::Gauge),
-            ("publisher.post_tx.success", Kind::Counter),
-            ("publisher.post_tx.max_adjustment", Kind::Counter),
-            ("publisher.post_tx.nonce_too_low", Kind::Counter),
-            ("publisher.post_tx.nonce_too_high", Kind::Counter),
-        ] {
-            if let Err(error) = client
-                .ensure(&name(suffix), kind, true)
-                .and_then(|ticket| ticket.blocking_wait())
-            {
-                let conflict = error == registry::Error::TypeMismatch;
-                self.failure("create", suffix, error);
-                if conflict {
-                    return Err(super::Error::PublisherMetricConflict(suffix));
-                }
-            }
-        }
-        Ok(())
+    // Start is a serial publisher operation. A registry reply must not
+    // stall TTL, chain observation or shutdown on the shared coordinator.
+    pub(super) fn poll_publisher(
+        &mut self,
+        pending: &mut Registration,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), super::Error>> {
+        self.poll_group(
+            pending,
+            cx,
+            &[
+                ("publisher.balance", Kind::Gauge),
+                ("publisher.post_tx.success", Kind::Counter),
+                ("publisher.post_tx.max_adjustment", Kind::Counter),
+                ("publisher.post_tx.nonce_too_low", Kind::Counter),
+                ("publisher.post_tx.nonce_too_high", Kind::Counter),
+            ],
+            |client, suffix, kind| client.ensure(&name(suffix), kind, true),
+            super::Error::PublisherMetricConflict,
+        )
+    }
+
+    #[cfg(test)]
+    fn start_publisher(&mut self) -> Result<(), super::Error> {
+        let mut pending = Registration::default();
+        tokio::runtime::Handle::current().block_on(std::future::poll_fn(|cx| {
+            self.poll_publisher(&mut pending, cx)
+        }))
     }
 
     // aemon_sup starts TTL, on-chain and statistics in sequence. An
@@ -129,22 +134,33 @@ impl Metrics {
         &mut self,
         pending: &mut Registration,
     ) -> std::task::Poll<Result<(), super::Error>> {
-        use std::{
-            future::Future,
-            pin::Pin,
-            task::{Context, Poll, Waker},
-        };
+        self.poll_group(
+            pending,
+            &mut std::task::Context::from_waker(std::task::Waker::noop()),
+            &STATISTICS,
+            Self::histogram,
+            super::Error::StatisticsMetricConflict,
+        )
+    }
+    fn poll_group<T: Copy>(
+        &mut self,
+        pending: &mut Registration,
+        cx: &mut std::task::Context<'_>,
+        group: &[(&'static str, T)],
+        register: impl Fn(&registry::Client, &str, T) -> Result<registry::Ticket<()>, registry::Error>,
+        conflict_error: fn(&'static str) -> super::Error,
+    ) -> std::task::Poll<Result<(), super::Error>> {
+        use std::{future::Future, pin::Pin, task::Poll};
         let Some(client) = self.client.clone() else {
             return Poll::Ready(Ok(()));
         };
-        let mut cx = Context::from_waker(Waker::noop());
-        while let Some(&(suffix, span)) = STATISTICS.get(pending.next) {
+        while let Some(&(suffix, options)) = group.get(pending.next) {
             let ticket = match pending.ticket.take() {
                 Some(ticket) => Ok(ticket),
-                None => Self::histogram(&client, suffix, span),
+                None => register(&client, suffix, options),
             };
             let result = match ticket {
-                Ok(mut ticket) => match Pin::new(&mut ticket).poll(&mut cx) {
+                Ok(mut ticket) => match Pin::new(&mut ticket).poll(cx) {
                     Poll::Ready(result) => result,
                     Poll::Pending => {
                         pending.ticket = Some(ticket);
@@ -156,10 +172,10 @@ impl Metrics {
             if let Err(error) = result {
                 let conflict = error == registry::Error::TypeMismatch;
                 self.failure("create", suffix, error);
-                // exometer_admin:ensure/3 raises type_mismatch. The observer
-                // exits before creating later metrics or reading its filter.
+                // exometer_admin:ensure/3 raises type_mismatch. The worker
+                // exits before creating any remaining metrics.
                 if conflict {
-                    return Poll::Ready(Err(super::Error::StatisticsMetricConflict(suffix)));
+                    return Poll::Ready(Err(conflict_error(suffix)));
                 }
             }
             pending.next += 1;

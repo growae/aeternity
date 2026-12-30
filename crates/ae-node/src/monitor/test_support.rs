@@ -41,6 +41,21 @@ impl ObservationProbe {
             release,
         }
     }
+    // Delay completion without blocking the coordinator or inventing a
+    // registry result. Dropping the Start also drops its receiver.
+    pub(super) fn registration_held(&self, pending: &mut Option<mpsc::Receiver<()>>) -> bool {
+        if pending.is_none() {
+            let Some(gate) = self.0.lock().unwrap().take() else {
+                return false;
+            };
+            let _ = gate.entered.send(());
+            *pending = Some(gate.release);
+        }
+        matches!(
+            pending.as_ref().unwrap().try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        )
+    }
     pub(super) fn before_observation(&self) {
         let gate = self.0.lock().unwrap().take();
         if let Some(gate) = gate {
