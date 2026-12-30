@@ -1859,7 +1859,7 @@ mod statistics_child {
             event: Hash256::ZERO,
             ordinal: 0,
             generation: Generation::Pow(9),
-            public_key: public(),
+            public_key: Some(public()),
         }
     }
     #[test]

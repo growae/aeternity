@@ -46,6 +46,20 @@ fn top_key_height<S: repo::Read>(view: &repo::View<S>) -> Result<u64, Error> {
         },
     }
 }
+#[derive(Clone, Copy)]
+pub(super) struct ObserverAccounts {
+    pub on_chain: Option<ae_types::AccountPublicKey>,
+    pub statistics: Option<ae_types::AccountPublicKey>,
+}
+impl From<ae_types::AccountPublicKey> for ObserverAccounts {
+    fn from(account: ae_types::AccountPublicKey) -> Self {
+        Self {
+            on_chain: Some(account),
+            statistics: Some(account),
+        }
+    }
+}
+
 impl Engine {
     pub(super) fn observe(&mut self, publication: Option<&publish::Job>) -> Result<(), Error> {
         self.active()?;
@@ -79,7 +93,7 @@ impl Engine {
             revision,
             last_height,
             seen,
-            self.settings.public_key,
+            self.accounts,
             || {
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)

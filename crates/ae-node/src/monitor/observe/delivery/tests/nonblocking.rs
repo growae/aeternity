@@ -357,7 +357,7 @@ fn request(view: &repo::View<Reads>, event: Hash256) -> Request {
         event,
         ordinal: 0,
         generation: statistics_owner::Generation::Pow(9),
-        public_key: public(),
+        public_key: Some(public()),
     }
 }
 fn acquire(
@@ -793,7 +793,7 @@ fn pos_ready_counts_use_native_selection_and_accept_fresh_revision() {
             event: hash,
             ordinal: 0,
             generation,
-            public_key: public(),
+            public_key: Some(public()),
         };
         assert!(acquire(&mut rig, &pos, query).is_pending());
         assert_eq!(rig.owner.status().requests, index as u64 + 1);

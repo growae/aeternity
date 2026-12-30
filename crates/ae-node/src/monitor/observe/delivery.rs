@@ -3,7 +3,9 @@ use crate::monitor::Error;
 use crate::monitor::statistics_owner::{Acquisition, Generation, Query as StatisticsQuery};
 use ae_chain::{block::Block, repository as repo};
 use ae_codec::headers::HeaderMode;
-use ae_types::{AccountPublicKey, Hash256};
+#[cfg(test)]
+use ae_types::AccountPublicKey;
+use ae_types::Hash256;
 use num_bigint::BigInt;
 use std::task::Poll;
 
@@ -225,7 +227,7 @@ impl Delivery {
         view: &repo::View<S>,
         block: &Block,
         seen: &mut Vec<Hash256>,
-        public_key: AccountPublicKey,
+        accounts: impl Into<super::ObserverAccounts>,
         clock: &mut impl FnMut() -> Result<u128, Error>,
         before_query: &mut impl FnMut(Query) -> Result<(), Error>,
         effects: &mut impl Effects,
@@ -245,7 +247,7 @@ impl Delivery {
                 Subscriber::OnChain | Subscriber::Statistics => self.generation_steps(
                     view,
                     block,
-                    public_key,
+                    accounts.into(),
                     lane == Subscriber::OnChain || pair,
                     lane == Subscriber::Statistics || pair,
                     if pair { 2 } else { 1 },
@@ -396,7 +398,7 @@ impl Delivery {
         &mut self,
         view: &repo::View<S>,
         block: &Block,
-        public_key: AccountPublicKey,
+        accounts: super::ObserverAccounts,
         on_chain_ready: bool,
         statistics_ready: bool,
         max_units: usize,
@@ -457,9 +459,14 @@ impl Delivery {
                     .and_then(|()| self.read_generation(view, block, height))
                 {
                     Ok(micros) => {
-                        calculations::confirmations(height, &micros, public_key, |effect| {
-                            effects.emit(effect)
-                        });
+                        if let Some(account) = accounts.on_chain {
+                            calculations::confirmations(height, &micros, account, |effect| {
+                                effects.emit(effect)
+                            });
+                        } else {
+                            // No matching origin, but generation completion still advances TTL.
+                            effects.emit(calculations::Effect::Expire(height));
+                        }
                         self.on_chain_completed += 1;
                         self.progress.on_chain_stage =
                             self.generation_stage(self.on_chain_completed, count);
@@ -483,7 +490,7 @@ impl Delivery {
                         event: self.progress.block,
                         ordinal,
                         generation: Generation::of(block, view.config().mode, height),
-                        public_key,
+                        public_key: accounts.statistics,
                     };
                     let result = if acquisition.new_attempt() {
                         match before_query(Query::StatisticsGeneration(height)) {
@@ -545,7 +552,7 @@ impl Delivery {
         let result = self.generation_steps(
             view,
             block,
-            public_key,
+            public_key.into(),
             on_chain_ready,
             true,
             usize::MAX,

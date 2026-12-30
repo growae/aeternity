@@ -320,6 +320,7 @@ impl Owner {
                                     checkpoint.state.window.status(checkpoint.state.revision);
                             }
                             let mut engine = Engine {
+                                accounts: settings.public_key.into(),
                                 settings: Arc::new(settings),
                                 database,
                                 parent: parent.clone(),
@@ -466,6 +467,7 @@ impl Drop for Owner {
     }
 }
 struct Engine {
+    accounts: observe::ObserverAccounts,
     settings: Arc<Settings>,
     database: Arc<Database>,
     parent: runtime::Handle,
@@ -631,6 +633,31 @@ impl Engine {
             self.record(error);
         }
     }
+    fn poll_observers(
+        &mut self,
+        pending: &mut metrics::Registration,
+    ) -> std::task::Poll<Result<(), Error>> {
+        // Each native observer selects its public account once, after its
+        // own metric group succeeds. An unpublished reload still sees the
+        // previous runtime's cache and must use its staged inputs instead.
+        let account = || match (
+            &self.parent.information.configuration,
+            self.state.publication_permit.state(),
+        ) {
+            (Some(source), PublicationState::Active) => source
+                .monitoring_statistics_account()
+                .map_err(Error::Configuration),
+            _ => Ok(Some(self.settings.public_key)),
+        };
+        std::task::ready!(self.metrics.poll_observers(pending, || {
+            self.accounts.on_chain = account()?;
+            Ok(())
+        }))?;
+        #[cfg(feature = "test-support")]
+        self.state.statistics_initialization.before_observation();
+        self.accounts.statistics = account()?;
+        std::task::Poll::Ready(Ok(()))
+    }
     fn poll_statistics(&mut self) {
         self.statistics
             .retain(|query| self.observation.window.accepts_statistics(query));
@@ -772,7 +799,7 @@ impl Engine {
                     attached = true;
                 }
                 if let Some(registration) = &mut startup
-                    && let std::task::Poll::Ready(result) = self.metrics.poll_install(registration)
+                    && let std::task::Poll::Ready(result) = self.poll_observers(registration)
                 {
                     if let Err(error) = result {
                         self.fail(error);

@@ -86,7 +86,7 @@ pub(super) struct Query {
     pub event: Hash256,
     pub ordinal: u64,
     pub generation: Generation,
-    pub public_key: AccountPublicKey,
+    pub public_key: Option<AccountPublicKey>,
 }
 pub(super) trait Acquisition<S: repo::Read> {
     fn acquire(
@@ -677,7 +677,7 @@ fn evaluate<S: repo::Read>(
     let micros = shared.map_or_else(|| query.generation.read(&view), Ok)?;
     let witness = Witness::read(&view, query)?;
     let account = match filter {
-        Filter::Launch => Some(query.public_key),
+        Filter::Launch => query.public_key,
         Filter::Restarted(account) => account,
     };
     let counts = calculations::Counts::of(&micros, account);

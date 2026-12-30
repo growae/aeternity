@@ -5,7 +5,9 @@ use super::{
 };
 use crate::monitor::statistics_owner::{Acquisition, Query as StatisticsQuery};
 use ae_chain::repository as repo;
-use ae_types::{AccountPublicKey, Hash256};
+#[cfg(test)]
+use ae_types::AccountPublicKey;
+use ae_types::Hash256;
 use std::collections::{BTreeSet, VecDeque};
 
 pub const WINDOW_CAPACITY: usize = 64;
@@ -289,7 +291,7 @@ impl Window {
         lane: Subscriber,
         view: &repo::View<S>,
         seen: &mut Vec<Hash256>,
-        public_key: AccountPublicKey,
+        accounts: super::ObserverAccounts,
         clock: &mut impl FnMut() -> Result<u128, Error>,
         before_query: &mut impl FnMut(Query) -> Result<(), Error>,
         effects: &mut impl Effects,
@@ -360,7 +362,7 @@ impl Window {
             view,
             &block,
             seen,
-            public_key,
+            accounts,
             clock,
             before_query,
             effects,
@@ -463,7 +465,7 @@ impl Window {
         revision: &mut Option<u64>,
         height: &mut Option<u64>,
         seen: &mut Vec<Hash256>,
-        public_key: AccountPublicKey,
+        accounts: super::ObserverAccounts,
         mut clock: impl FnMut() -> Result<u128, Error>,
         mut before_query: impl FnMut(Query) -> Result<(), Error>,
         effects: &mut impl Effects,
@@ -474,7 +476,7 @@ impl Window {
             revision,
             height,
             seen,
-            public_key,
+            accounts,
             &mut clock,
             &mut before_query,
             effects,
@@ -516,13 +518,14 @@ impl Window {
         revision: &mut Option<u64>,
         height: &mut Option<u64>,
         seen: &mut Vec<Hash256>,
-        public_key: AccountPublicKey,
+        accounts: impl Into<super::ObserverAccounts>,
         clock: &mut impl FnMut() -> Result<u128, Error>,
         before_query: &mut impl FnMut(Query) -> Result<(), Error>,
         effects: &mut impl Effects,
         statistics: &mut impl Acquisition<S>,
         budget: usize,
     ) -> Outcome {
+        let accounts = accounts.into();
         let mut out = Outcome::default();
         self.units = [0; 5];
         if self.snapshot.is_some_and(|r| r > view.status().revision)
@@ -586,7 +589,7 @@ impl Window {
                     Subscriber::ALL[turn - 1],
                     view,
                     seen,
-                    public_key,
+                    accounts,
                     clock,
                     before_query,
                     effects,

@@ -1333,3 +1333,133 @@ async fn startup_pending_mailbox_manual_then_single() {
 async fn startup_pending_mailbox_single_then_manual() {
     pending_mailbox(false).await;
 }
+
+fn set_observer_filter(node: &Node, account: AccountPublicKey) {
+    let live = node.configuration.as_ref().unwrap().client();
+    let patch = Configuration::from_value(json!({"monitoring":{"publisher":{
+        "pubkey":api::encode(ApiType::AccountPubkey,&account.0),
+        "autostart":false
+    }}}))
+    .unwrap();
+    live.update(patch, false, None, || true).unwrap();
+    assert_eq!(live.monitoring_statistics_account(), Ok(Some(account)));
+}
+
+fn generation_max(node: &Node, field: &str) -> num_bigint::BigInt {
+    use ae_sync::{
+        observe::{
+            registry::{Reading, Value},
+            reporter::Points,
+        },
+        routing::Part,
+    };
+    let name = ["ae", "epoch", "aemon", "gen_stats", "tx", field]
+        .into_iter()
+        .map(Part::atom)
+        .collect();
+    let client = node.handle.metrics().unwrap().registry().unwrap();
+    let Reading::Values(samples) = client.get_value(&name, &Points::default_points()).unwrap()
+    else {
+        panic!("generation histogram is missing")
+    };
+    let Value::Integer(max) = &samples
+        .iter()
+        .find(|(k, _)| *k == Part::atom("max"))
+        .unwrap()
+        .1
+    else {
+        panic!("generation count is not an integer")
+    };
+    max.clone()
+}
+
+async fn observer_selection(on_chain: bool, statistics: bool) -> (u64, usize, num_bigint::BigInt) {
+    let node = Node::start_with_cache(false, true, Some(true)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(true, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    let registry = node.handle.metrics().unwrap().registry().unwrap();
+    let credits = occupy_registry(&registry).await;
+    let mut watcher = monitor.observation_probe().hold_next();
+    let mut split = (on_chain != statistics).then(|| monitor.hold_next_statistics_initialization());
+    owner.bind(node.handle.clone());
+    until(|| monitor.status().publishing).await;
+    no_publication(&monitor);
+    let account = |include| {
+        if include {
+            signer().public_key()
+        } else {
+            AccountPublicKey([42; 32])
+        }
+    };
+    set_observer_filter(&node, account(on_chain));
+    drop(credits);
+    if let Some(mut reading) = split.take() {
+        within(reading.entered()).await.unwrap();
+        set_observer_filter(&node, account(statistics));
+        reading.release().unwrap();
+    }
+    within(watcher.entered()).await.unwrap();
+    // Restore the original account after both observers initialize and
+    // before posting. Neither observer should follow subsequent changes.
+    set_observer_filter(&node, signer().public_key());
+    watcher.release().unwrap();
+    until(|| monitor.status().revision.is_some()).await;
+    assert!(!monitor.status().publishing);
+    let hash = within(monitor.single_transaction()).await.unwrap();
+    node.block(Kind::Key).await;
+    node.block(Kind::Micro).await;
+    node.block(Kind::Key).await;
+    let revision = node.database.view().unwrap().status().revision;
+    until(|| monitor.status().revision == Some(revision)).await;
+    assert!(
+        node.database
+            .view()
+            .unwrap()
+            .location(hash)
+            .unwrap()
+            .is_some()
+    );
+    let status = monitor.status();
+    let total = generation_max(&node, "total");
+    let matching = generation_max(&node, "monitoring");
+    within(owner.finish()).await.unwrap();
+    node.stop().await;
+    assert_eq!(
+        (status.submitted, status.expired, status.statistics.restarts),
+        (1, 0, 0)
+    );
+    assert_eq!(total, 1.into());
+    assert!(monitor.status().joined && monitor.status().statistics.joined);
+    (status.confirmed, status.queued, matching)
+}
+
+#[tokio::test]
+async fn startup_observer_filter_on_chain_after_registration() {
+    let (confirmed, queued, _) = observer_selection(false, false).await;
+    assert_eq!(
+        (confirmed, queued),
+        (0, 1),
+        "on-chain observer retained its prepared filter"
+    );
+}
+
+#[tokio::test]
+async fn startup_observer_filter_generation_after_registration() {
+    let (_, _, matching) = observer_selection(false, false).await;
+    assert_eq!(
+        matching,
+        0.into(),
+        "generation observer retained its prepared filter"
+    );
+}
+
+#[tokio::test]
+async fn startup_observer_filter_on_chain_precedes_statistics_change() {
+    assert_eq!(observer_selection(true, false).await, (1, 0, 0.into()));
+}
+
+#[tokio::test]
+async fn startup_observer_filter_statistics_sees_later_change() {
+    assert_eq!(observer_selection(false, true).await, (0, 1, 1.into()));
+}

@@ -14,6 +14,7 @@ const STATISTICS: [(&str, u64); 3] = [
 #[derive(Default)]
 pub(super) struct Registration {
     next: usize,
+    on_chain_ready: bool,
     started: Option<std::time::Instant>,
     ticket: Option<registry::Ticket<()>>,
     #[cfg(feature = "test-support")]
@@ -66,9 +67,10 @@ impl Metrics {
 
     // Keep serial startup order without blocking shutdown on registry I/O.
     // The observer and publisher cannot run before this group completes.
-    pub(super) fn poll_install(
+    pub(super) fn poll_observers(
         &mut self,
         pending: &mut Registration,
+        on_chain: impl FnOnce() -> Result<(), super::Error>,
     ) -> std::task::Poll<Result<(), super::Error>> {
         #[derive(Clone, Copy)]
         enum Entry {
@@ -92,17 +94,36 @@ impl Metrics {
             ("block.size.per_tx.micro", Histogram(120_000)),
             ("chain.top.difficulty", Scalar(Kind::Gauge)),
         ];
-        let stats = STATISTICS.map(|(suffix, span)| (suffix, Histogram(span)));
+        if !pending.on_chain_ready {
+            std::task::ready!(self.poll_group(
+                pending,
+                &mut std::task::Context::from_waker(std::task::Waker::noop()),
+                initial,
+                |client, suffix, entry| match entry {
+                    Scalar(kind) => client.ensure(&name(suffix), kind, true),
+                    Histogram(span) => Self::histogram(client, suffix, span),
+                },
+                super::Error::StartupMetricConflict,
+            ))?;
+            on_chain()?;
+            pending.on_chain_ready = true;
+            pending.next = 0;
+        }
         self.poll_group(
             pending,
             &mut std::task::Context::from_waker(std::task::Waker::noop()),
-            initial.into_iter().chain(stats),
-            |client, suffix, entry| match entry {
-                Scalar(kind) => client.ensure(&name(suffix), kind, true),
-                Histogram(span) => Self::histogram(client, suffix, span),
-            },
+            STATISTICS,
+            Self::histogram,
             super::Error::StartupMetricConflict,
         )
+    }
+
+    #[cfg(test)]
+    pub(super) fn poll_install(
+        &mut self,
+        pending: &mut Registration,
+    ) -> std::task::Poll<Result<(), super::Error>> {
+        self.poll_observers(pending, || Ok(()))
     }
 
     #[cfg(test)]
