@@ -1174,6 +1174,22 @@ fn binary_and_unicode_expansion_limits_preserve_inputs_for_retry() {
             contracts: &contracts,
         };
         let ins = instruction(&row["op"]);
+        let high = rows(&row["runs"])
+            .iter()
+            .find(|r| r[0] == row["initial"]["gas"])
+            .unwrap();
+        let expected = &BINARY["results"][high[1].as_u64().unwrap() as usize];
+        assert_eq!(expected["kind"], "ok");
+        let limits = if opcode == "STR_TO_LIST" {
+            // Normalizing ASCII singletons now fits exactly at 200 bytes.
+            assert_outcome(executor.step(&input, &ins, limits).unwrap(), expected);
+            Limits {
+                max_bytes: limits.max_bytes - 1,
+                ..limits
+            }
+        } else {
+            limits
+        };
         assert!(
             matches!(
                 executor.step(&input, &ins, limits),
@@ -1182,12 +1198,6 @@ fn binary_and_unicode_expansion_limits_preserve_inputs_for_retry() {
             "{opcode}"
         );
         assert_state(&input, &row["initial"]);
-        let high = rows(&row["runs"])
-            .iter()
-            .find(|r| r[0] == row["initial"]["gas"])
-            .unwrap();
-        let expected = &BINARY["results"][high[1].as_u64().unwrap() as usize];
-        assert_eq!(expected["kind"], "ok");
         assert_outcome(
             executor.step(&input, &ins, Limits::default()).unwrap(),
             expected,
