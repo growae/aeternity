@@ -26,10 +26,10 @@ fn empty() -> Trees {
 }
 
 // Mainnet headers are contiguous. The original OTP run supplies the fee
-// closures through 31428 and the two later fraud reports needed for payout.
+// closures through 31608 and the two later fraud reports needed for payout.
 fn headers() -> Vec<KeyHeader> {
     let raw = include_bytes!("fixtures/roma_maturity_headers.bin");
-    assert_eq!(raw.len(), 1575 * 364);
+    assert_eq!(raw.len(), 1755 * 364);
     let mut keys = Vec::new();
     let mut previous = None;
     for bytes in raw.chunks_exact(364) {
@@ -46,7 +46,7 @@ fn headers() -> Vec<KeyHeader> {
         previous = Some(h.hash().unwrap());
         keys.push(h);
     }
-    assert_eq!(keys.len(), 1575);
+    assert_eq!(keys.len(), 1755);
     keys
 }
 
@@ -292,6 +292,35 @@ fn roma_large_spend_fees_merge_both_shares_without_substituting_the_minimum() {
     assert_eq!(check_awards(&rows), (0, 9, 0, vec![]));
 }
 
+#[test]
+fn roma_two_metadata_getters_pay_distinct_beneficiaries_before_the_next_reward_drop() {
+    let rows: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/roma_getter_maturities.json")).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| r["paid_at"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            31690, 31691, 31692, 31700, 31701, 31702, 31747, 31748, 31749, 31753, 31788
+        ]
+    );
+    assert_eq!(rows[1]["closed"], 210_000_000_000_000u64);
+    let getter = &rows[4];
+    assert_eq!(getter["height"], 31_521);
+    assert_eq!(getter["fees"], 4_745_480);
+    assert_eq!(getter["closed"], 4_761_252);
+    let receipts = getter["calls"].as_array().unwrap();
+    assert_eq!(receipts.len(), 2);
+    for (wire, used) in receipts.iter().zip([7751u64, 8021]) {
+        let call = Call::deserialize([0; 32], &bytes(wire)).unwrap();
+        assert_eq!(call.return_type, ReturnType::Ok);
+        assert_eq!(call.gas_used, used.into());
+    }
+    let payments = expected_events(getter);
+    assert_eq!(payments.len(), 2);
+    assert_eq!(check_awards(&rows), (2, 13, 1, vec![]));
+}
+
 fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
     let headers = headers();
     let mut history = rewards::History::new();
@@ -412,7 +441,8 @@ fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
             let rate = match height {
                 ..=30_495 => 439u64,
                 30_496..=31_122 => 438,
-                _ => 437,
+                31_123..=31_747 => 437,
+                _ => 436,
             };
             Unsigned::from(rate).mul_u64(1_000_000_000_000_000_000)
         };
@@ -429,13 +459,28 @@ fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
             .unwrap()
             .0;
         assert_eq!(award.distribution.first, first);
-        if row["calls"].as_array().unwrap().len() == 2 && current == 31_224 {
-            // Missing just one gas charge also changes the beneficiary state.
-            let mut partial = accounts(row, "before");
-            history.get_mut(&closed).unwrap().fees = Some((closed_fees - 6_849).into());
-            grant(&mut partial, &history, 181).unwrap().unwrap();
-            assert_ne!(partial.roots(), expected);
+        if let [first, second] = row["calls"].as_array().unwrap().as_slice() {
+            // Omit each receipt separately, including when both gas charges
+            // differ. The award must no longer match the archived accounts.
+            for receipt in [first, second] {
+                let call = Call::deserialize([0; 32], &bytes(receipt)).unwrap();
+                let mut partial = accounts(row, "before");
+                history.get_mut(&closed).unwrap().fees =
+                    Some((closed_fees - call.gas_used.to_u64().unwrap()).into());
+                grant(&mut partial, &history, 181).unwrap().unwrap();
+                assert_ne!(partial.roots(), expected);
+            }
             history.get_mut(&closed).unwrap().fees = Some(closed_fees.into());
+        }
+        if current == 31_701 {
+            assert_eq!(award.distribution.first, 1_904_500u64.into());
+            assert_eq!(
+                award.distribution.second,
+                subsidy(earned).add(&2_856_752u64.into())
+            );
+        }
+        if current >= 31_748 {
+            assert_ne!(subsidy(current), subsidy(earned));
         }
         assert_eq!(before.roots(), expected);
         let schedule = rewards::Schedule {
