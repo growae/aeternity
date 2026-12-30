@@ -216,7 +216,7 @@ impl Plan {
             packages.iter().map(|p| p.name.as_str()).collect();
         let mut unavailable_dependencies = BTreeMap::<String, String>::new();
         for package in &packages {
-            if let Some(missing) = package.dependencies.iter().find_map(|(name, _)| {
+            if let Some(missing) = package.plugin_dependencies().find_map(|(name, _)| {
                 unavailable_dependencies.get(name).cloned().or_else(|| {
                     (!installed.contains(name.as_str())
                         && !package.optional_applications.contains(name))

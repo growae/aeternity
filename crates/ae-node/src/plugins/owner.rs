@@ -411,7 +411,7 @@ async fn supervise(
             let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             // OTP checks dependencies in declaration order. A worker that
             // failed to start may precede a known missing application.
-            package.dependencies.iter().find_map(|(name, _)| {
+            package.plugin_dependencies().find_map(|(name, _)| {
                 unavailable.get(name).cloned().or_else(|| {
                     state
                         .packages

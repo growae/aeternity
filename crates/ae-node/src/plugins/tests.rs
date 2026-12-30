@@ -2721,3 +2721,128 @@ fn plugin_optional_application_validates_only_selected_metadata_and_keeps_limits
         Err(Error::Limit("dependency edges"))
     ));
 }
+
+#[test]
+fn plugin_host_application_skips_unversioned_packages_but_keeps_declared_edges() {
+    let temp = Temp::new();
+    temp.package(
+        "main",
+        "1",
+        json!({
+            "dependencies":[{"name":"kernel"},{"name":"stdlib"},{"name":"kernel"}],
+            "suggestions":[{"path":["logging","level"],"value":"info"}]
+        }),
+    );
+    // Finding a bundle of the same name must not make it a plugin dependency.
+    for name in ["kernel", "stdlib"] {
+        temp.package(name, "1", json!({"dependencies":false}));
+    }
+    let (config, plan) = prepare_optional_plugins(&temp, &["main"]).unwrap();
+    assert_eq!(config.get(&["logging", "level"]), Some(&json!("info")));
+    assert_eq!(plan.packages().count(), 1);
+    let main = plan.packages().next().unwrap();
+    assert_eq!(main.name, "main");
+    assert_eq!(
+        main.dependencies,
+        [
+            ("kernel".into(), None),
+            ("stdlib".into(), None),
+            ("kernel".into(), None)
+        ]
+    );
+    assert!(plan.unavailable_dependencies.is_empty());
+    // Explicitly configured roots still undergo ordinary validation.
+    assert!(matches!(
+        prepare_optional_plugins(&temp, &["kernel"]),
+        Err(Error::Manifest("dependencies"))
+    ));
+}
+
+#[test]
+fn plugin_host_application_keeps_real_missing_failures_and_versioned_dependencies() {
+    let temp = Temp::new();
+    temp.package(
+        "main",
+        "1",
+        json!({"dependencies":[{"name":"kernel"},{"name":"missing"},{"name":"stdlib"}]}),
+    );
+    assert!(
+        matches!(prepare_optional_plugins(&temp,&["main"]),Err(Error::Missing(name))if name=="missing")
+    );
+    let (_, plan) = prepare_optional_plugins(&temp, &["main", "missing"]).unwrap();
+    assert_eq!(
+        plan.unavailable_dependencies
+            .get("main")
+            .map(String::as_str),
+        Some("missing")
+    );
+
+    // Pins explicitly request a package version. Neither casing nor a
+    // similar name creates a new application supplied by the host.
+    for name in ["Kernel", "stdlib_tools"] {
+        temp.package(
+            "main",
+            "1",
+            json!({"dependencies":[{"name":"kernel"},{"name":name}]}),
+        );
+        assert!(
+            matches!(prepare_optional_plugins(&temp,&["main"]),Err(Error::Missing(missing))if missing==name)
+        );
+    }
+    temp.package(
+        "main",
+        "1",
+        json!({"dependencies":[{"name":"stdlib"},{"name":"kernel","version":"2"}]}),
+    );
+    assert!(
+        matches!(prepare_optional_plugins(&temp,&["main"]),Err(Error::Missing(name))if name=="kernel")
+    );
+    temp.package("kernel", "1", json!({}));
+    assert!(
+        matches!(prepare_optional_plugins(&temp,&["main"]),Err(Error::VersionConflict(name))if name=="kernel")
+    );
+    temp.package("kernel", "2", json!({}));
+    let (_, plan) = prepare_optional_plugins(&temp, &["main"]).unwrap();
+    assert_eq!(
+        plan.packages()
+            .map(|p| (p.name.as_str(), p.version.to_string()))
+            .collect::<Vec<_>>(),
+        [("kernel", "2".into()), ("main", "1".into())]
+    );
+}
+
+#[test]
+fn plugin_host_application_counts_all_edges_in_the_resolved_graph() {
+    let temp = Temp::new();
+    temp.package(
+        "main",
+        "1",
+        json!({"dependencies":[{"name":"kernel"},{"name":"helper"}]}),
+    );
+    temp.package("helper", "1", json!({"dependencies":[{"name":"stdlib"}]}));
+    let root = temp.0.join("plugins");
+    let mut limits = Limits {
+        dependency_edges: 2,
+        ..Default::default()
+    };
+    let catalog = Catalog::discover(&root, &limits).unwrap();
+    let names = ["main".into()];
+    assert!(matches!(
+        catalog.resolve(&names, &limits),
+        Err(Error::Limit("dependency edges"))
+    ));
+    assert!(matches!(
+        catalog.resolve_configured(&names, &limits),
+        Err(Error::Limit("dependency edges"))
+    ));
+    limits.dependency_edges = 3;
+    for packages in [
+        catalog.resolve(&names, &limits).unwrap(),
+        catalog.resolve_configured(&names, &limits).unwrap(),
+    ] {
+        assert_eq!(
+            packages.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["helper", "main"]
+        );
+    }
+}

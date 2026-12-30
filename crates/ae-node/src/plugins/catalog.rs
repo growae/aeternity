@@ -87,7 +87,20 @@ impl Identity {
         Ok(bytes)
     }
 }
+// aeu_plugins:select_dirs/2 leaves already loaded applications to the
+// host. Only kernel and stdlib are unconditional in every OTP boot.
+// A Rust version pin explicitly requests an installed package.
+fn supplied_by_host(name: &str, version: Option<&Version>) -> bool {
+    version.is_none() && matches!(name, "kernel" | "stdlib")
+}
+
 impl Package {
+    pub(super) fn plugin_dependencies(&self) -> impl Iterator<Item = &(String, Option<Version>)> {
+        self.dependencies
+            .iter()
+            .filter(|(name, version)| !supplied_by_host(name, version.as_ref()))
+    }
+
     pub(crate) fn verify(&self) -> Result<(), Error> {
         for identity in &self.identities {
             identity.checked(&self.name)?;
@@ -512,6 +525,10 @@ impl Catalog {
                 .checked_add(1)
                 .filter(|n| *n <= limits.dependency_edges)
                 .ok_or(Error::Limit("dependency edges"))?;
+            // Count every declared edge, even if no package is needed.
+            if supplied_by_host(name, version.as_ref()) {
+                continue;
+            }
             match selection {
                 Selection::All
                     if !self.contains(name) && package.optional_applications.contains(name) =>

@@ -2755,3 +2755,116 @@ async fn plugin_optional_application_keeps_the_first_actual_start_failure() {
     assert!(within(running.shutdown()).await.is_err());
     assert!(handle.status().packages.iter().all(|p| p.joined));
 }
+
+#[tokio::test]
+async fn plugin_host_application_starts_workers_without_staging_runtime_bundles() {
+    let lab = lab();
+    for name in ["kernel", "stdlib"] {
+        package(&lab, name, "1", false, json!(false));
+    }
+    package(
+        &lab,
+        "main",
+        "1",
+        true,
+        json!([{"name":"kernel"},{"name":"stdlib"},{"name":"worker"}]),
+    );
+    package(
+        &lab,
+        "worker",
+        "1",
+        true,
+        json!([{"name":"stdlib"},{"name":"kernel"}]),
+    );
+    select(&lab, &["main"]);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    active(&handle, "main").await;
+    let snapshot = handle.status();
+    assert_eq!(snapshot.packages.len(), 2);
+    for name in ["main", "worker"] {
+        let p = snapshot.packages.iter().find(|p| p.name == name).unwrap();
+        assert_eq!(p.phase, Phase::Active);
+        assert!(p.process_id.is_some() && p.failure.is_none());
+        assert_eq!(
+            call(&handle, name, "increment", json!({})).await["counter"],
+            1
+        );
+    }
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+    assert!(handle.status().packages.iter().all(|p| p.joined));
+}
+
+#[tokio::test]
+async fn plugin_host_application_supports_a_staged_data_dependency() {
+    let lab = lab();
+    package(&lab, "main", "1", true, json!([{"name":"library"}]));
+    package(
+        &lab,
+        "library",
+        "1",
+        false,
+        json!([{"name":"kernel"},{"name":"stdlib"}]),
+    );
+    select(&lab, &["main"]);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    until(|| {
+        handle
+            .status()
+            .packages
+            .iter()
+            .all(|p| matches!(p.phase, Phase::Active | Phase::Data | Phase::Failed))
+    })
+    .await;
+    let snapshot = handle.status();
+    let status = |name: &str| snapshot.packages.iter().find(|p| p.name == name).unwrap();
+    assert_eq!(status("library").phase, Phase::Data);
+    assert_eq!(status("main").phase, Phase::Active);
+    assert_eq!(
+        call(&handle, "main", "increment", json!({})).await["counter"],
+        1
+    );
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+    assert!(handle.status().packages.iter().all(|p| p.joined));
+}
+
+#[tokio::test]
+async fn plugin_host_application_retains_real_dependency_errors_and_optional_omissions() {
+    let lab = lab();
+    package(&lab, "bad", "1", true, json!([{"name":"stdlib"}]));
+    package(
+        &lab,
+        "main",
+        "1",
+        true,
+        json!([{"name":"kernel"},{"name":"bad"},{"name":"stdlib"}]),
+    );
+    package(
+        &lab,
+        "worker",
+        "1",
+        true,
+        json!([{"name":"kernel"},{"name":"missing"},{"name":"stdlib"}]),
+    );
+    mark_optional_applications(&lab, "worker", &["missing"]);
+    select_with_declined_worker(&lab, &["main", "bad", "missing", "worker"]);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let handle = running.plugins();
+    active(&handle, "worker").await;
+    let snapshot = handle.status();
+    let status = |name: &str| snapshot.packages.iter().find(|p| p.name == name).unwrap();
+    assert_eq!(snapshot.packages.len(), 3);
+    assert_eq!(status("bad").failure, Some(plugins::Error::StartFailed));
+    assert_eq!(
+        status("main").failure,
+        Some(plugins::Error::DependencyFailed("bad".into()))
+    );
+    assert!(status("main").process_id.is_none() && status("main").joined);
+    assert_eq!(
+        call(&handle, "worker", "increment", json!({})).await["counter"],
+        1
+    );
+    assert!(within(running.shutdown()).await.is_err());
+    assert!(handle.status().packages.iter().all(|p| p.joined));
+}
