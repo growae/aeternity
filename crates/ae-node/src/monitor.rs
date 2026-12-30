@@ -292,8 +292,7 @@ impl Owner {
         let autostart = settings
             .autostart
             .then(|| publisher_owner::TimerSlot::reserve(&handle.timer_slots))
-            .transpose()?
-            .map(|slot| (Instant::now(), slot));
+            .transpose()?;
         let worker = handle.clone();
         let (continuity, thread) = continuity.spawn(|start| {
             thread::Builder::new().name("aemon".into()).spawn(move || {
@@ -481,13 +480,28 @@ impl Engine {
     fn observation_initialized(&self) -> bool {
         self.observation.revision.is_some() && self.observation.last_height.is_some()
     }
-    fn publisher_autostart(&self) -> Result<bool, Error> {
-        match &self.parent.information.configuration {
+    fn enqueue_autostart(
+        &self,
+        timers: &mut publisher_owner::Timers,
+        reserved: Option<publisher_owner::TimerSlot>,
+    ) -> Result<(), Error> {
+        let enabled = match &self.parent.information.configuration {
             Some(source) => source
                 .monitoring_publisher_autostart()
-                .map_err(Error::Configuration),
-            None => Ok(self.settings.autostart),
+                .map_err(Error::Configuration)?,
+            None => self.settings.autostart,
+        };
+        if enabled {
+            // A reservation protects capacity only. aemon_publisher:init/1
+            // self-sends Start after reading the flag, behind commands already
+            // admitted during setup or while the replacement was initializing.
+            let slot = match reserved {
+                Some(slot) => slot,
+                None => publisher_owner::TimerSlot::reserve(&self.state.timer_slots)?,
+            };
+            timers.start(Instant::now(), slot);
         }
+        Ok(())
     }
     fn publisher_policy(&self) -> Result<Arc<crate::configuration::monitor::Policy>, Error> {
         match &self.parent.information.configuration {
@@ -581,7 +595,6 @@ impl Engine {
         // Capture the old mailbox before replying. Retaining the credits
         // makes this drain finite even if new callers are arriving.
         let old: Vec<_> = receiver.try_iter().take(8).collect();
-        let arrived = Instant::now();
         let closing = self.state.closing.load(Ordering::Acquire);
         let reason = if closing {
             Error::Closed
@@ -614,10 +627,8 @@ impl Engine {
         if stopped {
             return;
         }
-        match self.publisher_autostart() {
-            Ok(true) => timers.start(arrived, slot),
-            Ok(false) => (),
-            Err(error) => self.record(error),
+        if let Err(error) = self.enqueue_autostart(timers, Some(slot)) {
+            self.record(error);
         }
     }
     fn poll_statistics(&mut self) {
@@ -679,7 +690,7 @@ impl Engine {
     fn run(
         &mut self,
         receiver: mpsc::Receiver<Command>,
-        autostart: Option<(Instant, publisher_owner::TimerSlot)>,
+        autostart: Option<publisher_owner::TimerSlot>,
     ) {
         use std::collections::VecDeque;
         let mut timers = publisher_owner::Timers::default();
@@ -821,14 +832,7 @@ impl Engine {
                         && self.state.publication_active().is_ok()
                     {
                         initializing_publisher = false;
-                        let reservation = reserved.take();
-                        let start = self.publisher_autostart().and_then(|enabled| {
-                            if enabled {
-                                timers.autostart(reservation, &self.state.timer_slots)?;
-                            }
-                            Ok(())
-                        });
-                        if let Err(error) = start {
+                        if let Err(error) = self.enqueue_autostart(&mut timers, reserved.take()) {
                             self.record(error);
                         }
                         // First process the resulting mailbox in order, including

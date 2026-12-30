@@ -1078,28 +1078,34 @@ async fn startup_autostart_late_enable_cannot_displace_reserved_slots() {
     node.stop().await;
 }
 
-async fn startup_mailbox(start_first: bool) {
-    use ae_sync::{
-        observe::registry,
-        routing::{Name, Part},
-    };
-    let node = Node::start_with_cache(false, true, Some(false)).await;
-    let parent = continuity::Parent::default();
-    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
-    let monitor = owner.handle();
-    let registry = node.handle.metrics().unwrap().registry().unwrap();
-    let name: Name = ["ae", "epoch", "aemon", "publisher", "balance"]
+fn balance_metric() -> ae_sync::routing::Name {
+    ["ae", "epoch", "aemon", "publisher", "balance"]
         .into_iter()
-        .map(Part::atom)
-        .collect();
-    let mut watcher = monitor.observation_probe().hold_next();
+        .map(ae_sync::routing::Part::atom)
+        .collect()
+}
+
+enum StartPhase {
+    Initializing,
+    Registering,
+}
+
+async fn commands_at_startup(
+    node: &Node,
+    monitor: &Handle,
+    start_first: bool,
+    phase: StartPhase,
+    resume: impl FnOnce(),
+) {
+    use ae_sync::observe::registry;
+    let registry = node.handle.metrics().unwrap().registry().unwrap();
+    let mut registration = monitor.hold_next_publisher_registration();
     let mut job = monitor
         .publication_probe()
         .hold_next(PublicationPoint::BeforePreparation);
-    owner.bind(node.handle.clone());
-    within(watcher.entered()).await.unwrap();
-    // Both commands arrive before the newly enabled automatic Start, but
-    // the coordinator can only drain their mailbox on its next iteration.
+    // If the automatic Start is already registering it owns one complete
+    // group before either caller can run. Otherwise it follows both.
+    let automatic = usize::from(matches!(phase, StartPhase::Registering));
     if start_first {
         monitor.start_publishing().unwrap();
     }
@@ -1113,13 +1119,36 @@ async fn startup_mailbox(start_first: bool) {
         monitor.start_publishing().unwrap();
     }
     assert_eq!(monitor.status().outstanding_commands, 2);
-    set_autostart(&node, true);
-    watcher.release().unwrap();
-    within(job.entered()).await.unwrap();
-    let info = registry.metric_info(&name);
+    resume();
+
+    // An ensure group and a Single cannot enter concurrently. Hold each
+    // completed registration until the next observation point is armed.
+    let mut groups = automatic;
+    loop {
+        let registered = within(async {
+            tokio::select! {
+                result = registration.entered() => { result.unwrap(); true }
+                result = job.entered() => { result.unwrap(); false }
+            }
+        })
+        .await;
+        if !registered {
+            break;
+        }
+        groups += 1;
+        assert!(groups <= 2);
+        let next = monitor.hold_next_publisher_registration();
+        registration.release().unwrap();
+        registration = next;
+    }
+    let info = registry.metric_info(&balance_metric());
+    let success = ["ae", "epoch", "aemon", "publisher", "post_tx", "success"]
+        .into_iter()
+        .map(ae_sync::routing::Part::atom)
+        .collect();
+    let counter = registry.metric_info(&success);
     assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 2);
-    // Cancel both periodic chains at the Single boundary. Only the Single
-    // should reach admission and its receipt must survive Stop.
+    // Stop both periodic chains while the Single owns its receipt.
     monitor.stop_publishing().unwrap();
     until(|| monitor.status().outstanding_commands == 1 && !monitor.status().publishing).await;
     job.release().unwrap();
@@ -1127,29 +1156,180 @@ async fn startup_mailbox(start_first: bool) {
     let pool = within(node.pool().peek(10, None, None).unwrap())
         .await
         .unwrap();
-    within(owner.finish()).await.unwrap();
-    node.stop().await;
     assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 0);
     assert_eq!(monitor.status().publication_attempts, 1);
     assert_eq!(monitor.status().submitted, 1);
     assert_eq!(pool.len(), 1);
     assert_eq!(pool[0].hash(), hash);
-    if start_first {
+    assert_eq!(
+        groups,
+        automatic + usize::from(start_first),
+        "implicit Start overtook accepted commands"
+    );
+    if groups != 0 {
+        assert!(counter.is_ok());
         assert!(
             info.is_ok(),
-            "older manual Start must register before the Single"
+            "an earlier Start must register before the Single"
         );
     } else {
+        assert_eq!(counter, Err(registry::Error::NotFound));
         assert_eq!(info, Err(registry::Error::NotFound));
     }
 }
 
+async fn startup_mailbox(start_first: bool, reserved: bool) {
+    let node = Node::start_with_cache(false, true, Some(reserved)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(reserved, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    let mut watcher = monitor.observation_probe().hold_next();
+    owner.bind(node.handle.clone());
+    within(watcher.entered()).await.unwrap();
+    assert_eq!(
+        monitor.timer_slots.load(Ordering::Acquire),
+        usize::from(reserved)
+    );
+    commands_at_startup(
+        &node,
+        &monitor,
+        start_first,
+        StartPhase::Initializing,
+        || {
+            if !reserved {
+                set_autostart(&node, true);
+            }
+            watcher.release().unwrap();
+        },
+    )
+    .await;
+    within(owner.finish()).await.unwrap();
+    // A Single ahead of both Starts succeeds before the success counter exists.
+    assert_eq!(monitor.status().metric_errors, u64::from(!start_first));
+    node.stop().await;
+}
+
 #[tokio::test]
 async fn startup_autostart_mailbox_manual_then_single() {
-    startup_mailbox(true).await;
+    startup_mailbox(true, false).await;
 }
 
 #[tokio::test]
 async fn startup_autostart_mailbox_single_then_manual() {
-    startup_mailbox(false).await;
+    startup_mailbox(false, false).await;
+}
+
+#[tokio::test]
+async fn startup_reserved_mailbox_manual_then_single() {
+    startup_mailbox(true, true).await;
+}
+
+#[tokio::test]
+async fn startup_reserved_mailbox_single_then_manual() {
+    startup_mailbox(false, true).await;
+}
+
+async fn restart_mailbox(start_first: bool) {
+    use ae_sync::observe::registry::Kind;
+    let node = Node::start_with_cache(false, true, Some(false)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    owner.bind(node.handle.clone());
+    until(|| monitor.status().revision.is_some()).await;
+    let registry = node.handle.metrics().unwrap().registry().unwrap();
+    let name = balance_metric();
+    within(registry.create(&name, Kind::Counter, true).unwrap())
+        .await
+        .unwrap();
+    let mut failed = monitor.hold_next_publisher_replacement();
+    monitor.start_publishing().unwrap();
+    within(failed.entered()).await.unwrap();
+    within(registry.delete(&name).unwrap()).await.unwrap();
+
+    // The existing cache acceptance callback runs with its lock held.
+    // The replacement must acquire it after discarding the old mailbox.
+    let (entered, blocked) = tokio::sync::oneshot::channel();
+    let (resume, wait) = std::sync::mpsc::channel();
+    let live = node.configuration.as_ref().unwrap().client();
+    let update = tokio::task::spawn_blocking(move || {
+        let patch =
+            Configuration::from_value(json!({"monitoring":{"publisher":{"autostart":true}}}))
+                .unwrap();
+        live.update(patch, false, None, || {
+            entered.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(30)).is_ok()
+        })
+    });
+    within(blocked).await.unwrap();
+    failed.release().unwrap();
+    until(|| monitor.status().publisher_restarts == 1).await;
+    assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 1);
+    commands_at_startup(
+        &node,
+        &monitor,
+        start_first,
+        StartPhase::Initializing,
+        || resume.send(()).unwrap(),
+    )
+    .await;
+    within(update).await.unwrap().unwrap();
+    within(owner.finish()).await.unwrap();
+    assert_eq!(monitor.status().publisher_restarts, 1);
+    // The failed registration contributes one error. A Single ahead of
+    // both Starts also updates the still absent post_tx.success counter.
+    assert_eq!(monitor.status().metric_errors, 1 + u64::from(!start_first));
+    assert!(monitor.status().failure.is_none());
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn startup_reserved_mailbox_replacement_manual_then_single() {
+    restart_mailbox(true).await;
+}
+
+#[tokio::test]
+async fn startup_reserved_mailbox_replacement_single_then_manual() {
+    restart_mailbox(false).await;
+}
+
+async fn pending_mailbox(start_first: bool) {
+    let node = Node::start_with_cache(false, true, Some(true)).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(true, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    let mut pending = monitor.hold_next_publisher_registration();
+    owner.bind(node.handle.clone());
+    within(pending.entered()).await.unwrap();
+    // The automatic Start owns the publisher. Hold the coordinator as
+    // well so both callers enter before it can drain another command.
+    let mut observing = monitor.observation_probe().hold_next();
+    within(observing.entered()).await.unwrap();
+    assert_eq!(monitor.timer_slots.load(Ordering::Acquire), 1);
+    assert_eq!(monitor.status().publication_attempts, 0);
+    commands_at_startup(
+        &node,
+        &monitor,
+        start_first,
+        StartPhase::Registering,
+        || {
+            pending.release().unwrap();
+            observing.release().unwrap();
+        },
+    )
+    .await;
+    within(owner.finish()).await.unwrap();
+    assert_eq!(monitor.status().publisher_restarts, 0);
+    assert_eq!(monitor.status().metric_errors, 0);
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn startup_pending_mailbox_manual_then_single() {
+    pending_mailbox(true).await;
+}
+
+#[tokio::test]
+async fn startup_pending_mailbox_single_then_manual() {
+    pending_mailbox(false).await;
 }

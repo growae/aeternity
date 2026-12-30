@@ -56,22 +56,9 @@ pub(super) struct Timers {
     active: Option<TimerSlot>,
 }
 impl Timers {
-    pub fn autostart(
-        &mut self,
-        reserved: Option<(Instant, TimerSlot)>,
-        slots: &Arc<AtomicUsize>,
-    ) -> Result<(), Error> {
-        // The prepared reservation predates explicit commands. A newly
-        // enabled automatic Start arrives after those already queued.
-        match reserved {
-            Some(start) => self.starts.push_front(start),
-            None => self.start(Instant::now(), TimerSlot::reserve(slots)?),
-        }
-        Ok(())
-    }
     pub fn start(&mut self, arrived: Instant, slot: TimerSlot) {
-        // A late autostart can already be queued when we drain older
-        // commands accepted during watcher setup. Insert by arrival time
+        // An implicit Start can already be queued when we drain older
+        // commands accepted during initialization. Insert by arrival time
         // so it cannot hide a manual Start ahead of a waiting Single.
         // Keep equal arrivals FIFO and never preempt a pending ensure.
         let position = self
