@@ -270,8 +270,8 @@ fn import_checks_child_branch_against_both_decode_budgets() {
 
 #[test]
 fn staging_charges_capacity_before_growing_the_buffer() {
-    let mut rows = Vec::<(Nibbles, Vec<u8>)>::new();
-    let slot = size_of::<(Nibbles, Vec<u8>)>();
+    let mut rows = Vec::<(Nibbles, &[u8])>::new();
+    let slot = size_of::<(Nibbles, &[u8])>();
     for n in 0..10 {
         if rows.capacity() == rows.len() {
             let slots = rows.capacity().max(4);
@@ -291,7 +291,7 @@ fn staging_charges_capacity_before_growing_the_buffer() {
             reserve_row(&mut rows, &exact).unwrap();
             assert_eq!(exact.bytes.get(), 0);
         }
-        rows.push((Nibbles::from_bytes(&[n as u8]), vec![0]));
+        rows.push((Nibbles::from_bytes(&[n as u8]), &[0]));
     }
 }
 
@@ -487,5 +487,84 @@ fn mtree_outer_type_error_precedes_inner_row_errors_and_exhausted_entry_budget()
             load(vec![row, List(vec![])]),
             Error::Object(object::ObjectError::WrongType)
         );
+    }
+}
+
+#[test]
+fn staged_values_survive_input_release_and_fallback_to_ordered_inserts() {
+    let tag = ObjectTag::AccountsMtree;
+    let mut expected = Trie::default();
+    // Include a branch value, an inline child and several large values.
+    let keys = [
+        &[0xff][..],
+        &[0x70, 0x02],
+        &[0x70, 0x01],
+        &[0x70],
+        &[0x30],
+        &[0x10],
+        &[0x81],
+    ];
+    let rows = keys
+        .iter()
+        .enumerate()
+        .map(|(i, key)| {
+            let value = vec![i as u8 + 1; if i == 2 { 1 } else { 4096 + i }];
+            expected
+                .put(&Nibbles::from_bytes(key), TrieValue::Bytes(value.clone()))
+                .unwrap();
+            Value::Binary(
+                encode(
+                    ObjectTag::MtreeValue,
+                    vec![
+                        ("key", FieldType::Binary, Value::Binary(key.to_vec())),
+                        ("val", FieldType::Binary, Value::Binary(value)),
+                    ],
+                )
+                .unwrap(),
+            )
+        })
+        .collect();
+    let wire = encode(
+        tag,
+        vec![(
+            "accounts",
+            FieldType::Binary,
+            Value::Binary(
+                encode(
+                    ObjectTag::Mtree,
+                    vec![(
+                        "values",
+                        FieldType::List(Box::new(FieldType::Binary)),
+                        Value::List(rows),
+                    )],
+                )
+                .unwrap(),
+            ),
+        )],
+    )
+    .unwrap();
+    // The last key is out of order. The preceding batch is already in the trie.
+    let exact = |payload: &[u8], max_work_bytes| {
+        let b = Budget::new(Limits {
+            max_work_bytes,
+            ..Limits::default()
+        });
+        let loaded = mtree::deserialize(payload, tag, MemoryStore::default(), &b)?;
+        Ok::<_, Error>((loaded, max_work_bytes - b.bytes.get()))
+    };
+    for input in [
+        wire,
+        mtree::serialize(&expected, tag, "accounts", &Budget::new(Limits::default())).unwrap(),
+    ] {
+        let (_, used) = exact(&input, 1024 * 1024).unwrap();
+        assert_eq!(exact(&input, used - 1).unwrap_err(), Error::ResourceLimit);
+        let (actual, cost) = exact(&input, used).unwrap();
+        drop(input);
+        assert_eq!(cost, used);
+        assert_eq!(actual.root_hash(), expected.root_hash());
+        for k in keys {
+            let key = Nibbles::from_bytes(k);
+            assert_eq!(actual.get(&key).unwrap(), expected.get(&key).unwrap());
+        }
     }
 }

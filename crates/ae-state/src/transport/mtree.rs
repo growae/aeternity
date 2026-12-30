@@ -64,7 +64,9 @@ pub(super) fn deserialize<S: NodeWriter>(
     let mut tree = Trie::new(WriteBudget { store, budget: b });
     // aeu_mtrees exports in descending order. Preserve ordered insert
     // semantics for noncanonical input, including empty values.
-    let mut pending: Vec<(Nibbles, Vec<u8>)> = Vec::new();
+    // The decoded envelope borrows the input until the bulk builder
+    // emits owned trie nodes. Only the ordered fallback needs owned values.
+    let mut pending: Vec<(Nibbles, &[u8])> = Vec::new();
     for row in values {
         let Rlp::Bytes(bytes) = row else {
             return Err(object::ObjectError::WrongType.into());
@@ -81,7 +83,7 @@ pub(super) fn deserialize<S: NodeWriter>(
             b.charge(key.as_slice().len())?;
             b.charge(value.len())?;
             reserve_row(&mut pending, b)?;
-            pending.push((key, value.to_vec()));
+            pending.push((key, value));
             continue;
         }
         if !pending.is_empty() {

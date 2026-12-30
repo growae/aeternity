@@ -324,6 +324,12 @@ impl ExpiryIndex {
         }
         self.0.sort_unstable();
         self.0.dedup();
+        self.finish_sorted(store, budget)
+    }
+
+    // Exact sidecars already require strictly increasing keys. Rebuilt
+    // indexes reach this point after sorting and collapsing duplicates.
+    fn finish_sorted<S: NodeWriter>(self, store: S, budget: &Budget) -> Result<Trie<S>, Error> {
         let tree = Trie::from_sorted_bytes(WriteBudget { store, budget }, &self.0)?;
         finish_import(tree)
     }

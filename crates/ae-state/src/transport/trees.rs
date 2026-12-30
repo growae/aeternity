@@ -100,7 +100,7 @@ impl ExpiryKeys<'_> {
             index.add(key, b)?;
             previous = key;
         }
-        let tree = index.finish(store, b)?;
+        let tree = index.finish_sorted(store, b)?;
         if tree.root_hash() != self.root {
             return Err(Error::WrongRootHash);
         }
