@@ -3,6 +3,8 @@ use ae_channels::opening::Closing;
 use std::{future::Future, pin::Pin, time::Duration};
 use tokio::{sync::watch, task::JoinHandle, time::Instant};
 
+pub(in crate::channels) type Sending =
+    Pin<Box<dyn Future<Output = Result<(), ae_channels::noise::session::Error>> + Send>>;
 type Wait = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 struct Task(JoinHandle<()>);
@@ -24,7 +26,13 @@ impl Registry {
         state.tasks.retain(|task| !task.0.is_finished());
         state.tasks.len()
     }
-    fn begin(&self, mut closing: Closing) -> Wait {
+    pub(in crate::channels) fn begin(
+        &self,
+        mut closing: Closing,
+        sending: Option<Sending>,
+    ) -> Wait {
+        // Dropping a pending ticket cancels the admitted write. Keep it
+        // through the driver join even when logical shutdown finishes early.
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         state.tasks.retain(|task| !task.0.is_finished());
         let runtime = tokio::runtime::Handle::try_current();
@@ -34,6 +42,7 @@ impl Registry {
             // this full join, including across its borrowed timeout waits.
             return Box::pin(async move {
                 closing.join().await;
+                drop(sending);
             });
         }
         let (publish, mut logical) = watch::channel(false);
@@ -45,6 +54,7 @@ impl Registry {
                 publish.send_replace(true);
             }
             closing.join().await;
+            drop(sending);
             publish.send_replace(true);
         });
         state.tasks.push(Task(task));
@@ -70,6 +80,6 @@ impl runtime::Handle {
     /// If transfer is unavailable, the returned future retains the full join
     /// and admission instead, and must remain owned by the caller.
     pub fn retire_channel_transport(&self, closing: Closing) -> Wait {
-        self.information.channel_registry.1.begin(closing)
+        self.information.channel_registry.1.begin(closing, None)
     }
 }

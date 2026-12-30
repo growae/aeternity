@@ -152,7 +152,7 @@ enum Stage {
 }
 pub(super) type Connecting =
     Pin<Box<dyn Future<Output = Result<(Transport, Option<Received>), opening::Error>> + Send>>;
-type Sending = Pin<Box<dyn Future<Output = Result<(), ae_channels::noise::session::Error>> + Send>>;
+use super::registry::retirement::Sending;
 pub struct Session {
     parent: runtime::Handle,
     importer: Weak<chain::Importer>,
@@ -502,7 +502,7 @@ impl Session {
                 // The timer action was valid, but start_timer itself failed.
                 // The waiting transport retires without terminal reports.
                 Err(error @ Error::Timer(ae_channels::timers::Error::ClockRange)) => {
-                    self.retire_waiting().await;
+                    self.retire_waiting(limit.deadline()).await;
                     Outcome::Failed(error)
                 }
                 // A disconnect during either side of reestablishment retires

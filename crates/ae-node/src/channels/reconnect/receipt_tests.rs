@@ -353,3 +353,143 @@ async fn receipt_loss_does_not_confirm_an_ack_or_hide_a_write_timeout() {
         .unwrap();
     assert!(pending.is_none());
 }
+
+use crate::channels::registry::retirement::Registry as Retirement;
+
+async fn wait_retirement(registry: &Retirement, deadline: Instant) {
+    timeout_at(deadline, async {
+        while registry.count() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+async fn interrupted_tail(
+    registry: &Retirement,
+    deadline: Instant,
+    channel: [u8; 32],
+    count: u8,
+    expired: bool,
+) {
+    let (a, mut b, budget) = pair_with_slots(deadline, 1).await;
+    let sender = a.sender();
+    let mut queue = queued(count);
+    let mut pending: Option<Sending> = None;
+    let attempt = if expired {
+        tokio::time::pause();
+        Instant::now() + Duration::from_millis(1)
+    } else {
+        deadline
+    };
+    // Stop the owner with a write admitted but no chance yet to run its driver.
+    tokio::select! {
+        biased;
+        result = super::drain_deferred(&mut queue,&mut pending,&sender,&channel,attempt) => panic!("early receipt {result:?}"),
+        _ = std::future::ready(()) => {}
+    }
+    assert!(pending.is_some() && queue.len() == usize::from(count));
+    if expired {
+        tokio::time::advance(Duration::from_millis(2)).await;
+        tokio::time::resume();
+    }
+    timeout_at(
+        deadline,
+        super::ownership::retire_sends(
+            &mut queue,
+            pending,
+            &sender,
+            &channel,
+            deadline,
+            registry,
+            || a.begin_shutdown().into(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(!sender.is_running());
+    for i in 0..count {
+        let received = timeout_at(deadline, b.receive())
+            .await
+            .unwrap()
+            .expect("cast before close");
+        let codec::Message::Inband {
+            channel_id, info, ..
+        } = received.message().unwrap()
+        else {
+            panic!("expected a queued client message");
+        };
+        assert_eq!(channel_id, channel);
+        assert_eq!(info, &[i]);
+    }
+    // No duplicate tail or synthetic restart after the stop.
+    assert!(timeout_at(deadline, b.receive()).await.unwrap().is_none());
+    b.shutdown().await;
+    wait_retirement(registry, deadline).await;
+    assert_eq!(budget.available(), (LIMIT, LIMIT));
+}
+
+#[tokio::test]
+async fn restored_connector_retirement_keeps_two_queued_clients_separate() {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let registry = Retirement::default();
+    tokio::join!(
+        interrupted_tail(&registry, deadline, [9; 32], 3, false),
+        interrupted_tail(&registry, deadline, [7; 32], 32, false)
+    );
+}
+
+#[tokio::test]
+async fn restored_connector_retirement_retries_a_confirmed_unwritten_head_once() {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    interrupted_tail(&Retirement::default(), deadline, [9; 32], 3, true).await;
+}
+
+#[tokio::test]
+async fn restored_connector_retirement_keeps_an_admitted_restart_or_ack_until_join() {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let registry = Retirement::default();
+    let channel = [9; 32];
+    let body = || codec::Reestablish {
+        chain_hash: &[8; 32],
+        channel_id: &channel,
+        tx: &[7, 6],
+    };
+    for message in [
+        codec::Message::ChannelReestablish(body()),
+        codec::Message::ChannelReestablishAck(body()),
+    ] {
+        let (a, mut b, budget) = pair_with_slots(deadline, 1).await;
+        let sender = a.sender();
+        let (mut reports, _rx) = client::Session::new(Default::default(), None).unwrap();
+        let ticket = cast_reestablish(&mut reports, &sender, &message, deadline)
+            .unwrap()
+            .unwrap();
+        let pending: Option<Sending> = Some(Box::pin(ticket.wait()));
+        let mut queue = queued(0);
+        // The bounded retirement owner must keep the ticket even if its
+        // logical waiter goes away before the driver runs.
+        tokio::select! {
+            biased;
+            _ = super::ownership::retire_sends(
+                &mut queue, pending, &sender, &channel, deadline, &registry, || a.begin_shutdown().into(),
+            ) => panic!("premature retirement"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(!sender.is_running());
+        assert_eq!(registry.count(), 1);
+        assert_eq!(reports.history(8, None, None).len(), 1);
+        {
+            let received = timeout_at(deadline, b.receive())
+                .await
+                .unwrap()
+                .expect("restart before close");
+            assert_eq!(received.message().unwrap(), message);
+        }
+        assert!(timeout_at(deadline, b.receive()).await.unwrap().is_none());
+        b.shutdown().await;
+        wait_retirement(&registry, deadline).await;
+        assert_eq!(budget.available(), (LIMIT, LIMIT));
+    }
+}

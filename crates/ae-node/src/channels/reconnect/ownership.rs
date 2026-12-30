@@ -32,24 +32,58 @@ impl Session {
             prepared.terminate(reason, deadline).await;
             return;
         }
-        // Retain the cache and transport while terminal client reports are
-        // delivered. Owned pending connection/send work is cancelled afterwards.
+        // Keep ownership through the terminal reports and transport retirement.
         if let Some(recovered) = self.recovered.take() {
             recovered.restored.terminate(reason, deadline).await;
         }
-        self.retire_waiting().await;
+        self.retire_waiting(deadline).await;
     }
-    pub(super) async fn retire_waiting(mut self) {
+    pub(super) async fn retire_waiting(mut self, deadline: Instant) {
         self.connecting = None;
-        self.sending = None;
         self.peer = None;
         self.frame = None;
         if let Some(transport) = self.transport.take() {
-            self.parent
-                .retire_channel_transport(transport.begin_shutdown())
-                .await;
+            let sender = transport.sender();
+            retire_sends(
+                &mut self.pending_messages,
+                self.sending.take(),
+                &sender,
+                &self.binding.channel,
+                deadline,
+                &self.parent.information.channel_registry.1,
+                || transport.begin_shutdown(),
+            )
+            .await;
         }
     }
+}
+
+pub(super) async fn retire_sends(
+    queue: &mut VecDeque<crate::channels::message::Outgoing>,
+    mut sending: Option<Sending>,
+    sender: &ae_channels::noise::session::Sender,
+    channel: &[u8; 32],
+    deadline: Instant,
+    registry: &crate::channels::registry::retirement::Registry,
+    close: impl FnOnce() -> opening::Closing,
+) {
+    // aesc_fsm:terminate/3 calls close after its earlier casts. Drain only
+    // messages already accepted from this client. Never start a new restart
+    // request or promote a closing responder to a live channel.
+    let interrupted = sending.is_some();
+    let result = drain_deferred(queue, &mut sending, sender, channel, deadline).await;
+    if interrupted
+        && matches!(result, Err(Error::Timeout))
+        && sending.is_none()
+        && Instant::now() < deadline
+    {
+        // The old ticket explicitly expired before writing. It is safe to
+        // retry that head once within the remaining shutdown allowance.
+        let _ = drain_deferred(queue, &mut sending, sender, channel, deadline).await;
+    }
+    // A timed-out wait can still own a live write. This also covers a
+    // restart or acknowledgement admitted just before the owner stopped.
+    registry.begin(close(), sending).await;
 }
 
 // The signed envelope, the transaction and any nested signed transactions
