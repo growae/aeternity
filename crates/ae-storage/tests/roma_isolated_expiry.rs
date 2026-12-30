@@ -191,3 +191,82 @@ fn check_renewals(second_claim: bool) {
     assert_eq!(trees.names.root_hash(), None);
     assert_eq!(trees.names.cache_root_hash(), None);
 }
+
+// The serialized nodes are the paths read from the Roma 32,148 names
+// trie and expiry index. The only transactions through 32,328 are spends.
+// Pruning affects the auxiliary root even where the committed roots stand still.
+#[test]
+fn roma_consumed_preclaims_clear_the_expiry_index_without_changing_names() {
+    use ae_state::StateRoots;
+    use ae_trie::{MemoryStore, NodeWriter};
+    let data: Json =
+        serde_json::from_str(include_str!("fixtures/roma_stale_indexes.json")).unwrap();
+    let decode = |v: &Json| hex::decode(v.as_str().unwrap()).unwrap();
+    let hash = |v: &Json| Hash256(decode(v).try_into().unwrap());
+    let input = |i: usize| (&data["roots"][i] != "").then(|| hash(&data["roots"][i]));
+    let roots = StateRoots {
+        accounts: input(0),
+        calls: input(1),
+        channels: input(2),
+        contracts: input(3),
+        names: input(4),
+        oracles: input(5),
+    };
+    assert_eq!(roots.hash(), hash(&data["state"]));
+    let mut raw = include_bytes!("fixtures/roma_stale_nodes.bin").as_slice();
+    let mut store = MemoryStore::default();
+    while !raw.is_empty() {
+        let length = usize::from(u16::from_be_bytes(raw[..2].try_into().unwrap()));
+        let node = &raw[2..2 + length];
+        store
+            .put_node(ae_crypto::blake2b_256(node), node.to_vec())
+            .unwrap();
+        raw = &raw[2 + length..];
+    }
+    let mut trees = Trees::from_roots_lazy(&roots, input(6), input(7), store);
+    let mut scheduled = data["transitions"].as_array().unwrap().iter().peekable();
+    let mut expected = input(6);
+    let mut removed = 0;
+    let mut reissued = Vec::new();
+    for height in 32_149..=32_328 {
+        let due = scheduled.next_if(|row| row["height"] == height);
+        if let Some(row) = due {
+            let entries = row["entries"].as_array().unwrap();
+            for entry in entries {
+                let key = Nibbles::from_bytes(&decode(&entry["index"]));
+                assert_eq!(
+                    trees.names.cache().get(&key).unwrap(),
+                    Some(Value::Bytes(vec![0]))
+                );
+                if entry["reissued"] == true {
+                    assert!(
+                        trees
+                            .names
+                            .commitment(hash(&entry["id"]).0)
+                            .unwrap()
+                            .is_none()
+                    );
+                    reissued.push(height);
+                }
+            }
+            removed += entries.len();
+            let next = Some(hash(&row["cache"]));
+            assert_ne!(expected, next);
+            expected = next;
+        }
+        for _ in 0..2 {
+            assert!(
+                trees
+                    .names
+                    .prune(height, Protocol::Roma)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(trees.names.cache_root_hash(), expected);
+            assert_eq!(trees.roots(), roots);
+        }
+    }
+    assert_eq!(scheduled.next(), None);
+    assert_eq!(removed, 219);
+    assert_eq!(reissued, [32_262, 32_267]);
+}
