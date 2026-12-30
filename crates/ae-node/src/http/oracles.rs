@@ -81,9 +81,34 @@ fn limit(raw: Option<Option<Vec<u8>>>) -> Result<usize, Response> {
     };
     Err(Response::parameter_error("limit", "not_in_range", number))
 }
-fn decoded(raw: &[u8], kind: ApiType) -> Result<[u8; 32], SafeDecodeError> {
-    let s = std::str::from_utf8(raw).map_err(|_| SafeDecodeError::InvalidEncoding)?;
-    Ok(api::decode_as(kind, s)?
+fn decoded(
+    raw: &[u8],
+    kind: ApiType,
+    invalid: impl Fn(SafeDecodeError) -> Response,
+) -> Result<[u8; 32], Response> {
+    // Bound linear work to Cowboy's default request line. A misplaced
+    // but valid Base64 value must still be distinguished from bad encoding.
+    if raw.len() > 8000 {
+        return Err(Response::unavailable(true));
+    }
+    let text = std::str::from_utf8(raw).map_err(|_| invalid(SafeDecodeError::InvalidEncoding))?;
+    if let Some((prefix, body)) = text.split_once('_')
+        && let Some(actual) = ApiType::from_prefix(prefix)
+        && !actual.is_base64()
+    {
+        // Fixed-width Base58 uses at most 1.38 digits per byte including
+        // the four checksum bytes. Avoid decoding impossible lengths.
+        match actual.payload_size() {
+            Some(size) if body.len() > (size + 4) * 138 / 100 + 1 => {
+                return Err(invalid(SafeDecodeError::InvalidEncoding));
+            }
+            // Preserve the tighter work bound for variable-width Base58.
+            None if raw.len() > 4096 => return Err(Response::unavailable(true)),
+            _ => {}
+        }
+    }
+    Ok(api::decode_as(kind, text)
+        .map_err(invalid)?
         .try_into()
         .expect("fixed identifier width"))
 }
@@ -135,22 +160,15 @@ impl Operation {
         Ok(())
     }
     fn decode(&self) -> Result<([u8; 32], Kind), Response> {
-        if self.key.len() > 4096 {
-            return Err(Response::unavailable(true));
-        }
         let singular_query = matches!(self.selection, Selection::Query(_));
-        let key = decoded(&self.key, ApiType::OraclePubkey)
-            .map_err(|e| identifier_error(e, singular_query))?;
+        let key = decoded(&self.key, ApiType::OraclePubkey, |e| {
+            identifier_error(e, singular_query)
+        })?;
         let kind = match &self.selection {
             Selection::Metadata => Kind::Metadata,
-            Selection::Query(raw) => {
-                if raw.len() > 4096 {
-                    return Err(Response::unavailable(true));
-                }
-                Kind::Query(
-                    decoded(raw, ApiType::OracleQueryId).map_err(|e| identifier_error(e, true))?,
-                )
-            }
+            Selection::Query(raw) => Kind::Query(decoded(raw, ApiType::OracleQueryId, |e| {
+                identifier_error(e, true)
+            })?),
             Selection::Queries {
                 cursor,
                 filter,
@@ -159,16 +177,10 @@ impl Operation {
                 let after = match cursor {
                     None => None,
                     Some(None) => return Err(Response::internal()),
-                    Some(Some(raw)) => {
-                        if raw.len() > 4096 {
-                            return Err(Response::unavailable(true));
-                        }
-                        // Native code pattern-matches successful cursor decoding.
-                        Some(
-                            decoded(raw, ApiType::OracleQueryId)
-                                .map_err(|_| Response::internal())?,
-                        )
-                    }
+                    // The dispatcher pattern-matches successful cursor decoding.
+                    Some(Some(raw)) => Some(decoded(raw, ApiType::OracleQueryId, |_| {
+                        Response::internal()
+                    })?),
                 };
                 Kind::Queries {
                     after,

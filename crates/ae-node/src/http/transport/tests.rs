@@ -2055,3 +2055,36 @@ fn native_parameter_errors_match_original_handler_bytes() {
         check(page, &format!("limit={large}"), &r#"{"info":{"error":"not_in_range","data":NUMBER},"reason":"validation_error","parameter":"limit"}"#.replace("NUMBER", &large));
     }
 }
+
+#[test]
+fn cowboy_parameter_height_stream_errors_have_no_application_headers() {
+    let mut config = Config::default();
+    config.groups.insert("external".into());
+    for path in ["accounts/bad", "key-blocks", "generations"] {
+        for raw in ["-1", "abc", "18446744073709552001", "%FF", "%2B123abc"] {
+            let mut request = Request {
+                method: "GET".into(),
+                path: format!("/v3/{path}/height/{raw}"),
+                query: String::new(),
+                headers: Headers::new(),
+            };
+            let mut error = plan(&request, &config).unwrap_err();
+            error.stamp(&config, &request.headers, Some(42));
+            error.stamp_standard().unwrap();
+            assert_eq!(
+                status_line(error.status),
+                "HTTP/1.1 500 Internal Server Error\r\n"
+            );
+            assert!(error.body.is_empty());
+            assert!(error.headers.is_empty());
+            request.path = format!("/v2/{path}/height/{raw}");
+            let error = plan(&request, &config).unwrap_err();
+            assert_eq!(error.status, 400);
+            assert_eq!(error.headers["content-type"], "application/json");
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&error.body).unwrap()["parameter"],
+                "height"
+            );
+        }
+    }
+}

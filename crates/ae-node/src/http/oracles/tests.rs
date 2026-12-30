@@ -197,16 +197,17 @@ fn oracle_routes_identifier_limits_and_missing_state_keep_distinct_errors() {
     assert_eq!(op.decode().unwrap_err().status, 400);
     for selection in [
         Selection::Metadata,
-        Selection::Query(vec![b'a'; 4097]),
+        Selection::Query(format!("nm_{}", "z".repeat(4094)).into_bytes()),
+        Selection::Query(vec![b'a'; 8001]),
         Selection::Queries {
-            cursor: Some(Some(vec![b'a'; 4097])),
+            cursor: Some(Some(vec![b'a'; 8001])),
             filter: QueryFilter::All,
             limit: 20,
         },
     ] {
         let op = Operation {
             key: if selection == Selection::Metadata {
-                vec![b'a'; 4097]
+                vec![b'a'; 8001]
             } else {
                 key.clone()
             },
@@ -236,8 +237,7 @@ fn oracle_routes_identifier_limits_and_missing_state_keep_distinct_errors() {
     );
 }
 
-#[test]
-fn native_parameter_oracle_limits_select_complete_pages_before_rendering() {
+fn page_tree(include_answers: bool) -> Oracles {
     let key = |n: u8| {
         let mut bytes = [0; 32];
         bytes[31] = n;
@@ -256,8 +256,21 @@ fn native_parameter_oracle_limits_select_complete_pages_before_rendering() {
         )
         .unwrap();
         row.id = key(n);
+        if include_answers {
+            row.response = match n {
+                3 => Some(vec![]),
+                5 => Some(vec![42]),
+                _ => None,
+            };
+        }
         tree.insert_query(&row).unwrap();
     }
+    tree
+}
+
+#[test]
+fn native_parameter_oracle_limits_select_complete_pages_before_rendering() {
+    let tree = page_tree(false);
     let pad = "0".repeat(4096);
     let pages = [
         "c7e18407aa067831d0f9cc4cee5943434a492227f3f0b26e8cdefe472081504a",
@@ -303,6 +316,119 @@ fn native_parameter_oracle_limits_select_complete_pages_before_rendering() {
                 hex::encode(ae_crypto::sha256(&response.body).0),
                 pages[count.min(4) - 1]
             );
+        }
+    }
+}
+
+#[test]
+fn cowboy_parameter_oracle_identifier_and_cursor_errors_are_distinct() {
+    let key = b"ok_11111111111111111111111111111118qjnEr";
+    let tx = api::encode(ApiType::Transaction, &vec![0; 3200]);
+    let long = "z".repeat(4100);
+    for (raw, code) in [
+        (tx.clone(), "invalid_prefix"),
+        (format!("{tx}a"), "invalid_encoding"),
+        (long.clone(), "invalid_encoding"),
+        (format!("oq_{long}"), "invalid_encoding"),
+        (format!("ok_{long}"), "invalid_encoding"),
+    ] {
+        for (parts, reason) in [
+            (
+                vec![b"oracles".as_slice(), raw.as_bytes()],
+                "Invalid public key",
+            ),
+            (
+                vec![b"oracles".as_slice(), raw.as_bytes(), b"queries"],
+                "Invalid public key",
+            ),
+            (
+                vec![b"oracles".as_slice(), key, b"queries", raw.as_bytes()],
+                "Invalid public key or query ID",
+            ),
+            (
+                vec![b"oracles".as_slice(), raw.as_bytes(), b"queries", b"bad"],
+                "Invalid public key or query ID",
+            ),
+        ] {
+            let error = route(&parts).unwrap().decode().unwrap_err();
+            assert_eq!(error.status, 400);
+            assert_eq!(
+                error.body,
+                format!(r#"{{"reason":"{reason}","error_code":"{code}"}}"#).as_bytes()
+            );
+            assert!(!error.headers.contains_key("retry-after"));
+        }
+        let mut op = route(&[b"oracles", key, b"queries"]).unwrap();
+        op.validate(&format!("from={raw}")).unwrap();
+        let err = op.decode().unwrap_err();
+        assert_eq!(err.status, 500);
+        assert_eq!(err.body, br#"{"reason":"Internal server error"}"#);
+        assert!(!err.headers.contains_key("retry-after"));
+    }
+}
+
+#[test]
+fn cowboy_parameter_oracle_pages_match_cursor_filter_and_string_mode() {
+    let tree = page_tree(true);
+    let cursor = "oq_1111111111111111111111111111111Rnzy1V";
+    for (query, expected) in [
+        (
+            "type=open".to_string(),
+            "41c823b76fd0535d7ac841bd452ba27c7631799aa883738676b1665e7dfa3db6",
+        ),
+        (
+            "type=closed".to_string(),
+            "86446cdfade71b1808fbfb54bb0abf464b1fed1339a1bcc255d94d4b9e8c5ce2",
+        ),
+        (
+            format!("from={cursor}"),
+            "32f49cab5ad5a40d0e89a16ce9618687ab870dbed960b5d1aa788f87d09e2f09",
+        ),
+        (
+            format!("from={cursor}&limit=1&type=open"),
+            "bd4be93bae6e666e1294362570e40c2ea3b5f4fdae355fa99ae997330a803101",
+        ),
+        (
+            format!("from={cursor}&type=closed"),
+            "8bcb743eec5b0802f3b8bb3ca922fc64bf994c542fa303ece709b27f858e1136",
+        ),
+        (
+            format!("from={cursor}&limit=1&int-as-string=true"),
+            "8bcb743eec5b0802f3b8bb3ca922fc64bf994c542fa303ece709b27f858e1136",
+        ),
+    ] {
+        let mut op = route(&[
+            b"oracles",
+            b"ok_11111111111111111111111111111118qjnEr",
+            b"queries",
+        ])
+        .unwrap();
+        op.validate(&query).unwrap();
+        let (
+            key,
+            Kind::Queries {
+                after,
+                filter,
+                limit,
+            },
+        ) = op.decode().unwrap()
+        else {
+            panic!("expected query page")
+        };
+        let value = body(Reply::Queries(
+            tree.queries(key, after, filter, limit).unwrap(),
+        ))
+        .unwrap();
+        for v3 in [false, true] {
+            let strings = v3 && super::super::transport::strings(&query).unwrap();
+            let response = finish(&op, value.clone(), v3, strings);
+            assert_eq!(response.status, 200);
+            let digest = if strings {
+                "9660f69dbb7a40d7b3c0f34a82e473df50c1199031a0fa07d780fdfc843d2adc"
+            } else {
+                expected
+            };
+            assert_eq!(hex::encode(ae_crypto::sha256(&response.body).0), digest);
         }
     }
 }
