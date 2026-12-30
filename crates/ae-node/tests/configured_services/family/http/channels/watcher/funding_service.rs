@@ -945,6 +945,9 @@ async fn run_inner(case: Case) {
             options.configure(&mut initiator_config, &mut responder_config);
         }
         let timer = match case {
+            Case::FundingTermination(funding_termination::Case::QueuedTimeout(_)) => {
+                Some("awaiting_locked")
+            }
             Case::ClosingTimeout => Some("channel_closing"),
             Case::MutualLate(mutual::Late::Timeout) => Some("mutual_closing"),
             Case::MutualDepthTimeout => Some("channel_closed"),

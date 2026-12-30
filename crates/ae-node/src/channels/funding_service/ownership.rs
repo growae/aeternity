@@ -123,6 +123,7 @@ impl Driver {
         if let client::ExitReason::Atom(reason) = &exit {
             let _ = self.reports.log_close_atom(reason);
             if matches!(reason.as_str(), "bad_state_hash" | "not_create_tx") {
+                self.reports.begin_funding_exit();
                 let _ = self.info(reason).await;
                 return client::ExitReason::Atom("normal".into());
             }
@@ -150,6 +151,7 @@ impl Driver {
                         if let Some((reason, channel, sender)) = owned.rejected_lock(failure) {
                             // The terminal owner still holds the client and transport.
                             // Send once before terminate snapshots the close history.
+                            self.reports.begin_funding_exit();
                             let deadline = self.deadline();
                             let _ = client::PeerClose::new(reason)
                                 .resume(&mut self.reports, &sender, &channel, deadline)
@@ -236,6 +238,11 @@ impl Driver {
                 let timer_failed = matches!(error, Error::Timer(timers::Error::ClockRange))
                     || matches!(&error, Error::Funding(e) if matches!(e.as_ref(), funding::Error::Timer(timers::Error::ClockRange)));
                 if self.initialization.acknowledged() && !timer_failed {
+                    // Explicit stop and local service failures retain their
+                    // original bounded attempt on the ordinary queue.
+                    if !matches!(reason, client::ExitReason::Local(_)) {
+                        self.reports.begin_funding_exit();
+                    }
                     let _ = self.reports.terminate(reason, deadline).await;
                 }
                 owned.shutdown(&self.parent).await;

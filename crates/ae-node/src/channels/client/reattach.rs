@@ -23,8 +23,11 @@ pub struct Attachment {
 }
 impl Attachment {
     pub fn new() -> Result<(Self, Receiver), Error> {
+        Self::with_capacity(MAILBOX)
+    }
+    pub(super) fn with_capacity(slots: usize) -> Result<(Self, Receiver), Error> {
         let id = ClientId::next()?;
-        let (sender, receiver) = mpsc::channel(MAILBOX);
+        let (sender, receiver) = mpsc::channel(slots);
         Ok((Self { id, sender }, Receiver(receiver, id)))
     }
     pub fn id(&self) -> ClientId {
@@ -148,6 +151,9 @@ impl Session {
             }
         }
         self.check_owner()?;
+        // Owned permits also hold the original sender. Release them at
+        // the same commit point as the old endpoint.
+        self.funding_exit = Box::default();
         self.sender = attachment.sender;
         self.client_id = attachment.id;
         self.connected = true;

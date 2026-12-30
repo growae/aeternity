@@ -397,3 +397,95 @@ async fn retry_delivery(stall_mailbox: bool) {
     ));
     assert!(receiver.0.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn funding_exit_queue_preserves_normal_slot_and_byte_limits() {
+    let mut policy = Policy::default();
+    policy.flags.set("debug", true).unwrap();
+    let (mut session, mut receiver) = Session::new_funding(policy, token(7)).unwrap();
+    let credits = session.bytes.clone();
+    assert_eq!(session.sender.capacity(), MAILBOX);
+    for n in 0..MAILBOX {
+        assert!(
+            session
+                .report("info", Payload::Info(n.to_string()), None, deadline())
+                .await
+                .unwrap()
+        );
+    }
+    let short = || Instant::now() + Duration::from_millis(20);
+    assert!(matches!(
+        session
+            .report("info", Payload::Info("ordinary".into()), None, short())
+            .await,
+        Err(Error::Timeout)
+    ));
+    let held = credits
+        .clone()
+        .acquire_many_owned(credits.available_permits() as u32)
+        .await
+        .unwrap();
+    session.begin_funding_exit();
+    session.begin_funding_exit();
+    assert_eq!(session.sender.capacity(), 3);
+    assert!(matches!(
+        session
+            .report("info", Payload::Info("timeout".into()), None, short())
+            .await,
+        Err(Error::Timeout)
+    ));
+    assert_eq!(session.sender.capacity(), 3);
+    drop(held);
+    session.log_closed_timeout(Some("awaiting_locked")).unwrap();
+    assert!(
+        session
+            .report("info", Payload::Info("timeout".into()), None, deadline())
+            .await
+            .unwrap()
+    );
+    let reason = ExitReason::Atom("normal".into());
+    session.terminate(reason.clone(), deadline()).await.unwrap();
+    for n in 0..MAILBOX {
+        assert_eq!(
+            receiver.recv(deadline()).await.unwrap().message.info,
+            Payload::Info(n.to_string())
+        );
+    }
+    assert_eq!(
+        receiver.recv(deadline()).await.unwrap().message.info,
+        Payload::Info("timeout".into())
+    );
+    assert_eq!(
+        receiver.recv(deadline()).await.unwrap().message.info,
+        Payload::Died(reason)
+    );
+    assert!(matches!(
+        &receiver.recv(deadline()).await.unwrap().message.info,
+        Payload::Log(_)
+    ));
+    assert!(matches!(
+        receiver.recv(deadline()).await,
+        Err(Error::Closed)
+    ));
+    assert_eq!(credits.available_permits(), BYTES);
+}
+
+#[tokio::test]
+async fn funding_exit_queue_handoff_releases_original_sender_on_client_replacement() {
+    let (mut session, mut old) = Session::new_funding(Policy::default(), token(7)).unwrap();
+    session.set_channel([42; 32]).unwrap();
+    session.disconnect();
+    let (attachment, mut current) = Attachment::new().unwrap();
+    session
+        .reattach("open", None, attachment, token(7), deadline())
+        .await
+        .unwrap();
+    assert!(matches!(old.recv(deadline()).await, Err(Error::Closed)));
+    assert!(matches!(
+        &current.recv(deadline()).await.unwrap().message.info,
+        Payload::FsmUp(_)
+    ));
+    assert_eq!(session.sender.capacity(), MAILBOX);
+    session.begin_funding_exit();
+    assert_eq!(session.sender.capacity(), MAILBOX);
+}

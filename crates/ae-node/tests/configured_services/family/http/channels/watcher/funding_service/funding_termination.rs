@@ -10,9 +10,27 @@ pub(super) enum Case {
     Broadcast,
     PeerDisconnect,
     SlowFundingSigned,
+    QueuedTimeout(usize),
+    QueuedDisconnect,
     PeerBeforeSignature,
     PoolRejected,
     PeerAwaitingCreated,
+}
+#[tokio::test]
+async fn funding_exit_queue_timeout_notice_died_and_debug_fit_after_full_mailbox() {
+    super::run(super::Case::FundingTermination(Case::QueuedTimeout(30))).await;
+}
+#[tokio::test]
+async fn funding_exit_queue_died_and_debug_fit_after_last_regular_slot() {
+    super::run(super::Case::FundingTermination(Case::QueuedTimeout(29))).await;
+}
+#[tokio::test]
+async fn funding_exit_queue_debug_survives_died_in_the_last_regular_slot() {
+    super::run(super::Case::FundingTermination(Case::QueuedTimeout(28))).await;
+}
+#[tokio::test]
+async fn funding_exit_queue_disconnect_preserves_both_terminal_reports() {
+    super::run(super::Case::FundingTermination(Case::QueuedDisconnect)).await;
 }
 #[tokio::test]
 async fn funding_signature_owner_retains_transport_through_blocked_terminal_reports() {
@@ -133,6 +151,7 @@ async fn peer_reports(client: &mut Receiver, case: Case) {
             assert!(matches!(&prior.info, Payload::Sign(request) if request.tag == Tag::Create))
         }
         Case::PeerAwaitingCreated => assert!(matches!(&prior.info, Payload::FsmUp(_))),
+        Case::QueuedDisconnect => assert_eq!(prior.info, Payload::Info("bad_signature".into())),
         _ => unreachable!(),
     }
     assert!(matches!(
@@ -212,8 +231,12 @@ pub(super) async fn run(
         assert!(!sender.is_running());
         return;
     }
+    let held = match case {
+        Case::QueuedTimeout(count) => count,
+        _ => 32,
+    };
     if !matches!(case, Case::PoolRejected) {
-        for _ in 0..32 {
+        for _ in 0..held {
             let invalid = SignedTransaction::new(request.signed().transaction().clone(), vec![]);
             assert!(matches!(
                 a.handle
@@ -225,9 +248,27 @@ pub(super) async fn run(
             ));
         }
     }
+    if matches!(case, Case::QueuedDisconnect) {
+        b.stop();
+        assert!(matches!(b.finish(deadline()).await, Err(Error::Stopped)));
+        assert!(matches!(a.finish(deadline()).await, Err(Error::PeerClosed)));
+        assert!(!sender.is_running());
+        for _ in 0..held {
+            assert_eq!(
+                ac.recv(deadline()).await.unwrap().message.info,
+                Payload::Info("bad_signature".into())
+            );
+        }
+        peer_reports(&mut ac, case).await;
+        return;
+    }
     if matches!(
         case,
-        Case::Broadcast | Case::PeerDisconnect | Case::SlowFundingSigned | Case::PoolRejected
+        Case::Broadcast
+            | Case::PeerDisconnect
+            | Case::SlowFundingSigned
+            | Case::PoolRejected
+            | Case::QueuedTimeout(_)
     ) {
         a.handle
             .submit_signature(SignTag::Create, sign(&request, network, false), deadline())
@@ -239,11 +280,38 @@ pub(super) async fn run(
         let signed = sign(&request, network, true);
         let hash = signed.hash();
         b.handle
-            .submit_signature(SignTag::FundingCreated, signed, deadline())
+            .submit_signature(SignTag::FundingCreated, signed.clone(), deadline())
             .unwrap()
             .wait(deadline())
             .await
             .unwrap();
+        if matches!(case, Case::QueuedTimeout(_)) {
+            // The two funding_signed reports use the final ordinary slots.
+            // Complete retirement before making any room on the client.
+            assert!(matches!(
+                a.finish(Instant::now()+Duration::from_secs(3)).await,
+                Err(Error::Funding(error)) if matches!(*error,ae_node::channels::funding::Error::EventTimeout {ref state} if state=="awaiting_locked")
+            ));
+            assert!(!sender.is_running());
+            for _ in 0..held {
+                assert_eq!(
+                    ac.recv(deadline()).await.unwrap().message.info,
+                    Payload::Info("bad_signature".into())
+                );
+            }
+            assert_eq!(
+                ac.recv(deadline()).await.unwrap().message.info,
+                Payload::Info("funding_signed".into())
+            );
+            assert_eq!(
+                transaction_report(&mut ac, "funding_signed").await,
+                signed.encode()
+            );
+            timeout_reports(&mut ac, "awaiting_locked").await;
+            b.stop();
+            let _ = b.finish(deadline()).await;
+            return;
+        }
         if matches!(case, Case::PoolRejected) {
             rejected_create(&mut a, &mut ac).await;
             assert!(!sender.is_running());

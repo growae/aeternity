@@ -239,6 +239,8 @@ pub struct Session {
     pub(super) registration: Option<super::registry::Registration>,
     policy: Policy,
     sender: mpsc::Sender<Received>,
+    // Unavailable to ordinary reports, even after a successful handoff.
+    funding_exit: Box<[mpsc::OwnedPermit<Received>]>,
     connected: bool,
     client_id: ClientId,
     bytes: Arc<Semaphore>,
@@ -411,14 +413,39 @@ impl Session {
         policy: Policy,
         initial_token: Option<cache::Token>,
     ) -> Result<(Self, Receiver), Error> {
+        Self::with_exit_slots(policy, initial_token, 0)
+    }
+
+    pub(super) fn new_funding(
+        policy: Policy,
+        token: cache::Token,
+    ) -> Result<(Self, Receiver), Error> {
+        // At most one close notice, then died and the original debug log.
+        Self::with_exit_slots(policy, Some(token), 3)
+    }
+
+    fn with_exit_slots(
+        policy: Policy,
+        initial_token: Option<cache::Token>,
+        slots: usize,
+    ) -> Result<(Self, Receiver), Error> {
         let log = Window::new(policy.log_keep)?;
-        let (attachment, receiver) = Attachment::new()?;
+        let (attachment, receiver) = Attachment::with_capacity(MAILBOX + slots)?;
         let client_id = attachment.id();
         let sender = attachment.sender;
+        let funding_exit = (0..slots)
+            .map(|_| {
+                sender
+                    .clone()
+                    .try_reserve_owned()
+                    .map_err(|_| Error::Capacity)
+            })
+            .collect::<Result<Box<[_]>, _>>()?;
         Ok((
             Self {
                 policy,
                 sender,
+                funding_exit,
                 connected: true,
                 client_id,
                 registration: None,
@@ -439,6 +466,11 @@ impl Session {
             },
             receiver,
         ))
+    }
+    // Called only on a terminal funding path. The same FIFO and byte
+    // semaphore still account for every report, including the snapshot.
+    pub(super) fn begin_funding_exit(&mut self) {
+        self.funding_exit = Box::default();
     }
     pub fn policy(&self) -> &Policy {
         &self.policy
