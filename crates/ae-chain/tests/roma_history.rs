@@ -9,14 +9,14 @@ use ae_codec::{
 };
 use ae_consensus::headers;
 use ae_crypto::blake2b_256;
-use ae_execution::transactions;
+use ae_execution::{contracts::aevm, transactions};
 use ae_protocol::NetworkProfile;
 use ae_state::{
-    StateRoots, Trees,
+    StateRoots, Trees, calls, contracts,
     genesis::{self, Network},
 };
 use ae_trie::{MemoryStore, NodeWriter, Overlay};
-use ae_types::Hash256;
+use ae_types::{AccountPublicKey, Hash256};
 use num_bigint::BigInt;
 
 fn bytes<'a>(field: &Rlp<'a>) -> &'a [u8] {
@@ -30,8 +30,26 @@ fn root(field: &Rlp<'_>) -> Option<Hash256> {
     (!data.is_empty()).then(|| Hash256(data.try_into().unwrap()))
 }
 
-// The opening witness contains only trie nodes fetched during execution.
-// Child references preserve the hashes of untouched parts of mainnet state.
+struct Replay {
+    micros: usize,
+    signed: usize,
+    events: usize,
+    name_changes: Vec<(u64, bool)>,
+    closed: BigInt,
+    peak: (u64, u64, usize),
+    gas_total: u64,
+    finite: usize,
+    wide: usize,
+    high_fee: usize,
+    budget_hash: String,
+    cache_hash: String,
+    closing: String,
+    creations: Vec<(u64, u64)>,
+    reward_changes: usize,
+}
+
+const KEY_32868: &str = "7424e90aa6a0a418708550a521ea0de31f879ae1bd1050e7ee616968bd8b1bfa";
+
 #[test]
 fn roma_generation_fees_and_preclaims_preserve_every_state_root() {
     let fixture = include_bytes!("fixtures/roma_32688_32868.rlp");
@@ -39,6 +57,86 @@ fn roma_generation_fees_and_preclaims_preserve_every_state_root() {
         hex::encode(blake2b_256(fixture).0),
         "d15decb46d2f8bd9b3b9c28ba0c0e8fb70a64ef2709fb6e88cf2795188982857"
     );
+    let r = replay(
+        fixture,
+        32_688,
+        "2b06698bf09ef1f27b4b81f4e5b34d00b66cb1055dca0285f49f456a641df587",
+        4483,
+    );
+    assert_eq!((r.micros, r.signed, r.events), (949, 2096, 4187));
+    assert_eq!(r.name_changes, [(32_867, true); 5]);
+    assert!(r.creations.is_empty());
+    assert_eq!(r.reward_changes, 0);
+    assert_eq!(r.closed, BigInt::from(5_005_000_043_063_440u64));
+    assert_eq!(r.peak, (1_378_620, 32_746, 80));
+    assert_eq!(r.gas_total, 36_113_580);
+    assert_eq!((r.finite, r.wide, r.high_fee), (243, 2, 6));
+    assert_eq!(
+        r.budget_hash,
+        "3dcd6ca16afd8881c876b74a7a7e7180a04c6b67c39302cf60cebdb38ae4e499"
+    );
+    assert_eq!(
+        r.cache_hash,
+        "5101c69b8a10cb504170e36fc37803287def8184ab45b89390db3fdb9e3cee70"
+    );
+    assert_eq!(r.closing, KEY_32868);
+}
+
+#[test]
+fn roma_claims_and_aevm_creations_across_the_subsidy_change() {
+    let fixture = include_bytes!("fixtures/roma_32868_33048.rlp");
+    assert_eq!(
+        hex::encode(blake2b_256(fixture).0),
+        "9352d3271cc01c51601002e8fa04fd837d55252cb068694f5b24c5937ce0fe47"
+    );
+    let r = replay(fixture, 32_868, KEY_32868, 196);
+    assert_eq!((r.micros, r.signed, r.events), (30, 33, 64));
+    // A pointer update can reuse an expiry index already written by a claim.
+    assert_eq!(
+        r.name_changes,
+        [
+            (32_869, true),
+            (32_869, true),
+            (32_869, false),
+            (32_869, false),
+            (32_871, true),
+            (32_871, false),
+            (32_871, false),
+            (32_871, false),
+            (32_872, true),
+            (32_872, false),
+            (32_889, true),
+            (32_889, true),
+            (32_890, true),
+            (32_890, true),
+            (32_890, false),
+            (32_890, false)
+        ]
+    );
+    assert_eq!(r.creations, [(33_018, 35), (33_027, 36)]);
+    assert_eq!(r.closed, BigInt::from(3_968_540u64 + 2 * 193));
+    assert_eq!(r.reward_changes, 56);
+    assert_eq!(r.peak, (1_680_600, 33_027, 1));
+    assert_eq!(r.gas_total, 3_885_220);
+    assert_eq!((r.finite, r.wide, r.high_fee), (24, 0, 0));
+    assert_eq!(
+        r.budget_hash,
+        "6a46b026367fe2fcc62c95f436fa30674e4eb6ccb282741328f2530e45987d87"
+    );
+    assert_eq!(
+        r.cache_hash,
+        "f581d41cb687133ac12660343ae0018a0953b80a96de104d5ab948c63bec8d30"
+    );
+    assert_eq!(
+        r.closing,
+        "91540ae01df671999bd16f58bc11e17ef5552cc7344b12f4922ca751c076d33d"
+    );
+}
+
+// The opening witness contains only trie nodes fetched during execution.
+// Child references preserve the hashes of untouched parts of mainnet state.
+fn replay(fixture: &[u8], opening: u64, opening_hash: &str, node_count: usize) -> Replay {
+    let first_header = opening - ae_protocol::coinbase::REWARD_DELAY;
     let Rlp::List(parts) = rlp::decode(fixture).unwrap() else {
         panic!()
     };
@@ -60,7 +158,7 @@ fn roma_generation_fees_and_preclaims_preserve_every_state_root() {
         names: root(&roots[4]),
         oracles: root(&roots[5]),
     };
-    assert_eq!(nodes.len(), 4483);
+    assert_eq!(nodes.len(), node_count);
     let mut store = MemoryStore::default();
     for node in nodes {
         let node = bytes(node);
@@ -74,7 +172,25 @@ fn roma_generation_fees_and_preclaims_preserve_every_state_root() {
         Overlay::new(store, Default::default()),
     );
     let net = NetworkProfile::mainnet();
-    let config = transactions::Config::primitives(&net);
+    let vm = aevm::Config {
+        control: None,
+        environment: aevm::Environment {
+            genesis_height: 0,
+            key_hash: [0; 32],
+            history: Default::default(),
+            beneficiary: AccountPublicKey::ZERO,
+            difficulty: 0.into(),
+            timestamp_ms: 0.into(),
+            block_gas_limit: 6_000_000.into(),
+            auth_tx_hash: None,
+        },
+        network_id: net.network_id().into(),
+        event_context: ae_execution::aevm_chain::EventContext::None,
+        float_profile: ae_vm_aevm::gas::FloatProfile::Otp26Word64,
+        store_order: ae_vm_aevm::store::OrderProfile::Otp26Word64Jenkins,
+    };
+    let mut config = transactions::Config::primitives(&net);
+    config.aevm = Some(&vm);
     let rules = key::Rules::new(
         execution::Rules {
             edge_bits: Default::default(),
@@ -96,7 +212,7 @@ fn roma_generation_fees_and_preclaims_preserve_every_state_root() {
         let Header::Key(k) = Header::decode(bytes(header), HeaderMode::ProofOfWork).unwrap() else {
             panic!()
         };
-        assert_eq!(k.common.height, 32_508 + i as u64);
+        assert_eq!(k.common.height, first_header + i as u64);
         let total = u64::from_be_bytes(bytes(fee).try_into().unwrap());
         history.insert(
             k.hash().unwrap(),
@@ -112,10 +228,7 @@ fn roma_generation_fees_and_preclaims_preserve_every_state_root() {
         assert_eq!(pair[0].hash().unwrap().0, pair[1].common.previous_key_hash);
     }
     let mut previous = Header::Key(keys.last().unwrap().clone());
-    assert_eq!(
-        hex::encode(previous.hash().unwrap().0),
-        "2b06698bf09ef1f27b4b81f4e5b34d00b66cb1055dca0285f49f456a641df587"
-    );
+    assert_eq!(hex::encode(previous.hash().unwrap().0), opening_hash);
     assert_eq!(previous.common().state_hash, trees.roots().hash().0);
     let mut fees = BigInt::ZERO;
     let mut closed = BigInt::ZERO;
@@ -125,7 +238,11 @@ fn roma_generation_fees_and_preclaims_preserve_every_state_root() {
     let mut gas_total = 0u64;
     let mut peak = (0u64, 0u64, 0usize);
     let (mut finite, mut wide, mut high_fee) = (0, 0, 0);
-    let (mut micros, mut signed, mut events, mut name_updates) = (0, 0, 0, 0);
+    let (mut micros, mut signed, mut events) = (0, 0, 0);
+    let mut name_changes = Vec::new();
+    let mut creations = Vec::new();
+    let mut gas_fees = 0u64;
+    let mut reward_changes = 0;
     for row in blocks {
         let raw = bytes(row);
         let block = Block::decode(raw, DecodeConfig::default()).unwrap();
@@ -148,8 +265,30 @@ fn roma_generation_fees_and_preclaims_preserve_every_state_root() {
                     key::pow_key(k, &mut trees, &parent, &history, &config, &rules).unwrap();
                 assert_eq!(effect.hash(), block.hash().unwrap());
                 let amount = effect.closed_generation_fees().clone();
-                assert_eq!(BigInt::from(amount.to_u64().unwrap()), fees);
-                closed += &fees;
+                assert_eq!(BigInt::from(amount.to_u64().unwrap()), &fees + gas_fees);
+                closed += BigInt::from(amount.to_u64().unwrap());
+                gas_fees = 0;
+                assert!(trees.calls.root_hash().is_none());
+                // At 32,993 the current subsidy drops to 434 AE. The delayed
+                // payout still uses the 435 AE subsidy at the earning height.
+                if k.common.height >= 32_993 {
+                    let earning = k.common.height - ae_protocol::coinbase::REWARD_DELAY;
+                    let source = keys[(earning - first_header) as usize].hash().unwrap();
+                    let earned_fees = history[&source].fees.as_ref().unwrap().to_u64().unwrap();
+                    let award = &effect.reward().unwrap().distribution;
+                    assert_eq!(award.first.to_u64(), Ok(earned_fees * 2 / 5));
+                    assert_eq!(
+                        award.second,
+                        ae_types::Unsigned::from(435u64)
+                            .mul_u64(1_000_000_000_000_000_000)
+                            .add(&ae_types::Unsigned::from(earned_fees - earned_fees * 2 / 5))
+                    );
+                    assert_eq!(
+                        ae_protocol::coinbase::mining_reward(&k.common.height.into()),
+                        ae_types::Unsigned::from(434u64).mul_u64(1_000_000_000_000_000_000)
+                    );
+                    reward_changes += 1;
+                }
                 fees = BigInt::ZERO;
                 history.insert(
                     effect.hash(),
@@ -188,6 +327,35 @@ fn roma_generation_fees_and_preclaims_preserve_every_state_root() {
                 assert_eq!(effect.hash(), block.hash().unwrap());
                 assert!(!effect.reported_fraud());
                 fees = effect.fees().clone();
+                if trees.calls.root_hash().is_some() {
+                    let nonce = match height {
+                        33_018 => 35u64,
+                        33_027 => 36u64,
+                        _ => panic!("unexpected call at {height}"),
+                    };
+                    let owner = AccountPublicKey(
+                        hex::decode(
+                            "947fda5e12d4bd42322437ffda972a4219a03fbbba7a1f9b303d2b959e5d80fe",
+                        )
+                        .unwrap()
+                        .try_into()
+                        .unwrap(),
+                    );
+                    let n = nonce.into();
+                    let contract = contracts::contract_id(owner, contracts::Nonce::Number(&n)).0;
+                    let id = calls::call_id(owner.0, &n, contract);
+                    let call = trees.calls.lookup(&contract, id.0).unwrap().unwrap();
+                    assert_eq!(call.caller.value, owner.0);
+                    assert_eq!(call.nonce, n);
+                    assert_eq!(call.contract, contract);
+                    assert_eq!(call.height.to_u64(), Ok(height));
+                    assert_eq!(call.return_type, calls::ReturnType::Ok);
+                    assert!(call.return_value.is_empty() && call.log.is_empty());
+                    assert_eq!(call.gas_price.to_u64(), Ok(1));
+                    assert_eq!(call.gas_used.to_u64(), Ok(193));
+                    gas_fees += call.gas_used.to_u64().unwrap();
+                    creations.push((height, nonce));
+                }
                 signed += m.transactions.len();
                 events += effect.events().len();
                 micros += 1;
@@ -196,31 +364,31 @@ fn roma_generation_fees_and_preclaims_preserve_every_state_root() {
         previous = block.header();
         assert_eq!(previous.common().state_hash, trees.roots().hash().0);
         let changed = old_names != trees.roots().names;
-        assert_eq!(changed, old_expiry != trees.names.cache_root_hash());
+        let expiry_changed = old_expiry != trees.names.cache_root_hash();
         if changed {
-            assert_eq!(previous.common().height, 32_867);
-            name_updates += 1;
+            name_changes.push((previous.common().height, expiry_changed));
+        } else {
+            assert!(!expiry_changed);
         }
     }
-    assert_eq!(
-        (keys.len(), micros, signed, events, name_updates),
-        (361, 949, 2096, 4187, 5)
-    );
-    assert_eq!(closed, BigInt::from(5_005_000_043_063_440u64));
+    assert_eq!(keys.len(), 361);
     assert_eq!(fees, BigInt::ZERO);
-    assert_eq!(peak, (1_378_620, 32_746, 80));
-    assert_eq!(gas_total, 36_113_580);
-    assert_eq!((finite, wide, high_fee), (243, 2, 6));
-    assert_eq!(
-        hex::encode(ae_crypto::sha256(&budget).0),
-        "3dcd6ca16afd8881c876b74a7a7e7180a04c6b67c39302cf60cebdb38ae4e499"
-    );
-    assert_eq!(
-        hex::encode(trees.names.cache_root_hash().unwrap().0),
-        "5101c69b8a10cb504170e36fc37803287def8184ab45b89390db3fdb9e3cee70"
-    );
-    assert_eq!(
-        hex::encode(previous.hash().unwrap().0),
-        "7424e90aa6a0a418708550a521ea0de31f879ae1bd1050e7ee616968bd8b1bfa"
-    );
+    assert_eq!(gas_fees, 0);
+    Replay {
+        micros,
+        signed,
+        events,
+        name_changes,
+        closed,
+        peak,
+        gas_total,
+        finite,
+        wide,
+        high_fee,
+        creations,
+        reward_changes,
+        budget_hash: hex::encode(ae_crypto::sha256(&budget).0),
+        cache_hash: hex::encode(trees.names.cache_root_hash().unwrap().0),
+        closing: hex::encode(previous.hash().unwrap().0),
+    }
 }
