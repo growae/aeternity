@@ -24,7 +24,16 @@ impl Default for OverlayLimits {
     }
 }
 type Nodes = BTreeMap<Hash256, Vec<u8>>;
-type Group = [Arc<Nodes>; 16];
+// A fork copies only the buckets that it writes. Use three nibbles so
+// a large replay does not copy a whole byte-prefix worth of node bodies
+// on the first update in every microblock. Empty groups share one allocation.
+type Buckets = [Arc<Nodes>; 16];
+type Group = [Arc<Buckets>; 16];
+
+fn prefix(hash: &Hash256) -> (usize, usize, usize) {
+    let first = usize::from(hash.0[0]);
+    (first >> 4, first & 15, usize::from(hash.0[1] >> 4))
+}
 
 // Small overlays, and overlays with a single writer, keep the original tree.
 // Split only when a snapshot with many staged nodes first diverges.
@@ -42,7 +51,8 @@ struct Split {
 impl Split {
     fn new() -> Self {
         let empty = Arc::new(Nodes::new());
-        let group = Arc::new(std::array::from_fn(|_| empty.clone()));
+        let buckets = Arc::new(std::array::from_fn(|_| empty.clone()));
+        let group = Arc::new(std::array::from_fn(|_| buckets.clone()));
         Self {
             groups: std::array::from_fn(|_| group.clone()),
             len: 0,
@@ -51,9 +61,10 @@ impl Split {
     }
 
     fn insert(&mut self, hash: Hash256, bytes: Vec<u8>) {
-        let i = usize::from(hash.0[0]);
-        let group = Arc::make_mut(&mut self.groups[i >> 4]);
-        Arc::make_mut(&mut group[i & 15]).insert(hash, bytes);
+        let (i, j, k) = prefix(&hash);
+        let group = Arc::make_mut(&mut self.groups[i]);
+        let buckets = Arc::make_mut(&mut group[j]);
+        Arc::make_mut(&mut buckets[k]).insert(hash, bytes);
         self.len += 1;
     }
 }
@@ -107,6 +118,7 @@ impl Split {
         self.groups
             .iter()
             .flat_map(|group| group.iter())
+            .flat_map(|buckets| buckets.iter())
             .flat_map(|bucket| bucket.iter())
     }
 }
@@ -137,8 +149,8 @@ impl Index {
         match self {
             Self::Flat(nodes, _) => nodes.get(hash),
             Self::Split(parts) => {
-                let i = usize::from(hash.0[0]);
-                parts.groups[i >> 4][i & 15].get(hash)
+                let (i, j, k) = prefix(hash);
+                parts.groups[i][j][k].get(hash)
             }
         }
     }

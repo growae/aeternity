@@ -196,3 +196,59 @@ fn retained_maps_preserve_their_own_limits_and_payloads() {
     assert_eq!(db.pending().len(), 161);
     assert_eq!(db.pending()[&large], payload);
 }
+
+#[test]
+fn a_fork_shares_the_untouched_bucket_within_one_byte_prefix() {
+    let mut branch = Overlay::new(MemoryStore::default(), OverlayLimits::default());
+    let mut expected = Nodes::new();
+    for n in 0..512 {
+        put(&mut branch, &mut expected, n);
+    }
+    let original = branch.clone();
+    put(&mut branch, &mut expected, 512);
+    let previous = branch.clone();
+    let (h, bytes) = item(513);
+    let neighbor = *expected
+        .keys()
+        .find(|k| k.0[0] == h.0[0] && k.0[1] >> 4 != h.0[1] >> 4)
+        .expect("fixed input has a neighbor in a different bucket");
+    branch.put_node(h, bytes.clone()).unwrap();
+    assert!(std::ptr::eq(
+        previous.pending_node(&neighbor).unwrap(),
+        branch.pending_node(&neighbor).unwrap()
+    ));
+    assert_eq!(original.pending_node(&item(512).0), None);
+    assert_eq!(previous.pending_node(&h), None);
+    verify(&previous, &expected);
+    expected.insert(h, bytes);
+    verify(&branch, &expected);
+}
+
+#[test]
+fn deep_forks_keep_old_values_and_full_hash_order_with_equal_prefixes() {
+    let mut db = Overlay::new(MemoryStore::default(), OverlayLimits::default());
+    let mut wanted = Nodes::new();
+    for n in 0..8192 {
+        put(&mut db, &mut wanted, n);
+    }
+    let root = db.clone();
+    put(&mut db, &mut wanted, 8192);
+    let mut left = db.clone();
+    let mut right = db.clone();
+    let mut a = wanted.clone();
+    let mut b = wanted.clone();
+    for n in 8193..12289 {
+        if n % 2 == 0 {
+            put(&mut left, &mut a, n);
+        } else {
+            put(&mut right, &mut b, n);
+        }
+    }
+    assert_eq!(root.pending_node(&item(8192).0), None);
+    verify(&db, &wanted);
+    verify(&left, &a);
+    verify(&right, &b);
+    put(&mut left, &mut a, 8193);
+    verify(&left, &a);
+    verify(&right, &b);
+}
