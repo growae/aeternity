@@ -16,6 +16,19 @@ async fn pair(deadline: Instant) -> (Session, Session, Budget) {
 }
 
 async fn pair_with_slots(deadline: Instant, queued_messages: usize) -> (Session, Session, Budget) {
+    pair_with_budget(
+        deadline,
+        queued_messages,
+        Budget::new(LIMIT, LIMIT).unwrap(),
+    )
+    .await
+}
+
+async fn pair_with_budget(
+    deadline: Instant,
+    queued_messages: usize,
+    budget: Budget,
+) -> (Session, Session, Budget) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (a, b) = tokio::join!(
         TcpStream::connect(listener.local_addr().unwrap()),
@@ -37,7 +50,6 @@ async fn pair_with_slots(deadline: Instant, queued_messages: usize) -> (Session,
             deadline
         ),
     );
-    let budget = Budget::new(LIMIT, LIMIT).unwrap();
     let a = Session::spawn(
         a.unwrap(),
         budget.clone(),
@@ -97,6 +109,7 @@ async fn restored_connector_queued_casts_precede_restart_on_a_one_slot_sender() 
             tx: &[7, 6],
         });
         let ticket = cast_reestablish(&mut reports, &sender, &request, deadline)
+            .await
             .unwrap()
             .unwrap();
         pending = Some(Box::pin(ticket.wait()));
@@ -262,6 +275,7 @@ async fn admitted_restart_losing_its_receipt_preserves_buffered_frames_before_di
         .post(&frame(&[4]), Instant::now() + Duration::from_millis(1))
         .unwrap();
     let ticket = cast_reestablish(&mut reports, &sender, &request, deadline)
+        .await
         .unwrap()
         .unwrap();
     let mut pending: Option<Sending> = Some(Box::pin(ticket.wait()));
@@ -464,6 +478,7 @@ async fn restored_connector_retirement_keeps_an_admitted_restart_or_ack_until_jo
         let sender = a.sender();
         let (mut reports, _rx) = client::Session::new(Default::default(), None).unwrap();
         let ticket = cast_reestablish(&mut reports, &sender, &message, deadline)
+            .await
             .unwrap()
             .unwrap();
         let pending: Option<Sending> = Some(Box::pin(ticket.wait()));
@@ -492,4 +507,163 @@ async fn restored_connector_retirement_keeps_an_admitted_restart_or_ack_until_jo
         wait_retirement(&registry, deadline).await;
         assert_eq!(budget.available(), (LIMIT, LIMIT));
     }
+}
+
+// Enough shared credits for one of the test messages, never two.
+const ONE_FRAME: usize = 900;
+
+async fn check_tail(peer: &mut Session, id: &[u8; 32], count: u8, deadline: Instant) {
+    for n in 0..count {
+        let received = timeout_at(deadline, peer.receive())
+            .await
+            .unwrap()
+            .expect("missing accepted cast");
+        let codec::Message::Inband {
+            channel_id, info, ..
+        } = received.message().unwrap()
+        else {
+            panic!("expected queued message before restart");
+        };
+        assert_eq!(channel_id, id);
+        assert_eq!(info, &[n]);
+    }
+}
+
+async fn competing_owner(
+    a: Session,
+    mut b: Session,
+    channel: [u8; 32],
+    count: u8,
+    deadline: Instant,
+    registry: Option<&Retirement>,
+) {
+    let sender = a.sender();
+    let mut queue = queued(count);
+    let mut pending = None;
+    if let Some(registry) = registry {
+        super::ownership::retire_sends(
+            &mut queue,
+            pending,
+            &sender,
+            &channel,
+            deadline,
+            registry,
+            || a.begin_shutdown().into(),
+        )
+        .await;
+        check_tail(&mut b, &channel, count, deadline).await;
+    } else {
+        super::drain_deferred(&mut queue, &mut pending, &sender, &channel, deadline)
+            .await
+            .unwrap();
+        assert!(pending.is_none() && queue.is_empty());
+        let (mut reports, _rx) = client::Session::new(Default::default(), None).unwrap();
+        let request = codec::Message::ChannelReestablish(codec::Reestablish {
+            chain_hash: &[8; 32],
+            channel_id: &channel,
+            tx: &[7, 6],
+        });
+        let ticket = cast_reestablish(&mut reports, &sender, &request, deadline)
+            .await
+            .unwrap()
+            .unwrap();
+        timeout_at(deadline, ticket.wait()).await.unwrap().unwrap();
+        assert_eq!(reports.history(8, None, None).len(), 1);
+        check_tail(&mut b, &channel, count, deadline).await;
+        {
+            let restart = timeout_at(deadline, b.receive()).await.unwrap().unwrap();
+            assert_eq!(restart.message().unwrap(), request);
+        }
+        a.shutdown().await;
+    }
+    assert!(timeout_at(deadline, b.receive()).await.unwrap().is_none());
+    b.shutdown().await;
+}
+
+async fn compete(retiring: bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let budget = Budget::new(LIMIT, ONE_FRAME).unwrap();
+    let (a, b, _) = pair_with_budget(deadline, 1, budget.clone()).await;
+    let (c, d, _) = pair_with_budget(deadline, 1, budget.clone()).await;
+    let owner = Retirement::default();
+    let registry = retiring.then_some(&owner);
+    timeout_at(deadline, async {
+        tokio::join!(
+            competing_owner(a, b, [9; 32], 3, deadline, registry),
+            competing_owner(c, d, [7; 32], 32, deadline, registry)
+        );
+    })
+    .await
+    .unwrap();
+    wait_retirement(&owner, deadline).await;
+    assert_eq!(budget.available(), (LIMIT, ONE_FRAME));
+}
+
+#[tokio::test]
+async fn restored_connector_pressure_shares_bytes_between_competing_restart_queues() {
+    compete(false).await;
+}
+
+#[tokio::test]
+async fn restored_connector_pressure_drains_both_competing_tails_on_stop() {
+    compete(true).await;
+}
+
+#[tokio::test]
+async fn restored_connector_pressure_cancels_unadmitted_requests_and_keeps_exact_history() {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let channel = [9; 32];
+    let body = || codec::Reestablish {
+        chain_hash: &[8; 32],
+        channel_id: &channel,
+        tx: &[7, 6],
+    };
+    for message in [
+        codec::Message::ChannelReestablish(body()),
+        codec::Message::ChannelReestablishAck(body()),
+    ] {
+        let (a, mut b, budget) = pair_with_slots(deadline, 1).await;
+        let sender = a.sender();
+        let (mut reports, _rx) = client::Session::new(Default::default(), None).unwrap();
+        let first = sender.try_send(&frame(&[0]), deadline).unwrap();
+        assert!(matches!(
+            sender.try_send(&message, deadline),
+            Err(session::Error::Capacity)
+        ));
+        tokio::select! {
+            biased;
+            result=cast_reestablish(&mut reports,&sender,&message,deadline)=>panic!("admitted before slot release {}", result.is_ok()),
+            _=std::future::ready(())=>{}
+        }
+        assert!(reports.history(8, None, None).is_empty());
+        let next = cast_reestablish(&mut reports, &sender, &message, deadline)
+            .await
+            .unwrap()
+            .unwrap();
+        first.wait().await.unwrap();
+        next.wait().await.unwrap();
+        assert_eq!(reports.history(8, None, None).len(), 1);
+        a.shutdown().await;
+        for expected in [&frame(&[0]), &message] {
+            let received = timeout_at(deadline, b.receive()).await.unwrap().unwrap();
+            assert_eq!(&received.message().unwrap(), expected);
+        }
+        assert!(timeout_at(deadline, b.receive()).await.unwrap().is_none());
+        b.shutdown().await;
+        assert_eq!(budget.available(), (LIMIT, LIMIT));
+    }
+    // A permanently undersized budget must fail without waiting for its deadline.
+    let (a, b, budget) = pair_with_budget(deadline, 1, Budget::new(LIMIT, 1).unwrap()).await;
+    let sender = a.sender();
+    let mut queue = queued(1);
+    let mut pending = None;
+    tokio::select! {
+        biased;
+        result=super::drain_deferred(&mut queue,&mut pending,&sender,&channel,deadline)=>assert!(matches!(result,Err(Error::Peer(session::Error::Capacity)))),
+        _=std::future::ready(())=>panic!("waited on permanently insufficient capacity")
+    }
+    assert!(pending.is_none() && queue.len() == 1);
+    a.shutdown().await;
+    b.shutdown().await;
+    assert_eq!(budget.available(), (LIMIT, 1));
 }

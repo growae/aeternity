@@ -26,6 +26,8 @@ pub(super) const SAVED_PROLOGUE: &[u8] = b"saved channel connection";
 pub(super) enum Case {
     Owned(owned::Case),
     Pair,
+    #[cfg(feature = "test-support")]
+    Pressure(ae_channels::noise::Role),
     ConflictBeforeAck,
     DelayedPeer,
     CachedPrologue,
@@ -61,6 +63,61 @@ impl Case {
             _ => None,
         }
     }
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn restored_pair_pressure_resumes_before_the_first_request() {
+    super::run(super::Case::Reconnect(Case::Pressure(
+        ae_channels::noise::Role::Initiator,
+    )))
+    .await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn restored_pair_pressure_resumes_before_the_first_acknowledgement() {
+    super::run(super::Case::Reconnect(Case::Pressure(
+        ae_channels::noise::Role::Responder,
+    )))
+    .await;
+}
+
+#[cfg(feature = "test-support")]
+async fn interrupt_admission(
+    running: &mut owner::Running,
+    budget: &Budget,
+    held: tokio::sync::OwnedSemaphorePermit,
+) {
+    // The competing owner left one byte available. The write reservation
+    // consumes it while waiting for the remainder, before admission or logging.
+    for round in 0..2 {
+        within(async {
+            while budget.available().1 != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        if round == 0 {
+            running.stop();
+            let owner::Outcome::Interrupted {
+                mut session,
+                error: owner::Error::Stopped,
+            } = running.finish(deadline()).await.unwrap()
+            else {
+                panic!("credit pressure must leave the interrupted session resumable")
+            };
+            assert_eq!(budget.available().1, 1);
+            let history = session.reports().unwrap().history(100, None, None);
+            assert!(!history.iter().any(|entry| entry.entry.operation == "snd"
+                && matches!(
+                    entry.entry.tag.as_str(),
+                    "channel_reestablish" | "channel_reest_ack"
+                )));
+            *running = session.resume(deadline()).unwrap();
+        }
+    }
+    drop(held);
 }
 
 #[cfg(feature = "test-support")]
@@ -270,8 +327,22 @@ pub(super) async fn run(
         return;
     }
     tokio::join!(a.shutdown(), b.shutdown());
-    let (mut a, mut ac) = recovered(handle, ids[0], old.clone()).await;
-    let (b, mut bc) = recovered(handle, ids[1], old.clone()).await;
+    let ((mut a, mut ac), (b, mut bc)) = match case {
+        #[cfg(feature = "test-support")]
+        Case::Pressure(_) => {
+            boxed_case(|| async {
+                tokio::join!(
+                    recovered(handle, ids[0], old.clone()),
+                    recovered(handle, ids[1], old.clone())
+                )
+            })
+            .await
+        }
+        _ => (
+            recovered(handle, ids[0], old.clone()).await,
+            recovered(handle, ids[1], old.clone()).await,
+        ),
+    };
     let raw = a.restored.state.latest_signed().unwrap().1.encode();
     let before = a.restored.state.serialize(Default::default()).unwrap();
     if let Some(blocker) = source_binding {
@@ -336,10 +407,27 @@ pub(super) async fn run(
         &router,
     )
     .unwrap();
+    let initiator_budget = match case {
+        #[cfg(feature = "test-support")]
+        Case::Pressure(_) => Budget::new(8 << 20, 8 << 20).unwrap(),
+        _ => budget.clone(),
+    };
+    #[cfg(feature = "test-support")]
+    let pressure = if let Case::Pressure(role) = case {
+        let selected = match role {
+            ae_channels::noise::Role::Initiator => initiator_budget.clone(),
+            ae_channels::noise::Role::Responder => budget.clone(),
+        };
+        let held = selected.hold_all_but_one_outgoing_credit();
+        assert_eq!(selected.available().1, 1);
+        Some((role, selected, held))
+    } else {
+        None
+    };
     let peer = Peer::Connect {
         address: listener.local_addr(),
         admission: admission.clone(),
-        budget: budget.clone(),
+        budget: initiator_budget,
         config: Default::default(),
     };
     let at = Token::from_bytes([32; 32]);
@@ -848,6 +936,14 @@ pub(super) async fn run(
             .start_channel_reconnect(a, peer, at.clone(), config, deadline())
             .unwrap();
         up(&mut ac, &at).await;
+        #[cfg(feature = "test-support")]
+        if let Some((role, selected, held)) = pressure {
+            let waiting = match role {
+                ae_channels::noise::Role::Initiator => &mut ar,
+                ae_channels::noise::Role::Responder => &mut br,
+            };
+            boxed_case(|| interrupt_admission(waiting, &selected, held)).await;
+        }
         reports(&mut ac, &raw).await;
         reports(&mut bc, &raw).await;
         for receiver in [&mut ac, &mut bc] {

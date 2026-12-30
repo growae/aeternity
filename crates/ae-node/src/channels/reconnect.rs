@@ -997,6 +997,7 @@ impl Session {
                 &message,
                 deadline,
             )
+            .await
             .map_err(admission_error)?
             else {
                 return Ok(());
@@ -1381,6 +1382,7 @@ async fn drain_deferred(
     while !queue.is_empty() {
         if sending.is_none() {
             let Some(ticket) = super::message::start_deferred(queue, sender, channel, deadline)
+                .await
                 .map_err(|error| admission_error(Error::Peer(error)))?
             else {
                 break;

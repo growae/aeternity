@@ -77,6 +77,13 @@ impl Budget {
             outgoing_size: outgoing,
         })
     }
+    #[cfg(feature = "test-support")]
+    pub fn hold_all_but_one_outgoing_credit(&self) -> OwnedSemaphorePermit {
+        self.outgoing
+            .clone()
+            .try_acquire_many_owned((self.outgoing_size - 1) as u32)
+            .expect("uncontended test budget")
+    }
     pub fn available(&self) -> (usize, usize) {
         (
             self.incoming.available_permits(),
@@ -204,6 +211,50 @@ impl Sender {
         self.enqueue(message, deadline, Some(reply))?;
         Ok(Ticket(receiver, Some(self.shared.cancellation.clone())))
     }
+    /// Await temporary queue and outgoing byte pressure within the caller's
+    /// deadline. An impossible frame fails immediately. Cancelling before
+    /// admission releases all reservations without publishing the message.
+    pub async fn send_when_ready(
+        &self,
+        message: &Message<'_>,
+        deadline: Instant,
+    ) -> Result<Ticket, Error> {
+        match self.try_send(message, deadline) {
+            Err(Error::Capacity) => (),
+            result => return result,
+        }
+        let cost = outgoing_cost(message.encoded_len(self.limits)?);
+        if cost > self.budget.outgoing_size {
+            return Err(Error::Capacity);
+        }
+        let mut stop = self.shared.stop.subscribe();
+        if !self.is_running() {
+            return Err(Error::Closed);
+        }
+        let reserve = async {
+            let slot = self.queue.reserve().await.map_err(|_| Error::Closed)?;
+            let credits = self
+                .budget
+                .outgoing
+                .clone()
+                .acquire_many_owned(cost as u32)
+                .await
+                .map_err(|_| Error::Closed)?;
+            Ok::<_, Error>((slot, credits))
+        };
+        // The queue may close while this owner is blocked on shared credit.
+        // Release its slot promptly even if a different channel stays busy.
+        let (slot, credits) = tokio::select! {
+            biased;
+            _ = stop.changed() => return Err(Error::Closed),
+            _ = self.queue.closed() => return Err(Error::Closed),
+            _ = tokio::time::sleep_until(deadline) => return Err(Error::Timeout),
+            reserved = reserve => reserved?,
+        };
+        let (reply, receiver) = oneshot::channel();
+        self.publish(message, deadline, Some(reply), slot, credits)?;
+        Ok(Ticket(receiver, Some(self.shared.cancellation.clone())))
+    }
     // Fire-and-forget posting is explicit; dropping a Ticket instead cancels it.
     pub fn post(&self, message: &Message<'_>, deadline: Instant) -> Result<(), Error> {
         self.enqueue(message, deadline, None)
@@ -273,6 +324,16 @@ impl Sender {
             .clone()
             .try_acquire_many_owned(cost as u32)
             .map_err(|_| Error::Capacity)?;
+        self.publish(message, deadline, reply, slot, credits)
+    }
+    fn publish(
+        &self,
+        message: &Message<'_>,
+        deadline: Instant,
+        reply: Option<oneshot::Sender<Result<(), Error>>>,
+        slot: mpsc::Permit<'_, Command>,
+        credits: OwnedSemaphorePermit,
+    ) -> Result<(), Error> {
         let bytes = Zeroizing::new(message.encode(self.limits)?);
         if !self.is_running() {
             return Err(Error::Closed);

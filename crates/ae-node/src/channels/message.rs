@@ -11,7 +11,7 @@ pub(super) struct Outgoing {
 }
 // The front stays associated with its receipt until the owner observes
 // completion. A stopped session has no peer for the remaining casts.
-pub(super) fn start_deferred(
+pub(super) async fn start_deferred(
     queue: &mut VecDeque<Outgoing>,
     sender: &Sender,
     channel: &[u8; 32],
@@ -20,7 +20,10 @@ pub(super) fn start_deferred(
     let Some(message) = queue.front() else {
         return Ok(None);
     };
-    match sender.try_send(&message.frame(channel), deadline) {
+    match sender
+        .send_when_ready(&message.frame(channel), deadline)
+        .await
+    {
         Ok(ticket) => Ok(Some(ticket)),
         Err(ae_channels::noise::session::Error::Closed) => {
             queue.clear();
@@ -33,7 +36,7 @@ pub(super) fn start_deferred(
 // session's disconnect. No ticket means the caller must read the session
 // inbox, including any buffered frames before EOF. A responder needs a
 // real write receipt before handing a restored channel to the live owner.
-pub(super) fn cast_reestablish(
+pub(super) async fn cast_reestablish(
     reports: &mut client::Session,
     sender: &Sender,
     message: &codec::Message<'_>,
@@ -43,7 +46,7 @@ pub(super) fn cast_reestablish(
     let logged = reports
         .prepare_peer(client::Direction::Sent, message)
         .map_err(|e| Error::Client(Box::new(e)))?;
-    let ticket = match sender.try_send(message, deadline) {
+    let ticket = match sender.send_when_ready(message, deadline).await {
         Ok(ticket) => Some(ticket),
         Err(ae_channels::noise::session::Error::Closed)
             if matches!(message, codec::Message::ChannelReestablish(_)) =>
@@ -220,10 +223,11 @@ mod tests {
             .collect();
         for n in 0..3u8 {
             let ticket = start_deferred(&mut queue, &sender, &[9; 32], deadline)
+                .await
                 .unwrap()
                 .unwrap();
             assert!(matches!(
-                start_deferred(&mut queue, &sender, &[9; 32], deadline),
+                sender.try_send(&queue.front().unwrap().frame(&[9; 32]), deadline),
                 Err(session::Error::Capacity)
             ));
             assert_eq!(queue.len(), 3 - usize::from(n));
@@ -232,6 +236,7 @@ mod tests {
             if queue.is_empty() {
                 assert!(
                     start_deferred(&mut queue, &sender, &[9; 32], deadline)
+                        .await
                         .unwrap()
                         .is_none()
                 );
@@ -272,18 +277,17 @@ mod tests {
                 .unwrap();
         }
         let ticket = start_deferred(&mut queue, &sender, &channel, deadline)
+            .await
             .unwrap()
             .unwrap();
         assert!(matches!(
-            start_deferred(&mut queue, &sender, &channel, deadline),
+            sender.try_send(&queue.front().unwrap().frame(&channel), deadline),
             Err(session::Error::Capacity)
         ));
         assert_eq!(queue.len(), 3);
         assert!(matches!(
-            cast_reestablish(&mut reports, &sender, &request, deadline),
-            Err(super::super::reconnect::Error::Peer(
-                session::Error::Capacity
-            ))
+            sender.try_send(&request, deadline),
+            Err(session::Error::Capacity)
         ));
         assert_eq!(reports.history(20, None, None).len(), 3);
         timeout_at(deadline, ticket.wait()).await.unwrap().unwrap();
@@ -299,12 +303,14 @@ mod tests {
         a.shutdown().await;
         assert!(
             start_deferred(&mut queue, &sender, &channel, deadline)
+                .await
                 .unwrap()
                 .is_none()
         );
         assert!(queue.is_empty());
         assert!(
             cast_reestablish(&mut reports, &sender, &request, deadline)
+                .await
                 .unwrap()
                 .is_none()
         );
@@ -346,7 +352,7 @@ mod tests {
         let request = codec::Message::ChannelReestablish(body());
         let ack = codec::Message::ChannelReestablishAck(body());
         assert!(matches!(
-            cast_reestablish(&mut reports, &sender, &request, Instant::now()),
+            cast_reestablish(&mut reports, &sender, &request, Instant::now()).await,
             Err(super::super::reconnect::Error::Peer(
                 session::Error::Timeout
             ))
@@ -354,6 +360,7 @@ mod tests {
         assert!(reports.history(20, None, None).is_empty());
         for frame in [&request, &ack] {
             let ticket = cast_reestablish(&mut reports, &sender, frame, deadline)
+                .await
                 .unwrap()
                 .unwrap();
             timeout_at(deadline, ticket.wait()).await.unwrap().unwrap();
@@ -362,7 +369,7 @@ mod tests {
         }
         a.shutdown().await;
         assert!(matches!(
-            cast_reestablish(&mut reports, &sender, &ack, deadline),
+            cast_reestablish(&mut reports, &sender, &ack, deadline).await,
             Err(super::super::reconnect::Error::Peer(session::Error::Closed))
         ));
         assert_eq!(reports.history(20, None, None).len(), 2);
