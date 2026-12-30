@@ -36,6 +36,10 @@ pub(super) enum Case {
     CachedDefaultBinding,
     Stopped,
     Gap,
+    #[cfg(feature = "test-support")]
+    PressureBadAck,
+    #[cfg(feature = "test-support")]
+    PressureBadRequest,
     BadAck,
     BadAckMutedError,
     BadAckSlow,
@@ -63,6 +67,41 @@ impl Case {
             _ => None,
         }
     }
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn restored_peer_error_pressure_rejected_ack_reports_before_credits_return() {
+    super::run(super::Case::Reconnect(Case::PressureBadAck)).await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn restored_peer_error_pressure_rejected_request_reports_before_credits_return() {
+    super::run(super::Case::Reconnect(Case::PressureBadRequest)).await;
+}
+
+#[cfg(feature = "test-support")]
+async fn blocked_rejection(
+    running: &mut owner::Running,
+    budget: &Budget,
+    held: tokio::sync::OwnedSemaphorePermit,
+    receiver: &mut Receiver,
+    channel: [u8; 32],
+    case: Case,
+) {
+    // A blocked peer cast must not delay the client's terminal snapshot.
+    failure::terminal(receiver, channel, case).await;
+    tokio::select! {
+        biased;
+        _ = running.finish(deadline()) => panic!("owner exited without waiting for its peer error"),
+        _ = async {
+            while budget.available().1 != 0 {tokio::task::yield_now().await;}
+        } => (),
+    }
+    // The owner has committed to close. A late stop cannot erase this cast.
+    running.stop();
+    drop(held);
 }
 
 #[cfg(feature = "test-support")]
@@ -215,6 +254,13 @@ pub(super) async fn run(
     a: Established,
     b: Established,
 ) {
+    let (case, block_error) = match case {
+        #[cfg(feature = "test-support")]
+        Case::PressureBadAck => (Case::BadAck, true),
+        #[cfg(feature = "test-support")]
+        Case::PressureBadRequest => (Case::BadRequest, true),
+        _ => (case, false),
+    };
     let binding = Binding {
         chain: *a.channel.negotiation().chain_hash(),
         channel: a.channel.id(),
@@ -408,6 +454,7 @@ pub(super) async fn run(
     )
     .unwrap();
     let initiator_budget = match case {
+        _ if block_error => Budget::new(8 << 20, 8 << 20).unwrap(),
         #[cfg(feature = "test-support")]
         Case::Pressure(_) => Budget::new(8 << 20, 8 << 20).unwrap(),
         _ => budget.clone(),
@@ -423,6 +470,12 @@ pub(super) async fn run(
         Some((role, selected, held))
     } else {
         None
+    };
+    #[cfg(feature = "test-support")]
+    let reject_budget = if matches!(case, Case::BadRequest) {
+        budget.clone()
+    } else {
+        initiator_budget.clone()
     };
     let peer = Peer::Connect {
         address: listener.local_addr(),
@@ -707,12 +760,18 @@ pub(super) async fn run(
                 address,
                 binding,
                 &admission,
-                budget.clone(),
+                if block_error {
+                    Budget::new(8 << 20, 8 << 20).unwrap()
+                } else {
+                    budget.clone()
+                },
                 Default::default(),
                 deadline(),
             )
             .await
             .unwrap();
+            #[cfg(feature = "test-support")]
+            let held = block_error.then(|| reject_budget.hold_all_but_one_outgoing_credit());
             transport
                 .sender()
                 .try_send(
@@ -728,9 +787,25 @@ pub(super) async fn run(
                 .await
                 .unwrap();
             failure::reported(&mut bc, "invalid_reestablish").await;
+            #[cfg(feature = "test-support")]
+            if let Some(held) = held {
+                boxed_case(|| {
+                    blocked_rejection(
+                        &mut running,
+                        &reject_budget,
+                        held,
+                        &mut bc,
+                        binding.channel,
+                        case,
+                    )
+                })
+                .await;
+            }
             failure::peer_error(&mut transport, binding.channel, "invalid_reestablish").await;
             failure::failed(&mut running, Some("invalid_reestablish")).await;
-            failure::terminal(&mut bc, binding.channel, case).await;
+            if !block_error {
+                failure::terminal(&mut bc, binding.channel, case).await;
+            }
             failure::retired(&mut transport, &mut bc).await;
             let (restored, _) = handle
                 .restore_channel_session(ids[1], bt, deadline())
@@ -796,6 +871,8 @@ pub(super) async fn run(
                     )
                     .unwrap();
             }
+            #[cfg(feature = "test-support")]
+            let held = block_error.then(|| reject_budget.hold_all_but_one_outgoing_credit());
             transport
                 .sender()
                 .try_send(
@@ -851,6 +928,20 @@ pub(super) async fn run(
                 if !matches!(case, Case::BadAckNoClient | Case::BadAckMutedError) {
                     failure::reported(&mut ac, "chain_hash_mismatch").await;
                 }
+                #[cfg(feature = "test-support")]
+                if let Some(held) = held {
+                    boxed_case(|| {
+                        blocked_rejection(
+                            &mut running,
+                            &reject_budget,
+                            held,
+                            &mut ac,
+                            binding.channel,
+                            case,
+                        )
+                    })
+                    .await;
+                }
                 failure::peer_error(&mut transport, binding.channel, "chain_hash_mismatch").await;
             }
             if matches!(case, Case::BadAckFullHistory) {
@@ -872,7 +963,9 @@ pub(super) async fn run(
                 case,
                 Case::BadAck | Case::BadAckSlow | Case::BadAckMutedError
             ) {
-                failure::terminal(&mut ac, binding.channel, case).await;
+                if !block_error {
+                    failure::terminal(&mut ac, binding.channel, case).await;
+                }
             }
             if let Some((info, debug)) = case.ack_exception() {
                 failure::ack_exception(&mut ac, binding.channel, &at, info, debug, case).await;

@@ -667,3 +667,137 @@ async fn restored_connector_pressure_cancels_unadmitted_requests_and_keeps_exact
     b.shutdown().await;
     assert_eq!(budget.available(), (LIMIT, 1));
 }
+
+async fn pressure_error(
+    sender: session::Sender,
+    channel: [u8; 32],
+    reason: &'static str,
+    full: bool,
+    deadline: Instant,
+) {
+    use ae_channels::client::Policy;
+    let mut policy = Policy::default();
+    policy.flags.set("debug", true).unwrap();
+    policy.flags.set("error", true).unwrap();
+    policy.flags.set("info", true).unwrap();
+    let (mut reports, mut rx) = client::Session::new(policy, None).unwrap();
+    reports.change_log_keep(16).unwrap();
+    reports.set_channel(channel).unwrap();
+    let mut close = client::PeerClose::new(reason);
+    close.publish(&mut reports, deadline).await.unwrap();
+    let terminal = close.terminate_restored(reports, &sender, &channel, deadline);
+    tokio::pin!(terminal);
+    let immediate = tokio::select! {
+        biased;
+        _ = &mut terminal => true,
+        _ = std::future::ready(()) => false,
+    };
+    assert_eq!(
+        immediate, !full,
+        "temporary pressure must not discard the terminal peer error"
+    );
+    // Both terminal notifications must progress even while the session is
+    // blocked on its first output credit. Do not poll the send again yet.
+    assert_eq!(
+        rx.recv(deadline).await.unwrap().message.info,
+        client::Payload::Info(reason.into())
+    );
+    assert_eq!(
+        rx.recv(deadline).await.unwrap().message.info,
+        client::Payload::Died(client::ExitReason::Error(reason.into()))
+    );
+    let snapshot = rx.recv(deadline).await.unwrap().message;
+    let client::Payload::Log(rows) = &snapshot.info else {
+        panic!("missing terminal history")
+    };
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.entry.operation.as_str(), row.entry.tag.as_str()))
+            .collect::<Vec<_>>(),
+        [("rpt", "error"), ("evt", "close")]
+    );
+    assert!(matches!(
+        rx.recv(deadline).await,
+        Err(client::Error::Closed)
+    ));
+    if !immediate {
+        terminal.await;
+    }
+}
+
+#[tokio::test]
+async fn restored_peer_error_pressure_preserves_cast_order_and_client_exit() {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (a, mut b, budget) = pair_with_slots(deadline, 1).await;
+    let sender = a.sender();
+    let first = sender.try_send(&frame(&[0]), deadline).unwrap();
+    let reason = "chain_hash_mismatch";
+    pressure_error(sender, [9; 32], reason, true, deadline).await;
+    first.wait().await.unwrap();
+    a.shutdown().await;
+    check_tail(&mut b, &[9; 32], 1, deadline).await;
+    check_peer_error(&mut b, &[9; 32], reason, deadline).await;
+    b.shutdown().await;
+    assert_eq!(budget.available(), (LIMIT, LIMIT));
+}
+
+async fn check_peer_error(peer: &mut Session, channel: &[u8; 32], reason: &str, deadline: Instant) {
+    {
+        let received = timeout_at(deadline, peer.receive())
+            .await
+            .unwrap()
+            .expect("terminal error before EOF");
+        assert_eq!(
+            received.message().unwrap(),
+            codec::Message::Error(codec::Data {
+                channel_id: channel,
+                data: reason.as_bytes(),
+            })
+        );
+    }
+    assert!(
+        timeout_at(deadline, peer.receive())
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn restored_peer_error_pressure_two_owners_share_one_frame() {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let budget = Budget::new(LIMIT, ONE_FRAME).unwrap();
+    let (a, mut b, _) = pair_with_budget(deadline, 2, budget.clone()).await;
+    let (c, mut d, _) = pair_with_budget(deadline, 2, budget.clone()).await;
+    let first = a.sender().try_send(&frame(&[0]), deadline).unwrap();
+    let (left, right) = ("chain_hash_mismatch", "invalid_reestablish");
+    tokio::join!(
+        pressure_error(a.sender(), [9; 32], left, true, deadline),
+        pressure_error(c.sender(), [7; 32], right, true, deadline)
+    );
+    first.wait().await.unwrap();
+    tokio::join!(a.shutdown(), c.shutdown());
+    check_tail(&mut b, &[9; 32], 1, deadline).await;
+    check_peer_error(&mut b, &[9; 32], left, deadline).await;
+    check_peer_error(&mut d, &[7; 32], right, deadline).await;
+    tokio::join!(b.shutdown(), d.shutdown());
+    assert_eq!(budget.available(), (LIMIT, ONE_FRAME));
+}
+
+#[tokio::test]
+async fn restored_peer_error_unavailable_or_impossible_sender_is_best_effort() {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (a, b, budget) = pair_with_budget(deadline, 1, Budget::new(LIMIT, 1).unwrap()).await;
+    let sender = a.sender();
+    pressure_error(
+        sender.clone(),
+        [9; 32],
+        "chain_hash_mismatch",
+        false,
+        deadline,
+    )
+    .await;
+    tokio::join!(a.shutdown(), b.shutdown());
+    pressure_error(sender, [7; 32], "invalid_reestablish", false, deadline).await;
+    assert_eq!(budget.available(), (LIMIT, 1));
+}

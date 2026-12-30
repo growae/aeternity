@@ -523,14 +523,26 @@ impl Session {
                     Outcome::Failed(error)
                 }
                 // A structured rejection runs close({error, Reason}, D) and
-                // then terminate/3. Only commit to termination after the
-                // resumable client report and peer send have settled.
+                // then terminate/3. Commit to termination after the resumable
+                // error report. The peer cast and exit notices can now progress
+                // independently, with the cache lease held through shutdown.
                 Err(error @ (Error::Validation(_) | Error::CloseDelivery { .. }))
                     if self.stage == Stage::Close =>
                 {
-                    let reason = self.close.as_ref().expect("rejection in progress").reason();
-                    self.terminate(client::ExitReason::Error(reason.into()), limit.deadline())
+                    let close = self.close.take().expect("rejection in progress");
+                    let restored = self.recovered.take().unwrap().restored;
+                    let sender = self.transport.as_ref().unwrap().sender();
+                    let deadline = limit.deadline();
+                    close
+                        .terminate_restored(
+                            restored.reports,
+                            &sender,
+                            &self.binding.channel,
+                            deadline,
+                        )
                         .await;
+                    self.retire_waiting(deadline).await;
+                    drop((restored.owner, restored.inbox));
                     Outcome::Failed(error)
                 }
                 // A raised acknowledgement callback never enters close/2.
@@ -913,15 +925,13 @@ impl Session {
                 }
                 Stage::Done => return Ok(()),
                 Stage::Close => {
-                    let sender = self.transport.as_ref().ok_or(Error::Binding)?.sender();
+                    self.transport.as_ref().ok_or(Error::Binding)?;
                     let result = self
                         .close
                         .as_mut()
                         .unwrap()
-                        .resume(
+                        .publish(
                             &mut self.recovered.as_mut().unwrap().restored.reports,
-                            &sender,
-                            &self.binding.channel,
                             deadline,
                         )
                         .await;
