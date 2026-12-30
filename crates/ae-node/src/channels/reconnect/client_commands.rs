@@ -55,7 +55,11 @@ impl Session {
                 (recovered.channel.responder.0, recovered.channel.initiator.0)
             };
             let sender = self.transport.as_ref().map(|t| t.sender());
-            let queue = sender.is_none() && self.role == Role::Initiator;
+            // For responders, connecting starts only once attach_request
+            // accepted the peer. The native FSM already has a session PID
+            // then, even while the router still holds the first frame.
+            let queue =
+                sender.is_none() && (self.role == Role::Initiator || self.connecting.is_some());
             let result = if queue && self.pending_messages.len() >= super::super::inbox::MAILBOX {
                 Err(CommandError::Capacity)
             } else {
@@ -96,9 +100,8 @@ impl Session {
                     result => result.map_err(|e| CommandError::Round(Box::new(e))),
                 }
             };
-            // A responder without an attached Noise session sends a cast to
-            // undefined in the reference: it logs and acknowledges, but does
-            // not retain that message for a future peer.
+            // Before attachment a responder only logs and acknowledges
+            // the cast. It must never reach a later, unrelated peer.
             self.command.take().unwrap().answer(result);
             return Ok(());
         }

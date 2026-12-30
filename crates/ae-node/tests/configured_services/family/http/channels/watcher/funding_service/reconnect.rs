@@ -27,6 +27,7 @@ pub(super) enum Case {
     Owned(owned::Case),
     Pair,
     SocketPressure(bool),
+    AttachedMessages(u8),
     #[cfg(feature = "test-support")]
     Pressure(ae_channels::noise::Role),
     ConflictBeforeAck,
@@ -397,6 +398,11 @@ pub(super) async fn run(
         return;
     }
     let raw = a.restored.state.latest_signed().unwrap().1.encode();
+    if let Case::AttachedMessages(count) = case {
+        drop((a, ac));
+        boxed_case(|| attached_messages(handle, binding, b, bc, raw, count)).await;
+        return;
+    }
     let before = a.restored.state.serialize(Default::default()).unwrap();
     if let Some(blocker) = source_binding {
         boxed_case(|| {
@@ -1397,4 +1403,172 @@ mod socket_pressure {
         })
         .await;
     }
+}
+
+#[tokio::test]
+async fn restored_attached_message_before_attach_is_only_logged() {
+    super::run(super::Case::Reconnect(Case::AttachedMessages(0))).await;
+}
+#[tokio::test]
+async fn restored_attached_message_reaches_peer_before_ack() {
+    super::run(super::Case::Reconnect(Case::AttachedMessages(3))).await;
+}
+#[tokio::test]
+async fn restored_attached_message_full_queue_preserves_order() {
+    super::run(super::Case::Reconnect(Case::AttachedMessages(32))).await;
+}
+
+async fn attached_messages(
+    handle: &node::Handle,
+    binding: Binding,
+    recovered: Box<replay::Recovered>,
+    mut client: Receiver,
+    raw: Vec<u8>,
+    count: u8,
+) {
+    use ae_channels::{
+        noise::{Role, connection::Connection, session::Session},
+        routing,
+    };
+    use ae_node::channels::update_service::Reply;
+    use tokio::{
+        net::{TcpListener, TcpStream},
+        time::timeout_at,
+    };
+    let commands = recovered.restored.commands(1 << 20);
+    let initiator = recovered.channel.initiator.0;
+    let responder = recovered.channel.responder.0;
+    let admission = Admission::new(8, 8);
+    let router = Router::new(routing::Config {
+        registrations: 1,
+        attach_timeout: Duration::from_secs(15),
+        ..Default::default()
+    })
+    .unwrap();
+    let budget = Budget::new(8 << 20, 8 << 20).unwrap();
+    let manager = Manager::new(
+        router.clone(),
+        budget.clone(),
+        Intake::new(8).unwrap(),
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+    let listener = Listener::listen(
+        "127.0.0.1:0".parse().unwrap(),
+        binding,
+        &admission,
+        &manager.handle(),
+        &router,
+    )
+    .unwrap();
+    let port = listener.local_addr().port();
+    let key = routing::Key::Reestablish {
+        chain: binding.chain,
+        channel: binding.channel,
+        port,
+    };
+    assert!(matches!(
+        router.register(key),
+        Err(routing::Error::Capacity)
+    ));
+    let token = Token::from_bytes([33; 32]);
+    let mut running = handle
+        .start_channel_reconnect(
+            recovered,
+            Peer::Accept(listener),
+            token.clone(),
+            Default::default(),
+            deadline(),
+        )
+        .unwrap();
+    up(&mut client, &token).await;
+    let send = |n: u8| {
+        commands
+            .message(None, Arc::from(initiator), Arc::from([n]), deadline())
+            .unwrap()
+    };
+    assert!(matches!(send(255).wait(deadline()).await, Ok(Reply::Done)));
+
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (outgoing, incoming) = tokio::join!(
+        TcpStream::connect(socket.local_addr().unwrap()),
+        socket.accept()
+    );
+    let (peer, local) = tokio::join!(
+        Connection::handshake(
+            outgoing.unwrap(),
+            Role::Initiator,
+            b"",
+            Default::default(),
+            deadline()
+        ),
+        Connection::handshake(
+            incoming.unwrap().0,
+            Role::Responder,
+            b"",
+            Default::default(),
+            deadline()
+        )
+    );
+    let mut peer = peer.unwrap();
+    let mut local = Session::spawn(local.unwrap(), budget.clone(), Default::default()).unwrap();
+    let request = codec::Reestablish {
+        chain_hash: &binding.chain,
+        channel_id: &binding.channel,
+        tx: &raw,
+    };
+    peer.send(&codec::Message::ChannelReestablish(request), deadline())
+        .await
+        .unwrap();
+    let first = timeout_at(deadline(), local.receive())
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Poll the real route only up to issuing the attach request. Its one
+    // registration slot becomes available when the responder accepts it.
+    // Keep the transfer parked until every client message has a receipt.
+    let mut route = std::pin::pin!(router.route(local, first, port, deadline()));
+    std::future::poll_fn(|cx| {
+        assert!(std::future::Future::poll(route.as_mut(), cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    timeout_at(deadline(), async {
+        loop {
+            match router.register(key) {
+                Ok(slot) => {
+                    drop(slot);
+                    break;
+                }
+                Err(routing::Error::Capacity) => tokio::task::yield_now().await,
+                Err(error) => panic!("attach probe {error:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    for n in 0..count {
+        assert!(matches!(send(n).wait(deadline()).await, Ok(Reply::Done)));
+    }
+    route.await.unwrap();
+    for n in 0..count {
+        let frame = peer.receive(deadline()).await.unwrap();
+        let message = frame.message().unwrap();
+        assert!(
+            matches!(message,codec::Message::Inband{channel_id,from,to,info}
+            if channel_id==binding.channel && from==responder && to==initiator && info==[n]),
+            "missing attached message {n} before acknowledgement"
+        );
+    }
+    let ack = peer.receive(deadline()).await.unwrap();
+    assert!(
+        matches!(ack.message().unwrap(),codec::Message::ChannelReestablishAck(m) if m.tx==raw && m.channel_id==binding.channel)
+    );
+    let session = connected(&mut running).await;
+    reports(&mut client, &raw).await;
+    session.shutdown().await;
+    drop(peer);
+    manager.shutdown().await;
 }

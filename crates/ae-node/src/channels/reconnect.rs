@@ -1028,6 +1028,19 @@ impl Session {
         if frame.generation() != self.transport.as_ref().unwrap().sender().generation() {
             return Err(Error::Binding);
         }
+        // Earlier client casts to the accepted responder session must
+        // precede either the acknowledgement or a rejection. Hold the
+        // first frame and any outstanding receipt across interruptions.
+        if self.role == Role::Responder && !self.pending_messages.is_empty() {
+            drain_deferred(
+                &mut self.pending_messages,
+                &mut self.sending,
+                &self.transport.as_ref().unwrap().sender(),
+                &self.binding.channel,
+                deadline,
+            )
+            .await?;
+        }
         let message = frame.message().map_err(Error::Codec)?;
         if matches!(
             (&message, self.role),
@@ -1385,9 +1398,8 @@ async fn drain_deferred(
     deadline: Instant,
 ) -> Result<(), Error> {
     use ae_channels::noise::session;
-    // The connector accepts client messages before a peer is attached.
-    // A single transport slot must suffice for these casts and the restart
-    // request. Wait for the current receipt before admitting another frame.
+    // Both roles may already have accepted casts when they acquire
+    // the transport. Wait for each receipt so one transport slot suffices.
     // An interrupted wait retains both the ticket and its queue head.
     while !queue.is_empty() {
         if sending.is_none() {

@@ -39,6 +39,18 @@ impl Session {
         self.retire_waiting(deadline).await;
     }
     pub(super) async fn retire_waiting(mut self, deadline: Instant) {
+        // An attached responder can terminate before the router delivers
+        // its transport. Preserve already accepted casts through that
+        // transfer, bounded by the existing retirement deadline. Never
+        // start a connection or process the first frame during retirement.
+        if self.role == Role::Responder
+            && self.transport.is_none()
+            && !self.pending_messages.is_empty()
+            && let Some(transfer) = self.connecting.as_mut()
+            && let Ok(Ok((transport, _))) = timeout_at(deadline, transfer).await
+        {
+            self.transport = Some(transport);
+        }
         self.connecting = None;
         self.peer = None;
         self.frame = None;
