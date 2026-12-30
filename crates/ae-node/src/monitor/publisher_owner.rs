@@ -22,19 +22,144 @@ pub(super) enum Recovery {
     Fatal,
 }
 pub(super) struct Reply {
+    pub arrived: Instant,
     pub sender: tokio::sync::oneshot::Sender<Result<Hash256, Error>>,
     pub credit: CommandCredit,
 }
+// Bound live timer chains separately from the eight transient command credits.
+// A Start holds one slot from admission until cancellation or interval failure.
+// Stop and Single never need a timer slot.
+pub(super) struct TimerSlot(Arc<AtomicUsize>);
+impl TimerSlot {
+    pub fn reserve(slots: &Arc<AtomicUsize>) -> Result<Self, Error> {
+        slots
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < MAX_PUBLISHER_TIMERS).then_some(n + 1)
+            })
+            .map_err(|_| Error::Capacity)?;
+        Ok(Self(slots.clone()))
+    }
+}
+impl Drop for TimerSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+// aemon_publisher enqueues one immediate post for every Start. A periodic
+// completion schedules only its own successor. Keep equal deadlines distinct.
+#[derive(Default)]
+pub(super) struct Timers {
+    starts: VecDeque<(Instant, TimerSlot)>,
+    deadlines: std::collections::BTreeMap<Instant, Vec<(TimerSlot, bool)>>,
+    active: Option<TimerSlot>,
+}
+impl Timers {
+    pub fn start(&mut self, arrived: Instant, slot: TimerSlot) {
+        self.starts.push_back((arrived, slot));
+    }
+    pub fn running(&self) -> bool {
+        self.active.is_some() || !self.starts.is_empty() || !self.deadlines.is_empty()
+    }
+    pub fn next(&self) -> Option<Instant> {
+        self.deadlines
+            .first_key_value()
+            .map(|(&deadline, _)| deadline)
+    }
+    // Start runs on the serial publisher and sends post_tx to itself. Singles
+    // already waiting when Start runs precede that new post. Earlier posts
+    // already in the mailbox keep their place ahead of newer Singles.
+    pub fn precedes(&self, single: Option<Instant>, prefer_periodic: bool) -> bool {
+        let Some(arrived) = single else { return true };
+        self.deadlines
+            .first_key_value()
+            .is_some_and(|(&deadline, posts)| {
+                if posts.last().is_some_and(|(_, continuous)| *continuous) {
+                    prefer_periodic
+                } else {
+                    deadline < arrived
+                }
+            })
+    }
+    // A Start behind an older post must not generate its own post yet.
+    // A Single arriving during that older post still precedes the new post.
+    // Zero-interval publishing keeps the bounded alternation policy.
+    fn start_ready(&self, continuous: bool, single: Option<Instant>) -> bool {
+        self.starts.front().is_some_and(|(arrived, _)| {
+            self.next().is_none_or(|due| *arrived <= due)
+                && (continuous || single.is_none_or(|at| *arrived <= at))
+        })
+    }
+    // Return true when another batch of earlier Starts must be processed
+    // before dispatch. Limit registry work to eight Starts per observer poll.
+    pub fn activate(
+        &mut self,
+        now: Instant,
+        continuous: bool,
+        single: Option<Instant>,
+        mut register: impl FnMut(),
+    ) -> bool {
+        for _ in 0..8 {
+            if !self.start_ready(continuous, single) {
+                return false;
+            }
+            let (_, slot) = self.starts.pop_front().expect("ready Start");
+            register();
+            self.deadlines
+                .entry(now)
+                .or_default()
+                .push((slot, continuous));
+        }
+        self.start_ready(continuous, single)
+    }
+    pub fn take_due(&mut self, now: Instant) -> bool {
+        if self.active.is_some() {
+            return false;
+        }
+        let Some(mut entry) = self.deadlines.first_entry() else {
+            return false;
+        };
+        if *entry.key() > now {
+            return false;
+        }
+        self.active = entry.get_mut().pop().map(|(slot, _)| slot);
+        if entry.get().is_empty() {
+            entry.remove();
+        }
+        true
+    }
+    pub fn complete(
+        &mut self,
+        deadline: impl FnOnce() -> Result<(Instant, bool), Error>,
+    ) -> Result<(), Error> {
+        // Singles and stopped jobs do not read the live interval. Receipt
+        // recovery retains the same slot until the coordinator joins its job.
+        if let Some(slot) = self.active.take() {
+            let (at, continuous) = deadline()?;
+            self.deadlines
+                .entry(at)
+                .or_default()
+                .push((slot, continuous));
+        }
+        Ok(())
+    }
+    pub fn stop(&mut self) {
+        // Discard pending and future timers. An in-flight job still owns its
+        // receipt but can no longer overwrite the deadline of a later Start.
+        self.starts.clear();
+        self.deadlines.clear();
+        self.active = None;
+    }
+}
+
 pub(super) struct Completion {
     pub result: Result<publish::Publication, Error>,
-    pub reschedule: bool,
     pub reply: Option<Reply>,
     pub metric_errors: u64,
     pub confirmation: Option<publish::Confirmation>,
 }
 struct Active {
     job: Arc<publish::Job>,
-    reschedule: bool,
     reply: Option<Reply>,
     child: Option<thread::JoinHandle<Exit>>,
     notification: mpsc::Receiver<()>,
@@ -61,13 +186,6 @@ impl Publisher {
     }
     pub fn busy(&self) -> bool {
         self.active.is_some()
-    }
-    // Stop revokes this timer's right to set the next deadline, including
-    // across receipt recovery. The owned job itself still runs to completion.
-    pub fn cancel_reschedule(&mut self) {
-        if let Some(active) = &mut self.active {
-            active.reschedule = false;
-        }
     }
     pub fn observation_job(&self) -> Option<Arc<publish::Job>> {
         self.active.as_ref().map(|active| active.job.clone())
@@ -156,7 +274,6 @@ impl Publisher {
         };
         self.active = Some(Active {
             job,
-            reschedule: periodic,
             reply,
             child: Some(child),
             notification,
@@ -259,7 +376,6 @@ impl Publisher {
         let result = active.job.outcome().unwrap_or(Err(Error::WorkerPanicked));
         Some(Completion {
             result,
-            reschedule: active.reschedule,
             reply: active.reply,
             metric_errors: active.job.metric_errors(),
             confirmation: active.job.confirmation(),
@@ -341,6 +457,133 @@ impl RestartBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn periodic_timers_preserve_coincident_starts_and_completion_relative_deadlines() {
+        let slots = Arc::new(AtomicUsize::new(0));
+        let mut timers = Timers::default();
+        let start = Instant::now();
+        for _ in 0..3 {
+            timers.start(start, TimerSlot::reserve(&slots).unwrap());
+        }
+        let mut registrations = 0;
+        timers.activate(start, false, None, || registrations += 1);
+        assert_eq!(registrations, 3);
+        for second in [50, 20, 20] {
+            assert_eq!(timers.next(), Some(start));
+            assert!(timers.take_due(start));
+            assert!(!timers.take_due(start));
+            timers
+                .complete(|| Ok((start + Duration::from_secs(second), false)))
+                .unwrap();
+        }
+        let early = start + Duration::from_secs(20);
+        let late = start + Duration::from_secs(50);
+        assert_eq!(timers.next(), Some(early));
+        assert!(!timers.take_due(early - Duration::from_nanos(1)));
+        assert!(timers.take_due(early));
+        assert_eq!(
+            timers.complete(|| Err(Error::Unavailable)),
+            Err(Error::Unavailable)
+        );
+        assert_eq!(slots.load(Ordering::Acquire), 2);
+        assert!(timers.take_due(early));
+        timers.complete(|| Ok((late, false))).unwrap();
+        assert_eq!(timers.next(), Some(late));
+        assert!(!timers.take_due(late - Duration::from_nanos(1)));
+        assert!(timers.take_due(late));
+        assert_eq!(timers.next(), Some(late));
+        timers.stop();
+        assert_eq!(slots.load(Ordering::Acquire), 0);
+        timers.start(late, TimerSlot::reserve(&slots).unwrap());
+        timers
+            .complete(|| panic!("stale completion must not read the interval"))
+            .unwrap();
+        timers.activate(late, false, None, || ());
+        assert!(timers.take_due(late));
+        drop(timers);
+        assert_eq!(slots.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn periodic_timer_mailbox_order_keeps_older_single_and_prior_post_positions() {
+        let slots = Arc::new(AtomicUsize::new(0));
+        let mut timers = Timers::default();
+        let at = Instant::now();
+        let after = at + Duration::from_nanos(1);
+        let before = at - Duration::from_nanos(1);
+        timers.start(at, TimerSlot::reserve(&slots).unwrap());
+        timers.activate(at, false, None, || ());
+        assert!(!timers.precedes(Some(before), true));
+        assert!(!timers.precedes(Some(at), true));
+        assert!(timers.precedes(Some(after), false));
+        assert!(timers.take_due(at));
+        timers.complete(|| Ok((after, true))).unwrap();
+        assert!(timers.precedes(Some(before), true));
+        assert!(!timers.precedes(Some(after), false));
+        assert!(!timers.take_due(at));
+        assert!(timers.take_due(after));
+        timers.complete(|| Ok((after, false))).unwrap();
+        assert!(!timers.precedes(Some(before), true));
+    }
+
+    #[test]
+    fn periodic_timer_capacity_includes_inflight_queued_and_unregistered_starts() {
+        let slots = Arc::new(AtomicUsize::new(0));
+        let mut timers = Timers::default();
+        let now = Instant::now();
+        for _ in 0..MAX_PUBLISHER_TIMERS {
+            timers.start(now, TimerSlot::reserve(&slots).unwrap());
+        }
+        let mut registered = 0;
+        assert!(timers.activate(now, false, None, || registered += 1));
+        assert_eq!(registered, 8);
+        assert!(timers.take_due(now));
+        assert!(matches!(TimerSlot::reserve(&slots), Err(Error::Capacity)));
+        timers.stop();
+        assert!(!timers.running());
+        assert_eq!(slots.load(Ordering::Acquire), 0);
+        timers.start(now, TimerSlot::reserve(&slots).unwrap());
+        timers.activate(now, false, None, || ());
+        assert!(timers.take_due(now));
+        timers.complete(|| Ok((now, true))).unwrap();
+        assert!(timers.take_due(now));
+        // Shutdown also releases all slots, including active and unregistered.
+        timers.start(now, TimerSlot::reserve(&slots).unwrap());
+        drop(timers);
+        assert_eq!(slots.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn periodic_timer_serial_start_waits_for_prior_posts_and_older_singles() {
+        let slots = Arc::new(AtomicUsize::new(0));
+        let mut timers = Timers::default();
+        let at = Instant::now();
+        let ns = Duration::from_nanos(1);
+        let mut registrations = 0;
+        timers.start(at, TimerSlot::reserve(&slots).unwrap());
+        timers.activate(at, false, None, || registrations += 1);
+        timers.start(at + ns, TimerSlot::reserve(&slots).unwrap());
+        timers.activate(at + ns, false, None, || registrations += 1);
+        assert_eq!(registrations, 1);
+        assert!(timers.take_due(at + ns));
+        let single = at + ns * 2;
+        let later = at + ns * 3;
+        let renewal = at + Duration::from_secs(3600);
+        timers.complete(|| Ok((renewal, false))).unwrap();
+        timers.start(later, TimerSlot::reserve(&slots).unwrap());
+        timers.activate(later, false, Some(single), || registrations += 1);
+        assert_eq!(registrations, 2);
+        assert_eq!(timers.next(), Some(later));
+        assert!(!timers.precedes(Some(single), true));
+        assert!(timers.take_due(later));
+        timers.complete(|| Ok((renewal, false))).unwrap();
+        timers.activate(later + ns, false, None, || registrations += 1);
+        assert_eq!(registrations, 3);
+        assert_eq!(timers.next(), Some(later + ns));
+        timers.stop();
+        assert_eq!(slots.load(Ordering::Acquire), 0);
+    }
+
     #[test]
     fn permanent_child_restart_budget_is_five_in_a_rolling_ten_seconds() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(

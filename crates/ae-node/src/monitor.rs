@@ -90,10 +90,15 @@ pub struct Status {
     pub failure: Option<Error>,
     pub metric_errors: u64,
 }
+/// Maximum concurrent periodic schedules for one monitor, including pending Starts.
+pub const MAX_PUBLISHER_TIMERS: usize = 64;
 enum Request {
-    Start,
+    Start(Instant, publisher_owner::TimerSlot),
     Stop,
-    Single(tokio::sync::oneshot::Sender<Result<Hash256, Error>>),
+    Single(
+        Instant,
+        tokio::sync::oneshot::Sender<Result<Hash256, Error>>,
+    ),
 }
 struct CommandCredit(Arc<AtomicUsize>);
 impl Drop for CommandCredit {
@@ -110,6 +115,7 @@ pub struct Handle {
     publication_permit: crate::configuration::updates::publication::Permit,
     commands: mpsc::SyncSender<Command>,
     command_credits: Arc<AtomicUsize>,
+    timer_slots: Arc<AtomicUsize>,
     closing: Arc<AtomicBool>,
     admission_gate: Arc<Mutex<()>>,
     status: Arc<Mutex<Status>>,
@@ -178,14 +184,19 @@ impl Handle {
         })
     }
     pub fn start_publishing(&self) -> Result<(), Error> {
-        self.send(Request::Start)
+        if self.closing.load(Ordering::Acquire) {
+            return Err(Error::Closed);
+        }
+        self.publication_active()?;
+        let slot = publisher_owner::TimerSlot::reserve(&self.timer_slots)?;
+        self.send(Request::Start(Instant::now(), slot))
     }
     pub fn stop_publishing(&self) -> Result<(), Error> {
         self.send(Request::Stop)
     }
     pub async fn single_transaction(&self) -> Result<Hash256, Error> {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.send(Request::Single(tx))?;
+        self.send(Request::Single(Instant::now(), tx))?;
         rx.await.map_err(|_| Error::Closed)?
     }
     pub(crate) fn close(&self) {
@@ -220,6 +231,7 @@ impl Owner {
             publication_permit: publication,
             commands,
             command_credits: Arc::new(AtomicUsize::new(0)),
+            timer_slots: Arc::new(AtomicUsize::new(0)),
             closing: Arc::new(AtomicBool::new(false)),
             admission_gate: Arc::new(Mutex::new(())),
             statistics_status: Arc::new(Mutex::new(StatisticsStatus {
@@ -239,6 +251,11 @@ impl Owner {
             #[cfg(feature = "test-support")]
             publication: Default::default(),
         };
+        let autostart = settings
+            .autostart
+            .then(|| publisher_owner::TimerSlot::reserve(&handle.timer_slots))
+            .transpose()?
+            .map(|slot| (Instant::now(), slot));
         let worker = handle.clone();
         let (continuity, thread) = continuity.spawn(|start| {
             thread::Builder::new().name("aemon".into()).spawn(move || {
@@ -282,7 +299,7 @@ impl Owner {
                                 ),
                             };
                             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                engine.run(receiver)
+                                engine.run(receiver, autostart)
                             }))
                             .is_err()
                             {
@@ -492,14 +509,17 @@ impl Engine {
             drop(reply.credit);
         }
     }
-    fn schedule(&self) -> Result<Instant, Error> {
+    fn schedule(&self) -> Result<(Instant, bool), Error> {
         let interval = self
             .publisher_policy()?
             .interval()
             .map_err(Error::Settings)?;
-        Instant::now().checked_add(interval).ok_or(Error::Settings(
-            crate::configuration::resolution::Error::Field("monitoring_publisher_interval"),
-        ))
+        Instant::now()
+            .checked_add(interval)
+            .map(|at| (at, interval.is_zero()))
+            .ok_or(Error::Settings(
+                crate::configuration::resolution::Error::Field("monitoring_publisher_interval"),
+            ))
     }
     fn poll_statistics(&mut self) {
         self.statistics
@@ -526,14 +546,18 @@ impl Engine {
             self.parent.request_shutdown();
         }
     }
-    fn run(&mut self, receiver: mpsc::Receiver<Command>) {
+    fn run(
+        &mut self,
+        receiver: mpsc::Receiver<Command>,
+        autostart: Option<(Instant, publisher_owner::TimerSlot)>,
+    ) {
         use std::collections::VecDeque;
-        let mut publishing = self.settings.autostart;
-        let mut publisher_metrics_due = publishing;
-        let mut next = Instant::now();
-        // Keep both classes live when the periodic deadline remains due (also
-        // for interval zero), without accumulating timer work. Initial ties
-        // keep the previous single-first behavior; Singles remain FIFO.
+        let mut timers = publisher_owner::Timers::default();
+        if let Some((arrived, slot)) = autostart {
+            timers.start(arrived, slot);
+        }
+        // At zero interval a timer can be continuously eligible. Preserve
+        // bounded alternation for that case. Finite timers follow mailbox order.
         let mut prefer_periodic = false;
         let mut initialized = false;
         let mut publisher = publisher_owner::Publisher::new(self);
@@ -550,50 +574,38 @@ impl Engine {
                     break;
                 };
                 match request {
-                    Request::Start => {
+                    Request::Start(arrived, slot) => {
                         match self.state.publication_active().and_then(|()| {
                             publish::publisher_identity(&self.parent, &self.settings)
                         }) {
                             Ok(identity) if identity.secret.is_some() => {
-                                publishing = true;
-                                publisher_metrics_due = true;
-                                next = Instant::now();
+                                timers.start(arrived, slot);
                             }
                             Ok(_) => self.record(Error::NoSigningKey),
                             Err(error) => self.record(error),
                         }
                     }
-                    // A later Start must post immediately after the old job
-                    // drains, without inheriting its completion-relative timer.
-                    Request::Stop => {
-                        publishing = false;
-                        publisher.cancel_reschedule();
-                    }
-                    Request::Single(sender) => {
-                        pending.push_back(publisher_owner::Reply { sender, credit });
+                    Request::Stop => timers.stop(),
+                    Request::Single(arrived, sender) => {
+                        pending.push_back(publisher_owner::Reply {
+                            arrived,
+                            sender,
+                            credit,
+                        });
                         continue;
                     }
                 }
                 drop(credit);
             }
             if let Some(completion) = publisher.poll(&mut self.restarts) {
-                let reschedule = completion.reschedule;
                 self.complete(completion);
-                if reschedule {
-                    // Exact required boundary: after terminal completion, never
-                    // while a receipt is pending; single calls do not reschedule.
-                    match self.schedule() {
-                        Ok(deadline) => next = deadline,
-                        Err(error) => {
-                            self.record(error);
-                            publishing = false;
-                        }
-                    }
+                if let Err(error) = timers.complete(|| self.schedule()) {
+                    self.record(error);
                 }
             }
             let closing = self.state.closing.load(Ordering::Acquire);
             if closing {
-                publishing = false;
+                timers.stop();
                 for reply in pending.drain(..) {
                     let _ = reply.sender.send(Err(Error::Closed));
                 }
@@ -602,6 +614,8 @@ impl Engine {
                 }
             } else {
                 let ready = self.active().is_ok();
+                let single = pending.front().map(|r| r.arrived);
+                let mut more_starts = false;
                 if ready {
                     if !initialized {
                         self.metrics = metrics::Metrics::install(
@@ -612,9 +626,13 @@ impl Engine {
                     }
                     // Finish any earlier publication before processing the
                     // start's metric creation, as in the serial publisher.
-                    if publisher_metrics_due && !publisher.busy() {
-                        self.metrics.start_publisher();
-                        publisher_metrics_due = false;
+                    if !publisher.busy() {
+                        more_starts = timers.activate(
+                            Instant::now(),
+                            self.settings.interval.is_zero(),
+                            single,
+                            || self.metrics.start_publisher(),
+                        );
                     }
                     #[cfg(feature = "test-support")]
                     self.state.observation.before_observation();
@@ -623,21 +641,18 @@ impl Engine {
                         self.record(error);
                     }
                 }
-                if !publisher.busy() {
+                if !publisher.busy() && !more_starts {
                     // A fresh observer establishes its actual current cursor before
                     // any new job can publish. Later query errors keep that cursor.
                     let baselined = self.observation_initialized();
-                    let due = ready
+                    let periodic = ready
                         && baselined
                         && self.state.publication_active().is_ok()
-                        && publishing
-                        && Instant::now() >= next;
-                    let periodic = due && (pending.is_empty() || prefer_periodic);
+                        && timers.precedes(single, prefer_periodic)
+                        && timers.take_due(Instant::now());
                     let reply = if periodic { None } else { pending.pop_front() };
                     if reply.is_some() || periodic {
-                        // A continuously eligible class waits for at most one
-                        // selection of its peer. This does not cancel or alter
-                        // an already dispatched publication or its fee retries.
+                        // A continuously due timer cannot starve queued Singles.
                         prefer_periodic = !periodic;
                         let attempt = if self.observation.queue.len() >= 16_384 {
                             Err((Error::Capacity, reply))
@@ -647,19 +662,12 @@ impl Engine {
                         if let Err((error, reply)) = attempt {
                             self.complete(publisher_owner::Completion {
                                 result: Err(error),
-                                reschedule: periodic,
                                 reply,
                                 metric_errors: 0,
                                 confirmation: None,
                             });
-                            if periodic {
-                                match self.schedule() {
-                                    Ok(deadline) => next = deadline,
-                                    Err(error) => {
-                                        self.record(error);
-                                        publishing = false;
-                                    }
-                                }
+                            if let Err(error) = timers.complete(|| self.schedule()) {
+                                self.record(error);
                             }
                         }
                     }
@@ -667,7 +675,7 @@ impl Engine {
             }
             {
                 let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
-                status.publishing = publishing;
+                status.publishing = timers.running();
                 status.publication_in_flight = publisher.busy();
                 status.queued = self.observation.queue.len();
                 status.revision = self.observation.revision;
@@ -678,13 +686,16 @@ impl Engine {
                 status.metric_errors = self.metrics.errors;
             }
             let pause = if publisher.busy()
-                || !publishing
+                || !timers.running()
                 || !self.observation_initialized()
                 || self.state.publication_active().is_err()
             {
                 Duration::from_millis(50)
             } else {
-                next.saturating_duration_since(Instant::now())
+                timers
+                    .next()
+                    .map(|next| next.saturating_duration_since(Instant::now()))
+                    .unwrap_or(Duration::from_millis(50))
                     .clamp(Duration::from_millis(1), Duration::from_millis(50))
             };
             match receiver.recv_timeout(pause) {

@@ -281,3 +281,131 @@ async fn failed_candidate_http_binding_never_admits_or_replays_publication() {
     stop(current).await;
     drop(occupied);
 }
+
+#[tokio::test]
+async fn repeated_start_during_queued_batch_keeps_six_periodic_receipts() {
+    uninterrupted_receipts(FirstPost::Batch).await;
+}
+
+#[tokio::test]
+async fn repeated_start_during_uncanceled_single_keeps_three_periodic_receipts() {
+    uninterrupted_receipts(FirstPost::Single).await;
+}
+
+#[tokio::test]
+async fn repeated_start_during_committed_autostart_keeps_both_periodic_receipts() {
+    uninterrupted_receipts(FirstPost::Autostart).await;
+}
+
+#[derive(Clone, Copy)]
+enum FirstPost {
+    Batch,
+    Single,
+    Autostart,
+}
+
+async fn uninterrupted_receipts(first: FirstPost) {
+    let lab = lab(false, true);
+    let mut config = lab.config();
+    config["mempool"] = json!({"nonce_offset":16});
+    lab.write("node.json", &config);
+    let original = stage(&lab).unwrap();
+    let running = launch(&lab).await;
+    // Hold the real publication permit until we have installed the receipt
+    // probe. Autostart cannot race launch or publish against the old identity.
+    let (running, commit) = if matches!(first, FirstPost::Autostart) {
+        let storage = running.storage().clone();
+        let mut guard = storage.configuration().begin_transition().unwrap();
+        let next = candidate(&lab);
+        let bound = next.clone().bind_reload(&storage, &guard).unwrap();
+        stop(running).await;
+        let mut current = bound.activate().unwrap().launch().unwrap();
+        within(current.start_http()).await.unwrap();
+        within(current.apply_reload(&original, &next, &mut guard))
+            .await
+            .unwrap();
+        gated(&current, PublicationState::Ready, 0).await;
+        (current, Some(guard))
+    } else {
+        (running, None)
+    };
+
+    let monitor = running.handle().monitoring().unwrap();
+    let probe = monitor.publication_probe();
+    let mut held = Some(probe.hold_next(PublicationPoint::BeforeReceipt));
+    let mut single = Box::pin(monitor.single_transaction());
+    let (seed, extra, total) = match first {
+        FirstPost::Autostart => {
+            commit.unwrap().commit().unwrap();
+            (B, 1, 2u64)
+        }
+        FirstPost::Single => {
+            poll_pending(single.as_mut()).await;
+            (A, 3, 4)
+        }
+        FirstPost::Batch => {
+            let mut observing = monitor.observation_probe().hold_next();
+            within(observing.entered()).await.unwrap();
+            for _ in 0..3 {
+                monitor.start_publishing().unwrap();
+            }
+            observing.release().unwrap();
+            (A, 3, 6)
+        }
+    };
+    within(held.as_mut().unwrap().entered()).await.unwrap();
+    assert_eq!(monitor.status().publication, PublicationState::Active);
+    assert_eq!(monitor.status().publication_attempts, 1);
+    assert_eq!(monitor.status().submitted, 0);
+    for _ in 0..extra {
+        monitor.start_publishing().unwrap();
+    }
+    let single_first = matches!(first, FirstPost::Single);
+    until(|| {
+        let status = monitor.status();
+        status.publishing && status.outstanding_commands == usize::from(single_first)
+    })
+    .await;
+
+    let mut accepted = vec![];
+    for nonce in 1..=total {
+        let mut next = (nonce < total).then(|| probe.hold_next(PublicationPoint::BeforeAdmission));
+        held.take().unwrap().release().unwrap();
+        let status = publisher_frontier(&monitor, nonce).await;
+        assert_eq!(
+            status.publication_in_flight,
+            nonce < total,
+            "post after nonce {nonce}"
+        );
+        assert_eq!(
+            (status.publication_attempts, status.submitted, status.queued),
+            (nonce, nonce, nonce as usize)
+        );
+        assert_eq!(status.outstanding_commands, 0);
+        assert!(status.publishing && status.failure.is_none());
+        let hash = status.last_transaction.unwrap();
+        transaction(&running, hash, seed, nonce).await;
+        assert!(!accepted.contains(&hash));
+        accepted.push(hash);
+        if single_first && nonce == 1 {
+            assert_eq!(within(single.as_mut()).await.unwrap(), hash);
+        }
+        if let Some(held) = &mut next {
+            within(held.entered()).await.unwrap();
+        }
+        held = next;
+    }
+    assert_eq!(
+        within(pool(&running).peek(16, None, None).unwrap())
+            .await
+            .unwrap()
+            .len(),
+        accepted.len()
+    );
+    // Shutdown with all periodic schedules armed, without an intervening Stop.
+    stop(running).await;
+    let status = monitor.status();
+    assert!(status.joined && status.publisher_joined);
+    assert!(!status.publishing && !status.publication_in_flight);
+    assert_eq!(monitor.start_publishing(), Err(monitor::Error::Closed));
+}

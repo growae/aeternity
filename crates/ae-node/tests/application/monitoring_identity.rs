@@ -466,75 +466,208 @@ async fn poll_pending<F: std::future::Future>(mut future: std::pin::Pin<&mut F>)
     .await;
 }
 
+// Wait for a whole owner iteration after the receipt, including the next
+// dispatch decision. The successor is held, so a missing immediate post
+// is observable without racing task startup or waiting for a timer to expire.
+#[cfg(feature = "test-support")]
+async fn publisher_frontier(monitor: &monitor::Handle, submitted: u64) -> monitor::Status {
+    until(|| monitor.status().submitted == submitted).await;
+    let mut before = monitor.observation_probe().hold_next();
+    within(before.entered()).await.unwrap();
+    let mut after = monitor.observation_probe().hold_next();
+    before.release().unwrap();
+    within(after.entered()).await.unwrap();
+    let status = monitor.status();
+    after.release().unwrap();
+    status
+}
+
 #[cfg(feature = "test-support")]
 #[tokio::test]
-async fn repeated_start_during_periodic_job_keeps_one_completion_relative_schedule() {
+async fn repeated_start_during_periodic_job_follows_mailbox_order_for_queued_starts_and_singles() {
+    mixed_publisher_receipts(1).await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn repeated_start_during_older_posts_keeps_later_singles_ahead_of_new_self_posts() {
+    mixed_publisher_receipts(2).await;
+}
+
+#[cfg(feature = "test-support")]
+async fn mixed_publisher_receipts(single_arrival: u64) {
     use monitor::test_support::PublicationPoint;
     let lab = lab(false, false);
+    // Six periodic posts and two Singles can all be pending in the pool.
+    let mut config = lab.config();
+    config["mempool"] = json!({"nonce_offset":16});
+    lab.write("node.json", &config);
     let running = launch(&lab).await;
     let monitor = running.handle().monitoring().unwrap();
-    // The Start eligibility read must see a signing key added after launch.
     patch(&running, json!({"privkey":private(A)}));
     let probe = monitor.publication_probe();
-    let mut current = probe.hold_next(PublicationPoint::BeforeAdmission);
+    let mut current = Some(probe.hold_next(PublicationPoint::BeforeAdmission));
     let mut observing = monitor.observation_probe().hold_next();
     within(observing.entered()).await.unwrap();
     for _ in 0..3 {
         monitor.start_publishing().unwrap();
     }
     observing.release().unwrap();
-    within(current.entered()).await.unwrap();
+    within(current.as_mut().unwrap().entered()).await.unwrap();
     until(|| monitor.status().publishing && monitor.status().outstanding_commands == 0).await;
-    // Repeated Starts during the actual periodic job remain one intent. The
-    // completion replaces their due deadline with the current one-hour period.
     for _ in 0..3 {
         monitor.start_publishing().unwrap();
     }
     let mut first = Box::pin(monitor.single_transaction());
     let mut second = Box::pin(monitor.single_transaction());
-    poll_pending(first.as_mut()).await;
-    poll_pending(second.as_mut()).await;
-    until(|| monitor.status().outstanding_commands == 2 && monitor.status().publishing).await;
-    let mut next = probe.hold_next(PublicationPoint::BeforeAdmission);
-    current.release().unwrap();
-    within(next.entered()).await.unwrap();
-    assert_eq!(monitor.status().submitted, 1);
-    let periodic_hash = monitor.status().last_transaction.unwrap();
-    transaction(&running, periodic_hash, A, 1).await;
-    poll_pending(first.as_mut()).await;
-    poll_pending(second.as_mut()).await;
-    current = probe.hold_next(PublicationPoint::BeforeAdmission);
-    next.release().unwrap();
-    within(current.entered()).await.unwrap();
-    let first_hash = within(first).await.unwrap();
-    transaction(&running, first_hash, A, 2).await;
-    assert_eq!(monitor.status().submitted, 2);
-    poll_pending(second.as_mut()).await;
-    // If a pending immediate periodic trigger survived, fairness would select
-    // it ahead of this second Single. Exact accepted hashes/nonces/count expose
-    // that extra work; the Stop fence leaves the dispatched job intact.
-    monitor.stop_publishing().unwrap();
-    until(|| !monitor.status().publishing && monitor.status().outstanding_commands == 1).await;
-    current.release().unwrap();
-    let second_hash = within(second).await.unwrap();
-    transaction(&running, second_hash, A, 3).await;
-    until(|| !monitor.status().publication_in_flight && monitor.status().outstanding_commands == 0)
-        .await;
-    assert_eq!(monitor.status().submitted, 3);
-    assert_eq!(monitor.status().publication_attempts, 3);
+    until(|| monitor.status().outstanding_commands == 0 && monitor.status().publishing).await;
+    let mut accepted = vec![];
+    for nonce in 1..=8u64 {
+        // The admission at this nonce is held. For arrival 2 the second
+        // Start batch was accepted a whole dispatch earlier. Its self-posts
+        // still belong behind both Singles because post 3 is still pending.
+        if nonce == single_arrival {
+            poll_pending(first.as_mut()).await;
+            poll_pending(second.as_mut()).await;
+            until(|| monitor.status().outstanding_commands == 2 && monitor.status().publishing)
+                .await;
+        }
+        let mut next = (nonce < 8).then(|| probe.hold_next(PublicationPoint::BeforeAdmission));
+        current.take().unwrap().release().unwrap();
+        let status = publisher_frontier(&monitor, nonce).await;
+        assert_eq!(
+            status.publication_in_flight,
+            nonce < 8,
+            "post after nonce {nonce}"
+        );
+        assert_eq!(status.publication_attempts, nonce);
+        assert_eq!(status.submitted, nonce);
+        assert!(status.publishing && status.failure.is_none());
+        let hash = status.last_transaction.unwrap();
+        transaction(&running, hash, A, nonce).await;
+        assert!(!accepted.contains(&hash));
+        accepted.push(hash);
+        // The first three Starts already queued their posts. The next three
+        // Starts run with both Singles waiting, so their self-posts come last.
+        let outstanding = if nonce < single_arrival {
+            0
+        } else {
+            usize::from(nonce < 4) + usize::from(nonce < 5)
+        };
+        assert_eq!(
+            status.outstanding_commands, outstanding,
+            "Single receipts after nonce {nonce}"
+        );
+        if (single_arrival..4).contains(&nonce) {
+            poll_pending(first.as_mut()).await;
+        } else if nonce == 4 {
+            assert_eq!(within(first.as_mut()).await.unwrap(), hash);
+        }
+        if (single_arrival..5).contains(&nonce) {
+            poll_pending(second.as_mut()).await;
+        } else if nonce == 5 {
+            assert_eq!(within(second.as_mut()).await.unwrap(), hash);
+        }
+        if let Some(held) = &mut next {
+            within(held.entered()).await.unwrap();
+        }
+        current = next;
+    }
+    assert_eq!(monitor.status().outstanding_commands, 0);
     assert_eq!(
         within(pool(&running).peek(16, None, None).unwrap())
             .await
             .unwrap()
             .len(),
-        3
+        8
     );
+    monitor.stop_publishing().unwrap();
+    until(|| !monitor.status().publishing).await;
     stop(running).await;
 }
 
 #[cfg(feature = "test-support")]
 #[tokio::test]
-async fn repeated_start_during_single_keeps_one_due_periodic_job_without_rescheduling_single() {
+async fn repeated_start_during_receipt_keeps_an_earlier_due_timer_across_interval_changes() {
+    use monitor::test_support::PublicationPoint;
+    let lab = lab(true, true);
+    let running = launch(&lab).await;
+    let monitor = running.handle().monitoring().unwrap();
+    let probe = monitor.publication_probe();
+    let mut first = probe.hold_next(PublicationPoint::BeforeReceipt);
+    monitor.start_publishing().unwrap();
+    within(first.entered()).await.unwrap();
+    monitor.start_publishing().unwrap();
+    until(|| monitor.status().outstanding_commands == 0).await;
+    // The first post was dispatched at a one-hour interval. Its actual
+    // completion reads zero. Two immediate posts must now be eligible.
+    patch(&running, json!({"interval":0}));
+    let mut second = probe.hold_next(PublicationPoint::BeforeAdmission);
+    first.release().unwrap();
+    let status = publisher_frontier(&monitor, 1).await;
+    assert!(status.publication_in_flight);
+    transaction(&running, status.last_transaction.unwrap(), A, 1).await;
+    within(second.entered()).await.unwrap();
+    // Delay only this successor. The other already-due post must survive.
+    patch(&running, json!({"interval":3_600_000}));
+    let mut third = probe.hold_next(PublicationPoint::BeforeAdmission);
+    second.release().unwrap();
+    let status = publisher_frontier(&monitor, 2).await;
+    assert!(status.publication_in_flight, "second timer overwritten");
+    transaction(&running, status.last_transaction.unwrap(), A, 2).await;
+    within(third.entered()).await.unwrap();
+    third.release().unwrap();
+    let status = publisher_frontier(&monitor, 3).await;
+    assert!(status.publishing && !status.publication_in_flight);
+    assert_eq!(
+        (status.submitted, status.publication_attempts, status.queued),
+        (3, 3, 3)
+    );
+    transaction(&running, status.last_transaction.unwrap(), A, 3).await;
+    monitor.stop_publishing().unwrap();
+    until(|| !monitor.status().publishing).await;
+    stop(running).await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn repeated_start_during_held_job_rejects_overload_and_reclaims_stopped_timers() {
+    use monitor::test_support::PublicationPoint;
+    let lab = lab(false, true);
+    let running = launch(&lab).await;
+    let monitor = running.handle().monitoring().unwrap();
+    let mut held = monitor
+        .publication_probe()
+        .hold_next(PublicationPoint::BeforeReceipt);
+    monitor.start_publishing().unwrap();
+    within(held.entered()).await.unwrap();
+    until(|| monitor.status().outstanding_commands == 0).await;
+    // One in flight and 63 queued periodic starts. Stop remains admissible.
+    for _ in 1..64 {
+        monitor.start_publishing().unwrap();
+        until(|| monitor.status().outstanding_commands == 0).await;
+    }
+    assert_eq!(monitor.start_publishing(), Err(monitor::Error::Capacity));
+    assert_eq!(monitor.status().publication_attempts, 1);
+    monitor.stop_publishing().unwrap();
+    until(|| !monitor.status().publishing && monitor.status().outstanding_commands == 0).await;
+    monitor.start_publishing().unwrap();
+    until(|| monitor.status().publishing).await;
+    monitor.stop_publishing().unwrap();
+    until(|| !monitor.status().publishing).await;
+    held.release().unwrap();
+    let status = publisher_frontier(&monitor, 1).await;
+    assert!(!status.publishing && !status.publication_in_flight);
+    assert_eq!(status.publication_attempts, 1);
+    transaction(&running, status.last_transaction.unwrap(), A, 1).await;
+    stop(running).await;
+    assert_eq!(monitor.start_publishing(), Err(monitor::Error::Closed));
+    assert_eq!(monitor.status().outstanding_commands, 0);
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn repeated_start_during_single_stop_cancels_all_undispatched_periodic_posts() {
     use monitor::test_support::PublicationPoint;
     let lab = lab(false, true);
     let running = launch(&lab).await;
