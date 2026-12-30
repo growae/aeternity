@@ -299,6 +299,11 @@ impl<S> Owner<S> {
         if let Some(mut child) = self.child.take() {
             child.sender.take();
             let _ = child.thread.join();
+            // A single request can still finish between the last poll and join.
+            // Count its reply without delivering a result during shutdown.
+            if let Ok(reply) = child.replies.try_recv() {
+                self.accept_reply(reply, true);
+            }
         }
         self.active = None;
         self.status.registering = false;
@@ -333,6 +338,7 @@ impl<S> Owner<S> {
                 Ok(account) => self.filter = Filter::Restarted(account),
                 Err(
                     error @ (Error::StatisticsMetricConflict(_)
+                    | Error::MetricRegistrationTimeout(_)
                     | Error::Configuration(CacheError::Publication(
                         PublishError::Resolution(_),
                     ))),
@@ -418,27 +424,28 @@ impl<S> Owner<S> {
         self.publish();
         restart
     }
+    fn accept_reply(&mut self, reply: Reply, closing: bool) {
+        if self
+            .active
+            .as_ref()
+            .is_none_or(|a| a.identity != reply.identity)
+        {
+            self.terminal(Error::StatisticsProtocol);
+        } else {
+            self.status.completed = self.status.completed.saturating_add(1);
+            self.status.in_flight = false;
+            let active = self.active.as_mut().expect("matched slot");
+            if active.obsolete || closing {
+                self.active = None;
+            } else {
+                active.result = Some(reply.result);
+            }
+        }
+    }
     fn receive(&mut self, closing: bool) {
         let received = self.child.as_ref().map(|c| c.replies.try_recv());
         match received {
-            Some(Ok(reply)) => {
-                if self
-                    .active
-                    .as_ref()
-                    .is_none_or(|a| a.identity != reply.identity)
-                {
-                    self.terminal(Error::StatisticsProtocol);
-                } else {
-                    self.status.completed = self.status.completed.saturating_add(1);
-                    self.status.in_flight = false;
-                    let active = self.active.as_mut().expect("matched slot");
-                    if active.obsolete || closing {
-                        self.active = None;
-                    } else {
-                        active.result = Some(reply.result);
-                    }
-                }
-            }
+            Some(Ok(reply)) => self.accept_reply(reply, closing),
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
                 // Thread-local destruction may still be running. Wait for
                 // is_finished, not merely channel disconnect, before joining.

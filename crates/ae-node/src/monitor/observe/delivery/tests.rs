@@ -2133,6 +2133,34 @@ mod statistics_child {
         }
         assert!(!child.budget.allow(now));
     }
+    #[test]
+    fn statistics_finish_counts_an_unpolled_reply_exactly_once() {
+        use statistics_owner::{Acquisition, Adapter};
+
+        let (view, _) = fixture();
+        let count = Arc::strong_count(&view.source().values);
+        let mut child = Child::default();
+        let mut adapter = Adapter {
+            owner: &mut child.owner,
+        };
+        assert!(adapter.acquire(&view, request(), None).is_pending());
+        assert!(child.owner.status().in_flight);
+
+        // Close after dispatch without another coordinator poll.
+        child.closing.store(true, Ordering::Release);
+        child.owner.finish();
+        child.owner.finish();
+        let status = child.status.lock().unwrap().clone();
+        assert!(status.joined && !status.running && !status.in_flight);
+        assert_eq!(
+            (status.requests, status.completed, status.restarts),
+            (1, 1, 0)
+        );
+        assert_eq!(status.validation_snapshot, None);
+        assert!(child.owner.joined() && child.owner.failure().is_none());
+        assert_eq!(Arc::strong_count(&view.source().values), count);
+    }
+
     #[tokio::test]
     async fn statistics_close_waits_for_held_real_acquisition_and_suppresses_parent_effect_result()
     {

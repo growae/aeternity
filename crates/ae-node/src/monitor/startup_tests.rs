@@ -572,3 +572,297 @@ async fn startup_conflict_fails_the_monitor_and_closes_a_pending_single_before_o
     assert_eq!(status.statistics.requests, 0);
     assert_eq!(status.metric_errors, 1);
 }
+
+async fn occupy_registry(
+    client: &ae_sync::observe::registry::Client,
+) -> Vec<ae_sync::observe::registry::Ticket<()>> {
+    use ae_sync::{
+        observe::{registry, reporter::Limits},
+        routing::{Name, Part},
+    };
+    let name: Name = ["ae", "epoch", "test", "held"]
+        .into_iter()
+        .map(Part::atom)
+        .collect();
+    let mut credits = Vec::new();
+    let limit = Limits::default().requests;
+    within(async {
+        while credits.len() < limit {
+            let ticket = client.ensure(&name, registry::Kind::Counter, true);
+            match ticket {
+                Ok(ticket) => credits.push(ticket),
+                Err(registry::Error::Busy) => tokio::time::sleep(Duration::from_millis(2)).await,
+                Err(error) => panic!("registry unavailable: {error:?}"),
+            }
+        }
+    })
+    .await;
+    assert_eq!(client.info().pending, limit);
+    assert!(matches!(
+        client.ensure(&name, registry::Kind::Counter, true),
+        Err(registry::Error::Busy)
+    ));
+    credits
+}
+
+#[tokio::test]
+async fn registration_backlog_startup_waits_before_observation_and_rechecks_conflicts() {
+    use ae_sync::{
+        observe::registry,
+        routing::{Name, Part},
+    };
+    let node = Node::start_configured(false, true).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(true, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    let registry = node.handle.metrics().unwrap().registry().unwrap();
+    let name: Name = ["ae", "epoch", "aemon", "gen_stats", "tx", "monitoring"]
+        .into_iter()
+        .map(Part::atom)
+        .collect();
+    within(
+        registry
+            .create(&name, registry::Kind::Counter, true)
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let held = occupy_registry(&registry).await;
+    owner.bind(node.handle.clone());
+    // Publishing records the pending automatic Start on the first owner
+    // iteration. Initial observer registration must still be incomplete.
+    until(|| monitor.status().publishing).await;
+    let blocked = monitor.status();
+    let mut single = Box::pin(monitor.single_transaction());
+    poll_fn(|cx| {
+        assert!(single.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    drop(held);
+    let response = within(single).await;
+    let result = within(owner.finish()).await;
+    node.stop().await;
+    assert_eq!(
+        blocked.metric_errors, 0,
+        "registry backlog skipped initial ensures"
+    );
+    assert_eq!(blocked.revision, None);
+    assert_eq!(blocked.publication_attempts, 0);
+    assert_eq!(response, Err(Error::Closed));
+    assert_eq!(
+        result,
+        Err(Error::StartupMetricConflict("gen_stats.tx.monitoring"))
+    );
+    no_publication(&monitor);
+    let state = monitor.status();
+    assert_eq!((state.metric_errors, state.outstanding_commands), (1, 0));
+    assert!(state.joined && state.statistics.joined);
+}
+
+#[tokio::test]
+async fn registration_backlog_startup_shutdown_releases_all_accepted_work() {
+    let node = Node::start_configured(false, true).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(true, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    let registry = node.handle.metrics().unwrap().registry().unwrap();
+    let held = occupy_registry(&registry).await;
+    let mut single = Box::pin(monitor.single_transaction());
+    poll_fn(|cx| {
+        assert!(single.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    owner.bind(node.handle.clone());
+    until(|| monitor.status().publishing).await;
+    no_publication(&monitor);
+    within(owner.finish()).await.unwrap();
+    assert_eq!(within(single).await, Err(Error::Closed));
+    no_publication(&monitor);
+    let state = monitor.status();
+    assert!(state.joined && state.statistics.joined && !state.publishing);
+    assert_eq!((state.metric_errors, state.outstanding_commands), (0, 0));
+    drop(held);
+    let mut fresh = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let handle = fresh.handle();
+    fresh.bind(node.handle.clone());
+    until(|| handle.status().revision.is_some()).await;
+    assert_eq!(handle.status().metric_errors, 0);
+    within(fresh.finish()).await.unwrap();
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn registration_backlog_publisher_retries_and_rejects_calls_on_the_revealed_conflict() {
+    use ae_sync::{
+        observe::registry,
+        routing::{Name, Part},
+    };
+    let node = Node::start_configured(false, true).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    owner.bind(node.handle.clone());
+    until(|| monitor.status().revision.is_some()).await;
+    let registry = node.handle.metrics().unwrap().registry().unwrap();
+    let name: Name = ["ae", "epoch", "aemon", "publisher", "balance"]
+        .into_iter()
+        .map(Part::atom)
+        .collect();
+    within(
+        registry
+            .create(&name, registry::Kind::Counter, true)
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let held = occupy_registry(&registry).await;
+    monitor.start_publishing().unwrap();
+    until(|| monitor.status().publisher_registering).await;
+    let mut single = Box::pin(monitor.single_transaction());
+    poll_fn(|cx| {
+        assert!(single.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    assert_eq!(monitor.status().publication_attempts, 0);
+    assert_eq!(monitor.status().metric_errors, 0);
+    drop(held);
+    assert_eq!(
+        within(single).await,
+        Err(Error::PublisherMetricConflict("publisher.balance"))
+    );
+    until(|| !monitor.status().publishing).await;
+    let state = monitor.status();
+    assert_eq!(
+        (
+            state.metric_errors,
+            state.publisher_restarts,
+            state.outstanding_commands
+        ),
+        (1, 1, 0)
+    );
+    assert_eq!((state.publication_attempts, state.submitted), (0, 0));
+    within(owner.finish()).await.unwrap();
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn registration_backlog_startup_timeout_is_terminal_and_closes_accepted_calls() {
+    let node = Node::start_configured(false, true).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(true, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    let registry = node.handle.metrics().unwrap().registry().unwrap();
+    let held = occupy_registry(&registry).await;
+    owner.bind(node.handle.clone());
+    until(|| monitor.status().publishing).await;
+    assert_eq!(
+        within(monitor.single_transaction()).await,
+        Err(Error::Closed)
+    );
+    let failure = Error::MetricRegistrationTimeout("publisher.queue.size");
+    assert_eq!(within(owner.finish()).await, Err(failure.clone()));
+    no_publication(&monitor);
+    let state = monitor.status();
+    assert_eq!(state.failure, Some(failure));
+    assert_eq!((state.metric_errors, state.outstanding_commands), (1, 0));
+    assert!(state.joined && state.statistics.joined);
+    drop(held);
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn registration_backlog_publisher_timeout_replaces_only_the_publisher() {
+    let node = Node::start_configured(false, true).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    owner.bind(node.handle.clone());
+    until(|| monitor.status().revision.is_some()).await;
+    let registry = node.handle.metrics().unwrap().registry().unwrap();
+    let held = occupy_registry(&registry).await;
+    monitor.start_publishing().unwrap();
+    until(|| monitor.status().publisher_registering).await;
+    let failure = Error::MetricRegistrationTimeout("publisher.balance");
+    assert_eq!(
+        within(monitor.single_transaction()).await,
+        Err(failure.clone())
+    );
+    until(|| !monitor.status().publishing).await;
+    let state = monitor.status();
+    assert_eq!(state.last_error, Some(failure));
+    assert_eq!(
+        (
+            state.publisher_restarts,
+            state.statistics.restarts,
+            state.metric_errors
+        ),
+        (1, 0, 1)
+    );
+    assert_eq!(
+        (state.publication_attempts, state.outstanding_commands),
+        (0, 0)
+    );
+    assert!(state.failure.is_none());
+    drop(held);
+    monitor.start_publishing().unwrap();
+    until(|| monitor.status().submitted == 1).await;
+    monitor.stop_publishing().unwrap();
+    until(|| !monitor.status().publishing).await;
+    assert_eq!(monitor.status().publication_attempts, 1);
+    within(owner.finish()).await.unwrap();
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn registration_backlog_statistics_timeout_retries_the_permanent_worker() {
+    use test_support::StatisticsPoint;
+    let node = Node::start_configured(false, true).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    owner.bind(node.handle.clone());
+    until(|| monitor.status().revision.is_some()).await;
+    let registry = node.handle.metrics().unwrap().registry().unwrap();
+    let probe = monitor.statistics_probe();
+    let mut replied = probe.hold_next(StatisticsPoint::AfterReply);
+    probe.retire_next(StatisticsPoint::AfterReply);
+    node.block(Kind::Key).await;
+    within(replied.entered()).await.unwrap();
+    until(|| monitor.status().statistics.completed == 1).await;
+    let held = occupy_registry(&registry).await;
+    replied.release().unwrap();
+    within(async {
+        while monitor.status().statistics.initialization_failures == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    drop(held);
+    until(|| !monitor.status().statistics.registering).await;
+    let state = monitor.status();
+    assert_eq!(
+        (
+            state.publisher_restarts,
+            state.statistics.restarts,
+            state.statistics.initialization_failures
+        ),
+        (0, 2, 1)
+    );
+    assert_eq!(
+        state.last_error,
+        Some(Error::MetricRegistrationTimeout("gen_stats.tx.total"))
+    );
+    assert_eq!(
+        (state.statistics.completed, state.statistics.requests),
+        (1, 1)
+    );
+    assert!(state.failure.is_none());
+    node.block(Kind::Key).await;
+    until(|| monitor.status().statistics.completed == 2).await;
+    assert_eq!(monitor.status().statistics.requests, 2);
+    within(owner.finish()).await.unwrap();
+    node.stop().await;
+}

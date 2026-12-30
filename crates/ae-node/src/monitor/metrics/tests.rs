@@ -495,3 +495,160 @@ async fn startup_conflicts(indices: std::ops::Range<usize>) {
         assert!(client.info().joined);
     }
 }
+
+#[tokio::test]
+async fn registration_backlog_publisher_keeps_the_first_unadmitted_ensure() {
+    registration_backlog(true).await;
+}
+
+#[tokio::test]
+async fn registration_backlog_statistics_keeps_the_first_unadmitted_ensure() {
+    registration_backlog(false).await;
+}
+
+async fn registration_backlog(publisher: bool) {
+    let mut owner = registry::Owner::spawn(Arc::new(
+        registry::Store::new(ae_sync::observe::reporter::Limits {
+            requests: 1,
+            ..Default::default()
+        })
+        .unwrap(),
+    ))
+    .unwrap();
+    let client = owner.client();
+    let (first, second, error) = if publisher {
+        (
+            "publisher.balance",
+            "publisher.post_tx.success",
+            crate::monitor::Error::PublisherMetricConflict("publisher.balance"),
+        )
+    } else {
+        (
+            "gen_stats.tx.total",
+            "gen_stats.tx.monitoring",
+            crate::monitor::Error::StatisticsMetricConflict("gen_stats.tx.total"),
+        )
+    };
+    within(client.create(&name(first), Kind::Counter, true).unwrap())
+        .await
+        .unwrap();
+    credit_released(&client).await;
+    client
+        .update(&name(first), &Value::Integer(73.into()))
+        .unwrap();
+    // This real outstanding ticket owns the single shared request credit
+    // until its result is consumed, even if the manager has already replied.
+    let held = client.ensure(&name(first), Kind::Counter, true).unwrap();
+    assert_eq!(client.info().pending, 1);
+    let mut metrics = Metrics::attach(Some(client.clone()), None);
+    let mut pending = Registration::default();
+    let poll = |metrics: &mut Metrics, pending: &mut Registration| {
+        if publisher {
+            metrics.poll_publisher(
+                pending,
+                &mut std::task::Context::from_waker(std::task::Waker::noop()),
+            )
+        } else {
+            metrics.poll_registration(pending)
+        }
+    };
+    for _ in 0..3 {
+        assert!(
+            poll(&mut metrics, &mut pending).is_pending(),
+            "registration skipped the full registry"
+        );
+        assert_eq!((pending.next, metrics.errors), (0, 0));
+        assert!(pending.ticket.is_none());
+        assert_eq!(client.info().pending, 1);
+    }
+    within(held).await.unwrap();
+    let result = within(async {
+        loop {
+            if let std::task::Poll::Ready(result) = poll(&mut metrics, &mut pending) {
+                break result;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    assert_eq!(result, Err(error));
+    assert_eq!(metrics.errors, 1);
+    assert_eq!(integer(&client, first), 73.into());
+    assert_eq!(
+        client.metric_info(&name(second)),
+        Err(registry::Error::NotFound)
+    );
+    credit_released(&client).await;
+    assert_eq!(client.info().pending, 0);
+    within(owner.finish()).await;
+    assert!(client.info().joined);
+}
+
+// The task and its reply share a credit. The receiver may wake before the
+// task has dropped its own share, so observe release on the registry watch.
+async fn credit_released(client: &registry::Client) {
+    let mut changes = client.clone();
+    within(async {
+        while changes.info().pending != 0 {
+            changes.changed().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn registration_backlog_timeout_prevents_late_admission_for_each_worker() {
+    let mut owner = registry::Owner::spawn(Arc::new(
+        registry::Store::new(ae_sync::observe::reporter::Limits {
+            requests: 1,
+            ..Default::default()
+        })
+        .unwrap(),
+    ))
+    .unwrap();
+    let client = owner.client();
+    let mut metrics = Metrics::attach(Some(client.clone()), None);
+    for (stage, first) in [
+        "publisher.queue.size",
+        "publisher.balance",
+        "gen_stats.tx.total",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let held = client
+            .ensure(&name("test.busy"), Kind::Counter, true)
+            .unwrap();
+        let mut pending = Registration::default();
+        let poll = |metrics: &mut Metrics, pending: &mut Registration| match stage {
+            0 => metrics.poll_install(pending),
+            1 => metrics.poll_publisher(
+                pending,
+                &mut std::task::Context::from_waker(std::task::Waker::noop()),
+            ),
+            _ => metrics.poll_registration(pending),
+        };
+        assert!(poll(&mut metrics, &mut pending).is_pending());
+        let started = pending.started.unwrap();
+        assert!(poll(&mut metrics, &mut pending).is_pending());
+        assert_eq!(pending.started, Some(started));
+        // Advance only this call's age. Let the registry become available
+        // before polling again to detect a late admission past the deadline.
+        pending.started = Some(started - Duration::from_secs(5));
+        within(held).await.unwrap();
+        assert_eq!(
+            poll(&mut metrics, &mut pending),
+            std::task::Poll::Ready(Err(crate::monitor::Error::MetricRegistrationTimeout(first)))
+        );
+        assert_eq!(metrics.errors, stage as u64 + 1);
+        assert_eq!(pending.next, 0);
+        credit_released(&client).await;
+        assert_eq!(client.info().pending, 0);
+        assert_eq!(
+            client.metric_info(&name(first)),
+            Err(registry::Error::NotFound)
+        );
+    }
+    within(owner.finish()).await;
+    assert!(client.info().joined);
+}

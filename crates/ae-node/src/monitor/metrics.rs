@@ -14,6 +14,7 @@ const STATISTICS: [(&str, u64); 3] = [
 #[derive(Default)]
 pub(super) struct Registration {
     next: usize,
+    started: Option<std::time::Instant>,
     ticket: Option<registry::Ticket<()>>,
     #[cfg(feature = "test-support")]
     pub(super) hold: Option<std::sync::mpsc::Receiver<()>>,
@@ -51,7 +52,7 @@ impl Metrics {
         self.poll_group(
             pending,
             cx,
-            &[
+            [
                 ("publisher.balance", Kind::Gauge),
                 ("publisher.post_tx.success", Kind::Counter),
                 ("publisher.post_tx.max_adjustment", Kind::Counter),
@@ -63,25 +64,18 @@ impl Metrics {
         )
     }
 
-    #[cfg(test)]
-    fn start_publisher(&mut self) -> Result<(), super::Error> {
-        let mut pending = Registration::default();
-        tokio::runtime::Handle::current().block_on(std::future::poll_fn(|cx| {
-            self.poll_publisher(&mut pending, cx)
-        }))
-    }
-
-    // aemon_sup starts TTL, on-chain and statistics in sequence. An
-    // exception during initial registration fails startup immediately.
-    pub(super) fn install(&mut self) -> Result<(), super::Error> {
+    // Keep serial startup order without blocking shutdown on registry I/O.
+    // The observer and publisher cannot run before this group completes.
+    pub(super) fn poll_install(
+        &mut self,
+        pending: &mut Registration,
+    ) -> std::task::Poll<Result<(), super::Error>> {
+        #[derive(Clone, Copy)]
         enum Entry {
             Scalar(Kind),
             Histogram(u64),
         }
         use Entry::{Histogram, Scalar};
-        let Some(client) = self.client.clone() else {
-            return Ok(());
-        };
         let initial = [
             ("publisher.queue.size", Histogram(0)),
             ("publisher.queue.ttl_expired", Histogram(0)),
@@ -98,23 +92,46 @@ impl Metrics {
             ("block.size.per_tx.micro", Histogram(120_000)),
             ("chain.top.difficulty", Scalar(Kind::Gauge)),
         ];
-        for (suffix, entry) in initial
-            .into_iter()
-            .chain(STATISTICS.map(|(suffix, span)| (suffix, Histogram(span))))
-        {
-            let ticket = match entry {
+        let stats = STATISTICS.map(|(suffix, span)| (suffix, Histogram(span)));
+        self.poll_group(
+            pending,
+            &mut std::task::Context::from_waker(std::task::Waker::noop()),
+            initial.into_iter().chain(stats),
+            |client, suffix, entry| match entry {
                 Scalar(kind) => client.ensure(&name(suffix), kind, true),
-                Histogram(span) => Self::histogram(&client, suffix, span),
-            };
-            if let Err(error) = ticket.and_then(|ticket| ticket.blocking_wait()) {
-                let conflict = error == registry::Error::TypeMismatch;
-                self.failure("create", suffix, error);
-                if conflict {
-                    return Err(super::Error::StartupMetricConflict(suffix));
-                }
+                Histogram(span) => Self::histogram(client, suffix, span),
+            },
+            super::Error::StartupMetricConflict,
+        )
+    }
+
+    #[cfg(test)]
+    fn install(&mut self) -> Result<(), super::Error> {
+        self.drive_registration(Self::poll_install)
+    }
+
+    #[cfg(test)]
+    fn start_publisher(&mut self) -> Result<(), super::Error> {
+        self.drive_registration(|metrics, pending| {
+            metrics.poll_publisher(
+                pending,
+                &mut std::task::Context::from_waker(std::task::Waker::noop()),
+            )
+        })
+    }
+
+    #[cfg(test)]
+    fn drive_registration(
+        &mut self,
+        poll: impl Fn(&mut Metrics, &mut Registration) -> std::task::Poll<Result<(), super::Error>>,
+    ) -> Result<(), super::Error> {
+        let mut pending = Registration::default();
+        loop {
+            if let std::task::Poll::Ready(result) = poll(self, &mut pending) {
+                return result;
             }
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        Ok(())
     }
 
     fn histogram(
@@ -137,16 +154,16 @@ impl Metrics {
         self.poll_group(
             pending,
             &mut std::task::Context::from_waker(std::task::Waker::noop()),
-            &STATISTICS,
+            STATISTICS,
             Self::histogram,
             super::Error::StatisticsMetricConflict,
         )
     }
-    fn poll_group<T: Copy>(
+    fn poll_group<T>(
         &mut self,
         pending: &mut Registration,
         cx: &mut std::task::Context<'_>,
-        group: &[(&'static str, T)],
+        group: impl IntoIterator<Item = (&'static str, T)>,
         register: impl Fn(&registry::Client, &str, T) -> Result<registry::Ticket<()>, registry::Error>,
         conflict_error: fn(&'static str) -> super::Error,
     ) -> std::task::Poll<Result<(), super::Error>> {
@@ -154,21 +171,34 @@ impl Metrics {
         let Some(client) = self.client.clone() else {
             return Poll::Ready(Ok(()));
         };
-        while let Some(&(suffix, options)) = group.get(pending.next) {
+        for (suffix, options) in group.into_iter().skip(pending.next) {
+            // Each exometer_admin:ensure/3 is a separate five-second
+            // gen_server:call/2. A full local queue means no call was sent.
+            // Keep the entry and its original deadline until admitted.
+            let elapsed = pending
+                .started
+                .get_or_insert_with(std::time::Instant::now)
+                .elapsed();
+            let expired = elapsed >= std::time::Duration::from_secs(5);
             let ticket = match pending.ticket.take() {
                 Some(ticket) => Ok(ticket),
+                None if expired => return self.registration_timeout(suffix),
                 None => register(&client, suffix, options),
             };
             let result = match ticket {
                 Ok(mut ticket) => match Pin::new(&mut ticket).poll(cx) {
+                    // Prefer a completed reply if this observer tick ran late.
                     Poll::Ready(result) => result,
+                    Poll::Pending if expired => return self.registration_timeout(suffix),
                     Poll::Pending => {
                         pending.ticket = Some(ticket);
                         return Poll::Pending;
                     }
                 },
+                Err(registry::Error::Busy) => return Poll::Pending,
                 Err(error) => Err(error),
             };
+            pending.started = None;
             if let Err(error) = result {
                 let conflict = error == registry::Error::TypeMismatch;
                 self.failure("create", suffix, error);
@@ -181,6 +211,14 @@ impl Metrics {
             pending.next += 1;
         }
         Poll::Ready(Ok(()))
+    }
+    fn registration_timeout(
+        &mut self,
+        suffix: &'static str,
+    ) -> std::task::Poll<Result<(), super::Error>> {
+        let error = super::Error::MetricRegistrationTimeout(suffix);
+        self.failure("create", suffix, &error);
+        std::task::Poll::Ready(Err(error))
     }
     pub(super) fn post_failure(&mut self, error: &super::Error) {
         use ae_storage::pool::{Failure, worker};
@@ -207,7 +245,7 @@ impl Metrics {
 }
 
 impl Metrics {
-    fn failure(&mut self, action: &str, suffix: &str, error: registry::Error) {
+    fn failure(&mut self, action: &str, suffix: &str, error: impl std::fmt::Debug) {
         self.errors = self.errors.saturating_add(1);
         if let Some(log) = &self.logging {
             // aemon_metrics:log_error returns ok even when metric work failed.

@@ -47,6 +47,7 @@ pub enum Error {
     StatisticsStartFailed,
     StatisticsMetricConflict(&'static str),
     StartupMetricConflict(&'static str),
+    MetricRegistrationTimeout(&'static str),
     PublisherMetricConflict(&'static str),
     StatisticsProtocol,
     RestartExhausted,
@@ -682,7 +683,8 @@ impl Engine {
         if let Some((arrived, slot)) = autostart {
             timers.start(arrived, slot);
         }
-        let mut initialized = false;
+        let mut attached = false;
+        let mut startup = None;
         let mut publisher = publisher_owner::Publisher::new(self);
         // Every queued/in-flight Single retains a shared capacity-eight credit.
         let mut pending = VecDeque::<publisher_owner::Reply>::new();
@@ -742,19 +744,25 @@ impl Engine {
                 let ready = self.active().is_ok();
                 let single = pending.front().map(|r| r.arrived);
                 let mut more_starts = timers.registering();
-                if ready {
-                    if !initialized {
-                        self.metrics = metrics::Metrics::attach(
-                            self.parent.metrics().and_then(|c| c.registry()),
-                            self.parent.monitoring_log(),
-                        );
-                        if let Err(error) = self.metrics.install() {
-                            self.fail(error);
-                            // Drain accepted commands through the closing path.
-                            continue;
-                        }
-                        initialized = true;
+                if ready && !attached {
+                    self.metrics = metrics::Metrics::attach(
+                        self.parent.metrics().and_then(|c| c.registry()),
+                        self.parent.monitoring_log(),
+                    );
+                    startup = Some(metrics::Registration::default());
+                    attached = true;
+                }
+                if let Some(registration) = &mut startup
+                    && let std::task::Poll::Ready(result) = self.metrics.poll_install(registration)
+                {
+                    if let Err(error) = result {
+                        self.fail(error);
+                        // Drain accepted commands through the closing path.
+                        continue;
                     }
+                    startup = None;
+                }
+                if ready && startup.is_none() {
                     // Finish any earlier publication before processing the
                     // start's metric creation, as in the serial publisher.
                     if !publisher.busy() {
@@ -798,7 +806,7 @@ impl Engine {
                         self.record(error);
                     }
                 }
-                if !publisher.busy() && !more_starts {
+                if startup.is_none() && !publisher.busy() && !more_starts {
                     // A fresh observer establishes its actual current cursor before
                     // any new job can publish. Later query errors keep that cursor.
                     let baselined = self.observation_initialized();
@@ -853,7 +861,9 @@ impl Engine {
                     self.observation.window.status(self.observation.revision);
                 status.metric_errors = self.metrics.errors;
             }
-            let pause = if publisher.busy()
+            let pause = if startup.is_some() {
+                Duration::from_millis(2)
+            } else if publisher.busy()
                 || !timers.running()
                 || !self.observation_initialized()
                 || self.state.publication_active().is_err()
