@@ -433,3 +433,46 @@ fn roma_contract_gas_and_fee_remainders_survive_the_subsidy_change() {
     assert_eq!((settled, rounded, total), (180, 12, 64_474_792));
     assert_eq!(counts, (778, 1_438, 2_545));
 }
+
+#[test]
+fn roma_subsidy_change_uses_the_earning_height_and_includes_call_gas() {
+    // Key 28600 closes a generation with a 500000 fee and 13409 gas.
+    // Omitting just the gas must reject key 28780 without changing any root.
+    let mut paid = Vec::new();
+    let counts = replay(
+        include_bytes!("../fixtures/roma_28548.rlp"),
+        28_548,
+        28_781,
+        FeeProbe {
+            source: 28_600,
+            original: 513_409,
+            replacement: 500_000,
+        },
+        |height, award, history| {
+            if height >= 28_779 {
+                let first = &history[&award.first].header;
+                let second = &history[&award.second].header;
+                assert_eq!(first.common.height + 181, height);
+                assert_eq!(second.common.height + 180, height);
+                let [(a, left), (b, right)] = award.beneficiaries.as_slice() else {
+                    panic!("expected two Roma shares");
+                };
+                assert_eq!(a.0, first.beneficiary);
+                assert_eq!(b.0, second.beneficiary);
+                paid.push((height, a == b, left.clone(), right.clone()));
+            }
+        },
+    );
+    assert_eq!(counts, (42, 43, 88));
+    // The two shares are still separate when both miners chose the same
+    // beneficiary. The second share takes the remainder after rounding.
+    let value = |s| Unsigned::from_decimal(s).unwrap();
+    assert_eq!(
+        paid,
+        [
+            (28_779, false, 16_000.into(), value("442000000000000024000")),
+            (28_780, true, 205_363.into(), value("441000000000000308046")),
+            (28_781, true, 0.into(), value("441000000000000000000")),
+        ]
+    );
+}
