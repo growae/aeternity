@@ -9,26 +9,25 @@ pub(super) struct Outgoing {
     pub to: Arc<[u8]>,
     pub info: Arc<[u8]>,
 }
-pub(super) fn flush(
+// The front stays associated with its receipt until the owner observes
+// completion. A stopped session has no peer for the remaining casts.
+pub(super) fn start_deferred(
     queue: &mut VecDeque<Outgoing>,
     sender: &Sender,
     channel: &[u8; 32],
     deadline: Instant,
-) -> Result<(), ae_channels::noise::session::Error> {
-    while let Some(message) = queue.front() {
-        match sender.post(&message.frame(channel), deadline) {
-            Ok(()) => (),
-            // These casts were already accepted and logged by the connector.
-            // A dead session cannot receive the tail on a later retry.
-            Err(ae_channels::noise::session::Error::Closed) => {
-                queue.clear();
-                break;
-            }
-            Err(error) => return Err(error),
+) -> Result<Option<ae_channels::noise::session::Ticket>, ae_channels::noise::session::Error> {
+    let Some(message) = queue.front() else {
+        return Ok(None);
+    };
+    match sender.try_send(&message.frame(channel), deadline) {
+        Ok(ticket) => Ok(Some(ticket)),
+        Err(ae_channels::noise::session::Error::Closed) => {
+            queue.clear();
+            Ok(None)
         }
-        queue.pop_front();
+        Err(error) => Err(error),
     }
-    Ok(())
 }
 // An initiator casts the request before reestablish_init consumes the
 // session's disconnect. No ticket means the caller must read the session
@@ -220,15 +219,23 @@ mod tests {
             })
             .collect();
         for n in 0..3u8 {
-            let result = flush(&mut queue, &sender, &[9; 32], deadline);
-            assert_eq!(
-                result,
-                if n == 2 {
-                    Ok(())
-                } else {
-                    Err(session::Error::Capacity)
-                }
-            );
+            let ticket = start_deferred(&mut queue, &sender, &[9; 32], deadline)
+                .unwrap()
+                .unwrap();
+            assert!(matches!(
+                start_deferred(&mut queue, &sender, &[9; 32], deadline),
+                Err(session::Error::Capacity)
+            ));
+            assert_eq!(queue.len(), 3 - usize::from(n));
+            timeout_at(deadline, ticket.wait()).await.unwrap().unwrap();
+            queue.pop_front();
+            if queue.is_empty() {
+                assert!(
+                    start_deferred(&mut queue, &sender, &[9; 32], deadline)
+                        .unwrap()
+                        .is_none()
+                );
+            }
             assert_eq!(queue.len(), 2 - usize::from(n));
             let frame = timeout_at(deadline, b.receive()).await.unwrap().unwrap();
             let codec::Message::Inband { info, .. } = frame.message().unwrap() else {
@@ -264,11 +271,14 @@ mod tests {
             msg.send(&mut reports, Some(&channel), None, deadline)
                 .unwrap();
         }
-        assert_eq!(
-            flush(&mut queue, &sender, &channel, deadline),
+        let ticket = start_deferred(&mut queue, &sender, &channel, deadline)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            start_deferred(&mut queue, &sender, &channel, deadline),
             Err(session::Error::Capacity)
-        );
-        assert_eq!(queue.len(), 2);
+        ));
+        assert_eq!(queue.len(), 3);
         assert!(matches!(
             cast_reestablish(&mut reports, &sender, &request, deadline),
             Err(super::super::reconnect::Error::Peer(
@@ -276,6 +286,9 @@ mod tests {
             ))
         ));
         assert_eq!(reports.history(20, None, None).len(), 3);
+        timeout_at(deadline, ticket.wait()).await.unwrap().unwrap();
+        queue.pop_front();
+        assert_eq!(queue.len(), 2);
         {
             let received = timeout_at(deadline, b.receive()).await.unwrap().unwrap();
             let codec::Message::Inband { info, .. } = received.message().unwrap() else {
@@ -284,7 +297,11 @@ mod tests {
             assert_eq!(info, &[0]);
         }
         a.shutdown().await;
-        flush(&mut queue, &sender, &channel, deadline).unwrap();
+        assert!(
+            start_deferred(&mut queue, &sender, &channel, deadline)
+                .unwrap()
+                .is_none()
+        );
         assert!(queue.is_empty());
         assert!(
             cast_reestablish(&mut reports, &sender, &request, deadline)

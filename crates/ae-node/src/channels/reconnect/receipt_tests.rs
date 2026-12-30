@@ -12,6 +12,10 @@ use tokio::{
 const LIMIT: usize = 1 << 20;
 
 async fn pair(deadline: Instant) -> (Session, Session, Budget) {
+    pair_with_slots(deadline, 2).await
+}
+
+async fn pair_with_slots(deadline: Instant, queued_messages: usize) -> (Session, Session, Budget) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (a, b) = tokio::join!(
         TcpStream::connect(listener.local_addr().unwrap()),
@@ -38,7 +42,7 @@ async fn pair(deadline: Instant) -> (Session, Session, Budget) {
         a.unwrap(),
         budget.clone(),
         Config {
-            queued_messages: 2,
+            queued_messages,
             incoming_messages: 2,
             ..Default::default()
         },
@@ -55,6 +59,161 @@ fn frame(info: &[u8]) -> codec::Message<'_> {
         to: &[1; 32],
         info,
     }
+}
+
+fn queued(n: u8) -> std::collections::VecDeque<crate::channels::message::Outgoing> {
+    (0..n)
+        .map(|i| crate::channels::message::Outgoing {
+            from: std::sync::Arc::from([2; 32]),
+            to: std::sync::Arc::from([1; 32]),
+            info: std::sync::Arc::from([i]),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn restored_connector_queued_casts_precede_restart_on_a_one_slot_sender() {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    for n in [1, 3, 32] {
+        let (a, mut b, budget) = pair_with_slots(deadline, 1).await;
+        let sender = a.sender();
+        let mut queue = queued(n);
+        let (mut reports, _rx) = client::Session::new(Default::default(), None).unwrap();
+        reports.change_log_keep(64).unwrap();
+        let channel = [9; 32];
+        for message in &queue {
+            message
+                .send(&mut reports, Some(&channel), None, deadline)
+                .unwrap();
+        }
+        let mut pending: Option<Sending> = None;
+        super::drain_deferred(&mut queue, &mut pending, &sender, &channel, deadline)
+            .await
+            .unwrap();
+        assert!(queue.is_empty() && pending.is_none());
+        let request = codec::Message::ChannelReestablish(codec::Reestablish {
+            chain_hash: &[8; 32],
+            channel_id: &channel,
+            tx: &[7, 6],
+        });
+        let ticket = cast_reestablish(&mut reports, &sender, &request, deadline)
+            .unwrap()
+            .unwrap();
+        pending = Some(Box::pin(ticket.wait()));
+        let mut stage = Stage::Send;
+        finish_write(&mut stage, &mut pending, deadline)
+            .await
+            .unwrap();
+        assert!(pending.is_none());
+        for i in 0..n {
+            let received = timeout_at(deadline, b.receive()).await.unwrap().unwrap();
+            assert_eq!(received.message().unwrap(), frame(&[i]));
+        }
+        {
+            let received = timeout_at(deadline, b.receive()).await.unwrap().unwrap();
+            assert_eq!(received.message().unwrap(), request);
+        }
+        let rows = reports.history(64, None, None);
+        assert_eq!(rows.len(), usize::from(n) + 1);
+        for (i, row) in rows.iter().rev().enumerate() {
+            assert_eq!(row.entry.operation, "snd");
+            let client::HistoryValue::Peer(peer) = row.entry.value.as_ref() else {
+                panic!("peer row")
+            };
+            if i == usize::from(n) {
+                assert_eq!(peer.message().unwrap(), request);
+            } else {
+                assert_eq!(peer.message().unwrap(), frame(&[i as u8]));
+            }
+        }
+        a.shutdown().await;
+        b.shutdown().await;
+        assert_eq!(budget.available(), (LIMIT, LIMIT));
+    }
+}
+
+#[tokio::test]
+async fn restored_connector_queued_deadline_and_interrupt_keep_the_exact_unsent_tail() {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (a, mut b, budget) = pair_with_slots(deadline, 1).await;
+    let sender = a.sender();
+    let channel = [9; 32];
+    let mut queue = queued(3);
+    let mut pending: Option<Sending> = None;
+    assert!(matches!(
+        super::drain_deferred(&mut queue, &mut pending, &sender, &channel, Instant::now()).await,
+        Err(Error::Timeout)
+    ));
+    assert!(pending.is_none() && queue.len() == 3);
+
+    // Interrupt after admitting the first frame before polling the driver.
+    tokio::select! {
+        biased;
+        result = super::drain_deferred(&mut queue,&mut pending,&sender,&channel,deadline) => panic!("lost receipt {result:?}"),
+        _ = std::future::ready(()) => {}
+    }
+    assert!(pending.is_some() && queue.len() == 3);
+    {
+        let first = timeout_at(deadline, b.receive()).await.unwrap().unwrap();
+        assert_eq!(first.message().unwrap(), frame(&[0]));
+    }
+    super::drain_deferred(&mut queue, &mut pending, &sender, &channel, deadline)
+        .await
+        .unwrap();
+    assert!(pending.is_none() && queue.is_empty());
+    sender
+        .try_send(&frame(&[3]), deadline)
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    for i in 1..=3 {
+        let received = timeout_at(deadline, b.receive()).await.unwrap().unwrap();
+        assert_eq!(received.message().unwrap(), frame(&[i]));
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+    assert_eq!(budget.available(), (LIMIT, LIMIT));
+}
+
+#[tokio::test]
+async fn restored_connector_queued_expired_before_write_does_not_duplicate_a_cast() {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (a, mut b, budget) = pair_with_slots(deadline, 1).await;
+    let sender = a.sender();
+    let channel = [9; 32];
+    let mut queue = queued(2);
+    let mut pending: Option<Sending> = None;
+    tokio::time::pause();
+    let short = Instant::now() + Duration::from_millis(1);
+    tokio::select! {
+        biased;
+        result = super::drain_deferred(&mut queue,&mut pending,&sender,&channel,short) => panic!("lost receipt {result:?}"),
+        _ = std::future::ready(()) => {}
+    }
+    tokio::time::advance(Duration::from_millis(2)).await;
+    tokio::time::resume();
+    assert!(matches!(
+        super::drain_deferred(&mut queue, &mut pending, &sender, &channel, deadline).await,
+        Err(Error::Timeout)
+    ));
+    assert!(pending.is_none() && queue.len() == 2 && sender.is_running());
+    super::drain_deferred(&mut queue, &mut pending, &sender, &channel, deadline)
+        .await
+        .unwrap();
+    sender
+        .try_send(&frame(&[2]), deadline)
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    for i in 0..=2 {
+        let received = timeout_at(deadline, b.receive()).await.unwrap().unwrap();
+        assert_eq!(received.message().unwrap(), frame(&[i]));
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+    assert_eq!(budget.available(), (LIMIT, LIMIT));
 }
 
 #[tokio::test]

@@ -964,15 +964,14 @@ impl Session {
         .await
     }
     async fn send(&mut self, deadline: Instant) -> Result<(), Error> {
-        // The completed connection is already in Send. If posting hits a
-        // local limit, a retained Session retries only its unsent tail here.
-        super::message::flush(
+        drain_deferred(
             &mut self.pending_messages,
+            &mut self.sending,
             &self.transport.as_ref().unwrap().sender(),
             &self.binding.channel,
             deadline,
         )
-        .map_err(Error::Peer)?;
+        .await?;
         if self.sending.is_none() {
             let recovered = self.recovered.as_ref().unwrap();
             let raw = recovered
@@ -997,7 +996,8 @@ impl Session {
                 &self.transport.as_ref().unwrap().sender(),
                 &message,
                 deadline,
-            )?
+            )
+            .map_err(admission_error)?
             else {
                 return Ok(());
             };
@@ -1363,6 +1363,57 @@ impl std::fmt::Debug for ResumeFailure {
         f.debug_struct("ChannelResumeFailure")
             .field("error", &self.error)
             .finish_non_exhaustive()
+    }
+}
+
+async fn drain_deferred(
+    queue: &mut VecDeque<super::message::Outgoing>,
+    sending: &mut Option<Sending>,
+    sender: &ae_channels::noise::session::Sender,
+    channel: &[u8; 32],
+    deadline: Instant,
+) -> Result<(), Error> {
+    use ae_channels::noise::session;
+    // The connector accepts client messages before a peer is attached.
+    // A single transport slot must suffice for these casts and the restart
+    // request. Wait for the current receipt before admitting another frame.
+    // An interrupted wait retains both the ticket and its queue head.
+    while !queue.is_empty() {
+        if sending.is_none() {
+            let Some(ticket) = super::message::start_deferred(queue, sender, channel, deadline)
+                .map_err(|error| admission_error(Error::Peer(error)))?
+            else {
+                break;
+            };
+            *sending = Some(Box::pin(ticket.wait()));
+        }
+        let result = timeout_at(deadline, sending.as_mut().unwrap())
+            .await
+            .map_err(|_| Error::Timeout)?;
+        *sending = None;
+        match result {
+            Ok(()) => {
+                queue.pop_front();
+            }
+            Err(session::Error::Closed) => {
+                // The disconnect is consumed after any buffered peer events.
+                queue.clear();
+            }
+            // The driver explicitly returns Timeout only for an expired
+            // command it discarded before starting its write.
+            Err(session::Error::Timeout) => return Err(Error::Timeout),
+            Err(error) => return Err(Error::Peer(error)),
+        }
+    }
+    Ok(())
+}
+
+// A local deadline before admission left no frame or history row to undo.
+// Preserve the distinct result of an admitted request or ACK in finish_write.
+fn admission_error(error: Error) -> Error {
+    match error {
+        Error::Peer(ae_channels::noise::session::Error::Timeout) => Error::Timeout,
+        other => other,
     }
 }
 
