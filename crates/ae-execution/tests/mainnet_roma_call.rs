@@ -9,7 +9,12 @@ use ae_execution::{
     transactions::{self, batch},
 };
 use ae_protocol::{NetworkProfile, Protocol};
-use ae_state::{Trees, accounts::Account, calls::Call, contracts::Contract};
+use ae_state::{
+    Trees,
+    accounts::Account,
+    calls::{Call, ReturnType},
+    contracts::Contract,
+};
 use ae_tx::{SignedTransaction, Transaction, TransactionLeaf};
 use ae_types::{AccountPublicKey, Unsigned};
 use serde_json::Value;
@@ -39,7 +44,6 @@ fn state(row: &Value) -> Trees {
         state.accounts.enter(&account).unwrap();
     }
     let contracts = row["contracts"].as_object().unwrap();
-    assert_eq!(contracts.len(), 2);
     for (address, entry) in contracts {
         let contract = Contract::deserialize(id(address), &bytes(&entry["record"])).unwrap();
         let store = entry["store"]
@@ -65,7 +69,11 @@ fn expected_call(expected: &Value) -> Call {
         number("height"),
         number("gas_price"),
     );
-    assert_eq!(expected["return_type"], "ok");
+    call.return_type = match expected["return_type"].as_str().unwrap() {
+        "ok" => ReturnType::Ok,
+        "revert" => ReturnType::Revert,
+        ty => panic!("unexpected call result {ty}"),
+    };
     assert!(expected["log"].as_array().unwrap().is_empty());
     call.gas_used = number("gas_used");
     call.return_value = api::decode_as(
@@ -76,9 +84,11 @@ fn expected_call(expected: &Value) -> Call {
     call
 }
 
-#[test]
-fn roma_nested_call_matches_published_receipt_in_signed_micro() {
-    let row: Value = serde_json::from_str(include_str!("fixtures/mainnet_roma_call.json")).unwrap();
+fn decode_micro(
+    row: &Value,
+    height: u64,
+    count: usize,
+) -> (Context, aevm::Config, Vec<SignedTransaction<Transaction>>) {
     let leader = Header::decode(&bytes(&row["leader"]), HeaderMode::ProofOfWork).unwrap();
     let header = Header::decode(&bytes(&row["header"]), HeaderMode::ProofOfWork).unwrap();
     assert_eq!(
@@ -89,7 +99,7 @@ fn roma_nested_call_matches_published_receipt_in_signed_micro() {
     let (Header::Key(key), Header::Micro(micro)) = (leader, header) else {
         panic!("expected key and micro")
     };
-    assert_eq!(key.common.height, 28_436);
+    assert_eq!(key.common.height, height);
     assert_eq!(micro.common.height, key.common.height);
     assert_eq!(micro.common.previous_key_hash, key_hash);
     assert_eq!(hex::encode(micro.common.previous_hash), row["parent"]);
@@ -117,8 +127,6 @@ fn roma_nested_call_matches_published_receipt_in_signed_micro() {
         float_profile: ae_vm_aevm::gas::FloatProfile::Otp26Word64,
         store_order: ae_vm_aevm::store::OrderProfile::Otp26Word64Crc32c,
     };
-    let mut config = transactions::Config::primitives(&network);
-    config.aevm = Some(&vm);
 
     let raw = row["transactions"]
         .as_array()
@@ -126,7 +134,7 @@ fn roma_nested_call_matches_published_receipt_in_signed_micro() {
         .iter()
         .map(bytes)
         .collect::<Vec<_>>();
-    assert_eq!(raw.len(), 3);
+    assert_eq!(raw.len(), count);
     assert_eq!(
         ae_trie::transaction_root(raw.iter().map(Vec::as_slice))
             .unwrap()
@@ -146,6 +154,20 @@ fn roma_nested_call_matches_published_receipt_in_signed_micro() {
             s
         })
         .collect();
+
+    (context, vm, signed)
+}
+
+#[test]
+fn roma_nested_call_matches_published_receipt_in_signed_micro() {
+    let row: Value = serde_json::from_str(include_str!("fixtures/mainnet_roma_call.json")).unwrap();
+    let (context, vm, signed) = decode_micro(&row, 28_436, 3);
+    assert_eq!(row["contracts"].as_object().unwrap().len(), 2);
+    assert_eq!(row["receipt"]["return_type"], "ok");
+    let network = NetworkProfile::mainnet();
+    let limit = network.fixed_block_gas_limit().unwrap();
+    let mut config = transactions::Config::primitives(&network);
+    config.aevm = Some(&vm);
     let TransactionLeaf::Contract(tx) = signed[2].transaction().leaf() else {
         panic!("expected contract call")
     };
@@ -224,4 +246,93 @@ fn roma_nested_call_matches_published_receipt_in_signed_micro() {
         applied.transactions.remaining_gas,
         Some((limit - 563_739).into())
     );
+}
+
+#[test]
+fn roma_reverts_keep_receipts_and_charge_only_fees_and_used_gas() {
+    let rows: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/roma_reverted_calls.json")).unwrap();
+    assert_eq!(rows.len(), 3);
+    let network = NetworkProfile::mainnet();
+    let limit = network.fixed_block_gas_limit().unwrap();
+    for (row, (height, count, used, reason)) in rows.iter().zip([
+        (30_042, 1, 1327u64, "false"),
+        (30_049, 2, 1329, "false"),
+        (30_108, 1, 248, "Only owner can mint!"),
+    ]) {
+        let (context, vm, signed) = decode_micro(row, height, count);
+        let mut config = transactions::Config::primitives(&network);
+        config.aevm = Some(&vm);
+        let mut trees = state(row);
+        let before = trees.clone();
+        let receipts = row["receipts"].as_array().unwrap();
+        assert_eq!(receipts.len(), count);
+        // At 30049 a successful call in this same microblock must survive
+        // the revert. Compare against executing just that prefix.
+        let mut prefix = before.clone();
+        if count > 1 {
+            let ok = batch::apply_micro(
+                &signed[..count - 1],
+                &mut prefix,
+                &context,
+                &config,
+                limit.into(),
+                0.into(),
+            )
+            .unwrap();
+            assert!(ok.transactions.rejected.is_empty());
+            assert_eq!(ok.transactions.accepted.len(), count - 1);
+            assert_eq!(receipts[0]["return_type"], "ok");
+        }
+        let applied = batch::apply_micro(
+            &signed,
+            &mut trees,
+            &context,
+            &config,
+            limit.into(),
+            0.into(),
+        )
+        .unwrap();
+        assert!(applied.transactions.rejected.is_empty());
+        assert_eq!(applied.transactions.accepted.len(), count);
+        assert_eq!(trees.roots().contracts, prefix.roots().contracts);
+        for (i, (index, receipt)) in applied.transactions.accepted.iter().enumerate() {
+            assert_eq!(*index, i);
+            assert_eq!(receipt.transaction_hash, Some(signed[i].hash()));
+            let call = expected_call(&receipts[i]);
+            assert_eq!(receipt.call.as_ref(), Some(&call));
+            assert_eq!(
+                trees.calls.lookup(&call.contract, call.id).unwrap(),
+                Some(call)
+            );
+        }
+        let last = expected_call(receipts.last().unwrap());
+        assert_eq!(last.return_type, ReturnType::Revert);
+        assert_eq!(last.gas_used, Unsigned::from(used));
+        assert_eq!(last.gas_price, Unsigned::from(1));
+        assert_eq!(&last.return_value[64..64 + reason.len()], reason.as_bytes());
+        let caller = AccountPublicKey(last.caller.value);
+        let account = trees.accounts.lookup(caller).unwrap().unwrap();
+        let old = prefix.accounts.lookup(caller).unwrap().unwrap();
+        assert_eq!(*account.nonce(), old.nonce().add(&1.into()));
+        let fee = if height == 30_108 {
+            2_034_060u64
+        } else {
+            500_000
+        };
+        assert_eq!(account.balance().add(&(fee + used).into()), *old.balance());
+        let contract = AccountPublicKey(last.contract);
+        assert_eq!(
+            trees.accounts.lookup(contract).unwrap(),
+            prefix.accounts.lookup(contract).unwrap()
+        );
+        for (address, raw) in row["after"].as_object().unwrap() {
+            let actual = trees
+                .accounts
+                .lookup(AccountPublicKey(id(address)))
+                .unwrap()
+                .unwrap();
+            assert_eq!(actual.serialize().unwrap(), bytes(raw));
+        }
+    }
 }
