@@ -26,10 +26,10 @@ fn empty() -> Trees {
 }
 
 // Mainnet headers are contiguous. The original OTP run supplies the fee
-// closures through 31608 and the two later fraud reports needed for payout.
+// closures through 31788 and the two later fraud reports needed for payout.
 fn headers() -> Vec<KeyHeader> {
     let raw = include_bytes!("fixtures/roma_maturity_headers.bin");
-    assert_eq!(raw.len(), 1755 * 364);
+    assert_eq!(raw.len(), 1935 * 364);
     let mut keys = Vec::new();
     let mut previous = None;
     for bytes in raw.chunks_exact(364) {
@@ -46,7 +46,7 @@ fn headers() -> Vec<KeyHeader> {
         previous = Some(h.hash().unwrap());
         keys.push(h);
     }
-    assert_eq!(keys.len(), 1755);
+    assert_eq!(keys.len(), 1935);
     keys
 }
 
@@ -321,6 +321,33 @@ fn roma_two_metadata_getters_pay_distinct_beneficiaries_before_the_next_reward_d
     assert_eq!(check_awards(&rows), (2, 13, 1, vec![]));
 }
 
+#[test]
+fn roma_delays_the_436_ae_subsidy_until_31928_and_pays_every_fee_group() {
+    let rows: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/roma_subsidy_436.json")).unwrap();
+    assert_eq!(rows.len(), 28);
+    let fees = rows
+        .iter()
+        .map(|r| r["closed"].as_u64().unwrap())
+        .filter(|fee| *fee != 0)
+        .collect::<Vec<_>>();
+    assert_eq!(fees.len(), 23);
+    assert_eq!(fees.iter().sum::<u64>(), 20_756_110);
+    for (height, amount) in [(31_927, 437u64), (31_928, 436), (31_929, 436)] {
+        let row = rows.iter().find(|r| r["paid_at"] == height).unwrap();
+        assert_eq!(row["closed"], 0);
+        let payments = expected_events(row);
+        let [rosetta::BlockEvent::Reward { amount: paid, .. }] = payments.as_slice() else {
+            panic!("expected one subsidy at {height}");
+        };
+        assert_eq!(
+            *paid,
+            Unsigned::from(amount).mul_u64(1_000_000_000_000_000_000)
+        );
+    }
+    assert_eq!(check_awards(&rows), (0, 35, 0, vec![]));
+}
+
 fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
     let headers = headers();
     let mut history = rewards::History::new();
@@ -479,7 +506,9 @@ fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
                 subsidy(earned).add(&2_856_752u64.into())
             );
         }
-        if current >= 31_748 {
+        if current >= 31_928 {
+            assert_eq!(subsidy(current), subsidy(earned));
+        } else if current >= 31_748 {
             assert_ne!(subsidy(current), subsidy(earned));
         }
         assert_eq!(before.roots(), expected);
