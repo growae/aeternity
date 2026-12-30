@@ -446,6 +446,7 @@ fn roma_continuous_execution_carries_roots_and_delayed_fees_between_windows() {
         include_bytes!("fixtures/roma_34488_34668.rlp"),
         include_bytes!("fixtures/roma_34668_34848.rlp"),
         include_bytes!("fixtures/roma_34848_35028.rlp"),
+        include_bytes!("fixtures/roma_35028_35208.rlp"),
     ];
     let r = replay_windows(
         fixtures,
@@ -453,10 +454,10 @@ fn roma_continuous_execution_carries_roots_and_delayed_fees_between_windows() {
         "2b06698bf09ef1f27b4b81f4e5b34d00b66cb1055dca0285f49f456a641df587",
         4483,
     );
-    assert_eq!((r.micros, r.signed), (9_161, 41_537));
+    assert_eq!((r.micros, r.signed), (10_052, 43_660));
     assert_eq!(
         r.closing,
-        "299012718cd94e7419fde5ae2a3f1671e21475d9768dd5f2f56e23970617e6a3"
+        "81d31e6307ee46c0467bbe86b41ff109d45d0fe8ce8be1d8340eec7d0aa26953"
     );
 }
 
@@ -822,6 +823,70 @@ fn roma_revokes_an_updated_name_and_reuses_an_expired_oracle() {
     assert_eq!(
         r.closing,
         "299012718cd94e7419fde5ae2a3f1671e21475d9768dd5f2f56e23970617e6a3"
+    );
+}
+
+#[test]
+fn roma_refunds_three_queries_and_prunes_live_and_spent_commitments() {
+    let fixture = include_bytes!("fixtures/roma_35028_35208.rlp");
+    assert_eq!(
+        hex::encode(blake2b_256(fixture).0),
+        "8b5d3200f366a99852c2dffa466b4dcb1aee70d62f4df77c2ca4f0973807e99b"
+    );
+    let r = replay(
+        fixture,
+        35_028,
+        "299012718cd94e7419fde5ae2a3f1671e21475d9768dd5f2f56e23970617e6a3",
+        4660,
+    );
+    assert_eq!((r.micros, r.signed, r.events), (891, 2_123, 4_243));
+    assert_eq!(r.closed, BigInt::from(10_003_000_043_911_400u64));
+    assert_eq!(r.peak, (3_091_520, 35_170, 175));
+    assert_eq!(r.gas_total, 36_981_643);
+    assert_eq!((r.finite, r.wide, r.high_fee), (211, 2, 4));
+    assert_eq!(
+        r.budget_hash,
+        "2d15b0ea226d97ea4d1061e35849d4e2e69286887f01b2163d9201dbb610e5d1"
+    );
+    assert!(r.creations.is_empty() && r.receipts.is_empty());
+    assert_eq!(r.reward_changes, 0);
+    assert_eq!(r.payments.count, 1);
+    assert_eq!(r.payments.isolated_blocks, 0);
+    assert_eq!(
+        r.oracle_changes,
+        [
+            (35_041, 0),
+            (35_112, 1),
+            (35_116, 0),
+            (35_117, 1),
+            (35_121, 0),
+            (35_127, 1),
+            (35_131, 0)
+        ]
+    );
+    assert_eq!(
+        hex::encode(r.oracle_cache.unwrap().0),
+        "e7010cf5e8b3a1735474088d038597ef611ba0a54ad21c80c09ef6521ebf4395"
+    );
+    assert_eq!(
+        r.name_changes,
+        [(35_110, true), (35_115, true), (35_137, true)]
+    );
+    // Ten consumed preclaims lose their expiry entries together.
+    assert_eq!(
+        r.expiry_only,
+        [(
+            35_118,
+            "f6b5b2838ba4dcd2c47089d665ba61ef5e8ddbda7ad7f2ebcd42c047097ffcef".to_owned()
+        )]
+    );
+    assert_eq!(
+        r.cache_hash,
+        "ac2d781f32ef5ce781aadcb2d32d22f196adac35fae6f00d2fd4ab9551805977"
+    );
+    assert_eq!(
+        r.closing,
+        "81d31e6307ee46c0467bbe86b41ff109d45d0fe8ce8be1d8340eec7d0aa26953"
     );
 }
 
@@ -1307,6 +1372,9 @@ fn replay_windows(
                         34_551 => Some((18_448, 20_000)),
                         34_642 => Some((18_450, 20_000)),
                         34_929 => Some((18_458, 20_000)),
+                        35_116 => Some((18_459, 20_000)),
+                        35_121 => Some((18_460, 20_000)),
+                        35_131 => Some((18_461, 20_000)),
                         _ => None,
                     }
                     .map(|(nonce, expected_fee)| {
@@ -1477,6 +1545,20 @@ fn replay_windows(
                                 merged
                             );
                         }
+                        35_031 | 35_032 | 35_035 => {
+                            // Creation and call charges mature with the gas actually consumed.
+                            let (total, shared) = match k.common.height {
+                                35_031 => (1_677_360 + 193, true),
+                                35_032 => (1_677_360 + 193 + 2_033_380 + 192, true),
+                                _ => (5_000_000_000_000_000 + 1_677_360 + 193, false),
+                            };
+                            assert_eq!(earned_fees, total);
+                            let prior = &keys[(earning - first_header - 1) as usize];
+                            assert_eq!(
+                                prior.beneficiary == history[&source].header.beneficiary,
+                                shared
+                            );
+                        }
                         35_026..=35_028 => {
                             assert_eq!(earned_fees, 0);
                             assert_eq!(
@@ -1611,7 +1693,7 @@ fn replay_windows(
                     }
                     // Check the spend-only windows after each signed transaction.
                     // The final block balance alone can hide an incorrect intermediate credit.
-                    if fixtures.len() == 1 && (34_488..35_028).contains(&height) {
+                    if fixtures.len() == 1 && (34_488..35_208).contains(&height) {
                         // Compare the original node's state after every signed transaction.
                         // The expiry roots are not committed by the header's aggregate hash.
                         let ctx =
@@ -1805,7 +1887,7 @@ fn replay_windows(
             }
             previous = block.header();
             assert_eq!(previous.common().state_hash, trees.roots().hash().0);
-            if (34_308..=35_028).contains(&previous.common().height) {
+            if (34_308..=35_208).contains(&previous.common().height) {
                 let changed = old_registry != trees.roots().oracles;
                 assert_eq!(changed, old_cache != trees.oracles.cache_root_hash());
                 if changed {
@@ -1840,10 +1922,14 @@ fn replay_windows(
     if fixtures.len() == 1
         && matches!(
             first_header + ae_protocol::coinbase::REWARD_DELAY,
-            34_488 | 34_668 | 34_848
+            34_488 | 34_668 | 34_848 | 35_028
         )
     {
         let (count, expected) = match first_header + ae_protocol::coinbase::REWARD_DELAY {
+            35_028 => (
+                2_123,
+                "1483cf3ef109bff7d5bbb2b3218d35da1dc6af48a63bf865f53ed04b4dfc1754",
+            ),
             34_848 => (
                 32,
                 "33ddedbbae4163c059a9741429c18e70dac2201bfcfe57e14742ee71231b67d3",
