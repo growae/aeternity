@@ -29,7 +29,7 @@ fn empty() -> Trees {
 // closures through 31068 and the two later fraud reports needed for payout.
 fn headers() -> Vec<KeyHeader> {
     let raw = include_bytes!("fixtures/roma_maturity_headers.bin");
-    assert_eq!(raw.len(), 1215 * 364);
+    assert_eq!(raw.len(), 1395 * 364);
     let mut keys = Vec::new();
     let mut previous = None;
     for bytes in raw.chunks_exact(364) {
@@ -46,7 +46,7 @@ fn headers() -> Vec<KeyHeader> {
         previous = Some(h.hash().unwrap());
         keys.push(h);
     }
-    assert_eq!(keys.len(), 1215);
+    assert_eq!(keys.len(), 1395);
     keys
 }
 
@@ -191,6 +191,40 @@ fn roma_two_calls_close_together_and_the_current_rate_does_not_reduce_delayed_re
     assert_eq!(pair["accounts"].as_array().unwrap().len(), 2);
 }
 
+#[test]
+fn roma_first_437_ae_payment_uses_the_earning_height_and_retains_gas_fees() {
+    let rows: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/roma_437_maturities.json")).unwrap();
+    let heights: Vec<_> = rows
+        .iter()
+        .map(|r| r["paid_at"].as_u64().unwrap())
+        .collect();
+    assert_eq!(
+        heights,
+        [
+            31269, 31273, 31301, 31302, 31303, 31304, 31305, 31306, 31428
+        ]
+    );
+    assert_eq!(check_awards(&rows), (2, 10, 2, Vec::new()));
+    for (row, fees) in rows[..2].iter().zip([4_579_709, 6_752_949]) {
+        assert_eq!(row["closed"], fees);
+        assert_eq!(row["fees"], fees - 6_849);
+        assert_eq!(row["accounts"].as_array().unwrap().len(), 1);
+    }
+    // A fee-bearing block on either side of the switch, followed by an
+    // empty generation. The adjacent payments have the same beneficiary.
+    for (row, earned, fees) in [
+        (&rows[3], 31_122, 989_920),
+        (&rows[4], 31_123, 1_357_140),
+        (&rows[5], 31_124, 0),
+    ] {
+        assert_eq!(row["height"], earned);
+        assert_eq!(row["closed"], fees);
+        assert_eq!(row["accounts"][0]["key"], rows[3]["accounts"][0]["key"]);
+    }
+    assert_eq!(rows[7]["accounts"].as_array().unwrap().len(), 2);
+}
+
 fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
     let headers = headers();
     let mut history = rewards::History::new();
@@ -200,7 +234,7 @@ fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
             rewards::Record {
                 header: h.clone(),
                 fees: None,
-                reported_fraud: (h.common.height <= 31070).then_some(false),
+                reported_fraud: None,
             },
         );
     }
@@ -241,6 +275,18 @@ fn check_awards(rows: &[Value]) -> (usize, usize, usize, Vec<(u64, u64)>) {
                 },
             )
         };
+        // The no-fraud reports sit one and two keys after the earning key.
+        // Missing reports must be distinguished from a missing fee total.
+        for offset in [coinbase::FRAUD_REPORT_DELAY as usize, 1] {
+            let report = headers[index + offset].hash().unwrap();
+            history.get_mut(&report).unwrap().reported_fraud = None;
+            assert!(matches!(
+                grant(&mut before, &history, 181),
+                Err(rewards::Error::FraudMissing(hash)) if hash == report
+            ));
+            assert_eq!(before.roots(), original);
+            history.get_mut(&report).unwrap().reported_fraud = Some(false);
+        }
         assert!(
             matches!(grant(&mut before,&history,181),Err(rewards::Error::FeesMissing(h)) if h==closed)
         );
