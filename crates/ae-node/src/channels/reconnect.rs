@@ -1020,15 +1020,7 @@ impl Session {
             };
             self.sending = Some(Box::pin(ticket.wait()));
         }
-        let result = timeout_at(deadline, self.sending.as_mut().unwrap())
-            .await
-            .map_err(|_| Error::Timeout)?;
-        self.sending = None;
-        if let Err(error) = result {
-            self.stage = Stage::Failed;
-            return Err(Error::Peer(error));
-        }
-        Ok(())
+        finish_write(&mut self.stage, &mut self.sending, deadline).await
     }
     async fn receive(&mut self, limit: RunLimit) -> Result<(), Error> {
         if self.frame.is_none() {
@@ -1390,3 +1382,29 @@ impl std::fmt::Debug for ResumeFailure {
             .finish_non_exhaustive()
     }
 }
+
+async fn finish_write(
+    stage: &mut Stage,
+    sending: &mut Option<Sending>,
+    deadline: Instant,
+) -> Result<(), Error> {
+    let result = timeout_at(deadline, sending.as_mut().unwrap())
+        .await
+        .map_err(|_| Error::Timeout)?;
+    *sending = None;
+    // A restart request is a cast. A dropped ticket means the driver
+    // exited after admission. As for a closed sender at admission,
+    // let Receive drain completed frames before handling disconnect.
+    // A responder must still complete its acknowledgement write.
+    if *stage == Stage::Send && matches!(result, Err(ae_channels::noise::session::Error::Closed)) {
+        return Ok(());
+    }
+    if let Err(error) = result {
+        *stage = Stage::Failed;
+        return Err(Error::Peer(error));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod receipt_tests;
