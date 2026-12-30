@@ -95,6 +95,11 @@ impl Driver {
                     Role::Initiator => "invalid_funding_ack",
                 }
             }
+            // verify_signatures_onchain_skip/2 maps a rejected create check
+            // to bad_signature in both funding callbacks. Operational failures
+            // still belong to the local service.
+            AsyncError::Validation(Verification(Check::Rejected(_)))
+            | AsyncError::Authentication(Verification(Check::Rejected(_))) => "bad_signature",
             AsyncError::Validation(Verification(Check::Pin(error))) => match error {
                 Pin::UnknownHash => "unknown_block_hash",
                 Pin::TooOld => "block_hash_too_old",
@@ -122,7 +127,10 @@ impl Driver {
         let exit = Self::peer_funding_reason(self.role, error);
         if let client::ExitReason::Atom(reason) = &exit {
             let _ = self.reports.log_close_atom(reason);
-            if matches!(reason.as_str(), "bad_state_hash" | "not_create_tx") {
+            if matches!(
+                reason.as_str(),
+                "bad_signature" | "bad_state_hash" | "not_create_tx"
+            ) {
                 self.reports.release_exit_slots();
                 let _ = self.info(reason).await;
                 return client::ExitReason::Atom("normal".into());

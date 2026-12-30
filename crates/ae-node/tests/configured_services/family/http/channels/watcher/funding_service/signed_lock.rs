@@ -247,6 +247,7 @@ pub(super) enum Early {
     WrongType,
     StaleCreated,
     StaleSigned,
+    Incomplete(Role),
     Envelope(Role, Envelope),
     WrongUpdate,
     UpdateRecord(adjustment_flow::Record),
@@ -279,6 +280,19 @@ impl Envelope {
             Self::Bare => ObjectError::WrongTag,
             Self::UnknownVersion => ObjectError::WrongVersion,
             Self::MissingTransaction => ObjectError::FieldCount,
+        }
+    }
+}
+
+#[tokio::test]
+async fn funding_rejections_report_incomplete_signing_and_close_normally() {
+    for role in [Role::Responder, Role::Initiator] {
+        for info in [true, false] {
+            super::run(Case::SignedLock(Options::Early(
+                Early::Incomplete(role),
+                info,
+            )))
+            .await;
         }
     }
 }
@@ -459,7 +473,7 @@ pub(super) async fn run(
         Options::Early(case, info) => {
             let role = match case {
                 Early::StaleSigned => Role::Initiator,
-                Early::Envelope(role, _) => role,
+                Early::Envelope(role, _) | Early::Incomplete(role) => role,
                 Early::Old => {
                     config.pin.not_older_than = 0.into();
                     Role::Responder
@@ -520,6 +534,8 @@ pub(super) async fn run(
             assert_eq!(msg.tx, half.encode());
             let stale = matches!(options, Options::Early(Early::StaleSigned, _));
             let bytes = match options {
+                // The peer returned the proposal without adding its signature.
+                Options::Early(Early::Incomplete(_), _) => half.encode(),
                 Options::Early(Early::Envelope(_, envelope), _) => envelope.body(&both),
                 _ => both.encode(),
             };
@@ -580,7 +596,10 @@ pub(super) async fn run(
                     Early::New => assert_ne!(block_hash, *peer.negotiation().chain_hash()),
                     Early::StaleCreated => id = OTHER,
                     Early::WrongState | Early::WrongType => tx = case.proposal(tx),
-                    Early::WrongUpdate | Early::UpdateRecord(_) | Early::Envelope(_, _) => (),
+                    Early::WrongUpdate
+                    | Early::UpdateRecord(_)
+                    | Early::Incomplete(_)
+                    | Early::Envelope(_, _) => (),
                     Early::StaleSigned => unreachable!(),
                 }
             }
@@ -588,6 +607,8 @@ pub(super) async fn run(
             bytes.extend(tx.encode());
             let half = SignedTransaction::new(tx, vec![payer().sign(&bytes)]);
             let body = match options {
+                // The create envelope is valid but still awaits the first signature.
+                Options::Early(Early::Incomplete(_), _) => request.transaction().encode(),
                 Options::Early(Early::Envelope(_, envelope), _) => envelope.body(&half),
                 _ => half.encode(),
             };
@@ -1107,6 +1128,7 @@ impl Early {
             Self::New => ("block_hash_too_new", false),
             Self::WrongState => ("bad_state_hash", true),
             Self::WrongType => ("not_create_tx", true),
+            Self::Incomplete(_) => ("bad_signature", true),
             Self::UpdateRecord(_) => ("update_record", false),
             Self::StaleCreated | Self::StaleSigned | Self::WrongUpdate => {
                 ("function_clause", false)
@@ -1186,7 +1208,15 @@ impl Early {
             panic!("missing structured peer funding rejection")
         };
         match (self, error.as_ref()) {
-            (Self::Unknown, AsyncError::Validation(Verification(Check::Pin(Pin::UnknownHash))))
+            (
+                Self::Incomplete(Role::Responder),
+                AsyncError::Validation(Verification(Check::Rejected(_))),
+            )
+            | (
+                Self::Incomplete(Role::Initiator),
+                AsyncError::Authentication(Verification(Check::Rejected(_))),
+            )
+            | (Self::Unknown, AsyncError::Validation(Verification(Check::Pin(Pin::UnknownHash))))
             | (Self::Old, AsyncError::Validation(Verification(Check::Pin(Pin::TooOld))))
             | (Self::New, AsyncError::Validation(Verification(Check::Pin(Pin::TooNew))))
             | (
