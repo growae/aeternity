@@ -406,6 +406,96 @@ mod tests {
         assert_eq!(policy.interval().unwrap(), Duration::from_millis(1234));
     }
     #[test]
+    fn monitoring_activation_matrix_matches_native_supervisor_and_publisher_gates() {
+        // None is absent. Some(false) configures an empty identity or a false flag.
+        let choices = [None, Some(false), Some(true)];
+        let mut layers = Vec::new();
+        for public in choices {
+            for private in choices {
+                for active in choices {
+                    for autostart in choices {
+                        layers.push([public, private, active, autostart]);
+                    }
+                }
+            }
+        }
+        let present = [json!(public()), json!(private()), json!(true), json!(true)];
+        let disabled = [json!(""), json!(""), json!(false), json!(false)];
+        let value = |index: usize, enabled: bool| {
+            if enabled {
+                present[index].clone()
+            } else {
+                disabled[index].clone()
+            }
+        };
+        let mut applications = Vec::new();
+        for &layer in &layers {
+            let mut app = context();
+            for (i, key) in [
+                "publisher_pubkey",
+                "publisher_privkey",
+                "active",
+                "publisher_autostart",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if let Some(enabled) = layer[i] {
+                    app.set("aemon".into(), key.into(), value(i, enabled))
+                        .unwrap();
+                }
+            }
+            applications.push((layer, app));
+        }
+
+        let mut counts = [0usize; 4];
+        for user in layers {
+            let mut file = json!({"monitoring":{"publisher":{}}});
+            for (i, key) in ["pubkey", "privkey", "active", "autostart"]
+                .into_iter()
+                .enumerate()
+            {
+                if let Some(enabled) = user[i] {
+                    let monitoring = &mut file["monitoring"];
+                    let parent = if key == "active" {
+                        monitoring
+                    } else {
+                        &mut monitoring["publisher"]
+                    };
+                    parent[key] = value(i, enabled);
+                }
+            }
+            let config = Configuration::from_value(file);
+            // Only the application environment permits a literal empty public key.
+            if user[0] == Some(false) {
+                assert!(config.is_err());
+                continue;
+            }
+            let config = config.unwrap();
+            for (app, context) in &applications {
+                let selected = |i: usize| user[i].or(app[i]).unwrap_or(false);
+                // The supervisor selects its children before publisher init can queue start.
+                let expected = (selected(0) && selected(2)).then(|| {
+                    let private = selected(1);
+                    (private, private && selected(3))
+                });
+                let actual = Settings::resolve(&config.resolve(context).unwrap())
+                    .unwrap()
+                    .map(|settings| (settings.secret.is_some(), settings.autostart));
+                assert_eq!(actual, expected, "user={user:?}, application={app:?}");
+                counts[match actual {
+                    None => 0,
+                    Some((false, false)) => 1,
+                    Some((true, false)) => 2,
+                    Some((true, true)) => 3,
+                    Some((false, true)) => panic!("missing publisher identity"),
+                }] += 1;
+            }
+        }
+        // Inactive, public only, publisher idle, publisher autostart.
+        assert_eq!(counts, [3078, 720, 320, 256]);
+    }
+    #[test]
     fn monitoring_is_opt_in_and_public_only_monitoring_does_not_autostart() {
         let ctx = context();
         assert!(
