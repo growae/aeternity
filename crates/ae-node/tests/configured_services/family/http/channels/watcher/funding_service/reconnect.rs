@@ -26,6 +26,7 @@ pub(super) const SAVED_PROLOGUE: &[u8] = b"saved channel connection";
 pub(super) enum Case {
     Owned(owned::Case),
     Pair,
+    SocketPressure(bool),
     #[cfg(feature = "test-support")]
     Pressure(ae_channels::noise::Role),
     ConflictBeforeAck,
@@ -276,6 +277,7 @@ pub(super) async fn run(
             .unwrap();
     }
     match case {
+        Case::SocketPressure(_) => failure::debug_on_restart(a.channel.cache(), true).await,
         Case::BadAck | Case::BadAckMutedError => {
             failure::debug_on_restart(a.channel.cache(), matches!(case, Case::BadAck)).await;
         }
@@ -389,6 +391,11 @@ pub(super) async fn run(
             recovered(handle, ids[1], old.clone()).await,
         ),
     };
+    if let Case::SocketPressure(debug) = case {
+        drop((b, bc));
+        boxed_case(|| socket_pressure::run(debug, handle, binding, a, ac)).await;
+        return;
+    }
     let raw = a.restored.state.latest_signed().unwrap().1.encode();
     let before = a.restored.state.serialize(Default::default()).unwrap();
     if let Some(blocker) = source_binding {
@@ -1152,5 +1159,242 @@ async fn reconnect_envelope_fields_preserve_otp_order() {
 async fn reconnect_envelope_wrappers_report_the_failing_signed_envelope() {
     for (_, bytes) in &failure::ENVELOPES[15..] {
         super::run(super::Case::Reconnect(Case::DecodeBytes(bytes))).await;
+    }
+}
+
+// Two isolated funding fixtures use different nonces and stay blocked at
+// the same time. Neither peer drains its socket before both reach the gate.
+mod socket_pressure {
+    use super::*;
+    use ae_channels::{
+        noise::{Role, connection::Connection},
+        opening::reconnect::Connecting,
+        options::Value,
+    };
+    use ae_node::channels::client::{ExitReason, Received};
+    use tokio::{
+        net::TcpSocket,
+        sync::Barrier,
+        time::{timeout, timeout_at},
+    };
+
+    tokio::task_local! { static BOTH: Arc<Barrier>; }
+    const OUT: usize = 2 << 20;
+    const FRAMES: u8 = 8;
+    const REASON: &str = "chain_hash_mismatch";
+
+    #[tokio::test]
+    async fn restored_socket_pressure_releases_dropped_clients_at_error_and_debug() {
+        BOTH.scope(Arc::new(Barrier::new(2)), async {
+            tokio::join!(
+                super::super::run(super::super::Case::Reconnect(Case::SocketPressure(false))),
+                super::super::run(super::super::Case::Reconnect(Case::SocketPressure(true)))
+            );
+        })
+        .await;
+    }
+
+    async fn retain(
+        reports: &mut ae_node::channels::client::Session,
+        receiver: &mut Receiver,
+        debug: bool,
+    ) -> Vec<Received> {
+        // Keep the receipts, not the receiver slots. Leave a single spare
+        // byte after fsm_up, or after the error and death reports as well.
+        let up = 256 + "info".len() + 32;
+        let error = 256 + "error".len() + REASON.len();
+        let died = 256 + "info".len() + 64 + REASON.len();
+        let remaining = 1 + up + if debug { error + died } else { 0 };
+        reports.change_log_keep(1).unwrap();
+        let mut held = Vec::new();
+        let size = (1 << 20) - 256 - "info".len();
+        let large: Arc<[u8]> = vec![1; size].into();
+        for i in 0..16 {
+            let bytes = if i == 15 {
+                Arc::from(&large[..size - remaining])
+            } else {
+                large.clone()
+            };
+            assert!(
+                reports
+                    .report("info", Payload::Signed(bytes), None, deadline())
+                    .await
+                    .unwrap()
+            );
+            held.push(receiver.recv(deadline()).await.unwrap());
+        }
+        reports.change_log_keep(64).unwrap();
+        held
+    }
+
+    pub(super) async fn run(
+        debug: bool,
+        handle: &node::Handle,
+        binding: Binding,
+        mut a: Box<replay::Recovered>,
+        mut receiver: Receiver,
+    ) {
+        let nonce = if debug { 2u64 } else { 1 };
+        assert_eq!(
+            binding.channel,
+            channel_id(
+                payer().public_key(),
+                Nonce::Number(&nonce.into()),
+                responder().public_key()
+            )
+            .0
+        );
+        let before = a.restored.state.serialize(Default::default()).unwrap();
+        let raw = a.restored.state.latest_signed().unwrap().1.encode();
+        let id = a.restored.owner.id();
+        let commands = a.restored.commands(1 << 20);
+        let mut held = retain(&mut a.restored.reports, &mut receiver, debug).await;
+        let listener = TcpSocket::new_v4().unwrap();
+        listener.set_recv_buffer_size(16384).unwrap();
+        listener.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = listener.listen(1).unwrap();
+        let admission = Admission::new(4, 4);
+        let budget = Budget::new(OUT, OUT).unwrap();
+        let mut options = a.restored.options.connection.clone();
+        options.noise = Some(Value::List(vec![Value::Tuple(vec![
+            Value::atom("tcp"),
+            Value::List(vec![
+                Value::Tuple(vec![Value::atom("sndbuf"), Value::integer(16384)]),
+                Value::Tuple(vec![Value::atom("nodelay"), Value::atom("true")]),
+            ]),
+        ])]));
+        let peer = Peer::ConnectConfigured(Box::new(owner::Connect {
+            transport: Connecting::new(binding, &admission, Default::default()).unwrap(),
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port().into(),
+            options,
+            budget: budget.clone(),
+        }));
+        let token = Token::from_bytes([32; 32]);
+        let mut running = handle
+            .start_channel_reconnect(a, peer, token.clone(), Default::default(), deadline())
+            .unwrap();
+        let up = receiver.recv(deadline()).await.unwrap();
+        assert_eq!(up.message.info, Payload::FsmUp(token.clone()));
+        held.push(up);
+        let (socket, _) = timeout_at(deadline(), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut remote =
+            Connection::handshake(socket, Role::Responder, b"", Default::default(), deadline())
+                .await
+                .unwrap();
+        let request = remote.receive(deadline()).await.unwrap();
+        assert!(
+            matches!(request.message().unwrap(),codec::Message::ChannelReestablish(m) if m.tx==raw)
+        );
+        for i in 0..FRAMES {
+            commands
+                .message(
+                    None,
+                    Arc::from(responder().public_key().as_ref()),
+                    vec![i; 65000].into(),
+                    deadline(),
+                )
+                .unwrap()
+                .wait(deadline())
+                .await
+                .unwrap();
+        }
+        remote
+            .send(
+                &codec::Message::ChannelReestablishAck(codec::Reestablish {
+                    chain_hash: &[0xee; 32],
+                    channel_id: &binding.channel,
+                    tx: &raw,
+                }),
+                deadline(),
+            )
+            .await
+            .unwrap();
+        if debug {
+            let error = receiver.recv(deadline()).await.unwrap();
+            assert_eq!(error.message.info, Payload::Info(REASON.into()));
+            let died = receiver.recv(deadline()).await.unwrap();
+            assert_eq!(
+                died.message.info,
+                Payload::Died(ExitReason::Error(REASON.into()))
+            );
+            held.extend([error, died]);
+        } else {
+            // Observe the pending error through its retained stage. A stop
+            // and resume must neither repeat the close nor drop the owner.
+            within(async {
+                loop {
+                    assert!(matches!(
+                        running
+                            .finish(Instant::now() + Duration::from_millis(10))
+                            .await,
+                        Err(owner::Error::Timeout)
+                    ));
+                    running.stop();
+                    let owner::Outcome::Interrupted {
+                        mut session,
+                        error: owner::Error::Stopped,
+                    } = running.finish(deadline()).await.unwrap()
+                    else {
+                        panic!("blocked local error lost its owner")
+                    };
+                    let reports = session.reports().unwrap();
+                    let closed = reports
+                        .history(100, Some(&["evt".into()]), Some(&["close".into()]))
+                        .len();
+                    assert!(closed <= 1);
+                    running = session.resume(deadline()).unwrap();
+                    if closed == 1 {
+                        break;
+                    }
+                }
+            })
+            .await;
+        }
+        let both = BOTH.with(Arc::clone);
+        timeout_at(deadline(), both.wait()).await.unwrap();
+        assert!(matches!(
+            running
+                .finish(Instant::now() + Duration::from_millis(20))
+                .await,
+            Err(owner::Error::Timeout)
+        ));
+        assert!(
+            budget.available().1 < OUT - 65000,
+            "paused peer must hold real outgoing frames"
+        );
+        drop(receiver);
+        // Retained messages keep almost the entire client budget charged.
+        // The peer must still receive its FIFO tail and exactly one error.
+        timeout(Duration::from_secs(5),async {
+            for i in 0..FRAMES {
+                let frame=remote.receive(deadline()).await.unwrap();
+                assert!(matches!(frame.message().unwrap(),codec::Message::Inband{channel_id,info,..}
+                    if channel_id==binding.channel && info.len()==65000 && info.iter().all(|byte| *byte==i)));
+            }
+            let frame=remote.receive(deadline()).await.unwrap();
+            assert!(matches!(frame.message().unwrap(),codec::Message::Error(m)
+                if m.channel_id==binding.channel && m.data==REASON.as_bytes()));
+            failure::failed(&mut running,Some(REASON)).await;
+            assert!(remote.receive(deadline()).await.is_err());
+        }).await.expect("dropped client stranded restored owner");
+        drop(held);
+        let (restored, _) = handle
+            .restore_channel_session(id, token, deadline())
+            .await
+            .unwrap();
+        assert_eq!(
+            restored.state.serialize(Default::default()).unwrap(),
+            before
+        );
+        within(async {
+            while budget.available() != (OUT, OUT) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
     }
 }

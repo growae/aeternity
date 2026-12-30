@@ -130,20 +130,11 @@ impl Session {
             let weight = report.info.bytes() + report.tag.len() + 256;
             let report = Arc::new(report);
             logged = Some(self.prepare_reattachment_report(report.clone(), weight)?);
-            let bytes = timeout_at(
-                deadline,
-                self.bytes.clone().acquire_many_owned(weight as u32),
-            )
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|_| Error::Closed)?;
-            let slot = timeout_at(deadline, attachment.sender.clone().reserve_owned())
-                .await
-                .map_err(|_| Error::Timeout)?;
+            let slot = reserve_delivery(&self.bytes, &attachment.sender, weight, deadline).await?;
             self.check_owner()?;
             // A dead native PID still accepts monitoring and logging; its DOWN
             // is handled next. A closed candidate likewise remains observable.
-            if let Ok(slot) = slot {
+            if let Some((slot, bytes)) = slot {
                 slot.send(Received {
                     message: report,
                     _bytes: bytes,

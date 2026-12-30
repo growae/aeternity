@@ -1065,3 +1065,123 @@ mod transient {
         assert_eq!(session.bytes.available_permits(), BYTES);
     }
 }
+
+async fn lose_target<T>(
+    work: impl std::future::Future<Output = Result<T, Error>>,
+    rx: Receiver,
+    credits: &Semaphore,
+) -> T {
+    tokio::pin!(work);
+    tokio::select! {
+        biased;
+        _=&mut work=>panic!("work finished before client loss"),
+        _=std::future::ready(())=>(),
+    }
+    assert_eq!(credits.available_permits(), 0);
+    drop(rx);
+    let value = tokio::select! {
+        biased;
+        result=&mut work=>result.unwrap(),
+        _=std::future::ready(())=>panic!("closed client still waits on retained report bytes"),
+    };
+    assert_eq!(credits.available_permits(), 1);
+    value
+}
+
+fn held_reports(session: &Session) -> (Arc<Semaphore>, OwnedSemaphorePermit) {
+    let bytes = session.bytes.clone();
+    let held = bytes
+        .clone()
+        .try_acquire_many_owned((BYTES - 1) as u32)
+        .unwrap();
+    (bytes, held)
+}
+
+#[tokio::test]
+async fn restored_client_drop_keeps_one_report_and_the_original_monitor() {
+    let (mut session, rx) = Session::new(Policy::default(), None).unwrap();
+    let id = rx.id();
+    let (bytes, held) = held_reports(&session);
+    let work = session.report("info", Payload::Info("timeout".into()), None, deadline());
+    assert!(!lose_target(work, rx, &bytes).await);
+    assert_eq!(session.client_id(), Some(id));
+    assert!(!session.connected());
+    assert_eq!(session.history(10, None, None).len(), 1);
+    session.observe_client_down(true);
+    session.observe_client_down(true);
+    assert_eq!(
+        session
+            .history(10, Some(&["disconnect".into()]), None)
+            .len(),
+        1
+    );
+    drop(held);
+    assert_eq!(bytes.available_permits(), BYTES);
+}
+
+#[tokio::test]
+async fn restored_client_drop_wakes_terminal_death_and_snapshot_independently() {
+    for info in [true, false] {
+        let mut policy = Policy::default();
+        policy.flags.set("debug", true).unwrap();
+        policy.flags.set("info", info).unwrap();
+        let (mut session, rx) = Session::new(policy, None).unwrap();
+        session
+            .log_closed_timeout(Some("reestablish_init"))
+            .unwrap();
+        let (bytes, held) = held_reports(&session);
+        lose_target(
+            session.terminate(ExitReason::Atom("normal".into()), deadline()),
+            rx,
+            &bytes,
+        )
+        .await;
+        drop(held);
+        assert_eq!(bytes.available_permits(), BYTES);
+    }
+}
+
+#[tokio::test]
+async fn restored_client_drop_wakes_only_the_intended_replacement() {
+    let token = cache::Token::from_bytes([7; 32]);
+    let (mut session, old) = Session::new(Policy::default(), Some(token.clone())).unwrap();
+    session.disconnect();
+    let (target, rx) = Attachment::new().unwrap();
+    let id = target.id();
+    let (bytes, held) = held_reports(&session);
+    lose_target(
+        session.reattach("reestablish_init", None, target, token, deadline()),
+        rx,
+        &bytes,
+    )
+    .await;
+    assert_eq!(session.client_id(), Some(id));
+    assert!(!session.connected());
+    assert_eq!(session.history(10, None, None).len(), 2);
+    drop((old, held));
+    assert_eq!(bytes.available_permits(), BYTES);
+}
+
+#[tokio::test]
+async fn restored_client_drop_finishes_a_pending_request_without_redirecting_it() {
+    let (mut session, original) = Session::new(Policy::default(), None).unwrap();
+    stage(&mut session, Source::Unsigned, false).unwrap();
+    let (next, mut other) = Attachment::new().unwrap();
+    session.sender = next.sender.clone();
+    session.client_id = next.id();
+    let (bytes, held) = held_reports(&session);
+    assert!(
+        !lose_target(
+            session.deliver_signature_request(deadline()),
+            original,
+            &bytes
+        )
+        .await
+    );
+    assert!(!session.deliver_signature_request(deadline()).await.unwrap());
+    assert!(session.signing.as_ref().unwrap().dispatched);
+    assert_eq!(session.history(10, None, None).len(), 1);
+    assert!(other.0.try_recv().is_err());
+    drop(held);
+    assert_eq!(bytes.available_permits(), BYTES);
+}

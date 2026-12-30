@@ -190,6 +190,26 @@ impl Monitor {
         self.0.closed().await;
     }
 }
+// A dropped mailbox is observable even if consumers retain previously
+// delivered envelopes and all their byte credits. Watch the actual target,
+// which can differ from the current client during a handoff.
+async fn reserve_delivery(
+    credits: &Arc<Semaphore>,
+    target: &mpsc::Sender<Received>,
+    weight: usize,
+    deadline: Instant,
+) -> Result<Option<(mpsc::OwnedPermit<Received>, OwnedSemaphorePermit)>, Error> {
+    let bytes = tokio::select! {
+        biased;
+        _=target.closed()=>return Ok(None),
+        result=timeout_at(deadline,credits.clone().acquire_many_owned(weight as u32))=>
+            result.map_err(|_|Error::Timeout)?.map_err(|_|Error::Closed)?,
+    };
+    let slot = timeout_at(deadline, target.clone().reserve_owned())
+        .await
+        .map_err(|_| Error::Timeout)?;
+    Ok(slot.ok().map(|slot| (slot, bytes)))
+}
 impl Receiver {
     pub fn id(&self) -> ClientId {
         self.1
@@ -686,20 +706,11 @@ impl Session {
         };
         let mut sent = false;
         if prepared.send {
-            let bytes = timeout_at(
-                deadline,
-                self.bytes.clone().acquire_many_owned(weight as u32),
-            )
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|_| Error::Closed)?;
-            let reserved = timeout_at(deadline, self.sender.clone().reserve_owned())
-                .await
-                .map_err(|_| Error::Timeout)?;
+            let reserved = reserve_delivery(&self.bytes, &self.sender, weight, deadline).await?;
             self.check_owner()?;
             // A failed report send does not consume the native client monitor.
             // Keep its identity until the lifecycle handles the disconnect.
-            if let Ok(slot) = reserved {
+            if let Some((slot, bytes)) = reserved {
                 slot.send(Received {
                     message: report,
                     _bytes: bytes,

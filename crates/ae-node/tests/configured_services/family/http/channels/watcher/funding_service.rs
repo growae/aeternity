@@ -571,6 +571,23 @@ async fn run_inner(case: Case) {
     let mut handle = running.handle();
     ready(&mut handle).await;
     mine(&handle, Kind::Key).await;
+    if matches!(case, Case::Reconnect(reconnect::Case::SocketPressure(true))) {
+        // Consume one nonce before opening the other channel.
+        let mut spend =
+            ae_tx::Spend::new(payer().public_key(), Id::new(IdTag::Account, [43; 32])).unwrap();
+        spend.set_nonce(1.into());
+        spend.set_amount(7.into());
+        spend.set_fee(100_000_000_000_000u64.into());
+        let mut raw = network.signing_prefix(false);
+        raw.extend(spend.encode());
+        let tx = SignedTransaction::new(
+            Transaction::new(TransactionLeaf::Spend(spend)),
+            vec![payer().sign(&raw)],
+        );
+        admit(&handle, Arc::new(tx)).await;
+        mine(&handle, Kind::Micro).await;
+        mine(&handle, Kind::Key).await;
+    }
     // Ceres starts at 1 and funding adds one key. Start closing cases
     // at 5 to retain the two-key solo lock. The peer boundary case starts
     // at 4 and resends the same proposal once activation reaches depth.

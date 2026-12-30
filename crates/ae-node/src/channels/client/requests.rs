@@ -193,20 +193,11 @@ impl Session {
             return Ok(false);
         };
         let weight = pending.request.weight() + pending.envelope.tag.len() + 256;
-        let bytes = timeout_at(
-            deadline,
-            self.bytes.clone().acquire_many_owned(weight as u32),
-        )
-        .await
-        .map_err(|_| Error::Timeout)?
-        .map_err(|_| Error::Closed)?;
-        let reserved = timeout_at(deadline, sender.reserve_owned())
-            .await
-            .map_err(|_| Error::Timeout)?;
+        let reserved = reserve_delivery(&self.bytes, &sender, weight, deadline).await?;
         self.check_owner()?;
         let pending = self.signing.as_mut().expect("retained signing stage");
         let sent = match reserved {
-            Ok(slot) => {
+            Some((slot, bytes)) => {
                 slot.send(Received {
                     message: pending.envelope.clone(),
                     _bytes: bytes,
@@ -215,7 +206,7 @@ impl Session {
             }
             // Sending to a terminated native pid is a completed send attempt;
             // do not redirect it or infer an automatic signature response.
-            Err(_) => false,
+            None => false,
         };
         pending.dispatched = true;
         Ok(sent)
