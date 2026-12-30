@@ -379,6 +379,16 @@ impl runtime::Handle {
     }
 }
 impl Session {
+    #[cfg(feature = "test-support")]
+    pub fn pending_responder_report_peer_running(&self) -> Option<bool> {
+        if self.role == Role::Responder && self.stage == Stage::Report {
+            self.transport
+                .as_ref()
+                .map(|peer| peer.sender().is_running())
+        } else {
+            None
+        }
+    }
     pub fn reports(&mut self) -> Option<&mut client::Session> {
         if let Some(recovered) = &mut self.recovered {
             Some(&mut recovered.restored.reports)
@@ -495,16 +505,13 @@ impl Session {
                     self.retire_waiting().await;
                     Outcome::Failed(error)
                 }
-                // A peer that received our reestablish request can disconnect
-                // without acknowledging it. This is aesc_fsm:reestablish_init's
-                // disconnect cast. Listener and connection setup failures still
-                // follow their own recovery paths.
-                Err(error @ Error::Opening(opening::Error::Closed))
-                    if self.role == Role::Initiator && self.stage == Stage::Receive =>
-                {
+                // A disconnect during either side of reestablishment retires
+                // the restored owner. Keep setup failures and local timeouts
+                // on their own recovery paths.
+                Err(error) if stopped_by_peer(self.role, self.stage, &error) => {
                     self.recovered
                         .as_mut()
-                        .expect("acknowledgement wait owns the recovered channel")
+                        .expect("acknowledgement exchange owns the recovered channel")
                         .restored
                         .reports
                         .observe_peer_down(ae_channels::lifecycle::Disconnect::Stop);
@@ -1357,6 +1364,24 @@ impl std::fmt::Debug for ResumeFailure {
             .field("error", &self.error)
             .finish_non_exhaustive()
     }
+}
+
+fn stopped_by_peer(role: Role, stage: Stage, error: &Error) -> bool {
+    // A closed sender fails before admission in Ack. A lost write
+    // receipt moves Ack to Failed. Neither confirms delivery or permits
+    // promotion to a live owner. Both are terminal peer disconnects.
+    matches!(
+        (role, stage, error),
+        (
+            Role::Initiator,
+            Stage::Receive,
+            Error::Opening(opening::Error::Closed)
+        ) | (
+            Role::Responder,
+            Stage::Ack | Stage::Failed,
+            Error::Peer(ae_channels::noise::session::Error::Closed)
+        )
+    )
 }
 
 async fn finish_write(

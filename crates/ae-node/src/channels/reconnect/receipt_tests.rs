@@ -137,6 +137,35 @@ async fn admitted_restart_losing_its_receipt_preserves_buffered_frames_before_di
 }
 
 #[tokio::test]
+async fn restored_responder_disconnect_after_ack_admission_keeps_the_receipt_failure() {
+    use super::stopped_by_peer;
+    let mut stage = Stage::Ack;
+    let mut pending: Option<Sending> =
+        Some(Box::pin(std::future::ready(Err(session::Error::Closed))));
+    let error = finish_write(
+        &mut stage,
+        &mut pending,
+        Instant::now() + Duration::from_secs(5),
+    )
+    .await
+    .unwrap_err();
+    assert!(pending.is_none() && stage == Stage::Failed);
+    assert!(matches!(error, Error::Peer(session::Error::Closed)));
+    assert!(stopped_by_peer(Role::Responder, stage, &error));
+    assert!(!stopped_by_peer(Role::Responder, Stage::Connect, &error));
+    assert!(!stopped_by_peer(Role::Initiator, Stage::Failed, &error));
+    for error in [session::Error::Timeout, session::Error::Capacity] {
+        for stage in [Stage::Ack, Stage::Failed] {
+            assert!(!stopped_by_peer(
+                Role::Responder,
+                stage,
+                &Error::Peer(error)
+            ));
+        }
+    }
+}
+
+#[tokio::test]
 async fn receipt_loss_does_not_confirm_an_ack_or_hide_a_write_timeout() {
     let deadline = Instant::now() + Duration::from_secs(5);
     for (mut stage, error) in [

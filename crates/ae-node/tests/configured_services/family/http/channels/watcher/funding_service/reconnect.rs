@@ -42,8 +42,13 @@ pub(super) enum Case {
     DecodeAck,
     DecodeBytes(&'static [u8]),
     LostChannel,
-    DecodeAckPolicy { info: bool, debug: bool },
+    DecodeAckPolicy {
+        info: bool,
+        debug: bool,
+    },
     BadRequest,
+    #[cfg(feature = "test-support")]
+    ResponderDisconnect,
     Rollback,
 }
 
@@ -56,6 +61,12 @@ impl Case {
             _ => None,
         }
     }
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn restored_responder_disconnect_before_ack_retires_with_peer_history() {
+    super::run(super::Case::Reconnect(Case::ResponderDisconnect)).await;
 }
 
 #[tokio::test]
@@ -172,6 +183,8 @@ pub(super) async fn run(
             failure::reports_on_restart(a.channel.cache(), true, info, debug).await
         }
         Case::BadRequest => failure::debug_on_restart(b.channel.cache(), true).await,
+        #[cfg(feature = "test-support")]
+        Case::ResponderDisconnect => failure::debug_on_restart(b.channel.cache(), true).await,
         _ => (),
     }
     let source_binding = if matches!(case, Case::CachedBinding | Case::CachedDefaultBinding) {
@@ -336,6 +349,172 @@ pub(super) async fn run(
         page_results: 1,
         ..Default::default()
     };
+    #[cfg(feature = "test-support")]
+    if matches!(case, Case::ResponderDisconnect) {
+        boxed_case(|| async {
+            use ae_node::channels::client::{Event, ExitReason, HistoryValue};
+
+            // Hold channel_reestablished behind 31 notices and fsm_up until
+            // the validated peer request and the transport exit are both visible.
+            let mut b = b;
+            for _ in 0..31 {
+                assert!(
+                    b.restored
+                        .reports
+                        .report("info", Payload::Info("hold".into()), None, deadline())
+                        .await
+                        .unwrap()
+                );
+            }
+            let address = listener.local_addr();
+            let mut running = handle
+                .start_channel_reconnect(b, Peer::Accept(listener), bt.clone(), config, deadline())
+                .unwrap();
+            let peer = ae_channels::opening::reconnect::connect(
+                address,
+                binding,
+                &admission,
+                budget.clone(),
+                Default::default(),
+                deadline(),
+            )
+            .await
+            .unwrap();
+            let request = codec::Message::ChannelReestablish(codec::Reestablish {
+                chain_hash: &binding.chain,
+                channel_id: &binding.channel,
+                tx: &raw,
+            });
+            peer.sender()
+                .try_send(&request, deadline())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+
+            // Pause the same owner at its blocked report. No request, listener
+            // or client is recreated while waiting for the callback.
+            let session = within(async {
+                loop {
+                    assert!(matches!(
+                        running
+                            .finish(Instant::now() + Duration::from_millis(10))
+                            .await,
+                        Err(owner::Error::Timeout)
+                    ));
+                    running.stop();
+                    let owner::Outcome::Interrupted {
+                        session,
+                        error: owner::Error::Stopped,
+                    } = running.finish(deadline()).await.unwrap()
+                    else {
+                        panic!("blocked responder report must retain its owner")
+                    };
+                    if let Some(live) = session.pending_responder_report_peer_running() {
+                        assert!(live);
+                        break session;
+                    }
+                    running = session.resume(deadline()).unwrap();
+                }
+            })
+            .await;
+            peer.shutdown().await;
+            within(async {
+                while session.pending_responder_report_peer_running() == Some(true) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            assert_eq!(session.pending_responder_report_peer_running(), Some(false));
+            for _ in 0..31 {
+                assert_eq!(
+                    bc.recv(deadline()).await.unwrap().message.info,
+                    Payload::Info("hold".into())
+                );
+            }
+            up(&mut bc, &bt).await;
+            let mut running = session.resume(deadline()).unwrap();
+            assert_eq!(
+                bc.recv(deadline()).await.unwrap().message.info,
+                Payload::Info("channel_reestablished".into())
+            );
+            assert!(
+                matches!(
+                    running.finish(deadline()).await.unwrap(),
+                    owner::Outcome::Failed(owner::Error::Peer(
+                        ae_channels::noise::session::Error::Closed
+                    ))
+                ),
+                "a closed responder transport cannot be retried or handed off"
+            );
+
+            let died = bc.recv(deadline()).await.unwrap().message;
+            assert_eq!(died.channel, Some(binding.channel));
+            assert_eq!(
+                died.info,
+                Payload::Died(ExitReason::Atom("disconnect".into()))
+            );
+            let snapshot = bc.recv(deadline()).await.unwrap().message;
+            let Payload::Log(rows) = &snapshot.info else {
+                panic!("missing disconnect history")
+            };
+            assert_eq!(rows.len(), 36);
+            assert_eq!(
+                rows.iter()
+                    .take(5)
+                    .map(|row| (row.entry.operation.as_str(), row.entry.tag.as_str()))
+                    .collect::<Vec<_>>(),
+                [
+                    ("evt", "close"),
+                    ("rcv", "disconnect"),
+                    ("rpt", "info"),
+                    ("rcv", "channel_reestablish"),
+                    ("rpt", "info")
+                ]
+            );
+            assert_eq!(
+                *rows[0].entry.value,
+                HistoryValue::Event(Event::CloseAtom("disconnect".into()))
+            );
+            assert_eq!(
+                *rows[1].entry.value,
+                HistoryValue::Event(Event::PeerDisconnected)
+            );
+            let HistoryValue::Peer(saved) = rows[3].entry.value.as_ref() else {
+                panic!("request")
+            };
+            assert_eq!(saved.message().unwrap(), request);
+            assert!(matches!(
+                bc.recv(deadline()).await,
+                Err(ae_node::channels::client::Error::Closed)
+            ));
+            assert!(
+                handle
+                    .channel_by_role(binding.channel, ae_channels::noise::Role::Responder)
+                    .unwrap()
+                    .is_none()
+            );
+            let (restored, _) = handle
+                .restore_channel_session(ids[1], bt, deadline())
+                .await
+                .unwrap();
+            assert_eq!(
+                restored.state.serialize(Default::default()).unwrap(),
+                before
+            );
+            drop(a);
+        })
+        .await;
+        manager.shutdown().await;
+        within(async {
+            while admission.admitted().unwrap() != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert_eq!(budget.available(), (8 << 20, 8 << 20));
+        return;
+    }
     if matches!(case, Case::ConflictBeforeAck) {
         boxed_case(|| async {
             // Of seven ordinary peer errors only four should survive to
