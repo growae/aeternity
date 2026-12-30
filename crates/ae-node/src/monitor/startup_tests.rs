@@ -1463,3 +1463,126 @@ async fn startup_observer_filter_on_chain_precedes_statistics_change() {
 async fn startup_observer_filter_statistics_sees_later_change() {
     assert_eq!(observer_selection(false, true).await, (0, 1, 1.into()));
 }
+
+async fn observer_restart_at(publication: PublicationState, recovery: bool) {
+    use test_support::StatisticsPoint;
+
+    let node = Node::start_with_cache(false, true, Some(false)).await;
+    let parent = continuity::Parent::default();
+    let issuer = Issuer::default();
+    if recovery {
+        issuer.recovery().unwrap();
+    }
+    let permit = issuer.bind().unwrap();
+    issuer.pending(&permit, recovery).unwrap();
+    let mut owner = node.owner(settings(false, true), permit.clone(), &parent);
+    let monitor = owner.handle();
+    // The candidate is prepared for A while the published cache still belongs to B.
+    set_observer_filter(&node, AccountPublicKey([42; 32]));
+    owner.bind(node.handle.clone());
+    until(|| monitor.status().revision.is_some()).await;
+    assert_eq!(monitor.status().publication, PublicationState::Pending);
+    let mut initializing = monitor.hold_next_statistics_initialization();
+    monitor
+        .statistics_probe()
+        .retire_next(StatisticsPoint::BeforeAcquisition);
+    node.block(Kind::Key).await;
+    within(initializing.entered()).await.unwrap();
+    let revision = node.database.view().unwrap().status().revision;
+    assert!(monitor.status().statistics.registering);
+    assert_eq!(monitor.status().statistics.restarts, 1);
+    if publication != PublicationState::Pending {
+        issuer.ready(&permit).unwrap();
+    }
+    if publication == PublicationState::Active {
+        // Commit before the restarted worker takes its snapshot. It must now use B.
+        issuer.commit().unwrap();
+    } else {
+        assert_eq!(
+            within(monitor.single_transaction()).await,
+            Err(Error::Unavailable)
+        );
+    }
+    assert_eq!(monitor.status().publication, publication);
+    initializing.release().unwrap();
+    until(|| {
+        let status = monitor.status();
+        status.revision == Some(revision) && !status.statistics.registering
+    })
+    .await;
+    // Change the cache only after the worker captured its filter.
+    set_observer_filter(&node, signer().public_key());
+    if publication == PublicationState::Pending {
+        issuer.ready(&permit).unwrap();
+    }
+    if publication != PublicationState::Active {
+        issuer.commit().unwrap();
+    }
+    assert_eq!(monitor.status().publication, PublicationState::Active);
+    let hash = within(monitor.single_transaction()).await.unwrap();
+    node.block(Kind::Micro).await;
+    node.block(Kind::Key).await;
+    let revision = node.database.view().unwrap().status().revision;
+    until(|| monitor.status().revision == Some(revision)).await;
+    assert!(
+        node.database
+            .view()
+            .unwrap()
+            .location(hash)
+            .unwrap()
+            .is_some()
+    );
+    let status = monitor.status();
+    let total = generation_max(&node, "total");
+    let matching = generation_max(&node, "monitoring");
+    within(owner.finish()).await.unwrap();
+    node.stop().await;
+    assert!(monitor.status().joined && monitor.status().statistics.joined);
+    assert_eq!(
+        (
+            status.submitted,
+            status.confirmed,
+            status.queued,
+            status.expired
+        ),
+        (1, 1, 0, 0)
+    );
+    assert_eq!(
+        (
+            status.statistics.restarts,
+            status.statistics.initialization_failures
+        ),
+        (1, 0)
+    );
+    assert_eq!(total, 1.into());
+    let expected = if publication == PublicationState::Active {
+        0u64
+    } else {
+        1
+    };
+    assert_eq!(
+        matching,
+        expected.into(),
+        "statistics used the wrong account at {publication:?} initialization"
+    );
+}
+
+#[tokio::test]
+async fn startup_observer_restart_pending_uses_staged_filter() {
+    observer_restart_at(PublicationState::Pending, false).await;
+}
+
+#[tokio::test]
+async fn startup_observer_restart_ready_uses_staged_filter() {
+    observer_restart_at(PublicationState::Ready, false).await;
+}
+
+#[tokio::test]
+async fn startup_observer_restart_recovery_uses_staged_filter() {
+    observer_restart_at(PublicationState::Ready, true).await;
+}
+
+#[tokio::test]
+async fn startup_observer_restart_active_reads_published_filter() {
+    observer_restart_at(PublicationState::Active, false).await;
+}

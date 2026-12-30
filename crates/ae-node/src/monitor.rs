@@ -185,6 +185,24 @@ impl Handle {
         status.outstanding_commands = self.command_credits.load(Ordering::Acquire);
         status
     }
+    // The previous runtime's cache remains visible until a replacement
+    // commits. Every observer initialization, including a supervised restart,
+    // must select the staged account until this owner's permit becomes active.
+    fn observer_account(
+        &self,
+        parent: &runtime::Handle,
+        staged: ae_types::AccountPublicKey,
+    ) -> Result<Option<ae_types::AccountPublicKey>, Error> {
+        match (
+            &parent.information.configuration,
+            self.publication_permit.state(),
+        ) {
+            (Some(source), PublicationState::Active) => source
+                .monitoring_statistics_account()
+                .map_err(Error::Configuration),
+            _ => Ok(Some(staged)),
+        }
+    }
     fn publication_active(&self) -> Result<(), Error> {
         match self.publication_permit.state() {
             PublicationState::Active => Ok(()),
@@ -638,16 +656,10 @@ impl Engine {
         pending: &mut metrics::Registration,
     ) -> std::task::Poll<Result<(), Error>> {
         // Each native observer selects its public account once, after its
-        // own metric group succeeds. An unpublished reload still sees the
-        // previous runtime's cache and must use its staged inputs instead.
-        let account = || match (
-            &self.parent.information.configuration,
-            self.state.publication_permit.state(),
-        ) {
-            (Some(source), PublicationState::Active) => source
-                .monitoring_statistics_account()
-                .map_err(Error::Configuration),
-            _ => Ok(Some(self.settings.public_key)),
+        // own metric group succeeds. Check the permit at each boundary.
+        let account = || {
+            self.state
+                .observer_account(&self.parent, self.settings.public_key)
         };
         std::task::ready!(self.metrics.poll_observers(pending, || {
             self.accounts.on_chain = account()?;
@@ -676,13 +688,10 @@ impl Engine {
             self.registration = None;
             #[cfg(feature = "test-support")]
             self.state.statistics_initialization.before_observation();
-            let account =
-                registration.and_then(|()| match &self.parent.information.configuration {
-                    Some(source) => source
-                        .monitoring_statistics_account()
-                        .map_err(Error::Configuration),
-                    None => Ok(Some(self.settings.public_key)),
-                });
+            let account = registration.and_then(|()| {
+                self.state
+                    .observer_account(&self.parent, self.settings.public_key)
+            });
             if self
                 .statistics
                 .registration_done(account, &mut self.restarts, Instant::now)
