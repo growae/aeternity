@@ -51,7 +51,7 @@ impl Drop for TimerSlot {
 #[derive(Default)]
 pub(super) struct Timers {
     starts: VecDeque<(Instant, TimerSlot)>,
-    deadlines: std::collections::BTreeMap<Instant, Vec<(TimerSlot, bool)>>,
+    deadlines: std::collections::BTreeMap<Instant, VecDeque<TimerSlot>>,
     active: Option<TimerSlot>,
 }
 impl Timers {
@@ -66,28 +66,18 @@ impl Timers {
             .first_key_value()
             .map(|(&deadline, _)| deadline)
     }
-    // Start runs on the serial publisher and sends post_tx to itself. Singles
-    // already waiting when Start runs precede that new post. Earlier posts
-    // already in the mailbox keep their place ahead of newer Singles.
-    pub fn precedes(&self, single: Option<Instant>, prefer_periodic: bool) -> bool {
-        let Some(arrived) = single else { return true };
-        self.deadlines
-            .first_key_value()
-            .is_some_and(|(&deadline, posts)| {
-                if posts.last().is_some_and(|(_, continuous)| *continuous) {
-                    prefer_periodic
-                } else {
-                    deadline < arrived
-                }
-            })
+    // Each Start generates a self-post behind callers already waiting.
+    // Even a zero-delay renewal enters the mailbox at completion, after
+    // older Singles and before later arrivals. A tied Single goes first.
+    pub fn precedes(&self, single: Option<Instant>) -> bool {
+        self.next()
+            .is_some_and(|due| single.is_none_or(|at| due < at))
     }
-    // A Start behind an older post must not generate its own post yet.
-    // A Single arriving during that older post still precedes the new post.
-    // Zero-interval publishing keeps the bounded alternation policy.
-    fn start_ready(&self, continuous: bool, single: Option<Instant>) -> bool {
+    // A Start behind an older post or Single must not generate its own
+    // post yet. Callers arriving during that work still precede the post.
+    fn start_ready(&self, single: Option<Instant>) -> bool {
         self.starts.front().is_some_and(|(arrived, _)| {
-            self.next().is_none_or(|due| *arrived <= due)
-                && (continuous || single.is_none_or(|at| *arrived <= at))
+            self.next().is_none_or(|due| *arrived <= due) && single.is_none_or(|at| *arrived <= at)
         })
     }
     // Return true when another batch of earlier Starts must be processed
@@ -95,22 +85,21 @@ impl Timers {
     pub fn activate(
         &mut self,
         now: Instant,
-        continuous: bool,
         single: Option<Instant>,
         mut register: impl FnMut(),
     ) -> bool {
         for _ in 0..8 {
-            if !self.start_ready(continuous, single) {
+            if !self.start_ready(single) {
                 return false;
             }
             let (_, slot) = self.starts.pop_front().expect("ready Start");
             register();
-            self.deadlines
-                .entry(now)
-                .or_default()
-                .push((slot, continuous));
+            self.deadlines.entry(now).or_default().push_back(slot);
         }
-        self.start_ready(continuous, single)
+        self.start_ready(single)
+    }
+    pub fn became_due(&self, since: Instant, now: Instant) -> bool {
+        self.next().is_some_and(|due| since <= due && due <= now)
     }
     pub fn take_due(&mut self, now: Instant) -> bool {
         if self.active.is_some() {
@@ -122,7 +111,7 @@ impl Timers {
         if *entry.key() > now {
             return false;
         }
-        self.active = entry.get_mut().pop().map(|(slot, _)| slot);
+        self.active = entry.get_mut().pop_front();
         if entry.get().is_empty() {
             entry.remove();
         }
@@ -130,16 +119,15 @@ impl Timers {
     }
     pub fn complete(
         &mut self,
-        deadline: impl FnOnce() -> Result<(Instant, bool), Error>,
+        deadline: impl FnOnce() -> Result<Instant, Error>,
     ) -> Result<(), Error> {
         // Singles and stopped jobs do not read the live interval. Receipt
         // recovery retains the same slot until the coordinator joins its job.
         if let Some(slot) = self.active.take() {
-            let (at, continuous) = deadline()?;
             self.deadlines
-                .entry(at)
+                .entry(deadline()?)
                 .or_default()
-                .push((slot, continuous));
+                .push_back(slot);
         }
         Ok(())
     }
@@ -466,14 +454,14 @@ mod tests {
             timers.start(start, TimerSlot::reserve(&slots).unwrap());
         }
         let mut registrations = 0;
-        timers.activate(start, false, None, || registrations += 1);
+        timers.activate(start, None, || registrations += 1);
         assert_eq!(registrations, 3);
         for second in [50, 20, 20] {
             assert_eq!(timers.next(), Some(start));
             assert!(timers.take_due(start));
             assert!(!timers.take_due(start));
             timers
-                .complete(|| Ok((start + Duration::from_secs(second), false)))
+                .complete(|| Ok(start + Duration::from_secs(second)))
                 .unwrap();
         }
         let early = start + Duration::from_secs(20);
@@ -487,7 +475,7 @@ mod tests {
         );
         assert_eq!(slots.load(Ordering::Acquire), 2);
         assert!(timers.take_due(early));
-        timers.complete(|| Ok((late, false))).unwrap();
+        timers.complete(|| Ok(late)).unwrap();
         assert_eq!(timers.next(), Some(late));
         assert!(!timers.take_due(late - Duration::from_nanos(1)));
         assert!(timers.take_due(late));
@@ -498,7 +486,7 @@ mod tests {
         timers
             .complete(|| panic!("stale completion must not read the interval"))
             .unwrap();
-        timers.activate(late, false, None, || ());
+        timers.activate(late, None, || ());
         assert!(timers.take_due(late));
         drop(timers);
         assert_eq!(slots.load(Ordering::Acquire), 0);
@@ -512,18 +500,70 @@ mod tests {
         let after = at + Duration::from_nanos(1);
         let before = at - Duration::from_nanos(1);
         timers.start(at, TimerSlot::reserve(&slots).unwrap());
-        timers.activate(at, false, None, || ());
-        assert!(!timers.precedes(Some(before), true));
-        assert!(!timers.precedes(Some(at), true));
-        assert!(timers.precedes(Some(after), false));
+        timers.activate(at, None, || ());
+        assert!(!timers.precedes(Some(before)));
+        assert!(!timers.precedes(Some(at)));
+        assert!(timers.precedes(Some(after)));
         assert!(timers.take_due(at));
-        timers.complete(|| Ok((after, true))).unwrap();
-        assert!(timers.precedes(Some(before), true));
-        assert!(!timers.precedes(Some(after), false));
+        timers.complete(|| Ok(after)).unwrap();
+        assert!(!timers.precedes(Some(before)));
+        assert!(!timers.precedes(Some(after)));
         assert!(!timers.take_due(at));
         assert!(timers.take_due(after));
-        timers.complete(|| Ok((after, false))).unwrap();
-        assert!(!timers.precedes(Some(before), true));
+        timers.complete(|| Ok(after)).unwrap();
+        assert!(!timers.precedes(Some(before)));
+    }
+
+    #[test]
+    fn periodic_timer_zero_renewal_cannot_pass_a_coincident_post_or_waiting_single() {
+        let first = Arc::new(AtomicUsize::new(0));
+        let second = Arc::new(AtomicUsize::new(0));
+        let mut timers = Timers::default();
+        let at = Instant::now();
+        let later = at + Duration::from_nanos(1);
+        timers.start(at, TimerSlot::reserve(&first).unwrap());
+        timers.start(at, TimerSlot::reserve(&second).unwrap());
+        assert!(!timers.activate(at, None, || ()));
+        // Even at a fixed clock, each ready post gets one turn before a
+        // same-deadline renewal. A failed renewal drops only that slot.
+        assert!(timers.take_due(at));
+        timers.complete(|| Ok(at)).unwrap();
+        assert!(timers.take_due(at));
+        assert_eq!(
+            timers.complete(|| Err(Error::Unavailable)),
+            Err(Error::Unavailable)
+        );
+        assert_eq!(first.load(Ordering::Acquire), 1);
+        assert_eq!(second.load(Ordering::Acquire), 0);
+        assert!(timers.precedes(Some(later)));
+        assert!(timers.take_due(later));
+        timers.complete(|| Ok(later)).unwrap();
+        assert!(!timers.precedes(Some(later)));
+        assert!(timers.precedes(Some(later + Duration::from_nanos(1))));
+        timers.stop();
+        assert_eq!(first.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn periodic_timer_only_newly_due_posts_can_wait_for_another_command_drain() {
+        let slots = Arc::new(AtomicUsize::new(0));
+        let mut timers = Timers::default();
+        let at = Instant::now();
+        let ns = Duration::from_nanos(1);
+        timers.start(at, TimerSlot::reserve(&slots).unwrap());
+        timers.activate(at, None, || ());
+        assert!(timers.became_due(at, at));
+        assert!(!timers.became_due(at + ns, at + ns));
+        assert!(timers.take_due(at + ns));
+        let due = at + Duration::from_secs(1);
+        timers.complete(|| Ok(due)).unwrap();
+        assert!(!timers.became_due(at, due - ns));
+        assert!(timers.became_due(at, due));
+        assert!(timers.became_due(due, due + ns));
+        // New commands arriving on every poll cannot extend this deferral.
+        assert!(!timers.became_due(due + ns, due + ns * 2));
+        assert!(timers.take_due(due + ns * 2));
+        assert!(!timers.became_due(at, due + ns * 3));
     }
 
     #[test]
@@ -535,7 +575,7 @@ mod tests {
             timers.start(now, TimerSlot::reserve(&slots).unwrap());
         }
         let mut registered = 0;
-        assert!(timers.activate(now, false, None, || registered += 1));
+        assert!(timers.activate(now, None, || registered += 1));
         assert_eq!(registered, 8);
         assert!(timers.take_due(now));
         assert!(matches!(TimerSlot::reserve(&slots), Err(Error::Capacity)));
@@ -543,9 +583,9 @@ mod tests {
         assert!(!timers.running());
         assert_eq!(slots.load(Ordering::Acquire), 0);
         timers.start(now, TimerSlot::reserve(&slots).unwrap());
-        timers.activate(now, false, None, || ());
+        timers.activate(now, None, || ());
         assert!(timers.take_due(now));
-        timers.complete(|| Ok((now, true))).unwrap();
+        timers.complete(|| Ok(now)).unwrap();
         assert!(timers.take_due(now));
         // Shutdown also releases all slots, including active and unregistered.
         timers.start(now, TimerSlot::reserve(&slots).unwrap());
@@ -561,23 +601,23 @@ mod tests {
         let ns = Duration::from_nanos(1);
         let mut registrations = 0;
         timers.start(at, TimerSlot::reserve(&slots).unwrap());
-        timers.activate(at, false, None, || registrations += 1);
+        timers.activate(at, None, || registrations += 1);
         timers.start(at + ns, TimerSlot::reserve(&slots).unwrap());
-        timers.activate(at + ns, false, None, || registrations += 1);
+        timers.activate(at + ns, None, || registrations += 1);
         assert_eq!(registrations, 1);
         assert!(timers.take_due(at + ns));
         let single = at + ns * 2;
         let later = at + ns * 3;
         let renewal = at + Duration::from_secs(3600);
-        timers.complete(|| Ok((renewal, false))).unwrap();
+        timers.complete(|| Ok(renewal)).unwrap();
         timers.start(later, TimerSlot::reserve(&slots).unwrap());
-        timers.activate(later, false, Some(single), || registrations += 1);
+        timers.activate(later, Some(single), || registrations += 1);
         assert_eq!(registrations, 2);
         assert_eq!(timers.next(), Some(later));
-        assert!(!timers.precedes(Some(single), true));
+        assert!(!timers.precedes(Some(single)));
         assert!(timers.take_due(later));
-        timers.complete(|| Ok((renewal, false))).unwrap();
-        timers.activate(later + ns, false, None, || registrations += 1);
+        timers.complete(|| Ok(renewal)).unwrap();
+        timers.activate(later + ns, None, || registrations += 1);
         assert_eq!(registrations, 3);
         assert_eq!(timers.next(), Some(later + ns));
         timers.stop();

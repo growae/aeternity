@@ -484,6 +484,194 @@ async fn publisher_frontier(monitor: &monitor::Handle, submitted: u64) -> monito
 
 #[cfg(feature = "test-support")]
 #[tokio::test]
+async fn zero_interval_newly_arrived_single_precedes_renewal_after_command_drain() {
+    use monitor::test_support::PublicationPoint;
+    let lab = lab(false, true);
+    let running = launch(&lab).await;
+    let monitor = running.handle().monitoring().unwrap();
+    patch(&running, json!({"interval":0}));
+    // The owner already drained the channel and joined the first child.
+    // The receipt is real but its timer has not yet been scheduled.
+    let mut joined = monitor.hold_next_publisher_completion();
+    monitor.start_publishing().unwrap();
+    within(joined.entered()).await.unwrap();
+    assert_eq!(monitor.status().publication_attempts, 1);
+    assert_eq!(monitor.status().submitted, 0);
+    let mut single = Box::pin(monitor.single_transaction());
+    poll_pending(single.as_mut()).await;
+    assert_eq!(monitor.status().outstanding_commands, 1);
+    let probe = monitor.publication_probe();
+    let mut second = probe.hold_next(PublicationPoint::BeforeAdmission);
+    joined.release().unwrap();
+    within(second.entered()).await.unwrap();
+    let first = monitor.status().last_transaction.unwrap();
+    transaction(&running, first, A, 1).await;
+    poll_pending(single.as_mut()).await;
+    // Only the next periodic receipt uses the long interval. The zero
+    // renewal is already queued and must follow this earlier caller.
+    patch(&running, json!({"interval":3_600_000}));
+    let mut third = probe.hold_next(PublicationPoint::BeforeAdmission);
+    second.release().unwrap();
+    within(third.entered()).await.unwrap();
+    let status = monitor.status();
+    assert_eq!(status.submitted, 2);
+    assert_eq!(status.outstanding_commands, 0, "Single must own nonce 2");
+    let hash = within(single).await.unwrap();
+    assert_eq!(status.last_transaction, Some(hash));
+    assert_ne!(first, hash);
+    transaction(&running, hash, A, 2).await;
+    third.release().unwrap();
+    let status = publisher_frontier(&monitor, 3).await;
+    assert_eq!(
+        (status.publication_attempts, status.submitted, status.queued),
+        (3, 3, 3)
+    );
+    assert!(status.publishing && !status.publication_in_flight && status.failure.is_none());
+    let last = status.last_transaction.unwrap();
+    assert!(last != first && last != hash);
+    transaction(&running, last, A, 3).await;
+    monitor.stop_publishing().unwrap();
+    until(|| !monitor.status().publishing && monitor.status().outstanding_commands == 0).await;
+    stop(running).await;
+    assert!(monitor.status().joined && monitor.status().publisher_joined);
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn zero_interval_at_launch_does_not_prioritize_new_starts_after_a_live_update() {
+    ordered_renewals(IntervalChange::LaunchZero).await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn zero_interval_live_renewal_stays_between_earlier_and_later_singles() {
+    ordered_renewals(IntervalChange::LiveZero).await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn zero_interval_full_fifo_advances_both_classes_while_singles_are_replenished() {
+    ordered_renewals(IntervalChange::FullQueue).await;
+}
+
+#[cfg(feature = "test-support")]
+#[derive(Clone, Copy)]
+enum IntervalChange {
+    LaunchZero,
+    LiveZero,
+    FullQueue,
+}
+
+#[cfg(feature = "test-support")]
+async fn ordered_renewals(case: IntervalChange) {
+    use monitor::test_support::PublicationPoint;
+    use std::collections::VecDeque;
+    const LONG: u64 = 3_600_000;
+    let (initial, periodic, total): (u64, &[u64], u64) = match case {
+        IntervalChange::LaunchZero => (0, &[1, 5, 6], 6),
+        IntervalChange::LiveZero => (LONG, &[1, 5], 6),
+        IntervalChange::FullQueue => (0, &[1, 10], 16),
+    };
+    let lab = lab(false, true);
+    let mut config = lab.config();
+    config["monitoring"]["publisher"]["interval"] = json!(initial);
+    config["mempool"] = json!({"nonce_offset":32});
+    lab.write("node.json", &config);
+    let running = launch(&lab).await;
+    let monitor = running.handle().monitoring().unwrap();
+    let probe = monitor.publication_probe();
+    let mut held = Some(probe.hold_next(PublicationPoint::BeforeReceipt));
+    monitor.start_publishing().unwrap();
+    within(held.as_mut().unwrap().entered()).await.unwrap();
+    if matches!(case, IntervalChange::LaunchZero) {
+        monitor.start_publishing().unwrap();
+        monitor.start_publishing().unwrap();
+    }
+    until(|| monitor.status().outstanding_commands == 0 && monitor.status().publishing).await;
+    let mut singles = VecDeque::new();
+    let mut accepted = Vec::new();
+    for nonce in 1..=total {
+        // Hold the first receipt and each later admission. A zero renewal
+        // belongs behind queued callers and ahead of subsequent arrivals.
+        let arrivals = match (case, nonce) {
+            (IntervalChange::FullQueue, 1) => 8,
+            (_, 1) => 3,
+            (IntervalChange::LiveZero, 2) | (IntervalChange::FullQueue, 3..=8) => 1,
+            _ => 0,
+        };
+        for _ in 0..arrivals {
+            let mut single = Box::pin(monitor.single_transaction());
+            poll_pending(single.as_mut()).await;
+            singles.push_back(single);
+        }
+        assert_eq!(monitor.status().outstanding_commands, singles.len());
+        if singles.len() == 8 {
+            assert_eq!(
+                within(monitor.single_transaction()).await,
+                Err(monitor::Error::Busy)
+            );
+            assert_eq!(monitor.start_publishing(), Err(monitor::Error::Busy));
+        }
+        let interval = match (case, nonce) {
+            (IntervalChange::LiveZero, 1) => Some(0),
+            (IntervalChange::LiveZero, 2)
+            | (IntervalChange::LaunchZero, 1)
+            | (IntervalChange::FullQueue, 10) => Some(LONG),
+            _ => None,
+        };
+        if let Some(value) = interval {
+            patch(&running, json!({"interval":value}));
+        }
+        let mut next = (nonce < total).then(|| probe.hold_next(PublicationPoint::BeforeAdmission));
+        held.take().unwrap().release().unwrap();
+        let status = publisher_frontier(&monitor, nonce).await;
+        assert_eq!(
+            status.publication_in_flight,
+            nonce < total,
+            "successor after nonce {nonce}"
+        );
+        assert_eq!(
+            (status.publication_attempts, status.submitted, status.queued),
+            (nonce, nonce, nonce as usize)
+        );
+        assert!(status.publishing && status.failure.is_none());
+        let hash = status.last_transaction.unwrap();
+        transaction(&running, hash, A, nonce).await;
+        assert!(!accepted.contains(&hash));
+        accepted.push(hash);
+        let is_single = !periodic.contains(&nonce);
+        assert_eq!(
+            status.outstanding_commands,
+            singles.len() - usize::from(is_single),
+            "Single receipts after nonce {nonce}"
+        );
+        if is_single {
+            assert_eq!(within(singles.pop_front().unwrap()).await.unwrap(), hash);
+        }
+        for single in &mut singles {
+            poll_pending(single.as_mut()).await;
+        }
+        if let Some(next) = &mut next {
+            within(next.entered()).await.unwrap();
+        }
+        held = next;
+    }
+    assert!(singles.is_empty());
+    assert_eq!(
+        within(pool(&running).peek(16, None, None).unwrap())
+            .await
+            .unwrap()
+            .len(),
+        accepted.len()
+    );
+    monitor.stop_publishing().unwrap();
+    until(|| !monitor.status().publishing && monitor.status().outstanding_commands == 0).await;
+    stop(running).await;
+    assert!(monitor.status().joined && monitor.status().publisher_joined);
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
 async fn repeated_start_during_periodic_job_follows_mailbox_order_for_queued_starts_and_singles() {
     mixed_publisher_receipts(1).await;
 }

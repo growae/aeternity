@@ -123,6 +123,8 @@ pub struct Handle {
     #[cfg(feature = "test-support")]
     observation: test_support::ObservationProbe,
     #[cfg(feature = "test-support")]
+    publisher_completion: test_support::ObservationProbe,
+    #[cfg(feature = "test-support")]
     statistics: test_support::StatisticsProbe,
     #[cfg(feature = "test-support")]
     publication: test_support::PublicationProbe,
@@ -131,6 +133,10 @@ impl Handle {
     #[cfg(feature = "test-support")]
     pub fn statistics_probe(&self) -> &test_support::StatisticsProbe {
         &self.statistics
+    }
+    #[cfg(feature = "test-support")]
+    pub fn hold_next_publisher_completion(&self) -> test_support::ObservationHold {
+        self.publisher_completion.hold_next()
     }
     #[cfg(feature = "test-support")]
     pub fn observation_probe(&self) -> &test_support::ObservationProbe {
@@ -246,6 +252,8 @@ impl Owner {
             })),
             #[cfg(feature = "test-support")]
             observation: Default::default(),
+            #[cfg(feature = "test-support")]
+            publisher_completion: Default::default(),
             #[cfg(feature = "test-support")]
             statistics: Default::default(),
             #[cfg(feature = "test-support")]
@@ -509,17 +517,14 @@ impl Engine {
             drop(reply.credit);
         }
     }
-    fn schedule(&self) -> Result<(Instant, bool), Error> {
+    fn schedule(&self) -> Result<Instant, Error> {
         let interval = self
             .publisher_policy()?
             .interval()
             .map_err(Error::Settings)?;
-        Instant::now()
-            .checked_add(interval)
-            .map(|at| (at, interval.is_zero()))
-            .ok_or(Error::Settings(
-                crate::configuration::resolution::Error::Field("monitoring_publisher_interval"),
-            ))
+        Instant::now().checked_add(interval).ok_or(Error::Settings(
+            crate::configuration::resolution::Error::Field("monitoring_publisher_interval"),
+        ))
     }
     fn poll_statistics(&mut self) {
         self.statistics
@@ -556,9 +561,6 @@ impl Engine {
         if let Some((arrived, slot)) = autostart {
             timers.start(arrived, slot);
         }
-        // At zero interval a timer can be continuously eligible. Preserve
-        // bounded alternation for that case. Finite timers follow mailbox order.
-        let mut prefer_periodic = false;
         let mut initialized = false;
         let mut publisher = publisher_owner::Publisher::new(self);
         // Every queued/in-flight Single retains a shared capacity-eight credit.
@@ -566,6 +568,7 @@ impl Engine {
         let mut first = None;
         loop {
             self.poll_statistics();
+            let drain_started = Instant::now();
             // At most eight commands, including parked replies, exist. Drain
             // controls every tick so Stop is not blocked behind a publication.
             for _ in 0..8 {
@@ -598,6 +601,8 @@ impl Engine {
                 drop(credit);
             }
             if let Some(completion) = publisher.poll(&mut self.restarts) {
+                #[cfg(feature = "test-support")]
+                self.state.publisher_completion.before_observation();
                 self.complete(completion);
                 if let Err(error) = timers.complete(|| self.schedule()) {
                     self.record(error);
@@ -627,12 +632,8 @@ impl Engine {
                     // Finish any earlier publication before processing the
                     // start's metric creation, as in the serial publisher.
                     if !publisher.busy() {
-                        more_starts = timers.activate(
-                            Instant::now(),
-                            self.settings.interval.is_zero(),
-                            single,
-                            || self.metrics.start_publisher(),
-                        );
+                        more_starts = timers
+                            .activate(Instant::now(), single, || self.metrics.start_publisher());
                     }
                     #[cfg(feature = "test-support")]
                     self.state.observation.before_observation();
@@ -645,15 +646,25 @@ impl Engine {
                     // A fresh observer establishes its actual current cursor before
                     // any new job can publish. Later query errors keep that cursor.
                     let baselined = self.observation_initialized();
-                    let periodic = ready
+                    let candidate = ready
                         && baselined
                         && self.state.publication_active().is_ok()
-                        && timers.precedes(single, prefer_periodic)
-                        && timers.take_due(Instant::now());
-                    let reply = if periodic { None } else { pending.pop_front() };
+                        && timers.precedes(single);
+                    // With no active child, each parked Single owns one credit.
+                    // Extra credits may belong to callers queued after this
+                    // drain but before a new post. Recheck on the next poll.
+                    // Later commands cannot postpone an already-due timer.
+                    let now = Instant::now();
+                    let defer = candidate
+                        && self.state.command_credits.load(Ordering::Acquire) > pending.len()
+                        && timers.became_due(drain_started, now);
+                    let periodic = candidate && !defer && timers.take_due(now);
+                    let reply = if periodic || defer {
+                        None
+                    } else {
+                        pending.pop_front()
+                    };
                     if reply.is_some() || periodic {
-                        // A continuously due timer cannot starve queued Singles.
-                        prefer_periodic = !periodic;
                         let attempt = if self.observation.queue.len() >= 16_384 {
                             Err((Error::Capacity, reply))
                         } else {

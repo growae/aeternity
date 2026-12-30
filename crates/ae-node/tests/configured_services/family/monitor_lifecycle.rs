@@ -650,7 +650,7 @@ async fn dropping_single_caller_does_not_cancel_receipt_or_leak_command_credit()
 }
 
 #[tokio::test]
-async fn due_periodic_and_fifo_singles_alternate_without_starvation() {
+async fn due_periodic_and_fifo_singles_follow_mailbox_order_without_starvation() {
     use std::{collections::VecDeque, future::Future, pin::Pin, task::Poll};
     // Poll the retained real caller futures directly. Gate-established receipt
     // completion, not task scheduling or elapsed time, determines readiness.
@@ -677,7 +677,7 @@ async fn due_periodic_and_fifo_singles_alternate_without_starvation() {
     configuration["publisher"]["interval"] = json!(0);
     // The actual runtime launch resolves this zero interval through Settings;
     // each real periodic completion then resolves it again through Policy.
-    // Seven unmined spends need an explicit fixture nonce ceiling above five.
+    // Ten unmined spends need an explicit fixture nonce ceiling above five.
     let (p, settings) =
         prepared_with_metrics_and_nonce_offset(&lab, false, configuration, false, Some(16));
     let running = p.launch(settings, || Ok(Default::default())).unwrap();
@@ -718,7 +718,20 @@ async fn due_periodic_and_fifo_singles_alternate_without_starvation() {
     .await;
 
     let mut actual_order = Vec::new();
-    for nonce in 1..=6u64 {
+    for nonce in 1..=9u64 {
+        // The Single arriving during nonce 2 still precedes the Start's
+        // self-post. During nonce 6 queue two Singles before its renewal,
+        // then queue another during nonce 7 after that renewal is due.
+        let arrivals = match nonce {
+            2 | 7 => 1,
+            6 => 2,
+            _ => 0,
+        };
+        for _ in 0..arrivals {
+            let mut single = Box::pin(monitor.single_transaction());
+            still_pending(single.as_mut()).await;
+            singles.push_back(single);
+        }
         let mut successor = probe.hold_next(PublicationPoint::BeforeAdmission);
         held.release().unwrap();
         within(successor.entered()).await.unwrap();
@@ -730,10 +743,15 @@ async fn due_periodic_and_fifo_singles_alternate_without_starvation() {
         assert_eq!(monitor.status().submitted, nonce);
         if nonce == 1 {
             assert_eq!(completed(first.as_mut()).await.unwrap(), hash);
-        } else if nonce % 2 == 1 {
+        } else if !matches!(nonce, 6 | 9) {
             let mut single = singles.pop_front().unwrap();
             assert_eq!(completed(single.as_mut()).await.unwrap(), hash);
         }
+        assert_eq!(
+            monitor.status().outstanding_commands,
+            singles.len(),
+            "receipts after nonce {nonce}"
+        );
         for single in &mut singles {
             still_pending(single.as_mut()).await;
         }
@@ -748,7 +766,7 @@ async fn due_periodic_and_fifo_singles_alternate_without_starvation() {
         actual_order.push(hash);
     }
     assert_eq!(singles.len(), 1);
-    // Stop is processed while the seventh job is held. It changes future
+    // Stop is processed while the tenth job is held. It changes future
     // periodic intent, while this already-dispatched FIFO Single still runs.
     monitor.stop_publishing().unwrap();
     observed(&monitor, "Stop fence before last single admission", |s| {
@@ -759,19 +777,19 @@ async fn due_periodic_and_fifo_singles_alternate_without_starvation() {
     let last = within(singles.pop_front().unwrap()).await.unwrap();
     observed(
         &monitor,
-        "seven real completions and no future periodic job",
-        |s| s.submitted == 7 && s.outstanding_commands == 0 && !s.publication_in_flight,
+        "ten real completions and no future periodic job",
+        |s| s.submitted == 10 && s.outstanding_commands == 0 && !s.publication_in_flight,
     )
     .await;
     let signed = within(pool.peek(16, None, None).unwrap()).await.unwrap();
-    assert_eq!(signed.len(), 7);
+    assert_eq!(signed.len(), 10);
     let transaction = signed.iter().find(|tx| tx.hash() == last).unwrap();
     let TransactionLeaf::Spend(spend) = transaction.transaction().leaf() else {
         panic!("actual final monitor self-spend");
     };
-    assert_eq!(spend.nonce().to_u64().unwrap(), 7);
+    assert_eq!(spend.nonce().to_u64().unwrap(), 10);
     assert!(!actual_order.contains(&last));
-    assert_eq!(monitor.status().publication_attempts, 7);
+    assert_eq!(monitor.status().publication_attempts, 10);
     assert!(within(running.shutdown()).await.unwrap().status().joined);
     assert!(monitor.status().publisher_joined && monitor.status().joined);
 }
