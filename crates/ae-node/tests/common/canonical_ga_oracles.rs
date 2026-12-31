@@ -399,7 +399,7 @@ fn observations(db: &ae_storage::Database, fixture: &J) {
                     assert_eq!(i, 12);
                     assert_eq!(delta, &4.into());
                 }
-                OracleOperation::Response { .. } => assert!(matches!(i, 9 | 10 | 11)),
+                OracleOperation::Response { .. } => assert!(matches!(i, 9..=11)),
             }
         } else {
             assert!(matches!(i, 2 | 3 | 4 | 8));

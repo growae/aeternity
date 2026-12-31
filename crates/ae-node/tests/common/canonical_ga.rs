@@ -359,6 +359,10 @@ fn funding(db: &ae_storage::Database, rows: &[J], data: &J) {
 // incorporates gas and its full fees are paid out 180 keys later.
 pub(super) fn cashflow(db: &ae_storage::Database, rows: &[J], data: &J, heights: &[u64]) {
     funding(db, rows, data);
+    generations(db, rows, data, heights);
+}
+
+pub(super) fn generations(db: &ae_storage::Database, rows: &[J], data: &J, heights: &[u64]) {
     let view = db.view().unwrap();
     let steps = data["steps"].as_array().unwrap();
     let closings = data["closing"].as_array().unwrap();
@@ -516,6 +520,31 @@ pub(super) fn insertion_events(payload: &ae_chain::publication::Payload, expecte
                 debit,
                 info,
             }) => (account, amount, *debit, *info),
+            transactions::Event::Contract(contracts::Event::Internal(transfer)) => {
+                use ae_execution::fate_chain::TransferEvent;
+                match transfer {
+                    TransferEvent::Delta {
+                        account,
+                        amount,
+                        debit,
+                    } => (account, amount, *debit, "Spend.amount"),
+                    TransferEvent::InternalCall(spend) => {
+                        assert_eq!(spend.recipient().tag, ae_types::IdTag::Account);
+                        for value in [spend.nonce(), spend.ttl(), spend.fee()] {
+                            assert_eq!(value, &0.into());
+                        }
+                        actual.push(json!({
+                            "kind":"internal_call_tx", "size":spend.wire_size(),
+                            "from":hex::encode(spend.sender().0),
+                            "to":hex::encode(spend.recipient().value),
+                            "amount":int(spend.amount()).to_string(),
+                            "info":std::str::from_utf8(spend.payload()).unwrap()
+                        }));
+                        continue;
+                    }
+                    other => panic!("unexpected internal event {other:?}"),
+                }
+            }
             other => panic!("unexpected authorization event {other:?}"),
         };
         let delta = if debit { -int(amount) } else { int(amount) };

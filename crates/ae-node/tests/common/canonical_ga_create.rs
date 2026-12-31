@@ -222,9 +222,6 @@ fn verify_leaf<S: NodeReader>(
     call.gas_used.to_u64().unwrap()
 }
 
-#[path = "http_get.rs"]
-mod http_get;
-
 pub(super) async fn transaction_info(http: &ae_node::http::Handle, step: &J) {
     // GetTransactionInfoByHash selects its serializer by the outer type.
     // The original dispatcher treats a sponsored GA as an ordinary call

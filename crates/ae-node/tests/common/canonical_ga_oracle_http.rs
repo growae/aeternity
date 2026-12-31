@@ -4,9 +4,6 @@ use super::*;
 use ae_node::http;
 use serde_json::json;
 
-#[path = "http_get.rs"]
-mod http_get;
-
 pub(super) struct Client {
     listener: http::Handle,
     requests: u64,

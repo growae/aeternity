@@ -52,6 +52,8 @@ mod ga_reorg;
 pub mod ga_switch;
 #[path = "canonical_ga.rs"]
 mod generalized;
+#[path = "http_get.rs"]
+mod http_get;
 #[path = "canonical_lima_rollback.rs"]
 mod lima_rollback;
 #[path = "canonical_minerva_rollback.rs"]
@@ -66,6 +68,8 @@ mod profile;
 mod restart_child;
 #[path = "canonical_shared_maps.rs"]
 mod shared_maps;
+#[path = "canonical_two_ga.rs"]
+mod two_ga;
 use ae_chain::{
     block::Block,
     publication::{Effect, Origin, Propagation},
@@ -859,6 +863,7 @@ async fn replay_phases(
     let has_auction = fixture.get("auction").is_some();
     let has_shared_maps = fixture.get("shared_map").is_some();
     let has_generalized = fixture.get("generalized").is_some();
+    let has_two_ga = fixture.get("two_ga").is_some();
     let has_ga_aevm = fixture.get("ga_aevm").is_some();
     let ga_key = if has_ga_aevm { "ga_aevm" } else { "ga_forks" };
     let has_ga_history = fixture.get(ga_key).is_some();
@@ -881,6 +886,8 @@ async fn replay_phases(
             Protocol::Ceres =>
                 if has_ga_history {
                     417
+                } else if has_two_ga {
+                    835
                 } else if has_generalized {
                     632
                 } else if has_shared_maps {
@@ -1011,6 +1018,12 @@ async fn replay_phases(
             ends.push(rows.iter().position(|r| r["hash"] == step["hash"]).unwrap());
         }
         ends.extend([boundary(564, "key", 57), boundary(565, "key", 57)]);
+    }
+    if has_two_ga {
+        // Retain the exact sponsor tip, then reopen after every new
+        // transaction, fee close and reward, including failures.
+        ends.push(631);
+        ends.extend((632..rows.len()).filter(|&i| rows[i].get("snapshot").is_some()));
     }
     ends.push(rows.len() - 1);
     ends.dedup();

@@ -2,8 +2,6 @@
 // have reopened at key 381 and closed all reward windows at key 382.
 use super::*;
 use ae_node::http;
-#[path = "http_get.rs"]
-mod http_get;
 
 type Response = (u16, J);
 
@@ -106,7 +104,13 @@ fn expected(rows: &[J], data: &J) -> Vec<(String, Response)> {
 }
 
 pub(super) async fn check(running: &mut node::Running, rows: &[J], data: &J) -> http::Handle {
-    let cases = expected(rows, data);
+    check_cases(running, &expected(rows, data)).await
+}
+
+pub(super) async fn check_cases(
+    running: &mut node::Running,
+    cases: &[(String, Response)],
+) -> http::Handle {
     let mut http = within(running.listen_http(http::Config {
         listen: ([127, 0, 0, 1], 0).into(),
         groups: ["account".into(), "transaction".into()].into(),
@@ -116,7 +120,7 @@ pub(super) async fn check(running: &mut node::Running, rows: &[J], data: &J) -> 
     .await
     .unwrap();
     for version in ["v2", "v3"] {
-        for (suffix, expected) in &cases {
+        for (suffix, expected) in cases {
             let path = format!("/{version}/{suffix}");
             let actual = http_get::get(&http, &path).await;
             assert_eq!(&actual, expected, "{path}");
