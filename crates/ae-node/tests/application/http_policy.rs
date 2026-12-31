@@ -145,11 +145,13 @@ async fn exchange(address: SocketAddr, live: bool, reuse: bool) {
         .unwrap();
     options_response(&mut stream, live).await;
     if reuse {
-        stream.write_all(b"data").await.unwrap();
-        stream
-            .write_all(format!("{request}Connection: close\r\n\r\n").as_bytes())
-            .await
-            .unwrap();
+        // A follower buffered during the final body discard waits for fresh input.
+        // Span more than one 8 KiB read even if TCP coalesces the entire exchange.
+        let pad = "x".repeat(3000);
+        let next = format!(
+            "data{request}X-Pad-1: {pad}\r\nX-Pad-2: {pad}\r\nX-Pad-3: {pad}\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(next.as_bytes()).await.unwrap();
         options_response(&mut stream, live).await;
     }
     assert_eq!(stream.read(&mut [0; 1]).await.unwrap(), 0);

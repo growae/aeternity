@@ -357,3 +357,175 @@ async fn rosetta_rejects_unready_before_queueing_and_recovers_transaction_replay
     running.shutdown().await.unwrap();
     assert!(server.status().joined && server.status().active == 0);
 }
+
+async fn wait_until(phase: &str, mut condition: impl FnMut() -> bool) {
+    // Keep the runtime runnable so the paused clock cannot skip the boundary.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !condition() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "queue condition timed out at {phase}"
+        );
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn rosetta_expires_older_requests_before_releasing_younger_work_on_each_queue() {
+    let lab = Lab::new();
+    let prepared = update_jobs::with_regulators(
+        &lab,
+        json!({
+            "http_read":{"counter":1,"rate":0,"max_size":13,"max_time":10},
+            "http_update":{"counter":1,"rate":0,"max_size":9,"max_time":30}
+        }),
+        None,
+    );
+    let db = prepared.configured().chain().database().clone();
+    let mut running = prepared
+        .launch(commands(&lab), || Ok(Default::default()))
+        .unwrap();
+    let mut handle = running.handle();
+    ready(&mut handle).await;
+    let pool = handle
+        .pow()
+        .unwrap()
+        .workers()
+        .unwrap()
+        .bindings()
+        .admission
+        .current()
+        .unwrap()
+        .client;
+    let submitted = pool.info().submitted;
+    let before = db.view().unwrap().source().prefix(&[], 100000).unwrap();
+
+    let external = Config {
+        groups: ["external".into()].into(),
+        timeout: Duration::from_secs(10),
+        ..config()
+    };
+    let reads = external.read_probe.clone();
+    let updates = external.update_probe.clone();
+    let mut read = reads.hold_next();
+    let mut update = updates.hold_next();
+    // All 22 validated requests retain a worker and reservation through
+    // queue admission. Six operations reserve 96 MiB above the base cost.
+    // The test inputs themselves each fit within 32 KiB.
+    let rosetta = Config {
+        body_bytes: 32 << 10,
+        submissions: ae_node::http::SubmissionLimits {
+            threads: 22,
+            requests: 22,
+            work_bytes: (22 * 129 + 6 * 96) << 20,
+            ..Default::default()
+        },
+        ..listener()
+    };
+    let servers = running
+        .listen_http_group(vec![external, rosetta], Some(transactions::worker()))
+        .await
+        .unwrap();
+    let a = servers[0].status().address;
+    let b = servers[1].status().address;
+    let active_read = tokio::spawn(async move { get(a, "/v3/key-blocks/current/height").await });
+    let active_update = tokio::spawn(async move { get(a, "/v3/currency").await });
+    within(read.entered()).await.unwrap();
+    within(update.entered()).await.unwrap();
+    let counts = || {
+        let r = reads.status().unwrap();
+        let u = updates.status().unwrap();
+        assert!(!r.closed && !u.closed);
+        (r.active, r.waiting, u.active, u.waiting)
+    };
+    let cases = requests();
+    let body = |route| {
+        cases
+            .iter()
+            .find(|(path, _)| *path == route)
+            .unwrap()
+            .1
+            .clone()
+    };
+    let list = body("/network/list");
+    let derive = body("/construction/derive");
+    tokio::time::pause();
+    let mut older_reads = Vec::new();
+    let mut older_updates = Vec::new();
+    for (path, input) in cases {
+        let group = if path.starts_with("/construction/") {
+            &mut older_updates
+        } else {
+            &mut older_reads
+        };
+        group.push(tokio::spawn(async move {
+            rejected(b, path, &input, true).await
+        }));
+    }
+    wait_until("all older requests waiting", || counts() == (1, 12, 1, 8)).await;
+    tokio::time::advance(Duration::from_millis(4)).await;
+    let younger_read = tokio::spawn(async move { post(b, "/network/list", &list).await });
+    let younger_update =
+        tokio::spawn(async move { post(b, "/construction/derive", &derive).await });
+    wait_until("both younger requests waiting", || {
+        counts() == (1, 13, 1, 9)
+    })
+    .await;
+    assert!(read.release() && update.release());
+    wait_until("counter release", || {
+        active_read.is_finished() && active_update.is_finished()
+    })
+    .await;
+    assert_eq!(active_read.await.unwrap().0, 200);
+    assert_eq!(active_update.await.unwrap().0, 200);
+    assert_eq!(counts(), (0, 13, 0, 9));
+
+    // A released counter leaves the existing timer armed. Check before each
+    // deadline, then deliver the timer two milliseconds late. Only
+    // the younger request is still eligible at that point.
+    tokio::time::advance(Duration::from_millis(5)).await;
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(counts(), (0, 13, 0, 9));
+    tokio::time::advance(Duration::from_millis(3)).await;
+    wait_until("read expiration", || {
+        younger_read.is_finished() && older_reads.iter().all(|t| t.is_finished())
+    })
+    .await;
+    for task in older_reads {
+        task.await.unwrap();
+    }
+    assert_eq!(younger_read.await.unwrap().0, 200);
+    assert_eq!(counts(), (0, 0, 0, 9));
+    assert!(!younger_update.is_finished());
+    tokio::time::advance(Duration::from_millis(17)).await;
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(counts(), (0, 0, 0, 9));
+    tokio::time::advance(Duration::from_millis(3)).await;
+    wait_until("update expiration", || {
+        younger_update.is_finished() && older_updates.iter().all(|t| t.is_finished())
+    })
+    .await;
+    for task in older_updates {
+        task.await.unwrap();
+    }
+    assert_eq!(younger_update.await.unwrap().0, 200);
+    assert_eq!(counts(), (0, 0, 0, 0));
+    tokio::time::resume();
+    assert_eq!(pool.info().submitted, submitted);
+    assert_eq!(pool.account_query_usage(), (0, 0));
+    assert_eq!(
+        db.view().unwrap().source().prefix(&[], 100000).unwrap(),
+        before
+    );
+    running.shutdown().await.unwrap();
+    assert!(reads.status().unwrap().closed && updates.status().unwrap().closed);
+    assert!(
+        servers
+            .iter()
+            .all(|s| s.status().joined && s.status().active == 0)
+    );
+}
