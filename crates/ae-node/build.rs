@@ -48,7 +48,9 @@ fn main() {
     field(&mut source, b"aeternity-runtime-source-v1");
     for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates"] {
         let path = root.join(name);
-        println!("cargo:rerun-if-changed={}", path.display());
+        // Cargo interprets relative paths from the package directory.
+        // A reused target directory must track the current workspace.
+        println!("cargo:rerun-if-changed=../../{name}");
         tree(root, &path, &mut source);
     }
     let source = format!("{:x}", source.finalize());
