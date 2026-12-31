@@ -134,7 +134,10 @@ fn main() {
                     "increment" | "hold_increment" => {
                         if method == "hold_increment" {
                             let gate = PathBuf::from(arguments["gate"].as_str().unwrap());
-                            std::fs::write(gate.with_extension("entered"), id.to_string()).unwrap();
+                            // The waiter reads the request ID as soon as the marker appears.
+                            let pending = gate.with_extension("pending");
+                            std::fs::write(&pending, id.to_string()).unwrap();
+                            std::fs::rename(pending, gate.with_extension("entered")).unwrap();
                             let deadline = Instant::now() + Duration::from_secs(8);
                             while !gate.exists() {
                                 assert!(Instant::now() < deadline, "ordinary test gate deadline");
