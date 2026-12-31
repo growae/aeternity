@@ -3,6 +3,7 @@
 // network, height and block context; it is not a public-mainnet root oracle.
 use super::*;
 use ae_chain::{block::Block, publication, repository as repo};
+use ae_execution::contracts::fate::resources::{operation_limits, transaction_limits};
 use ae_mempool::pool::{Location, PushOutcome};
 use ae_state::{
     calls::{Call, call_id},
@@ -58,14 +59,14 @@ fn prepared(lab: &Lab, fixture: &Value) -> node::Prepared {
     .open("chain", Default::default())
     .unwrap();
     open.execution().execution().with_config(|c| {
-        assert_eq!(
-            (
-                c.fate_limits.max_depth,
-                c.fate_limits.max_nodes,
-                c.fate_limits.max_bytes
-            ),
-            (256, 24_000_000, 512 * 1024 * 1024)
-        );
+        // Repeated visits count against the transaction budget. One VM
+        // operation still has the smaller standalone allowance.
+        let work = |l: ae_vm_fate::Limits| (l.max_depth, l.max_nodes, l.max_bytes);
+        let total = c.fate_limits;
+        let single = operation_limits(total);
+        assert_eq!(work(total), work(transaction_limits()));
+        assert_eq!(work(single), work(ae_vm_fate::Limits::default()));
+        assert!(total.max_nodes > single.max_nodes && total.max_bytes > single.max_bytes);
         assert_eq!(c.maximum_fate_steps, 1_000_000);
         assert_eq!(
             c.network.scheduled_protocol_at(1),
