@@ -13,11 +13,14 @@ use ae_node::channels::{
 
 #[path = "closing/reopen.rs"]
 pub(super) mod reopen;
+#[path = "closing/reports.rs"]
+pub(super) mod reports;
 
 #[derive(Clone, Copy)]
 pub(in super::super) enum Arrival {
     Accepted,
     Reopen(reopen::Scenario),
+    Reports(reports::Policy),
     Ga {
         deferred: bool,
         error: bool,
@@ -41,6 +44,13 @@ impl Arrival {
                 | Self::DirectFirst
                 | Self::Ga { deferred: true, .. }
         )
+    }
+    pub(super) fn info(self) -> bool {
+        match self {
+            Self::Reports(_) => false,
+            Self::Reopen(scenario) => scenario.info(),
+            _ => true,
+        }
     }
     fn muted(self) -> bool {
         matches!(self, Self::DuringSigningMuted | Self::AfterAbortMuted)
@@ -99,6 +109,13 @@ pub(super) async fn configure(lease: &ae_node::channels::cache::Lease, arrival: 
         .unwrap()
         .report;
     policy.flags.set("update", !arrival.muted()).unwrap();
+    if !arrival.info() {
+        policy.flags.set("info", false).unwrap();
+        policy.flags.set("debug", true).unwrap();
+    }
+    if let Arrival::Reports(case) = arrival {
+        policy.flags.set("error", case.error()).unwrap();
+    }
     if let Arrival::Ga { error, .. } = arrival {
         policy.flags.set("error", error).unwrap();
         policy.flags.set("debug", true).unwrap();
@@ -146,10 +163,10 @@ pub(super) async fn start(
 }
 
 pub(super) async fn postponed(handle: &node::Handle, live: &mut updates::Running, expected: usize) {
-    // No block has been mined and the router still owns the first frame.
-    // Only the explicitly issued attachments can occupy this inbox.
-    // A handoff command can win select! before the listener, so inspect the
-    // retained inbox until the same signing session holds that input.
+    // No further blocks are mined during this wait. The only inputs in
+    // flight are the expected attach calls or the transferred first frame.
+    // Handoff can win select! before either, so inspect the retained inbox
+    // until the same signing session holds the expected inputs.
     within(async {
         loop {
             live.handle
@@ -180,7 +197,7 @@ pub(super) async fn postponed(handle: &node::Handle, live: &mut updates::Running
     .await;
 }
 
-pub(super) async fn cancel(commands: &Commands, client: &mut Receiver, tag: Tag) {
+async fn abort(commands: &Commands, tag: Tag) {
     assert!(matches!(
         commands
             .abort_signature(Some(tag), Code::Integer(42), deadline())
@@ -189,6 +206,10 @@ pub(super) async fn cancel(commands: &Commands, client: &mut Receiver, tag: Tag)
             .await,
         Ok(Reply::Done)
     ));
+}
+
+pub(super) async fn cancel(commands: &Commands, client: &mut Receiver, tag: Tag) {
+    abort(commands, tag).await;
     assert_eq!(
         client.recv(deadline()).await.unwrap().message.info,
         Payload::Info("aborted_update".into())
@@ -205,7 +226,18 @@ pub(super) async fn enter(
 ) {
     // Close on chain independently while the actor still awaits a response.
     // Its subsequent abort must observe the new closing channel.
-    let request = signing(client, Tag::CloseSolo).await;
+    let request = if arrival.info() {
+        signing(client, Tag::CloseSolo).await
+    } else {
+        // With info disabled, signing is the first delivery. Do not skip
+        // a stray fsm_up report while looking for this request.
+        let next = client.recv(deadline()).await.unwrap();
+        let Payload::Sign(req) = &next.message.info else {
+            panic!("expected CloseSolo first, got {:?}", next.message)
+        };
+        assert_eq!(req.tag, Tag::CloseSolo);
+        req.clone()
+    };
     let tx = request.signed().transaction().clone();
     let mut bytes = network.signing_prefix(false);
     bytes.extend(tx.encode());
@@ -213,11 +245,15 @@ pub(super) async fn enter(
     admit(handle, Arc::new(signed)).await;
     mine(handle, Kind::Micro).await;
     assert_eq!(live.handle.status().phase, Phase::AwaitingSignature);
-    cancel(&live.handle, client, Tag::CloseSolo).await;
-    assert_eq!(
-        client.recv(deadline()).await.unwrap().message.info,
-        Payload::Info("closing".into())
-    );
+    if arrival.info() {
+        cancel(&live.handle, client, Tag::CloseSolo).await;
+        assert_eq!(
+            client.recv(deadline()).await.unwrap().message.info,
+            Payload::Info("closing".into())
+        );
+    } else {
+        abort(&live.handle, Tag::CloseSolo).await;
+    }
     if !arrival.muted() {
         assert_eq!(
             client.recv(deadline()).await.unwrap().message.info,
@@ -244,7 +280,7 @@ async fn send_message(commands: &Commands, n: u8) {
     );
 }
 
-async fn settle(commands: &Commands, client: &mut Receiver) {
+pub(super) async fn settle(commands: &Commands, client: &mut Receiver) {
     prepare(commands, SoloKind::Settle).await;
     // Read exactly the next event. A muted or repeated update must not
     // precede this signing request.

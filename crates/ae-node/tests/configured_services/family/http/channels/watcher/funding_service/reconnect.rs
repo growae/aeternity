@@ -1589,13 +1589,16 @@ async fn attached_messages(
             deadline(),
         )
         .unwrap();
-    up(&mut client, &token).await;
+    let quiet = matches!(solo, Some(Solo::Closing(arrival)) if !arrival.info());
+    if !quiet {
+        up(&mut client, &token).await;
+    }
     let send = |n: u8| {
         commands
             .message(None, Arc::from(initiator), Arc::from([n]), deadline())
             .unwrap()
     };
-    if reopen.is_none() {
+    if reopen.is_none() && !quiet {
         assert!(matches!(send(255).wait(deadline()).await, Ok(Reply::Done)));
     }
     let mut closing_live = None;
@@ -1653,6 +1656,7 @@ async fn attached_messages(
     }
     let mut local = Session::spawn(local.unwrap(), budget.clone(), config).unwrap();
     let candidate = match solo {
+        Some(Solo::Closing(Arrival::Reports(case))) => case.candidate(binding),
         Some(Solo::Closing(Arrival::Ga {
             distinct: Some(distinct),
             ..
@@ -1762,6 +1766,13 @@ async fn attached_messages(
             })
             .await;
         };
+        if let Arrival::Reports(case) = arrival {
+            closing::settle(&live.handle, &mut client).await;
+            route.await.unwrap();
+            Box::pin(case.finish(handle, live, &mut client, binding, &raw, peer)).await;
+            shutdown().await;
+            return;
+        }
         if let Some(probe) = reopen {
             Box::pin(probe.finish(live, &mut client, &raw, direct.unwrap(), peer, route)).await;
             shutdown().await;
