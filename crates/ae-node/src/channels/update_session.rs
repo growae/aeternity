@@ -166,6 +166,10 @@ pub struct Session {
     reconnect: Option<reconnect::Pending>,
     recovery: Option<Recovery>,
     update_close: Option<client::PeerClose>,
+    terminal_close: Option<client::PeerClose>,
+    // Only the update service owns a concurrent retirement path. A caller
+    // driving a handed-off session must finish the cast in its own callback.
+    driver_active: bool,
     abort: Option<abort::Pending>,
     chain_pending: Option<chain::Pending>,
     lifecycle: chain::Lifecycle,
@@ -269,6 +273,8 @@ impl Established {
             reconnect: None,
             recovery: None,
             update_close: None,
+            terminal_close: None,
+            driver_active: false,
             abort: None,
             chain_pending: None,
             lifecycle: chain::Lifecycle::Open,
@@ -324,6 +330,7 @@ impl Session {
         super::inbox::Inbox,
         Option<super::update_service::Continuation>,
     ) {
+        self.driver_active = true;
         (
             std::mem::take(&mut self.established.inbox),
             self.established.continuation.take(),
@@ -334,6 +341,7 @@ impl Session {
         inbox: super::inbox::Inbox,
         continuation: super::update_service::Continuation,
     ) {
+        self.driver_active = false;
         self.established.inbox = inbox;
         self.established.continuation = Some(continuation);
     }
@@ -517,6 +525,14 @@ impl Session {
         self.channel
     }
     pub fn phase(&self) -> Phase {
+        // A conflicting chain change can stop a session while its adjustment
+        // still owns a depth watch. Publish that stop before any pending work.
+        let lifecycle = match self.lifecycle {
+            chain::Lifecycle::Stopped(_) => return Phase::Stopped,
+            chain::Lifecycle::Open => None,
+            chain::Lifecycle::Closing => Some(Phase::Closing),
+            chain::Lifecycle::Closed(_) => Some(Phase::Closed),
+        };
         if self.abort.is_some() {
             return Phase::Aborting;
         }
@@ -552,11 +568,8 @@ impl Session {
                 Phase::AwaitingSignature
             };
         }
-        match self.lifecycle {
-            chain::Lifecycle::Open => (),
-            chain::Lifecycle::Closing => return Phase::Closing,
-            chain::Lifecycle::Closed(_) => return Phase::Closed,
-            chain::Lifecycle::Stopped(_) => return Phase::Stopped,
+        if let Some(phase) = lifecycle {
+            return phase;
         }
         match &self.pending {
             None => Phase::Open,
@@ -668,20 +681,21 @@ impl Session {
         timeout: std::time::Duration,
         deliver: impl FnOnce(client::Session) -> F,
     ) -> impl Future<Output = T> {
-        let close = self.take_reconnect_close().or(self.update_close.take());
+        let close = self
+            .take_reconnect_close()
+            .or(self.update_close.take())
+            .or(self.terminal_close.take());
         let Established {
-            channel,
+            mut channel,
             mut reports,
             ..
         } = self.established;
         async move {
             let registration = reports.begin_retirement();
             let deadline = Instant::now() + timeout;
-            let peer = close.and_then(|close| channel.sender().map(|sender| (close, sender)));
-            let id = channel.id();
-            let send = async move {
-                if let Some((mut close, sender)) = peer {
-                    let _ = close.send_published(&sender, &id, deadline).await;
+            let send = async {
+                if let Some(mut close) = close {
+                    let _ = close.send_live(&mut channel, deadline).await;
                 }
             };
             let delivery = deliver(reports);
@@ -1433,7 +1447,13 @@ impl Session {
         deadline: Instant,
     ) -> Result<(), Error> {
         self.check(deadline)?;
-        if matches!(self.phase(), Phase::Committing | Phase::Aborting)
+        // A cancelled direct callback still owns its terminal report and
+        // peer write. Recovery must not reopen the channel underneath them.
+        if self.terminal_close.is_some()
+            || matches!(
+                self.phase(),
+                Phase::Committing | Phase::Aborting | Phase::Stopped
+            )
             || self
                 .adjustment
                 .as_ref()
@@ -1483,6 +1503,31 @@ impl Session {
     }
     pub(super) fn update_close_reason(&self) -> Option<&'static str> {
         self.update_close.as_ref().map(client::PeerClose::reason)
+    }
+    pub(super) fn terminal_close_reason(&self) -> Option<&'static str> {
+        self.terminal_close.as_ref().map(client::PeerClose::reason)
+    }
+    fn begin_terminal_error(&mut self, reason: &'static str) -> Result<(), Error> {
+        let mut close = client::PeerClose::new(reason);
+        close
+            .begin(&mut self.established.reports)
+            .map_err(|e| Error::Client(Box::new(e)))?;
+        self.terminal_close = Some(close);
+        Ok(())
+    }
+    async fn publish_terminal_error(&mut self, deadline: Instant) -> Result<(), Error> {
+        let close = self.terminal_close.as_mut().ok_or(Error::Phase)?;
+        close
+            .publish(&mut self.established.reports, deadline)
+            .await
+            .map_err(|e| Error::Client(Box::new(e)))?;
+        if !self.driver_active {
+            close
+                .send_live(&mut self.established.channel, deadline)
+                .await
+                .map_err(|_| Error::Timeout)?;
+        }
+        Ok(())
     }
     pub async fn resume_recovery(&mut self, deadline: Instant) -> Result<(), Error> {
         self.check(deadline)?;

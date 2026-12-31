@@ -11,15 +11,10 @@ enum Stage {
     Reject,
     Fail,
 }
-type ErrorSend =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), session::Error>> + Send>>;
 pub(super) struct Pending {
     stage: Stage,
     keep_open: bool,
     notice: bool,
-    error_send: Option<ErrorSend>,
-    error_sent: bool,
-    error_reported: bool,
 }
 impl Pending {
     fn new(stage: Stage, keep_open: bool, notice: bool) -> Self {
@@ -27,9 +22,6 @@ impl Pending {
             stage,
             keep_open,
             notice,
-            error_send: None,
-            error_sent: false,
-            error_reported: false,
         }
     }
     pub fn phase(&self) -> Phase {
@@ -54,10 +46,6 @@ fn post_leave(
     Ok(())
 }
 impl Session {
-    pub(in crate::channels) fn failed_leave_reason(&self) -> Option<&'static str> {
-        let p = self.leave.as_ref()?;
-        (p.stage == Stage::Fail && p.error_sent).then_some("channel_id_mismatch")
-    }
     pub(in crate::channels) fn begin_leave(&mut self, deadline: Instant) -> Result<(), Error> {
         self.check(deadline)?;
         if self.phase() != Phase::Open {
@@ -214,57 +202,11 @@ impl Session {
                     return Ok(());
                 }
                 Stage::Reject => {
-                    self.established
-                        .reports
-                        .begin_close_error("channel_id_mismatch")
-                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    self.begin_terminal_error("channel_id_mismatch")?;
                     self.leave.as_mut().unwrap().stage = Stage::Fail;
                 }
                 Stage::Fail => {
-                    // Native close reports the error before sending it to the peer.
-                    if !p.error_reported {
-                        self.established
-                            .reports
-                            .report(
-                                "error",
-                                client::Payload::Info("channel_id_mismatch".into()),
-                                None,
-                                deadline,
-                            )
-                            .await
-                            .map_err(|e| Error::Client(Box::new(e)))?;
-                        self.leave.as_mut().unwrap().error_reported = true;
-                    }
-                    let p = self.leave.as_ref().unwrap();
-                    if !p.error_sent {
-                        if p.error_send.is_none() {
-                            match self.established.channel.try_send(
-                                &codec::Message::Error(codec::Data {
-                                    channel_id: &self.channel,
-                                    data: b"channel_id_mismatch",
-                                }),
-                                deadline,
-                            ) {
-                                Ok(Some(ticket)) => {
-                                    self.leave.as_mut().unwrap().error_send =
-                                        Some(Box::pin(ticket.wait()))
-                                }
-                                Ok(None) | Err(_) => {
-                                    self.leave.as_mut().unwrap().error_sent = true;
-                                    continue;
-                                }
-                            }
-                        }
-                        let _ = tokio::time::timeout_at(
-                            deadline,
-                            self.leave.as_mut().unwrap().error_send.as_mut().unwrap(),
-                        )
-                        .await
-                        .map_err(|_| Error::Timeout)?;
-                        let p = self.leave.as_mut().unwrap();
-                        p.error_send = None;
-                        p.error_sent = true;
-                    }
+                    self.publish_terminal_error(deadline).await?;
                     return Err(Error::LeaveChannel);
                 }
             }

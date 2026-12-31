@@ -7,6 +7,9 @@ use ae_node::channels::{
 
 #[path = "adjustment_flow/after_lock.rs"]
 mod after_lock;
+#[cfg(feature = "test-support")]
+#[path = "adjustment_flow/blocked.rs"]
+mod blocked;
 #[path = "adjustment_flow/peer_history.rs"]
 mod peer_history;
 #[path = "adjustment_flow/protocol.rs"]
@@ -351,6 +354,10 @@ pub(super) enum Mismatch {
     LockChannel,
     LockBoth,
     HalfSignedChannel,
+    #[cfg(feature = "test-support")]
+    ChainChange,
+    #[cfg(feature = "test-support")]
+    CancelledLockHash,
 }
 
 #[derive(Clone, Copy)]
@@ -404,6 +411,7 @@ pub(super) enum Failure {
         kind: Change,
         mismatch: Mismatch,
         report_error: bool,
+        report_info: bool,
     },
     Protocol {
         kind: Change,
@@ -1249,10 +1257,10 @@ pub(super) async fn failure(
     case: Failure,
     handle: &ae_node::runtime::Handle,
     network: &ae_protocol::NetworkProfile,
-    a: Established,
-    b: Established,
+    (a, b): (Established, Established),
     (mut ac, mut bc): (Receiver, Receiver),
     funding_error: Option<Arc<ae_channels::client::Report<Payload>>>,
+    #[cfg(feature = "test-support")] gate: Option<&Budget>,
 ) {
     use ae_channels::codec;
     let channel = a.channel.id();
@@ -1588,6 +1596,7 @@ pub(super) async fn failure(
                 }
                 _ => panic!("unexpected adjustment proposal"),
             }
+            drop(frame);
             if matches!(
                 case,
                 Failure::Protocol {
@@ -1612,6 +1621,21 @@ pub(super) async fn failure(
                 }
             ) {
                 phase(&a.handle, Phase::AdjustmentHalf).await;
+                #[cfg(feature = "test-support")]
+                if let Some(gate) = gate {
+                    return super::boxed_case(|| {
+                        blocked::run(
+                            handle,
+                            gate,
+                            case,
+                            (a, b, ac),
+                            (local.unwrap(), from_b),
+                            channel,
+                            None,
+                        )
+                    })
+                    .await;
+                }
                 let rejection = codec::Rejected {
                     channel_id: &other,
                     round: 999.into(),
@@ -1855,6 +1879,21 @@ pub(super) async fn failure(
             let Failure::Fatal { mismatch, .. } = case else {
                 unreachable!()
             };
+            #[cfg(feature = "test-support")]
+            if let Some(gate) = gate {
+                return super::boxed_case(|| {
+                    blocked::run(
+                        handle,
+                        gate,
+                        case,
+                        (a, b, ac),
+                        (local.unwrap(), from_b),
+                        channel,
+                        Some((network, &signed)),
+                    )
+                })
+                .await;
+            }
             let valid = signed.hash().0;
             let mut different = valid;
             different[0] ^= 1;
@@ -1863,6 +1902,8 @@ pub(super) async fn failure(
                 Mismatch::LockChannel => (other, valid),
                 Mismatch::LockBoth => (other, different),
                 Mismatch::HalfSignedChannel => unreachable!(),
+                #[cfg(feature = "test-support")]
+                Mismatch::ChainChange | Mismatch::CancelledLockHash => unreachable!(),
             };
             let locked = codec::Data {
                 channel_id: &id,
@@ -1930,6 +1971,7 @@ async fn terminal(
         kind,
         mismatch,
         report_error,
+        report_info: true,
     } = case
     else {
         unreachable!()
@@ -1943,6 +1985,8 @@ async fn terminal(
         Mismatch::LockHash => "withdraw_tx_hash_mismatch",
         Mismatch::LockChannel | Mismatch::LockBoth => "channel_id_mismatch",
         Mismatch::HalfSignedChannel => "chain_id_mismatch",
+        #[cfg(feature = "test-support")]
+        Mismatch::ChainChange | Mismatch::CancelledLockHash => unreachable!(),
     };
     let error = if report_error {
         let error = ac.recv(deadline()).await.unwrap();

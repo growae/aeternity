@@ -48,8 +48,6 @@ enum Plan {
     Ignore,
     Stop(Stop),
 }
-type ErrorSend =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), session::Error>> + Send>>;
 pub(super) struct Pending {
     event: watcher::Notification,
     mode: &'static str,
@@ -60,8 +58,6 @@ pub(super) struct Pending {
     watch: Option<watcher::RequestTicket>,
     watched: Option<Result<(), watcher::Error>>,
     next: Option<Arc<State>>,
-    error_send: Option<ErrorSend>,
-    error_sent: bool,
 }
 fn inner(signed: &Signed) -> TransactionRef<'_> {
     let mut view = signed.transaction().view();
@@ -256,8 +252,6 @@ impl Session {
             watch: None,
             watched: None,
             next: None,
-            error_send: None,
-            error_sent: false,
         });
         Ok(true)
     }
@@ -572,10 +566,9 @@ impl Session {
             // Both close(closed_confirmed, D) and close({error, Reason}, D)
             // log before reporting. Advance the stage before awaiting mailbox
             // capacity so a pending retry cannot append the close twice.
-            if let Plan::Stop(
-                reason
-                @ (Stop::ClosedConfirmed | Stop::ZombieChannel | Stop::UnexpectedTransaction),
-            ) = plan
+            if let Plan::Stop(Stop::UnexpectedTransaction) = plan {
+                self.begin_terminal_error(Stop::UnexpectedTransaction.report())?;
+            } else if let Plan::Stop(reason @ (Stop::ClosedConfirmed | Stop::ZombieChannel)) = plan
             {
                 self.established
                     .reports
@@ -739,16 +732,16 @@ impl Session {
                     .map_err(|e| Error::Client(Box::new(e)))?;
             }
             Plan::Ignore => (),
+            Plan::Stop(Stop::UnexpectedTransaction) => {
+                self.publish_terminal_error(deadline).await?;
+                self.lifecycle = Lifecycle::Stopped(Stop::UnexpectedTransaction);
+            }
             Plan::Stop(reason) => {
                 if self.chain_pending.as_ref().unwrap().step == 1 {
                     self.established
                         .reports
                         .report(
-                            if reason == Stop::UnexpectedTransaction {
-                                "error"
-                            } else {
-                                "info"
-                            },
+                            "info",
                             client::Payload::Info(reason.report().into()),
                             None,
                             deadline,
@@ -771,50 +764,10 @@ impl Session {
                     }
                     self.chain_pending.as_mut().unwrap().step = 2;
                 }
-                if reason == Stop::UnexpectedTransaction {
-                    self.send_chain_error(reason.report(), deadline).await?;
-                }
                 self.lifecycle = Lifecycle::Stopped(reason);
             }
         }
         self.chain_pending = None;
-        Ok(())
-    }
-    async fn send_chain_error(&mut self, reason: &str, deadline: Instant) -> Result<(), Error> {
-        if self.chain_pending.as_ref().unwrap().error_sent {
-            return Ok(());
-        }
-        if self.chain_pending.as_ref().unwrap().error_send.is_none() {
-            match self.established.channel.try_send(
-                &codec::Message::Error(codec::Data {
-                    channel_id: &self.channel,
-                    data: reason.as_bytes(),
-                }),
-                deadline,
-            ) {
-                Ok(Some(ticket)) => {
-                    self.chain_pending.as_mut().unwrap().error_send = Some(Box::pin(ticket.wait()))
-                }
-                // Native close catches failure to send the generic error.
-                Ok(None) | Err(_) => {
-                    self.chain_pending.as_mut().unwrap().error_sent = true;
-                    return Ok(());
-                }
-            }
-        }
-        let _ = tokio::time::timeout_at(
-            deadline,
-            self.chain_pending
-                .as_mut()
-                .unwrap()
-                .error_send
-                .as_mut()
-                .unwrap(),
-        )
-        .await
-        .map_err(|_| Error::Timeout)?;
-        self.chain_pending.as_mut().unwrap().error_send = None;
-        self.chain_pending.as_mut().unwrap().error_sent = true;
         Ok(())
     }
     async fn publish_first_entry(&mut self, closing: bool, deadline: Instant) -> Result<(), Error> {

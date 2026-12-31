@@ -10,9 +10,6 @@ use ae_execution::channels::authentication::authentication_count;
 use ae_storage::pool::{Submission, worker};
 use tokio::time::timeout_at;
 
-type ErrorSend =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), session::Error>> + Send>>;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Signing,
@@ -41,9 +38,6 @@ pub(super) struct Pending {
     depth: Option<Unsigned>,
     watch: Option<watcher::RequestTicket>,
     watched: Option<Result<(), watcher::Error>>,
-    error_reported: bool,
-    error_send: Option<ErrorSend>,
-    error_sent: bool,
 }
 impl Pending {
     pub fn accepted_work(&self) -> bool {
@@ -309,9 +303,6 @@ impl Session {
             depth: None,
             watch: None,
             watched: None,
-            error_reported: false,
-            error_send: None,
-            error_sent: false,
         });
         Prepared {
             request,
@@ -615,12 +606,7 @@ impl Session {
                         .map_err(|e| Error::Observation(Box::new(e)))?;
                     self.check(deadline)?;
                     let Some(channel) = observed.channel else {
-                        // close({error, not_found}, D) logs before the report
-                        // and generic peer error. Neither retry repeats the close.
-                        self.established
-                            .reports
-                            .begin_close_error("not_found")
-                            .map_err(|e| Error::Client(Box::new(e)))?;
+                        self.begin_terminal_error("not_found")?;
                         self.solo.as_mut().unwrap().stage = Stage::Missing;
                         continue;
                     };
@@ -717,42 +703,7 @@ impl Session {
                     return Ok(());
                 }
                 Stage::Missing => {
-                    if !self.solo.as_ref().unwrap().error_reported {
-                        self.established
-                            .reports
-                            .report(
-                                "error",
-                                client::Payload::Info("not_found".into()),
-                                None,
-                                deadline,
-                            )
-                            .await
-                            .map_err(|e| Error::Client(Box::new(e)))?;
-                        self.solo.as_mut().unwrap().error_reported = true;
-                    }
-                    if !self.solo.as_ref().unwrap().error_sent {
-                        if self.solo.as_ref().unwrap().error_send.is_none() {
-                            match self.established.channel.try_send(
-                                &codec::Message::Error(codec::Data {
-                                    channel_id: &self.channel,
-                                    data: b"not_found",
-                                }),
-                                deadline,
-                            ) {
-                                Ok(Some(ticket)) => {
-                                    self.solo.as_mut().unwrap().error_send =
-                                        Some(Box::pin(ticket.wait()))
-                                }
-                                Ok(None) | Err(_) => self.solo.as_mut().unwrap().error_sent = true,
-                            }
-                        }
-                        if let Some(send) = &mut self.solo.as_mut().unwrap().error_send {
-                            let _ = timeout_at(deadline, send)
-                                .await
-                                .map_err(|_| Error::Timeout)?;
-                            self.solo.as_mut().unwrap().error_sent = true;
-                        }
-                    }
+                    self.publish_terminal_error(deadline).await?;
                     self.solo = None;
                     self.lifecycle = chain::Lifecycle::Stopped(Stop::ChannelUnavailable);
                     return Ok(());

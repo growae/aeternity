@@ -282,34 +282,23 @@ impl Driver {
         self.reports.commit_history(logged);
         Ok(())
     }
-    async fn rejected_opening(&mut self, pending: &core::Pending, error: core::Error) -> Error {
+    async fn rejected_opening(&mut self, owned: &mut Owned, error: core::Error) -> Error {
         if matches!(error, core::Error::ChainHashMismatch) {
-            if let Err(e) = self.reports.begin_close_error("chain_hash_mismatch") {
+            let mut close = client::PeerClose::new("chain_hash_mismatch");
+            if let Err(e) = close.begin(&mut self.reports) {
                 return Error::Client(Box::new(e));
             }
+            // A responder rejecting the first open has no channel ID. An
+            // initiator already has the temporary ID used by send_error_msg.
+            let pending = owned.pending.as_ref().expect("pending opening");
             if let Some(channel) = pending.temporary_id() {
-                if let Err(e) = self
-                    .reports
-                    .report(
-                        "error",
-                        client::Payload::Info("chain_hash_mismatch".into()),
-                        None,
-                        self.deadline(),
-                    )
-                    .await
-                {
+                let deadline = self.deadline();
+                if let Err(e) = close.publish(&mut self.reports, deadline).await {
                     return Error::Client(Box::new(e));
                 }
-                // Native generic errors are sent without an snd history entry.
-                if let Ok(ticket) = pending.sender().try_send(
-                    &codec::Message::Error(codec::Data {
-                        channel_id: &channel,
-                        data: b"chain_hash_mismatch",
-                    }),
-                    self.deadline(),
-                ) {
-                    let _ = ticket.wait().await;
-                }
+                // The opening owner keeps the transport until terminal
+                // reports and the bounded generic error write have run.
+                owned.peer_close = Some((close, channel, pending.sender()));
             }
         }
         Error::Opening(error)
@@ -416,7 +405,7 @@ impl Driver {
             match (self.role, frame.message().map_err(Error::Codec)?) {
                 (Role::Initiator, codec::Message::ChannelAccept(message)) => {
                     if let Err(error) = pending.check_accept(&message) {
-                        return Err(self.rejected_opening(pending, error).await);
+                        return Err(self.rejected_opening(owned, error).await);
                     }
                     owned.opening_history = self.opening_history();
                     self.received_opening(&codec::Message::ChannelAccept(message))?;
@@ -435,7 +424,7 @@ impl Driver {
                 }
                 (Role::Responder, codec::Message::ChannelOpen(message)) => {
                     if let Err(error) = pending.check_open(&message) {
-                        return Err(self.rejected_opening(pending, error).await);
+                        return Err(self.rejected_opening(owned, error).await);
                     }
                     owned.opening_history = self.opening_history();
                     self.received_opening(&codec::Message::ChannelOpen(message))?;

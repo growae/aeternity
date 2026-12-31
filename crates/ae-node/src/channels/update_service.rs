@@ -1009,9 +1009,8 @@ impl Driver {
                     Error::ProtocolError => match self
                         .session
                         .failed_reconnect_reason()
-                        .or_else(|| self.session.failed_leave_reason())
                         .or_else(|| self.session.update_close_reason())
-                        .or_else(|| self.session.failed_adjustment_reason())
+                        .or_else(|| self.session.terminal_close_reason())
                     {
                         Some(reason) => client::ExitReason::Error(reason.into()),
                         None => {

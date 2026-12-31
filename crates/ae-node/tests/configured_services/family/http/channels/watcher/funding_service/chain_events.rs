@@ -9,6 +9,9 @@ use ae_node::channels::{
     updates::Block,
 };
 use ae_tx::channels::Update;
+#[cfg(feature = "test-support")]
+#[path = "chain_events/terminal.rs"]
+mod terminal;
 
 async fn command_request(
     handle: &service::Handle,
@@ -241,6 +244,7 @@ pub(super) async fn run(
     b: Established,
     mut a_client: Receiver,
     mut b_client: Receiver,
+    #[cfg(feature = "test-support")] gate: Option<&Budget>,
 ) {
     let channel = a.channel.id();
     let initial = a.channel.negotiation().ledger_snapshot();
@@ -296,7 +300,7 @@ pub(super) async fn run(
         Case::Closed
         | Case::ClosedAdjustmentDepth { .. }
         | Case::ClosedZombie
-        | Case::MissingAtSignature(_) => {
+        | Case::MissingAtSignature { .. } => {
             boxed_case(|| {
                 closed(
                     handle,
@@ -309,6 +313,8 @@ pub(super) async fn run(
                     &mut b_client,
                     database,
                     case,
+                    #[cfg(feature = "test-support")]
+                    gate,
                 )
             })
             .await
@@ -1777,6 +1783,7 @@ async fn closed(
     b_client: &mut Receiver,
     database: &Arc<ae_storage::Database>,
     case: Case,
+    #[cfg(feature = "test-support")] gate: Option<&Budget>,
 ) {
     let zombie = matches!(case, Case::ClosedZombie);
     let created = database
@@ -1801,7 +1808,29 @@ async fn closed(
         },
         true,
     );
-    if let Case::MissingAtSignature(report_error) = case {
+    if let Case::MissingAtSignature {
+        report_error,
+        cancel,
+    } = case
+    {
+        #[cfg(feature = "test-support")]
+        if let Some(gate) = gate {
+            boxed_case(|| {
+                terminal::missing(
+                    handle,
+                    network,
+                    (a, b),
+                    a_client,
+                    (channel, close),
+                    (report_error, cancel),
+                    gate,
+                )
+            })
+            .await;
+            return;
+        }
+
+        assert!(!cancel);
         boxed_case(|| missing_at_signature(handle, network, a, b, a_client, close, report_error))
             .await;
         return;

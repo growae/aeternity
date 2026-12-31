@@ -35,7 +35,7 @@ impl PeerClose {
         }
         Ok(())
     }
-    // Funding retries the local notification independently before making
+    // Retry the local notification independently before making
     // the bounded best-effort peer send. Preserve both stages across waits.
     pub(in crate::channels) async fn publish(
         &mut self,
@@ -71,6 +71,31 @@ impl PeerClose {
             channel_id: channel,
             data: self.reason.as_bytes(),
         })
+    }
+    pub(in crate::channels) async fn send_live(
+        &mut self,
+        channel: &mut crate::channels::live::Channel,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        if !matches!(self.stage, Stage::Send) {
+            return Ok(());
+        }
+        let id = channel.id();
+        let Some(sender) = channel.sender() else {
+            // Preserve the pending connector's bounded queue. An absent
+            // peer acknowledges the cast without a transport receipt.
+            let _ = channel.post(&self.peer_error(&id), deadline);
+            self.stage = Stage::Done;
+            return Ok(());
+        };
+        // A terminal cast cannot overtake messages accepted during attachment.
+        if let Some(pending) = &mut channel.pending
+            && pending.flush_ready(sender.clone(), deadline).await.is_err()
+        {
+            self.stage = Stage::Done;
+            return Ok(());
+        }
+        self.send_published(&sender, &id, deadline).await
     }
     pub(in crate::channels) async fn send_published(
         &mut self,

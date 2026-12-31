@@ -20,7 +20,7 @@ impl Outgoing {
 impl Pending {
     // A connecting responder already owns an accepted session. A listener
     // alone has no session to receive a cast.
-    pub(super) async fn flush_ready(
+    pub(in crate::channels) async fn flush_ready(
         &mut self,
         sender: session::Sender,
         deadline: Instant,
@@ -169,26 +169,5 @@ impl Channel {
             pending.outgoing_bytes += bytes;
         }
         Ok(())
-    }
-    // Some is an actual transport receipt. None is an acknowledged cast to an
-    // absent/dead session, or to the owned pending connector's bounded queue.
-    pub(in crate::channels) fn try_send(
-        &mut self,
-        message: &codec::Message<'_>,
-        deadline: Instant,
-    ) -> Result<Option<session::Ticket>, Error> {
-        if deadline <= Instant::now() {
-            return Err(Error::Timeout);
-        }
-        if let Some(sender) = self.sender() {
-            self.flush_sends(&sender, deadline)?;
-            return match sender.try_send(message, deadline) {
-                Ok(ticket) => Ok(Some(ticket)),
-                Err(session::Error::Closed) => Ok(None),
-                Err(error) => Err(Error::Peer(error)),
-            };
-        }
-        self.post(message, deadline)?;
-        Ok(None)
     }
 }

@@ -153,7 +153,10 @@ enum Case {
         debug: bool,
     },
     ClosedZombie,
-    MissingAtSignature(bool),
+    MissingAtSignature {
+        report_error: bool,
+        cancel: bool,
+    },
     UnilateralPreparation,
     AdjustmentPreparation,
     OnchainInputs,
@@ -369,6 +372,7 @@ async fn adjustment_early_lock_waits_for_confirmation_and_bad_locks_send_fatal_e
                     kind,
                     mismatch,
                     report_error,
+                    report_info: true,
                 }))
                 .await;
             }
@@ -481,8 +485,16 @@ async fn update_service_discards_late_adjustment_depth_before_close_confirmation
 }
 #[tokio::test]
 async fn late_solo_reply_records_missing_channel_before_error_report() {
-    run(Case::MissingAtSignature(true)).await;
-    run(Case::MissingAtSignature(false)).await;
+    run(Case::MissingAtSignature {
+        report_error: true,
+        cancel: false,
+    })
+    .await;
+    run(Case::MissingAtSignature {
+        report_error: false,
+        cancel: false,
+    })
+    .await;
 }
 #[tokio::test]
 async fn update_service_terminates_zombie_channel_after_real_rollback() {
@@ -829,14 +841,28 @@ async fn run_inner(
         config.reports.keep_running = Some(keep_running);
         config.reports.log_keep = 128;
     }
+    #[cfg(feature = "test-support")]
+    if let Case::Leave(leave::Case::Blocked { report_error, .. }) = case {
+        config.reports.flags.set("error", report_error).unwrap();
+        config.reports.flags.set("debug", true).unwrap();
+        config.reports.log_keep = 64;
+    }
     if let Case::ClosedAdjustmentDepth { info, debug, .. } = case {
         config.reports.flags.set("info", info).unwrap();
         config.reports.flags.set("debug", debug).unwrap();
         config.reports.log_keep = 64;
     }
-    if let Case::MissingAtSignature(report_error)
+    if let Case::AdjustmentFailure(adjustment_flow::Failure::Fatal { report_info, .. }) = case {
+        config.reports.flags.set("info", report_info).unwrap();
+    }
+    if let Case::MissingAtSignature { report_error, .. }
     | Case::AdjustmentFailure(adjustment_flow::Failure::Fatal { report_error, .. }) = case
     {
+        #[cfg(feature = "test-support")]
+        if matches!(case, Case::MissingAtSignature { .. }) && gate.is_some() {
+            config.reports.flags.set("debug", true).unwrap();
+        }
+
         config.reports.flags.set("error", report_error).unwrap();
         config.reports.log_keep = 64;
     }
@@ -1029,6 +1055,10 @@ async fn run_inner(
             which.configure(&mut initiator_config, &mut responder_config);
         }
         let funding_errors_enabled = initiator_config.reports.flags.enabled("error");
+        let funding_info = [
+            initiator_config.reports.flags.enabled("info"),
+            responder_config.reports.flags.enabled("info"),
+        ];
         let (mut initiator, mut a_client) = handle
             .start_channel_funding(initiator, initiator_config)
             .unwrap();
@@ -1189,7 +1219,7 @@ async fn run_inner(
             | Case::DetachedClosing(_)
             | Case::ClosedAdjustmentDepth { .. }
             | Case::ClosedZombie
-            | Case::MissingAtSignature(_)
+            | Case::MissingAtSignature { .. }
             | Case::ReestablishChecks
             | Case::RecoveryHalf(_)
             | Case::RecoveryPressure(_)
@@ -1383,7 +1413,9 @@ async fn run_inner(
                         [vec![1], hash.0.to_vec()].concat()
                     );
                 }
-                for client in [&mut a_client, &mut b_client] {
+                for (client, info_enabled) in
+                    [&mut a_client, &mut b_client].into_iter().zip(funding_info)
+                {
                     let mut infos = vec![];
                     loop {
                         let message = client.recv(deadline()).await.unwrap();
@@ -1396,10 +1428,10 @@ async fn run_inner(
                             _ => (),
                         }
                     }
-                    if matches!(case, Case::ClosedAdjustmentDepth { info: false, .. }) {
-                        assert!(infos.is_empty());
-                    } else {
+                    if info_enabled {
                         assert_eq!(infos, vec!["own_funding_locked", "funding_locked", "open"]);
+                    } else {
+                        assert!(infos.is_empty());
                     }
                 }
                 let channel = a.channel.id();
@@ -1544,7 +1576,16 @@ async fn run_inner(
                     .await;
                 } else if let Case::Leave(which) = case {
                     with_established(pair, |a, b| {
-                        leave::run(which, &handle, &network, a, b, a_client, b_client)
+                        leave::run(
+                            which,
+                            &handle,
+                            &network,
+                            a,
+                            b,
+                            (a_client, b_client),
+                            #[cfg(feature = "test-support")]
+                            gate.as_ref(),
+                        )
                     })
                     .await;
                 } else if matches!(case, Case::AdjustmentFlow) {
@@ -1558,10 +1599,11 @@ async fn run_inner(
                             failure,
                             &handle,
                             &network,
-                            a,
-                            b,
+                            (a, b),
                             (a_client, b_client),
                             funding_error,
+                            #[cfg(feature = "test-support")]
+                            gate.as_ref(),
                         )
                     })
                     .await;
@@ -1646,7 +1688,16 @@ async fn run_inner(
                 } else {
                     with_established(pair, |a, b| {
                         chain_events::run(
-                            case, &database, &handle, &network, a, b, a_client, b_client,
+                            case,
+                            &database,
+                            &handle,
+                            &network,
+                            a,
+                            b,
+                            a_client,
+                            b_client,
+                            #[cfg(feature = "test-support")]
+                            gate.as_ref(),
                         )
                     })
                     .await;

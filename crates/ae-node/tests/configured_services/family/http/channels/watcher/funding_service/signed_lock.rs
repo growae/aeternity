@@ -1608,7 +1608,7 @@ impl Recovery {
     }
 }
 
-fn snapshot(
+pub(super) fn snapshot(
     network: &ae_protocol::NetworkProfile,
     channel: [u8; 32],
     origin: Role,

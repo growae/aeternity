@@ -13,6 +13,11 @@ pub(super) enum Case {
     Pair(bool),
     Simultaneous,
     WrongAck(bool),
+    #[cfg(feature = "test-support")]
+    Blocked {
+        ack: bool,
+        report_error: bool,
+    },
     PostponeCommands,
     SoloClose,
     KeepResponder,
@@ -226,9 +231,14 @@ pub(super) async fn run(
     network: &ae_protocol::NetworkProfile,
     mut a: Established,
     mut b: Established,
-    mut ac: Receiver,
-    mut bc: Receiver,
+    (mut ac, mut bc): (Receiver, Receiver),
+    #[cfg(feature = "test-support")] gate: Option<&Budget>,
 ) {
+    #[cfg(feature = "test-support")]
+    if let Case::Blocked { ack, report_error } = case {
+        return boxed_case(|| blocked::check(handle, gate.unwrap(), (a, b), ac, ack, report_error))
+            .await;
+    }
     let prior = |session: &client::Session| {
         session
             .history(64, None, None)
@@ -620,4 +630,201 @@ pub(super) async fn run(
         _ => unreachable!(),
     }
     b.shutdown().await;
+}
+
+#[cfg(feature = "test-support")]
+mod blocked {
+    use super::*;
+    use ae_channels::noise::Role;
+
+    #[tokio::test]
+    async fn mismatched_leave_ack_reports_before_peer_credit() {
+        reject(true, true).await;
+    }
+
+    #[tokio::test]
+    async fn mismatched_leave_ack_with_error_muted_still_sends_peer_error() {
+        reject(true, false).await;
+    }
+
+    #[tokio::test]
+    async fn mismatched_simultaneous_leave_reports_before_peer_credit() {
+        reject(false, true).await;
+    }
+
+    async fn reject(ack: bool, report_error: bool) {
+        let case = super::super::Case::Leave(Case::Blocked { ack, report_error });
+        boxed_case(|| super::super::run_inner(case, Some(Role::Initiator))).await;
+    }
+
+    pub(super) async fn check(
+        node: &node::Handle,
+        budget: &Budget,
+        (a, b): (Established, Established),
+        mut client: Receiver,
+        ack: bool,
+        report_error: bool,
+    ) {
+        let channel = a.channel.id();
+        let prior = a
+            .reports
+            .history(64, None, None)
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        let local = a.channel.sender().unwrap().clone();
+        let remote = b.channel.sender().unwrap().clone();
+        let mut b = b.updates(node, Default::default()).unwrap();
+        let mut owner = node.start_channel_updates(a, Default::default()).unwrap();
+        assert!(
+            node.channel_by_role(channel, Role::Initiator)
+                .unwrap()
+                .is_some()
+        );
+        assert!(matches!(
+            owner
+                .handle
+                .leave(deadline())
+                .unwrap()
+                .wait(deadline())
+                .await
+                .unwrap(),
+            service::Reply::Done
+        ));
+        assert!(matches!(
+            peer(&mut b).await.message().unwrap(),
+            codec::Message::Leave { channel_id } if channel_id == channel
+        ));
+        // Only the initiator's outgoing budget is held. Receiving the original
+        // leave first keeps that send out of the pressure observation.
+        within(async {
+            while budget.available().1 != 8 << 20 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        let held = budget.hold_all_but_one_outgoing_credit();
+        assert_eq!(budget.available().1, 1);
+        let mut wrong = channel;
+        wrong[0] ^= 1;
+        let message = if ack {
+            codec::Message::LeaveAck { channel_id: &wrong }
+        } else {
+            codec::Message::Leave { channel_id: &wrong }
+        };
+        remote.post(&message, deadline()).unwrap();
+        let count = 2 + usize::from(report_error);
+        let mut reports = Vec::with_capacity(count);
+        let until = Instant::now() + Duration::from_secs(3);
+        let timely = tokio::time::timeout_at(until, async {
+            // Zero available means the writer is waiting for the rest of
+            // the error frame's bytes, even with the local error muted.
+            while budget.available().1 != 0 {
+                tokio::task::yield_now().await;
+            }
+            while reports.len() < count {
+                let Ok(report) = client.recv(until).await else {
+                    return false;
+                };
+                reports.push(report);
+            }
+            budget.available().1 == 0
+        })
+        .await
+        .unwrap_or(false);
+        let early = reports.len();
+        // Let a failing implementation drain too, then report the ordering failure.
+        drop(held);
+        let reason = "channel_id_mismatch";
+        let expected = codec::Message::Error(codec::Data {
+            channel_id: &channel,
+            data: reason.as_bytes(),
+        })
+        .encode(Default::default())
+        .unwrap();
+        assert_eq!(peer(&mut b).await.bytes(), expected.as_slice());
+        assert!(matches!(
+            owner.finish(deadline()).await,
+            Err(service::Error::ProtocolError)
+        ));
+        assert!(!local.is_running());
+        assert!(
+            node.channel_by_role(channel, Role::Initiator)
+                .unwrap()
+                .is_none()
+        );
+        while reports.len() < count {
+            reports.push(client.recv(deadline()).await.unwrap());
+        }
+        for report in &reports {
+            assert_eq!(report.message.channel, Some(channel));
+        }
+        let close = usize::from(report_error);
+        if report_error {
+            assert_eq!(reports[0].message.tag, "error");
+            assert_eq!(reports[0].message.info, Payload::Info(reason.into()));
+        }
+        assert_eq!(reports[close].message.tag, "info");
+        assert_eq!(
+            reports[close].message.info,
+            Payload::Died(ExitReason::Error(reason.into()))
+        );
+        assert_eq!(reports[close + 1].message.tag, "debug");
+        let Payload::Log(entries) = &reports[close + 1].message.info else {
+            panic!("missing leave error history");
+        };
+        if report_error {
+            assert_eq!(entries[0].entry.operation, "rpt");
+            assert_eq!(entries[0].entry.tag, "error");
+            assert_eq!(
+                entries[0].entry.value.as_report(),
+                Some(&reports[0].message)
+            );
+        }
+        let event = &entries[close].entry;
+        assert_eq!(event.operation, "evt");
+        assert_eq!(event.tag, "close");
+        assert!(
+            matches!(event.value.as_ref(), HistoryValue::Event(client::Event::CloseError(s)) if s==reason)
+        );
+        let sent = &entries[close + 1].entry;
+        assert_eq!(sent.operation, "snd");
+        assert_eq!(sent.tag, "leave");
+        assert!(matches!(sent.value.as_ref(),HistoryValue::Peer(frame)
+            if matches!(frame.message().unwrap(),codec::Message::Leave{channel_id} if channel_id==channel)));
+        // No rejected receive, generic error cast, died or debug in the window.
+        assert_eq!(&entries[close + 2..], prior.as_slice());
+        assert!(matches!(
+            client.recv(deadline()).await,
+            Err(client::Error::Closed)
+        ));
+        let until = deadline();
+        loop {
+            match b.next_event(until).await {
+                Ok(Event::Chain(_)) => continue,
+                Err(ae_node::channels::update_session::Error::Funding(error))
+                    if matches!(*error, ae_node::channels::funding::Error::Closed) =>
+                {
+                    break;
+                }
+                _ => panic!("expected peer close after exactly one error"),
+            }
+        }
+        b.shutdown().await;
+        assert!(
+            node.channel_by_role(channel, Role::Responder)
+                .unwrap()
+                .is_none()
+        );
+        within(async {
+            while budget.available() != (8 << 20, 8 << 20) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(
+            timely,
+            "received {early} of {count} local reports before peer credit release"
+        );
+    }
 }

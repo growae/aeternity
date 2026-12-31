@@ -29,8 +29,6 @@ enum Stage {
     Publish,
     Fail,
 }
-type ErrorSend =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), session::Error>> + Send>>;
 pub(super) struct Pending {
     pub active: bool,
     pub kind: Kind,
@@ -50,10 +48,6 @@ pub(super) struct Pending {
     watch: Option<watcher::RequestTicket>,
     watched: Option<Result<(), watcher::Error>>,
     next: Option<Arc<State>>,
-    failure: Option<&'static str>,
-    failure_reported: bool,
-    error_send: Option<ErrorSend>,
-    error_sent: bool,
 }
 impl Pending {
     pub(super) fn prune_calls(&mut self) {
@@ -89,10 +83,6 @@ impl Pending {
             watch: None,
             watched: None,
             next: None,
-            failure: None,
-            failure_reported: false,
-            error_send: None,
-            error_sent: false,
         }
     }
     pub fn accepted_work(&self) -> bool {
@@ -546,25 +536,13 @@ impl Session {
         }
         Ok(false)
     }
-    pub(in crate::channels) fn failed_adjustment_reason(&self) -> Option<&'static str> {
-        self.adjustment
-            .as_ref()
-            .filter(|p| p.stage == Stage::Fail && p.error_sent)
-            .and_then(|p| p.failure)
-    }
     async fn fail_adjustment(
         &mut self,
         reason: &'static str,
         deadline: Instant,
     ) -> Result<(), Error> {
-        // Native close/2 logs once before the resumable error report and peer send.
-        self.established
-            .reports
-            .begin_close_error(reason)
-            .map_err(|e| Error::Client(Box::new(e)))?;
-        let p = self.adjustment.as_mut().unwrap();
-        p.failure = Some(reason);
-        p.stage = Stage::Fail;
+        self.begin_terminal_error(reason)?;
+        self.adjustment.as_mut().unwrap().stage = Stage::Fail;
         self.resume_adjustment(deadline).await
     }
     async fn adjustment_push(
@@ -788,21 +766,7 @@ impl Session {
                     return Ok(());
                 }
                 Stage::Fail => {
-                    let reason = p.failure.unwrap();
-                    if !p.failure_reported {
-                        self.established
-                            .reports
-                            .report(
-                                "error",
-                                client::Payload::Info(reason.into()),
-                                None,
-                                deadline,
-                            )
-                            .await
-                            .map_err(|e| Error::Client(Box::new(e)))?;
-                        self.adjustment.as_mut().unwrap().failure_reported = true;
-                    }
-                    self.adjustment_error_send(reason, deadline).await?;
+                    self.publish_terminal_error(deadline).await?;
                     return Err(Error::AdjustmentFatal);
                 }
             }
@@ -919,46 +883,5 @@ impl Session {
         self.adjustment.as_mut().unwrap().watched = Some(result.clone());
         result.map_err(watcher_error)?;
         self.check(deadline)
-    }
-    async fn adjustment_error_send(
-        &mut self,
-        reason: &str,
-        deadline: Instant,
-    ) -> Result<(), Error> {
-        if self.adjustment.as_ref().unwrap().error_sent {
-            return Ok(());
-        }
-        if self.adjustment.as_ref().unwrap().error_send.is_none() {
-            match self.established.channel.try_send(
-                &codec::Message::Error(codec::Data {
-                    channel_id: &self.channel,
-                    data: reason.as_bytes(),
-                }),
-                deadline,
-            ) {
-                Ok(Some(ticket)) => {
-                    self.adjustment.as_mut().unwrap().error_send = Some(Box::pin(ticket.wait()))
-                }
-                // Native close catches failure to send the generic error.
-                Ok(None) | Err(_) => {
-                    self.adjustment.as_mut().unwrap().error_sent = true;
-                    return Ok(());
-                }
-            }
-        }
-        let _ = tokio::time::timeout_at(
-            deadline,
-            self.adjustment
-                .as_mut()
-                .unwrap()
-                .error_send
-                .as_mut()
-                .unwrap(),
-        )
-        .await
-        .map_err(|_| Error::Timeout)?;
-        self.adjustment.as_mut().unwrap().error_send = None;
-        self.adjustment.as_mut().unwrap().error_sent = true;
-        Ok(())
     }
 }

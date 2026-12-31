@@ -1,6 +1,9 @@
 use super::*;
 #[path = "opening_service/attachment.rs"]
 mod attachment;
+#[cfg(feature = "test-support")]
+#[path = "opening_service/blocked.rs"]
+mod blocked;
 #[path = "opening_service/events.rs"]
 mod events;
 #[path = "opening_service/owner.rs"]
@@ -20,6 +23,8 @@ pub(super) enum Rejection {
     WrongTemporary,
     WrongTemporaryAndChain,
     WrongAcceptChain,
+    #[cfg(feature = "test-support")]
+    BlockedAcceptChain,
     WrongOpenChain,
 }
 
@@ -202,6 +207,8 @@ async fn reject(
         kind,
         Rejection::WrongTemporary | Rejection::WrongTemporaryAndChain
     );
+    #[cfg(feature = "test-support")]
+    let gate = (kind == Rejection::BlockedAcceptChain).then(|| budget.clone());
     let (mut service, mut client, mut peer, sent) = if kind == Rejection::WrongOpenChain {
         let (service, client) = handle
             .start_channel_opening(Request::Accept(Box::new(listener)), config)
@@ -250,6 +257,17 @@ async fn reject(
         peer.check_open(&open).unwrap();
         (service, client, peer, Some(frame.bytes().to_vec()))
     };
+    #[cfg(feature = "test-support")]
+    if let Some(budget) = gate {
+        let pending = blocked::Pending {
+            service,
+            client,
+            peer,
+            sent: sent.expect("initiator sent channel_open"),
+            budget,
+        };
+        return boxed_case(|| pending.check(handle, wrong_hash, error)).await;
+    }
     let startup = if info {
         let first = client.recv(deadline()).await.unwrap().message;
         assert!(matches!(first.info, Payload::FsmUp(_)));
