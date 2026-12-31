@@ -82,7 +82,7 @@ impl Engine {
         let mut effects = Effects {
             metrics: &mut self.metrics,
             queue,
-            state: &self.state,
+            status: &self.state.status,
             publication,
         };
         let mut statistics = super::statistics_owner::Adapter {
@@ -149,11 +149,13 @@ impl Engine {
 struct Effects<'a> {
     metrics: &'a mut metrics::Metrics,
     queue: &'a mut ttl::Queue,
-    state: &'a Handle,
+    status: &'a Mutex<Status>,
     publication: Option<&'a publish::Job>,
 }
 impl delivery::Effects for Effects<'_> {
     fn emit(&mut self, effect: calculations::Effect) {
+        // A status reader can observe each effect before generation_done.
+        // Publish each counter with the queue length it describes.
         match effect {
             calculations::Effect::Metric(name, value) => self.metrics.value(name, value),
             calculations::Effect::Confirm(hash) => {
@@ -162,19 +164,20 @@ impl delivery::Effects for Effects<'_> {
                     publication.observe_confirmation(hash, confirmed);
                 }
                 if confirmed {
-                    let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+                    status.queued = self.queue.len();
                     status.confirmed = status.confirmed.saturating_add(1);
                 }
             }
             calculations::Effect::Expire(height) => {
                 let expired = self.queue.expire(height);
                 self.metrics.value("publisher.queue.ttl_expired", expired);
-                let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
+                let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+                status.queued = self.queue.len();
                 status.expired = status.expired.saturating_add(expired as u64);
             }
             calculations::Effect::Failure(error) => {
-                self.state
-                    .status
+                self.status
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .last_error = Some(error);
@@ -182,8 +185,50 @@ impl delivery::Effects for Effects<'_> {
         }
     }
     fn generation_done(&mut self) {
-        let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
+        let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
         status.generations = status.generations.saturating_add(1);
         status.queued = self.queue.len();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::calculations::Effect;
+    use super::delivery::Effects as _;
+    use super::*;
+
+    #[test]
+    fn queue_depth_tracks_each_effect_before_generation_completion() {
+        let first = Hash256([1; 32]);
+        let second = Hash256([2; 32]);
+        let mut queue = ttl::Queue::default();
+        assert_eq!(queue.insert(1, first, 5.into()), Some(0));
+        assert_eq!(queue.insert(2, second, 4.into()), Some(1));
+        let status = Mutex::new(Status {
+            queued: queue.len(),
+            ..Default::default()
+        });
+        let mut metrics = metrics::Metrics::default();
+        let mut effects = Effects {
+            metrics: &mut metrics,
+            queue: &mut queue,
+            status: &status,
+            publication: None,
+        };
+        let snapshot = || {
+            let s = status.lock().unwrap();
+            (s.queued, s.confirmed, s.expired, s.generations)
+        };
+        // A reader can run between successive effects of one generation.
+        effects.emit(Effect::Confirm(first));
+        assert_eq!(snapshot(), (1, 1, 0, 0));
+        effects.emit(Effect::Confirm(first));
+        effects.emit(Effect::Expire(4));
+        assert_eq!(snapshot(), (1, 1, 0, 0));
+        effects.emit(Effect::Expire(5));
+        assert_eq!(snapshot(), (0, 1, 1, 0));
+        effects.emit(Effect::Confirm(second));
+        effects.generation_done();
+        assert_eq!(snapshot(), (0, 1, 1, 1));
     }
 }
