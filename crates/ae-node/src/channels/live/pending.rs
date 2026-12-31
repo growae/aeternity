@@ -121,7 +121,13 @@ impl Pending {
             if let Some(connecting) = &mut self.connecting {
                 let result = connecting.await;
                 self.connecting = None;
-                let (peer, first) = result.map_err(opening_error)?;
+                let (peer, first) = result.map_err(|error| {
+                    // A failed transfer has no session left to receive its casts.
+                    // Release them before returning the channel for handoff.
+                    self.outgoing.clear();
+                    self.outgoing_bytes = 0;
+                    opening_error(error)
+                })?;
                 *transport = Some(peer);
                 self.first = first;
                 self.noise_notice = self.role == Role::Initiator;
@@ -190,23 +196,36 @@ impl Channel {
     pub(in crate::channels) fn begin_attachment(
         &mut self,
         request: routing::Request,
+        closing: bool,
         deadline: Instant,
     ) -> Result<(), update_session::Error> {
-        let pending = self
-            .pending
-            .as_mut()
-            .ok_or(update_session::Error::Binding)?;
-        let listener = pending
-            .listener
-            .take()
-            .ok_or(update_session::Error::Binding)?;
+        // Several requests can be postponed behind the same signing
+        // operation. A direct replacement or an earlier acceptance may
+        // have consumed the listener before this request is replayed.
+        let Some(pending) = &mut self.pending else {
+            request.reject(routing::Rejection::Taken);
+            return Ok(());
+        };
+        let Some(listener) = pending.listener.take() else {
+            request.reject(routing::Rejection::Taken);
+            return Ok(());
+        };
         match listener
             .attach_request(request, deadline)
             .map_err(|e| update_session::Error::Funding(Box::new(opening_error(e))))?
         {
             AttachmentOutcome::Rejected(listener) => pending.listener = Some(*listener),
             AttachmentOutcome::Accepted(attachment) => {
-                pending.attaching = Some(Box::pin(async move {
+                // Only open enters awaiting_reestablish on attach. In
+                // channel_closing the session can already receive casts
+                // while its first frame is still with the router. Drive
+                // that transfer alongside commands and chain callbacks.
+                let slot = if closing {
+                    &mut pending.connecting
+                } else {
+                    &mut pending.attaching
+                };
+                *slot = Some(Box::pin(async move {
                     attachment
                         .receive()
                         .await
@@ -222,6 +241,61 @@ impl Channel {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn failed_attachment_releases_casts_but_a_paused_receive_keeps_them() {
+        use crate::channels::client::PeerMessage;
+        use ae_channels::codec;
+
+        let (route, transfer) = tokio::sync::oneshot::channel::<()>();
+        let mut pending = Pending {
+            connecting: Some(Box::pin(async move {
+                let _ = transfer.await;
+                Err(opening::Error::Closed)
+            })),
+            listener: None,
+            attaching: None,
+            outgoing: VecDeque::new(),
+            outgoing_bytes: 0,
+            noise_notice: false,
+            first: None,
+            read_peer: true,
+            role: Role::Responder,
+        };
+        for n in [10, 11] {
+            let message = codec::Message::Inband {
+                channel_id: &[1; 32],
+                from: &[2; 32],
+                to: &[3; 32],
+                info: &[n],
+            };
+            let bytes = message.encoded_len(codec::Limits::default()).unwrap();
+            let cast = Outgoing::Message(PeerMessage::new(&message).unwrap());
+            pending.outgoing.push_back((cast, bytes));
+            pending.outgoing_bytes += bytes;
+        }
+        let bytes = pending.outgoing_bytes;
+        let mut peer = None;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        // A command can win the race without cancelling the transfer itself.
+        tokio::select! {
+            biased;
+            _ = pending.receive(&mut peer, deadline) => panic!("route is still held"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(pending.connecting.is_some());
+        assert_eq!(pending.outgoing.len(), 2);
+        assert_eq!(pending.outgoing_bytes, bytes);
+
+        drop(route);
+        assert!(matches!(
+            pending.receive(&mut peer, deadline).await,
+            Err(funding::Error::Opening(error)) if matches!(*error, opening::Error::Closed)
+        ));
+        assert!(peer.is_none() && pending.connecting.is_none());
+        assert!(pending.outgoing.is_empty());
+        assert_eq!(pending.outgoing_bytes, 0);
+    }
 
     fn key() -> routing::Key {
         routing::Key::Reestablish {

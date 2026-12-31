@@ -134,23 +134,10 @@ impl Session {
             .ok_or(Error::Binding)?;
         let state = self.state();
         let closing = self.phase() == Phase::Closing;
-        let old = self
-            .established
+        self.established
             .channel
             .replace_transport(transport)
             .map_err(|_| Error::Binding)?;
-        let retiring = self.established.channel.retiring.take();
-        let old = old.map(|old| self.parent.retire_channel_transport(old.begin_shutdown()));
-        // Channel owns retirement even when this reconnect callback is paused,
-        // handed off or terminated before its Retire stage can finish.
-        self.established.channel.retiring = Some(Box::pin(async move {
-            if let Some(retiring) = retiring {
-                retiring.await;
-            }
-            if let Some(old) = old {
-                old.await;
-            }
-        }));
         self.established.inbox.retire_peers();
         self.peer_disconnected = false;
         self.reconnect = Some(Pending {

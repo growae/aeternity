@@ -287,7 +287,10 @@ impl Session {
         request: ae_channels::routing::Request,
         deadline: Instant,
     ) -> Result<(), Error> {
-        self.established.channel.begin_attachment(request, deadline)
+        let closing = self.phase() == Phase::Closing;
+        self.established
+            .channel
+            .begin_attachment(request, closing, deadline)
     }
     pub(super) fn client_may_disconnect(&self) -> bool {
         self.established.client_may_disconnect

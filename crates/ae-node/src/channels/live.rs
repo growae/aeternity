@@ -94,7 +94,7 @@ impl Channel {
     pub(super) fn replace_transport(
         &mut self,
         transport: Transport,
-    ) -> Result<Option<Transport>, exchange::Failure> {
+    ) -> Result<(), exchange::Failure> {
         if transport.binding()
             != (Binding {
                 chain: *self.negotiation.chain_hash(),
@@ -106,14 +106,34 @@ impl Channel {
         }
         self.reaccept = Reaccept::Idle;
         self.frames.clear();
-        if let Some(pending) = &mut self.pending {
-            // Direct retained-actor attachment can supply an already routed
-            // peer. Retire our unused automatic registration and resume reads
-            // from the accepted generation, not from the old listener queue.
-            pending.listener = None;
-            pending.read_peer = true;
+        self.early_frames.clear();
+        let mut old = self.transport.replace(transport);
+        // An accepted route may still be waiting for its first frame.
+        // Detach that route now. Only its own transport can drain its casts,
+        // and its first frame must never enter the replacement session.
+        let retiring: Option<Retirement> = match self.pending.take() {
+            Some(mut pending) if !pending.outgoing.is_empty() => {
+                let parent = self.parent.clone();
+                Some(Box::pin(async move {
+                    pending.retire_messages(&mut old).await;
+                    if let Some(peer) = old {
+                        parent.retire_channel_transport(peer.begin_shutdown()).await;
+                    }
+                }))
+            }
+            _ => old.map(|peer| self.parent.retire_channel_transport(peer.begin_shutdown())),
+        };
+        // Keep joins on the channel across callback timeouts, handoff and stop.
+        if let Some(retiring) = retiring {
+            self.retiring = Some(match self.retiring.take() {
+                None => retiring,
+                Some(previous) => Box::pin(async move {
+                    previous.await;
+                    retiring.await;
+                }),
+            });
         }
-        Ok(self.transport.replace(transport))
+        Ok(())
     }
     pub(super) async fn next_event(
         &mut self,

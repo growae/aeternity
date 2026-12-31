@@ -11,6 +11,8 @@ use ae_node::channels::{
 };
 #[path = "reconnect/bound.rs"]
 mod bound;
+#[path = "reconnect/closing.rs"]
+mod closing;
 #[path = "reconnect/failure.rs"]
 mod failure;
 #[path = "reconnect/history.rs"]
@@ -279,6 +281,9 @@ pub(super) async fn run(
             .unwrap();
     }
     match case {
+        Case::AttachedSolo(Solo::Closing(arrival)) => {
+            closing::configure(b.channel.cache(), arrival).await;
+        }
         Case::SocketPressure(_) => failure::debug_on_restart(a.channel.cache(), true).await,
         Case::BadAck | Case::BadAckMutedError => {
             failure::debug_on_restart(a.channel.cache(), matches!(case, Case::BadAck)).await;
@@ -401,7 +406,7 @@ pub(super) async fn run(
     let raw = a.restored.state.latest_signed().unwrap().1.encode();
     if matches!(case, Case::AttachedMessages(_) | Case::AttachedSolo(_)) {
         drop((a, ac));
-        boxed_case(|| attached_messages(handle, binding, b, bc, raw, case)).await;
+        boxed_case(|| attached_messages(handle, network, binding, b, bc, raw, case)).await;
         return;
     }
     let before = a.restored.state.serialize(Default::default()).unwrap();
@@ -1421,6 +1426,7 @@ async fn restored_attached_message_full_queue_preserves_order() {
 
 #[derive(Clone, Copy)]
 pub(super) enum Solo {
+    Closing(closing::Arrival),
     StopBeforePoll,
     AbortBeforeTransfer,
     AbortAfterTransfer,
@@ -1494,6 +1500,7 @@ async fn abort_first_solo(
 
 async fn attached_messages(
     handle: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
     binding: Binding,
     recovered: Box<replay::Recovered>,
     mut client: Receiver,
@@ -1533,14 +1540,30 @@ async fn attached_messages(
         Default::default(),
     )
     .unwrap();
-    let listener = Listener::listen(
-        "127.0.0.1:0".parse().unwrap(),
-        binding,
-        &admission,
-        &manager.handle(),
-        &router,
-    )
-    .unwrap();
+    use closing::Arrival;
+    let listen = || {
+        Listener::listen(
+            "127.0.0.1:0".parse().unwrap(),
+            binding,
+            &admission,
+            &manager.handle(),
+            &router,
+        )
+        .unwrap()
+    };
+    // Route the direct peer separately, before registering the restored
+    // listener. The test controls when the owner receives this attach call.
+    let mut direct = if matches!(
+        solo,
+        Some(Solo::Closing(
+            Arrival::Replace | Arrival::ReplaceEmpty | Arrival::DirectFirst
+        ))
+    ) {
+        Some(Box::pin(closing::direct(listen(), &admission, budget.clone(), &raw)).await)
+    } else {
+        None
+    };
+    let listener = listen();
     let port = listener.local_addr().port();
     let key = routing::Key::Reestablish {
         chain: binding.chain,
@@ -1568,6 +1591,29 @@ async fn attached_messages(
             .unwrap()
     };
     assert!(matches!(send(255).wait(deadline()).await, Ok(Reply::Done)));
+    let mut closing_live = None;
+    let mut attached = None;
+    if let Some(Solo::Closing(arrival)) = solo
+        && !matches!(arrival, Arrival::Accepted)
+    {
+        let mut live = Box::pin(closing::start(handle, &mut running, &commands)).await;
+        if matches!(arrival, Arrival::DirectFirst) {
+            attached = Some(direct.take().unwrap().attach(&live));
+            Box::pin(closing::postponed(handle, &mut live, 1)).await;
+        }
+        if !arrival.deferred() {
+            Box::pin(closing::enter(
+                handle,
+                network,
+                &live,
+                &mut client,
+                &raw,
+                arrival,
+            ))
+            .await;
+        }
+        closing_live = Some(live);
+    }
 
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (outgoing, incoming) = tokio::join!(
@@ -1592,14 +1638,28 @@ async fn attached_messages(
     );
     let mut peer = peer.unwrap();
     let mut config = ae_channels::noise::session::Config::default();
-    if matches!(solo, Some(Solo::SingleSlot | Solo::Shutdown)) {
+    if matches!(
+        solo,
+        Some(Solo::SingleSlot | Solo::Shutdown | Solo::Closing(Arrival::Replace))
+    ) {
         config.queued_messages = 1;
     }
     let mut local = Session::spawn(local.unwrap(), budget.clone(), config).unwrap();
     let request = codec::Reestablish {
         chain_hash: &binding.chain,
         channel_id: &binding.channel,
-        tx: &raw,
+        // If the retired frame is ever validated it cannot pass as
+        // the direct peer's valid request, even with the same binding.
+        tx: if matches!(
+            solo,
+            Some(Solo::Closing(
+                Arrival::Replace | Arrival::ReplaceEmpty | Arrival::DirectFirst
+            ))
+        ) {
+            b"retired"
+        } else {
+            &raw
+        },
     };
     peer.send(&codec::Message::ChannelReestablish(request), deadline())
         .await
@@ -1618,6 +1678,32 @@ async fn attached_messages(
         std::task::Poll::Ready(())
     })
     .await;
+    if let Some(Solo::Closing(arrival)) = solo
+        && arrival.deferred()
+    {
+        let live = closing_live.as_mut().unwrap();
+        // A direct call, when present, must precede the routed request
+        // in the same postponed batch.
+        Box::pin(closing::postponed(
+            handle,
+            live,
+            1 + usize::from(attached.is_some()),
+        ))
+        .await;
+        assert!(matches!(
+            router.register(key),
+            Err(routing::Error::Capacity)
+        ));
+        Box::pin(closing::enter(
+            handle,
+            network,
+            live,
+            &mut client,
+            &raw,
+            arrival,
+        ))
+        .await;
+    }
     timeout_at(deadline(), async {
         loop {
             match router.register(key) {
@@ -1632,6 +1718,69 @@ async fn attached_messages(
     })
     .await
     .unwrap();
+    if let Some(Solo::Closing(arrival)) = solo {
+        let live = if let Some(live) = closing_live {
+            live
+        } else {
+            // Attachment won before CloseSolo. Retain the accepted route
+            // through the handoff to the live dispatcher.
+            let live = Box::pin(closing::start(handle, &mut running, &commands)).await;
+            Box::pin(closing::enter(
+                handle,
+                network,
+                &live,
+                &mut client,
+                &raw,
+                arrival,
+            ))
+            .await;
+            live
+        };
+        if !matches!(arrival, Arrival::ReplaceEmpty | Arrival::DirectFirst) {
+            Box::pin(closing::paused(&live, &mut client)).await;
+        }
+        if let Some(direct) = direct {
+            if matches!(arrival, Arrival::Replace) {
+                Box::pin(closing::cancel(&live.handle, &mut client, Tag::Settle)).await;
+            }
+            attached = Some(direct.attach(&live));
+        }
+        // The direct attach must be acknowledged before the first router
+        // can deliver its session, even with old messages still to flush.
+        let replacement = if let Some((peer, mut receipt)) = attached {
+            assert!(matches!(receipt.wait(deadline()).await, Ok(Reply::Done)));
+            Some(peer)
+        } else {
+            None
+        };
+        if matches!(arrival, Arrival::Stop) {
+            live.stop();
+        }
+        match arrival {
+            Arrival::ReplaceEmpty => assert_eq!(route.await, Err(routing::Error::Closed)),
+            Arrival::DirectFirst => assert_eq!(route.await, Err(routing::Error::CannotLocate)),
+            _ => route.await.unwrap(),
+        }
+        Box::pin(closing::finish(
+            live,
+            &mut client,
+            &mut peer,
+            binding,
+            &raw,
+            arrival,
+            replacement,
+        ))
+        .await;
+        drop(peer);
+        manager.shutdown().await;
+        within(async {
+            while admission.admitted().unwrap() != 0 || budget.available() != (8 << 20, 8 << 20) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        return;
+    }
     for n in 0..count {
         assert!(matches!(send(n).wait(deadline()).await, Ok(Reply::Done)));
     }
