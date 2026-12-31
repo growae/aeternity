@@ -685,7 +685,7 @@ async fn pressure_error(
     reports.set_channel(channel).unwrap();
     let mut close = client::PeerClose::new(reason);
     close.publish(&mut reports, deadline).await.unwrap();
-    let terminal = close.terminate_restored(reports, &sender, &channel, deadline);
+    let terminal = close.terminate(reports, &sender, &channel, deadline);
     tokio::pin!(terminal);
     let immediate = tokio::select! {
         biased;
@@ -914,9 +914,10 @@ async fn resumed_close_under_pressure(slots: usize, outgoing: usize) {
     // On the current-thread runtime the driver cannot drain this frame
     // until we yield. Interrupt once before admission and once after it.
     let first = sender.try_send(&frame(&[0]), deadline).unwrap();
+    close.publish(&mut reports, deadline).await.unwrap();
     tokio::select! {
         biased;
-        _ = close.resume(&mut reports, &sender, &channel, deadline) => panic!("close skipped a temporarily full peer queue"),
+        _ = close.send_published(&sender, &channel, deadline) => panic!("close skipped a temporarily full peer queue"),
         _ = std::future::ready(()) => {}
     }
     assert_eq!(
@@ -928,13 +929,13 @@ async fn resumed_close_under_pressure(slots: usize, outgoing: usize) {
     assert_eq!(budget.available().1, outgoing);
     tokio::select! {
         biased;
-        _ = close.resume(&mut reports, &sender, &channel, deadline) => panic!("close lost the write receipt"),
+        _ = close.send_published(&sender, &channel, deadline) => panic!("close lost the write receipt"),
         _ = std::future::ready(()) => {}
     }
     assert!(budget.available().1 < outgoing);
     for _ in 0..2 {
         close
-            .resume(&mut reports, &sender, &channel, deadline)
+            .send_published(&sender, &channel, deadline)
             .await
             .unwrap();
     }

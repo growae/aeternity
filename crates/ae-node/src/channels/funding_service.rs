@@ -1308,10 +1308,7 @@ impl Driver {
                         FundingReport::PeerError(&mut close)
                             .deliver(&mut self.reports, self.config.operation_timeout)
                             .await?;
-                        let deadline = self.deadline();
-                        let _ = close
-                            .resume(&mut self.reports, &sender, &channel, deadline)
-                            .await;
+                        owned.peer_close = Some((close, channel, sender));
                         return Err(Error::UnexpectedChainChange);
                     }
                     // Reserve the receipt and report together. Only publication

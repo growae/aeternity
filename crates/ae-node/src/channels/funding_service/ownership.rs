@@ -12,6 +12,7 @@ pub(super) struct Owned {
     pub start: Option<opening::Start>,
     pub opening_history: Option<client::Prepared>,
     pub update_exit: Option<client::ExitReason>,
+    pub peer_close: Option<(client::PeerClose, [u8; 32], Sender)>,
     pub connecting: Option<Operation<core::Pending>>,
     pub responder: Option<Box<core::Responder>>,
     pub attaching: Option<Operation<core::AttachmentOutcome>>,
@@ -167,13 +168,11 @@ impl Driver {
                     },
                     Error::Exchange(failure) => {
                         if let Some((reason, channel, sender)) = owned.rejected_lock(failure) {
-                            // The terminal owner still holds the client and transport.
-                            // Send once before terminate snapshots the close history.
                             self.reports.release_exit_slots();
                             let deadline = self.deadline();
-                            let _ = client::PeerClose::new(reason)
-                                .resume(&mut self.reports, &sender, &channel, deadline)
-                                .await;
+                            let mut close = client::PeerClose::new(reason);
+                            let _ = close.publish(&mut self.reports, deadline).await;
+                            owned.peer_close = Some((close, channel, sender));
                             client::ExitReason::Error(reason.into())
                         } else {
                             client::ExitReason::Local("service_failure".into())
@@ -256,12 +255,21 @@ impl Driver {
                 let timer_failed = matches!(error, Error::Timer(timers::Error::ClockRange))
                     || matches!(&error, Error::Funding(e) if matches!(e.as_ref(), funding::Error::Timer(timers::Error::ClockRange)));
                 if self.initialization.acknowledged() && !timer_failed {
-                    // Explicit stop and local service failures retain their
-                    // original bounded attempt on the ordinary queue.
-                    if !matches!(reason, client::ExitReason::Local(_)) {
-                        self.reports.release_exit_slots();
+                    // The native generic error is a cast. Only transport shutdown
+                    // waits for the write, so client death and debug reports can
+                    // proceed while peer credit is unavailable.
+                    if let Some((close, channel, sender)) = owned.peer_close.take() {
+                        close
+                            .terminate(self.reports, &sender, &channel, deadline)
+                            .await;
+                    } else {
+                        // Explicit stop and local service failures retain their
+                        // original bounded attempt on the ordinary queue.
+                        if !matches!(reason, client::ExitReason::Local(_)) {
+                            self.reports.release_exit_slots();
+                        }
+                        let _ = self.reports.terminate(reason, deadline).await;
                     }
-                    let _ = self.reports.terminate(reason, deadline).await;
                 }
                 owned.shutdown(&self.parent).await;
                 Err(error)

@@ -943,14 +943,13 @@ async fn terminal_peer_close_at_history_capacity_retains_error_and_single_reply(
 
         let original: Vec<_> = reports.log.iter().cloned().collect();
         let mut close = PeerClose::new(reason);
-        close
-            .resume(&mut reports, &sender, &channel, deadline)
-            .await
-            .unwrap();
-        close
-            .resume(&mut reports, &sender, &channel, deadline)
-            .await
-            .unwrap();
+        for _ in 0..2 {
+            close.publish(&mut reports, deadline).await.unwrap();
+            close
+                .send_published(&sender, &channel, deadline)
+                .await
+                .unwrap();
+        }
         sender
             .try_send(&marker, deadline)
             .unwrap()

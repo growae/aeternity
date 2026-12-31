@@ -550,7 +550,13 @@ fn with_established<A, B, F: std::future::Future>(
 
 #[inline(never)]
 fn run(case: Case) -> impl std::future::Future<Output = ()> {
-    boxed_case(|| run_inner(case))
+    boxed_case(|| {
+        run_inner(
+            case,
+            #[cfg(feature = "test-support")]
+            None,
+        )
+    })
 }
 
 fn funding_lab() -> Lab {
@@ -559,7 +565,10 @@ fn funding_lab() -> Lab {
     lab
 }
 
-async fn run_inner(case: Case) {
+async fn run_inner(
+    case: Case,
+    #[cfg(feature = "test-support")] blocked: Option<ae_channels::noise::Role>,
+) {
     let lab = funding_lab();
     let prepared = prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()));
     let database = prepared.configured().chain().database().clone();
@@ -652,18 +661,24 @@ async fn run_inner(case: Case) {
     } else {
         Vec::new()
     };
-    // The rejected update comes from the responder. Keep that direction
-    // independent when the test withholds the initiator's reply credit.
+    // Withhold reply credit in one direction only. The peer still needs
+    // to deliver its triggering input.
     let responder_budget = budget.clone();
     #[cfg(feature = "test-support")]
-    let responder_budget = if matches!(
-        case,
-        Case::Termination(termination::Case::BlockedUpdateError)
-    ) {
+    let responder_budget = if blocked.is_some()
+        || matches!(
+            case,
+            Case::Termination(termination::Case::BlockedUpdateError)
+        ) {
         Budget::new(8 << 20, 8 << 20).unwrap()
     } else {
         responder_budget
     };
+    #[cfg(feature = "test-support")]
+    let gate = blocked.map(|role| match role {
+        ae_channels::noise::Role::Initiator => budget.clone(),
+        ae_channels::noise::Role::Responder => responder_budget.clone(),
+    });
     let manager = Manager::new(
         router.clone(),
         responder_budget,
@@ -931,7 +946,14 @@ async fn run_inner(case: Case) {
     if let Case::SignedLock(options) = case {
         boxed_case(|| {
             signed_lock::run(
-                options, &handle, &network, &database, initiator, responder, config,
+                options,
+                &handle,
+                &network,
+                &database,
+                (initiator, responder),
+                config,
+                #[cfg(feature = "test-support")]
+                gate.as_ref(),
             )
         })
         .await;

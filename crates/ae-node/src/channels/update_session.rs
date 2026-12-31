@@ -680,8 +680,8 @@ impl Session {
             let peer = close.and_then(|close| channel.sender().map(|sender| (close, sender)));
             let id = channel.id();
             let send = async move {
-                if let Some((close, sender)) = peer {
-                    close.send_published(&sender, &id, deadline).await;
+                if let Some((mut close, sender)) = peer {
+                    let _ = close.send_published(&sender, &id, deadline).await;
                 }
             };
             let delivery = deliver(reports);

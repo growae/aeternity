@@ -534,12 +534,7 @@ impl Session {
                     let sender = self.transport.as_ref().unwrap().sender();
                     let deadline = limit.deadline();
                     close
-                        .terminate_restored(
-                            restored.reports,
-                            &sender,
-                            &self.binding.channel,
-                            deadline,
-                        )
+                        .terminate(restored.reports, &sender, &self.binding.channel, deadline)
                         .await;
                     self.retire_waiting(deadline).await;
                     drop((restored.owner, restored.inbox));

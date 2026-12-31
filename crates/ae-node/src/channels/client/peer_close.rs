@@ -54,8 +54,8 @@ impl PeerClose {
     // aesc_fsm casts generic_error before terminate/3 reports death and
     // snapshots the log. Only closing the session waits for the physical
     // write. Keep the client and peer paths independent until that point.
-    pub(in crate::channels) async fn terminate_restored(
-        self,
+    pub(in crate::channels) async fn terminate(
+        mut self,
         mut reports: Session,
         sender: &session::Sender,
         channel: &[u8; 32],
@@ -66,66 +66,42 @@ impl PeerClose {
         let send = self.send_published(sender, channel, deadline);
         let _ = tokio::join!(send, reports.terminate(reason, deadline));
     }
-    pub(in crate::channels) async fn send_published(
-        self,
-        sender: &session::Sender,
-        channel: &[u8; 32],
-        deadline: Instant,
-    ) {
-        // A failed local report never reached the native peer cast.
-        if !matches!(self.stage, Stage::Send) {
-            return;
-        }
-        let message = self.peer_error(channel);
-        if let Ok(ticket) = sender.send_when_ready(&message, deadline).await {
-            let _ = timeout_at(deadline, ticket.wait()).await;
-        }
-    }
     fn peer_error<'a>(&self, channel: &'a [u8; 32]) -> codec::Message<'a> {
         codec::Message::Error(codec::Data {
             channel_id: channel,
             data: self.reason.as_bytes(),
         })
     }
-    pub(in crate::channels) async fn resume(
+    pub(in crate::channels) async fn send_published(
         &mut self,
-        reports: &mut Session,
         sender: &session::Sender,
         channel: &[u8; 32],
         deadline: Instant,
     ) -> Result<(), Error> {
-        loop {
-            if deadline <= Instant::now() {
-                return Err(Error::Timeout);
-            }
-            match self.stage {
-                Stage::Log | Stage::Report => self.publish(reports, deadline).await?,
-                Stage::Send => {
-                    // The native generic-error send is best effort and does not
-                    // add snd/error history. Retain an accepted ticket until it
-                    // settles, including across cancellation of this observer.
-                    if self.sending.is_none() {
-                        // Earlier casts may still hold a slot or byte credit.
-                        // Wait within this close deadline before giving up.
-                        match sender
-                            .send_when_ready(&self.peer_error(channel), deadline)
-                            .await
-                        {
-                            Ok(ticket) => self.sending = Some(Box::pin(ticket.wait())),
-                            Err(_) => {
-                                self.stage = Stage::Done;
-                                continue;
-                            }
-                        }
-                    }
-                    let _ = timeout_at(deadline, self.sending.as_mut().unwrap())
-                        .await
-                        .map_err(|_| Error::Timeout)?;
-                    self.sending = None;
-                    self.stage = Stage::Done;
-                }
-                Stage::Done => return Ok(()),
-            }
+        // An unpublished local error never reached the native peer cast.
+        if !matches!(self.stage, Stage::Send) {
+            return Ok(());
         }
+        if deadline <= Instant::now() {
+            return Err(Error::Timeout);
+        }
+        // An accepted write may outlive its observer. Resume the same
+        // ticket without sending or recording the frame twice.
+        if self.sending.is_none() {
+            let Ok(ticket) = sender
+                .send_when_ready(&self.peer_error(channel), deadline)
+                .await
+            else {
+                self.stage = Stage::Done;
+                return Ok(());
+            };
+            self.sending = Some(Box::pin(ticket.wait()));
+        }
+        let _ = timeout_at(deadline, self.sending.as_mut().unwrap())
+            .await
+            .map_err(|_| Error::Timeout)?;
+        self.sending = None;
+        self.stage = Stage::Done;
+        Ok(())
     }
 }

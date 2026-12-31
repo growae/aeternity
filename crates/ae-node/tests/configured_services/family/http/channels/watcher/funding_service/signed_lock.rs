@@ -484,6 +484,114 @@ async fn recovery_cases(timeout: bool) {
     }
 }
 
+#[cfg(feature = "test-support")]
+mod blocked {
+    use super::*;
+    use tokio::sync::OwnedSemaphorePermit;
+
+    #[tokio::test]
+    async fn initiator_reports_temporary_id_before_peer_credit() {
+        reject(Role::Initiator, true, false).await;
+    }
+
+    #[tokio::test]
+    async fn responder_reports_final_id_before_peer_credit() {
+        reject(Role::Responder, false, true).await;
+    }
+
+    #[tokio::test]
+    async fn responder_prefers_temporary_id_when_both_mismatch_and_info_is_muted() {
+        reject(Role::Responder, true, true).await;
+    }
+
+    async fn reject(role: Role, temporary: bool, final_id: bool) {
+        let case = Case::SignedLock(Options::Reject(Reject {
+            role,
+            temporary,
+            final_id,
+            queued: false,
+        }));
+        boxed_case(|| super::super::run_inner(case, Some(role))).await;
+    }
+
+    #[tokio::test]
+    async fn unexpected_change_reports_before_peer_credit() {
+        for report in [true, false] {
+            let case = Case::SignedLock(Options::Change {
+                after_depth: false,
+                report,
+            });
+            boxed_case(|| super::super::run_inner(case, Some(Role::Initiator))).await;
+        }
+    }
+
+    pub(super) async fn hold(gate: Option<&Budget>) -> Option<OwnedSemaphorePermit> {
+        let budget = gate?;
+        within(async {
+            while budget.available().1 != 8 << 20 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        Some(budget.hold_all_but_one_outgoing_credit())
+    }
+
+    // The generic error is a cast. The local client must see termination
+    // while the session is still waiting to write that frame.
+    pub(super) async fn collect(
+        gate: Option<&Budget>,
+        held: Option<OwnedSemaphorePermit>,
+        client: &mut Receiver,
+        count: usize,
+        early: &mut std::collections::VecDeque<client::Received>,
+    ) -> Option<(usize, usize)> {
+        let budget = gate?;
+        assert!(held.is_some());
+        let until = Instant::now() + Duration::from_secs(3);
+        let ready = tokio::time::timeout_at(until, async {
+            while budget.available().1 != 0 {
+                tokio::task::yield_now().await;
+            }
+            for _ in 0..count {
+                let Ok(item) = client.recv(until).await else {
+                    return false;
+                };
+                early.push_back(item);
+            }
+            budget.available().1 == 0
+        })
+        .await
+        .unwrap_or(false);
+        // Drain the transport and owner even on the failing baseline.
+        drop(held);
+        (!ready).then_some((early.len(), count))
+    }
+
+    pub(super) async fn verify(gate: Option<&Budget>, late: Option<(usize, usize)>) {
+        if let Some(budget) = gate {
+            within(async {
+                while budget.available() != (8 << 20, 8 << 20) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            if let Some((seen, expected)) = late {
+                panic!("before peer credit release received {seen} of {expected} reports");
+            }
+        }
+    }
+}
+
+async fn notice(
+    early: &mut std::collections::VecDeque<client::Received>,
+    receiver: &mut Receiver,
+) -> client::Received {
+    match early.pop_front() {
+        Some(item) => item,
+        None => receiver.recv(deadline()).await.unwrap(),
+    }
+}
+
 // Keep one real owner and observe its peer directly. This lets the test
 // distinguish a generic error followed by EOF from a bare disconnect.
 pub(super) async fn run(
@@ -491,9 +599,9 @@ pub(super) async fn run(
     node: &node::Handle,
     network: &ae_protocol::NetworkProfile,
     database: &Arc<ae_storage::Database>,
-    initiator: opening::Accepted,
-    receiver: opening::Accepted,
+    (initiator, receiver): (opening::Accepted, opening::Accepted),
     mut config: Config,
+    #[cfg(feature = "test-support")] gate: Option<&Budget>,
 ) {
     let (role, report, info, debug) = match options {
         Options::Closed(role, Closure::KeepRunning { info }) => {
@@ -770,6 +878,8 @@ pub(super) async fn run(
                     channel,
                     signed,
                     options,
+                    #[cfg(feature = "test-support")]
+                    gate,
                 )
             })
             .await;
@@ -833,10 +943,22 @@ pub(super) async fn run(
             channel_id: &channel,
         }
     );
+    #[cfg(feature = "test-support")]
+    let held = blocked::hold(gate).await;
     if !options.queued {
         initial_funding::send(&sender, &bad).await;
     }
 
+    let mut early = std::collections::VecDeque::new();
+    #[cfg(feature = "test-support")]
+    let late = blocked::collect(
+        gate,
+        held,
+        &mut client,
+        1 + usize::from(info) + usize::from(report),
+        &mut early,
+    )
+    .await;
     // Native check_funding_locked_msg checks the temporary ID first.
     let reason = if options.temporary {
         "temporary_channel_id_mismatch"
@@ -851,7 +973,7 @@ pub(super) async fn run(
     assert_eq!(frame.message().unwrap(), expected);
     assert_eq!(frame.bytes(), expected.encode(Default::default()).unwrap());
     let error = if report {
-        let message = client.recv(deadline()).await.unwrap().message;
+        let message = notice(&mut early, &mut client).await.message;
         assert_eq!(message.channel, Some(channel));
         assert_eq!(message.tag, "error");
         assert_eq!(message.info, Payload::Info(reason.into()));
@@ -860,12 +982,12 @@ pub(super) async fn run(
         None
     };
     if info {
-        let died = client.recv(deadline()).await.unwrap().message;
+        let died = notice(&mut early, &mut client).await.message;
         assert_eq!(died.channel, Some(channel));
         assert_eq!(died.tag, "info");
         assert_eq!(died.info, Payload::Died(ExitReason::Error(reason.into())));
     }
-    let debug = client.recv(deadline()).await.unwrap().message;
+    let debug = notice(&mut early, &mut client).await.message;
     assert_eq!(debug.channel, Some(channel));
     assert_eq!(debug.tag, "debug");
     let Payload::Log(entries) = &debug.info else {
@@ -907,6 +1029,9 @@ pub(super) async fn run(
     for id in [TEMPORARY, channel] {
         assert!(node.channel_by_role(id, role).unwrap().is_none());
     }
+    assert!(early.is_empty());
+    #[cfg(feature = "test-support")]
+    blocked::verify(gate, late).await;
 }
 
 async fn funding_change(
@@ -916,6 +1041,7 @@ async fn funding_change(
     channel: [u8; 32],
     signed: Signed,
     options: Options,
+    #[cfg(feature = "test-support")] gate: Option<&Budget>,
 ) {
     let (role, after_depth, report) = match options {
         Options::Change {
@@ -1055,6 +1181,8 @@ async fn funding_change(
             true,
         )
     };
+    #[cfg(feature = "test-support")]
+    let held = blocked::hold(gate).await;
     admit(node, change.clone()).await;
     mine(node, Kind::Micro).await;
     if after_depth {
@@ -1085,6 +1213,10 @@ async fn funding_change(
         }
         established.shutdown().await;
     } else {
+        let mut early = std::collections::VecDeque::new();
+        #[cfg(feature = "test-support")]
+        let late =
+            blocked::collect(gate, held, &mut client, 2 + usize::from(report), &mut early).await;
         let reason = "unexpected_tx_on_chain";
         let frame = within(peer.receive()).await.expect("generic peer error");
         assert_eq!(
@@ -1095,7 +1227,7 @@ async fn funding_change(
             })
         );
         let error = if report {
-            let message = client.recv(deadline()).await.unwrap().message;
+            let message = notice(&mut early, &mut client).await.message;
             assert_eq!(message.channel, Some(channel));
             assert_eq!(message.tag, "error");
             assert_eq!(message.info, Payload::Info(reason.into()));
@@ -1103,10 +1235,10 @@ async fn funding_change(
         } else {
             None
         };
-        let died = client.recv(deadline()).await.unwrap().message;
+        let died = notice(&mut early, &mut client).await.message;
         assert_eq!(died.channel, Some(channel));
         assert_eq!(died.info, Payload::Died(ExitReason::Error(reason.into())));
-        let debug = client.recv(deadline()).await.unwrap().message;
+        let debug = notice(&mut early, &mut client).await.message;
         assert_eq!(debug.channel, Some(channel));
         let Payload::Log(entries) = &debug.info else {
             panic!("missing terminal log")
@@ -1138,6 +1270,9 @@ async fn funding_change(
         for id in [TEMPORARY, channel] {
             assert!(node.channel_by_role(id, role).unwrap().is_none());
         }
+        assert!(early.is_empty());
+        #[cfg(feature = "test-support")]
+        blocked::verify(gate, late).await;
     }
     peer.shutdown().await;
 }
