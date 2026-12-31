@@ -139,7 +139,12 @@ impl Session {
             .replace_transport(transport)
             .map_err(|_| Error::Binding)?;
         self.established.inbox.retire_peers();
-        self.peer_disconnected = false;
+        self.peer_eof = false;
+        // Open marks the peer connected on attachment. Closing changes
+        // only the session until the signed request passes validation.
+        if !closing {
+            self.peer_disconnected = false;
+        }
         self.reconnect = Some(Pending {
             stage: Stage::Retire,
             first: Some(first),
@@ -271,7 +276,10 @@ impl Session {
                     // aesc_session_noise:channel_reestablish_ack/2 is a cast.
                     // A peer that left after sending its request still has a
                     // separate disconnect event, processed after open entry.
-                    self.established.channel.post(&message, deadline)?;
+                    self.established
+                        .channel
+                        .post_reestablish_ack(&message, deadline)
+                        .await?;
                     self.established.reports.commit_history(logged);
                     let p = self.reconnect.as_mut().unwrap();
                     if p.closing {

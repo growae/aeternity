@@ -13,8 +13,12 @@ use ae_node::channels::{
     update_session::{Phase, Session},
 };
 
+#[path = "live_reestablish/ack.rs"]
+mod ack;
+
 #[derive(Clone, Copy)]
 pub(super) enum Scenario {
+    Ack(ack::Pressure),
     Repeat,
     Routed {
         change: Change,
@@ -538,6 +542,11 @@ pub(super) async fn run(
         &mut client,
     )
     .await;
+    if let Scenario::Ack(pressure) = scenario {
+        Box::pin(ack::check(pressure, handle, b, &mut client, binding, &raw)).await;
+        a.shutdown().await;
+        return;
+    }
     if let Scenario::Interrupted(op) = scenario {
         // The watcher moved the FSM to closing. The original operation
         // remains until the responder posts its reestablish acknowledgement.
@@ -563,7 +572,7 @@ pub(super) async fn run(
     let mut channel = binding.channel;
     let mut tx = raw.as_slice();
     let error = match scenario {
-        Scenario::Routed { .. } => unreachable!(),
+        Scenario::Routed { .. } | Scenario::Ack(_) => unreachable!(),
         Scenario::Repeat | Scenario::Interrupted(_) | Scenario::Settlement { .. } => None,
         Scenario::WrongChain => {
             chain[0] ^= 1;

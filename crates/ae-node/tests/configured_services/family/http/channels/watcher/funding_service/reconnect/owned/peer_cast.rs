@@ -586,13 +586,8 @@ pub(super) async fn run(
                 phase(&other_updates, Phase::Closing).await;
                 service.stop();
                 super::terminal(&mut resident).await;
-                tokio::time::timeout_at(deadline(), async {
-                    while other_updates.status().peer_connected {
-                        tokio::task::yield_now().await;
-                    }
-                })
-                .await
-                .unwrap();
+                super::super::super::retained::closing_disconnect(&other_updates).await;
+                assert!(other_updates.status().peer_connected);
                 other_updates
                     .message(
                         None,

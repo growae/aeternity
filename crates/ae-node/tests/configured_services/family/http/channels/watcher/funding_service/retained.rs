@@ -28,6 +28,33 @@ async fn disconnected(handle: &service::Handle) {
     })
     .await;
 }
+// Closing keeps the logical peer flag. Synchronize on the recorded
+// disconnect before checking casts or attaching a replacement.
+pub(super) async fn closing_disconnect(handle: &service::Handle) {
+    use ae_node::channels::client::HistoryQuery;
+    within(async {
+        loop {
+            let query = HistoryQuery::new(64, None, Some(vec!["disconnect".into()])).unwrap();
+            let service::Reply::History(history) = handle
+                .history(query, deadline())
+                .unwrap()
+                .wait(deadline())
+                .await
+                .unwrap()
+            else {
+                panic!("disconnect history")
+            };
+            if !history.entries().is_empty() {
+                assert_eq!(history.entries().len(), 1);
+                assert_eq!(handle.status().phase, Phase::Closing);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
 async fn info(client: &mut Receiver, name: &str) {
     assert_eq!(
         client.recv(deadline()).await.unwrap().message.info,
@@ -212,7 +239,12 @@ pub(super) async fn run(
     if matches!(case, Case::History) {
         info(&mut bc, "peer_disconnected").await;
     }
-    disconnected(&b.handle).await;
+    if matches!(case, Case::Closing) {
+        closing_disconnect(&b.handle).await;
+        assert!(b.handle.status().peer_connected);
+    } else {
+        disconnected(&b.handle).await;
+    }
     {
         use ae_node::channels::client::{Event, HistoryFormatError, HistoryQuery, HistoryValue};
         let query = HistoryQuery::new(2, None, None).unwrap();

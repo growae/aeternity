@@ -78,6 +78,30 @@ impl Channel {
         }
         Ok(())
     }
+    // A live ACK is a cast. Wait for admission behind earlier sends, but
+    // let the session own the physical write and its eventual disconnect.
+    pub(in crate::channels) async fn post_reestablish_ack(
+        &mut self,
+        message: &codec::Message<'_>,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        let Some(sender) = self.sender() else {
+            return self.post(message, deadline);
+        };
+        if let Some(pending) = &mut self.pending {
+            pending
+                .flush_ready(sender.clone(), deadline)
+                .await
+                .map_err(Error::Peer)?;
+        }
+        match sender.post_when_ready(message, deadline).await {
+            Ok(()) | Err(session::Error::Closed) => Ok(()),
+            // post_when_ready waits out temporary contention. Retrying a
+            // frame larger than the entire budget would stall the owner.
+            Err(session::Error::Capacity) => Err(Error::Capacity),
+            Err(error) => Err(Error::Peer(error)),
+        }
+    }
     pub(in crate::channels) fn post(
         &mut self,
         message: &codec::Message<'_>,

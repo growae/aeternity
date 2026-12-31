@@ -174,7 +174,10 @@ pub struct Session {
     // lifecycle report. The transport can arrive at any later point.
     prepeer_entry: bool,
     funded_here: bool,
+    // The native peer_connected flag controls whether open can accept a
+    // replacement. Closing retains that flag even after the last peer read.
     peer_disconnected: bool,
+    peer_eof: bool,
     inband: Option<history::Inband>,
 }
 
@@ -273,6 +276,7 @@ impl Established {
             prepeer_entry: false,
             funded_here,
             peer_disconnected: false,
+            peer_eof: false,
             inband: None,
         })
     }
@@ -281,6 +285,7 @@ impl Session {
     pub(super) fn prepeer_connected(&mut self, connected: bool) {
         self.prepeer_entry = self.established.channel.pending.is_some();
         self.peer_disconnected = !connected;
+        self.peer_eof = false;
     }
     pub(in crate::channels) fn begin_peer_attachment(
         &mut self,
@@ -399,7 +404,10 @@ impl Session {
             keep_running,
             self.funded_here,
         );
-        if result != ae_channels::lifecycle::Disconnect::Stop {
+        // A closing disconnect only logs the cast. Stop polling the closed
+        // transport independently so it cannot synthesize another disconnect.
+        self.peer_eof = true;
+        if result == ae_channels::lifecycle::Disconnect::Reestablish {
             self.peer_disconnected = true;
         }
         result
@@ -1573,7 +1581,7 @@ impl Session {
         }
         self.established
             .channel
-            .next_event(deadline, !self.peer_disconnected)
+            .next_event(deadline, !self.peer_disconnected && !self.peer_eof)
             .await
             .map_err(|e| Error::Funding(Box::new(e)))
     }

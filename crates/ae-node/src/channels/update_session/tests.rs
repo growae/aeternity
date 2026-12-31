@@ -140,9 +140,13 @@ impl Session {
         // open again cannot restore the funding-only permission to reaccept.
         self.enter_lifecycle(true, deadline()).await.unwrap();
         assert_eq!(self.phase(), Phase::Closing);
-        assert_eq!(self.peer_disconnected(true), Disconnect::Keep);
-        self.prepeer_connected(true);
+        for connected in [false, true] {
+            self.prepeer_connected(connected);
+            assert_eq!(self.peer_disconnected(true), Disconnect::Keep);
+            assert_eq!(self.peer_connected(), connected);
+        }
         self.enter_lifecycle(false, deadline()).await.unwrap();
+        assert!(self.peer_connected());
         assert_eq!(self.phase(), Phase::Open);
         assert_eq!(self.peer_disconnected(true), Disconnect::Stop);
         assert!(self.client_may_disconnect());
