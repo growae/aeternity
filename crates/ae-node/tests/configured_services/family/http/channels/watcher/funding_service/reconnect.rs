@@ -406,7 +406,8 @@ pub(super) async fn run(
     let raw = a.restored.state.latest_signed().unwrap().1.encode();
     if matches!(case, Case::AttachedMessages(_) | Case::AttachedSolo(_)) {
         drop((a, ac));
-        boxed_case(|| attached_messages(handle, network, binding, b, bc, raw, case)).await;
+        boxed_case(|| attached_messages(handle, database, network, binding, (b, bc), raw, case))
+            .await;
         return;
     }
     let before = a.restored.state.serialize(Default::default()).unwrap();
@@ -1500,10 +1501,10 @@ async fn abort_first_solo(
 
 async fn attached_messages(
     handle: &node::Handle,
+    database: &ae_storage::Database,
     network: &ae_protocol::NetworkProfile,
     binding: Binding,
-    recovered: Box<replay::Recovered>,
-    mut client: Receiver,
+    (recovered, mut client): (Box<replay::Recovered>, Receiver),
     raw: Vec<u8>,
     case: Case,
 ) {
@@ -1541,6 +1542,10 @@ async fn attached_messages(
     )
     .unwrap();
     use closing::Arrival;
+    let reopen = match solo {
+        Some(Solo::Closing(Arrival::Reopen(scenario))) => Some(scenario.prepare(database)),
+        _ => None,
+    };
     let listen = || {
         Listener::listen(
             "127.0.0.1:0".parse().unwrap(),
@@ -1556,7 +1561,7 @@ async fn attached_messages(
     let mut direct = if matches!(
         solo,
         Some(Solo::Closing(
-            Arrival::Replace | Arrival::ReplaceEmpty | Arrival::DirectFirst
+            Arrival::Replace | Arrival::ReplaceEmpty | Arrival::DirectFirst | Arrival::Reopen(_)
         ))
     ) {
         Some(Box::pin(closing::direct(listen(), &admission, budget.clone(), &raw)).await)
@@ -1590,7 +1595,9 @@ async fn attached_messages(
             .message(None, Arc::from(initiator), Arc::from([n]), deadline())
             .unwrap()
     };
-    assert!(matches!(send(255).wait(deadline()).await, Ok(Reply::Done)));
+    if reopen.is_none() {
+        assert!(matches!(send(255).wait(deadline()).await, Ok(Reply::Done)));
+    }
     let mut closing_live = None;
     let mut attached = None;
     if let Some(Solo::Closing(arrival)) = solo
@@ -1745,6 +1752,21 @@ async fn attached_messages(
             .await;
             live
         };
+        let shutdown = || async move {
+            manager.shutdown().await;
+            within(async {
+                while admission.admitted().unwrap() != 0 || budget.available() != (8 << 20, 8 << 20)
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+        };
+        if let Some(probe) = reopen {
+            Box::pin(probe.finish(live, &mut client, &raw, direct.unwrap(), peer, route)).await;
+            shutdown().await;
+            return;
+        }
         if !matches!(arrival, Arrival::ReplaceEmpty | Arrival::DirectFirst) {
             Box::pin(closing::paused(&live, &mut client)).await;
         }
@@ -1781,13 +1803,7 @@ async fn attached_messages(
         ))
         .await;
         drop(peer);
-        manager.shutdown().await;
-        within(async {
-            while admission.admitted().unwrap() != 0 || budget.available() != (8 << 20, 8 << 20) {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
+        shutdown().await;
         return;
     }
     for n in 0..count {

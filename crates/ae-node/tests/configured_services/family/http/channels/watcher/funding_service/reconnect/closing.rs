@@ -11,9 +11,13 @@ use ae_node::channels::{
     update_session::Phase,
 };
 
+#[path = "closing/reopen.rs"]
+pub(super) mod reopen;
+
 #[derive(Clone, Copy)]
 pub(in super::super) enum Arrival {
     Accepted,
+    Reopen(reopen::Scenario),
     Ga {
         deferred: bool,
         error: bool,
@@ -40,6 +44,7 @@ impl Arrival {
     }
     fn muted(self) -> bool {
         matches!(self, Self::DuringSigningMuted | Self::AfterAbortMuted)
+            || matches!(self, Self::Reopen(scenario) if scenario.muted())
     }
 }
 
