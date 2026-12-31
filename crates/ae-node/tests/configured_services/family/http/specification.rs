@@ -17,7 +17,7 @@ async fn bounded<T>(future: impl Future<Output = T>) -> T {
         .expect("bounded specification runtime phase")
 }
 
-struct Gate {
+pub(super) struct Gate {
     entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     release: Mutex<mpsc::Receiver<()>>,
     pushes: AtomicU64,
@@ -43,13 +43,25 @@ impl instrumentation::Sink for Gate {
         None
     }
 }
-struct Release(Option<mpsc::Sender<()>>);
+pub(super) struct Release(Option<mpsc::Sender<()>>);
 impl Drop for Release {
     fn drop(&mut self) {
         if let Some(sender) = self.0.take() {
             let _ = sender.send(());
         }
     }
+}
+
+pub(super) fn hold_push() -> (Arc<Gate>, tokio::sync::oneshot::Receiver<()>, Release) {
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let (sender, receiver) = mpsc::channel();
+    let gate = Arc::new(Gate {
+        entered: Mutex::new(Some(entered)),
+        release: Mutex::new(receiver),
+        pushes: AtomicU64::new(0),
+        expired: AtomicBool::new(false),
+    });
+    (gate, waiting, Release(Some(sender)))
 }
 
 struct Reply {
@@ -137,7 +149,7 @@ fn expected() -> (Vec<u8>, String) {
     )
 }
 
-fn held(
+pub(super) fn held(
     parent: &node::Handle,
     workers: &workers::Handle,
     pool: &worker::Client,
@@ -214,13 +226,9 @@ async fn specification_remains_available_during_held_admission_replacement() {
         admission = Some(workers.bindings().admission.current().unwrap().client);
         let pool = admission.as_ref().unwrap();
         let submitted = pool.info().submitted;
-        let (entered, waiting) = tokio::sync::oneshot::channel();
-        let (sender, receiver) = mpsc::channel();
-        gate = Some(Arc::new(Gate {
-            entered: Mutex::new(Some(entered)), release: Mutex::new(receiver),
-            pushes: AtomicU64::new(0), expired: AtomicBool::new(false),
-        }));
-        release = Some(Release(Some(sender)));
+        let (observer, waiting, guard) = hold_push();
+        gate = Some(observer);
+        release = Some(guard);
         let observation = gate.as_ref().unwrap();
         binding = Some(database.instrumentation().bind(observation.clone()).unwrap());
         // Normal Created push enqueues first, unlike force_push's caller-side

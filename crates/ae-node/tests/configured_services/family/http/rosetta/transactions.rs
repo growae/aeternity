@@ -7,7 +7,7 @@ pub(super) fn worker() -> DryRunConfig {
         std::env::temp_dir(),
     )
 }
-fn body(tx: &ae_mempool::pool::Signed) -> Value {
+pub(super) fn body(tx: &ae_mempool::pool::Signed) -> Value {
     json!({"network_identifier":{"blockchain":"aeternity","network":"ignored"},"transaction_identifier":{"hash":api::encode(ApiType::TxHash,tx.hash().as_ref())}})
 }
 pub(super) fn expected(tx: &ae_mempool::pool::Signed) -> Value {

@@ -2,11 +2,18 @@ use super::*;
 use ae_node::http::{Target, test_support::UpdateProbe};
 
 fn prepared(lab: &Lab, policy: Value, rate_environment: Option<&str>) -> node::Prepared {
+    with_regulators(lab, json!({"http_update":policy}), rate_environment)
+}
+pub(super) fn with_regulators(
+    lab: &Lab,
+    regulators: Value,
+    rate_environment: Option<&str>,
+) -> node::Prepared {
     let configuration = Configuration::from_value(json!({
         "fork_management":{"network_id":"ae_configured_services"},
         "system":{"offline_mode":true,"custom_prefunded_accs_file":"alloc.json"},
         "chain":{"hard_forks":{"1":0,"6":1},"consensus":{"0":{"type":"on_demand"}}},
-        "http":{"cache":{"enabled":false},"internal":{"debug_endpoints":true}}, "regulators":{"http_update":policy}
+        "http":{"cache":{"enabled":false},"internal":{"debug_endpoints":true}}, "regulators":regulators
     }))
     .unwrap();
     let effective = if let Some(rate) = rate_environment {

@@ -2,6 +2,9 @@ use super::*;
 use ae_chain::repository::Read;
 use ae_node::http::ConfiguredLimits;
 use ae_node::http::Target;
+#[cfg(feature = "test-support")]
+#[path = "rosetta/admission.rs"]
+mod admission;
 #[path = "rosetta/block.rs"]
 mod block;
 #[path = "rosetta/chain.rs"]
