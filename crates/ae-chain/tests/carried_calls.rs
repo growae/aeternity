@@ -14,6 +14,10 @@ use ae_types::{Hash256, Unsigned};
 use num_bigint::BigInt;
 use serde_json::{Value as J, json};
 
+#[path = "carried_calls/generalized.rs"]
+mod generalized;
+#[path = "../../ae-execution/tests/support/historical_event.rs"]
+mod historical_event;
 #[path = "../../ae-execution/tests/support/historical_receipt.rs"]
 mod historical_receipt;
 #[path = "../../ae-execution/tests/support/old_contracts.rs"]
