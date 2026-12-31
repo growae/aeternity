@@ -896,3 +896,73 @@ async fn restored_shared_limits_leave_impossible_or_expired_casts_unlogged() {
     assert_eq!(reports.history(10, None, None).len(), 1);
     assert_eq!(budget.available(), (LIMIT, 1));
 }
+
+async fn resumed_close_under_pressure(slots: usize, outgoing: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (a, mut b, budget) =
+        pair_with_budget(deadline, slots, Budget::new(LIMIT, outgoing).unwrap()).await;
+    let sender = a.sender();
+    let channel = [9; 32];
+    let reason = "chain_id_mismatch";
+    let mut policy = ae_channels::client::Policy::default();
+    policy.flags.set("error", true).unwrap();
+    let (mut reports, mut rx) = client::Session::new(policy, None).unwrap();
+    reports.change_log_keep(8).unwrap();
+    reports.set_channel(channel).unwrap();
+    let mut close = client::PeerClose::new(reason);
+
+    // On the current-thread runtime the driver cannot drain this frame
+    // until we yield. Interrupt once before admission and once after it.
+    let first = sender.try_send(&frame(&[0]), deadline).unwrap();
+    tokio::select! {
+        biased;
+        _ = close.resume(&mut reports, &sender, &channel, deadline) => panic!("close skipped a temporarily full peer queue"),
+        _ = std::future::ready(()) => {}
+    }
+    assert_eq!(
+        rx.recv(deadline).await.unwrap().message.info,
+        client::Payload::Info(reason.into())
+    );
+    first.wait().await.unwrap();
+    check_tail(&mut b, &channel, 1, deadline).await;
+    assert_eq!(budget.available().1, outgoing);
+    tokio::select! {
+        biased;
+        _ = close.resume(&mut reports, &sender, &channel, deadline) => panic!("close lost the write receipt"),
+        _ = std::future::ready(()) => {}
+    }
+    assert!(budget.available().1 < outgoing);
+    for _ in 0..2 {
+        close
+            .resume(&mut reports, &sender, &channel, deadline)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        reports
+            .history(8, None, None)
+            .iter()
+            .map(|row| (row.entry.operation.as_str(), row.entry.tag.as_str()))
+            .collect::<Vec<_>>(),
+        [("rpt", "error"), ("evt", "close")]
+    );
+    drop(reports);
+    assert!(matches!(
+        rx.recv(deadline).await,
+        Err(client::Error::Closed)
+    ));
+    a.shutdown().await;
+    check_peer_error(&mut b, &channel, reason, deadline).await;
+    b.shutdown().await;
+    assert_eq!(budget.available(), (LIMIT, outgoing));
+}
+
+#[tokio::test]
+async fn resumed_peer_error_waits_for_queue_slot() {
+    resumed_close_under_pressure(1, LIMIT).await;
+}
+
+#[tokio::test]
+async fn resumed_peer_error_waits_for_byte_credit() {
+    resumed_close_under_pressure(2, ONE_FRAME).await;
+}

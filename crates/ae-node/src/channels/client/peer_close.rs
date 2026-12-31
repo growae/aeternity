@@ -100,7 +100,12 @@ impl PeerClose {
                     // add snd/error history. Retain an accepted ticket until it
                     // settles, including across cancellation of this observer.
                     if self.sending.is_none() {
-                        match sender.try_send(&self.peer_error(channel), deadline) {
+                        // Earlier casts may still hold a slot or byte credit.
+                        // Wait within this close deadline before giving up.
+                        match sender
+                            .send_when_ready(&self.peer_error(channel), deadline)
+                            .await
+                        {
                             Ok(ticket) => self.sending = Some(Box::pin(ticket.wait())),
                             Err(_) => {
                                 self.stage = Stage::Done;
