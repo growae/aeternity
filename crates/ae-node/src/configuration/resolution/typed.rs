@@ -302,6 +302,19 @@ pub(super) fn captured_directory(
     String::from_utf8(raw).map_err(|_| Error::Encoding)
 }
 
+// aec_keys:check_env defaults to an empty binary. Keep the expanded
+// operator value as iodata, including non-UTF-8 binaries and nested lists.
+pub(super) fn peer_password(context: &Context) -> Result<Vec<u8>, Error> {
+    let Some(term) = application_term(context, "aecore", &["peer_password"])? else {
+        return Ok(Vec::new());
+    };
+    let mut bytes = Vec::new();
+    if !value::iolist(&term, &mut bytes, &mut value::Work::default(), 0)? {
+        return Err(Error::Encoding);
+    }
+    Ok(bytes)
+}
+
 pub(super) fn key_directory(context: &Context) -> Result<Option<PathBuf>, Error> {
     // OTP filename:join accepts a raw binary or a deep character list with
     // atoms. Character-list integers denote Unicode code points, not bytes.

@@ -21,6 +21,25 @@ fn captured_context(settings: &[(&str, &str, &str)]) -> Context {
     context.set_operator_environment(Arc::new(environment));
     context
 }
+
+#[test]
+fn captured_peer_password_preserves_setup_bytes_and_empty_default() {
+    assert!(peer_password(&captured_context(&[])).unwrap().is_empty());
+    for (term, expected) in [
+        ("<<>>", &b""[..]),
+        ("<<255,0>>", &[255, 0]),
+        (r#""sample""#, b"sample"),
+        ("[65, [66], <<67>>]", b"ABC"),
+        (r#"<<"$DATA_DIR/item">>"#, b"/demo/item"),
+    ] {
+        let ctx = captured_context(&[
+            ("setup", "data_dir", r#""/demo""#),
+            ("aecore", "peer_password", term),
+        ]);
+        assert_eq!(peer_password(&ctx).unwrap(), expected);
+    }
+}
+
 fn native(value: &Value) -> Term {
     if let Some(s) = value["atom"].as_str() {
         return Term::Atom(s.into());

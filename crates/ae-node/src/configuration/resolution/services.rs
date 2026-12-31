@@ -105,13 +105,19 @@ impl Resolved<'_> {
             Some(v) => path(&v)?,
             None => typed::key_directory(self.context)?.unwrap_or(default),
         };
-        let pwd = self.user_or_application(
+        let password = match self.find(
             &["keys", "peer_password"],
-            "aecore",
-            "peer_password",
-            &json!(""),
-        )?;
-        let password = bytes(&pwd)?;
+            &[
+                Strategy::User,
+                Strategy::Application {
+                    app: "aecore",
+                    key: "peer_password",
+                },
+            ],
+        )? {
+            Some(value) => bytes(&value)?,
+            None => typed::peer_password(self.context)?,
+        };
         if password.len() > 65536 {
             return Err(Error::Limit);
         }

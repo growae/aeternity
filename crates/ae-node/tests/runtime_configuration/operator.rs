@@ -463,3 +463,63 @@ fn captured_setup_directories_are_lazy_and_embedding_settings_win() {
         Path::new("/embedded/log")
     );
 }
+
+#[test]
+fn captured_peer_password_respects_user_and_embedding_precedence() {
+    // Use only configuration terms here. No key files or workers are needed.
+    let mut ctx = context();
+    let absent = Configuration::empty();
+    let blank = Configuration::from_value(json!({"keys":{"peer_password":""}})).unwrap();
+    let input = Input::new("[{aecore,[{peer_password,invalid}]}].");
+    let invalid = input.capture();
+    invalid.apply(&mut ctx).unwrap();
+    assert!(matches!(
+        absent.resolve(&ctx).unwrap().keys(),
+        Err(resolution::Error::Encoding)
+    ));
+    assert!(blank.resolve(&ctx).unwrap().keys().is_ok());
+    assert!(
+        !invalid
+            .retained_only()
+            .contains(&("aecore", "peer_password"))
+    );
+
+    // A replacement snapshot must discard the stale value.
+    input.write("[].");
+    input.capture().apply(&mut ctx).unwrap();
+    assert!(absent.resolve(&ctx).unwrap().keys().is_ok());
+    ctx.set("aecore".into(), "peer_password".into(), json!("embedded"))
+        .unwrap();
+    invalid.apply(&mut ctx).unwrap();
+    assert!(absent.resolve(&ctx).unwrap().keys().is_ok());
+    ctx.set("aecore".into(), "peer_password".into(), json!(false))
+        .unwrap();
+    assert!(matches!(
+        absent.resolve(&ctx).unwrap().keys(),
+        Err(resolution::Error::Encoding)
+    ));
+    assert!(blank.resolve(&ctx).unwrap().keys().is_ok());
+}
+
+#[test]
+fn captured_peer_password_accepts_only_byte_aligned_iodata() {
+    for (raw, valid) in [
+        (r#"<<>>"#, true),
+        (r#"<<255, 0>>"#, true),
+        (r#""sample""#, true),
+        (r#"[65, [66], <<67>>]"#, true),
+        (r#"<<1:1>>"#, false),
+        (r#"[256]"#, false),
+        (r#"42"#, false),
+    ] {
+        let input = Input::new(&format!("[{{aecore,[{{peer_password,{raw}}}]}}]."));
+        let mut ctx = context();
+        input.capture().apply(&mut ctx).unwrap();
+        let config = Configuration::empty();
+        let result = config.resolve(&ctx).unwrap().keys();
+        assert_eq!(result.is_ok(), valid, "{raw}");
+        if !valid {
+            assert!(matches!(result, Err(resolution::Error::Encoding)), "{raw}");
+        }
+    }
+}

@@ -261,6 +261,7 @@ impl Snapshot {
                             | "network_id"
                             | "block_gas_limit"
                             | "keys_dir"
+                            | "peer_password"
                             | "persist"
                             | "sync_port"
                             | "ext_sync_port"
