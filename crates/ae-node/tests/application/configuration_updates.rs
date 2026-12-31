@@ -87,6 +87,27 @@ async fn native_patch_publication_reaches_retained_runtime_policy_in_both_storag
                             .unwrap();
                         assert!(old.snapshot().is_err());
                         assert_eq!(source.configuration().unwrap(), before);
+
+                        // Restart acknowledges the child before the root publishes
+                        // its generation. Status requires that publication to be ready.
+                        let replacement = workers.status().resilience_generation;
+                        assert_ne!(replacement, generation);
+                        let mut root = running.handle().pow().unwrap();
+                        tokio::time::timeout(Duration::from_secs(10), async {
+                            loop {
+                                let status = root.status();
+                                if status.ready
+                                    && status
+                                        .workers
+                                        .is_some_and(|w| w.resilience_generation == replacement)
+                                {
+                                    break;
+                                }
+                                root.changed().await.unwrap();
+                            }
+                        })
+                        .await
+                        .expect("restarted resilience worker did not become ready");
                     }
                     op => {
                         let result =
