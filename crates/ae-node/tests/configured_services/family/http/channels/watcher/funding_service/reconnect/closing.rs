@@ -14,6 +14,11 @@ use ae_node::channels::{
 #[derive(Clone, Copy)]
 pub(in super::super) enum Arrival {
     Accepted,
+    Ga {
+        deferred: bool,
+        error: bool,
+        distinct: Option<bool>,
+    },
     DuringSigning,
     DuringSigningMuted,
     AfterAbort,
@@ -27,7 +32,10 @@ impl Arrival {
     pub(super) fn deferred(self) -> bool {
         matches!(
             self,
-            Self::DuringSigning | Self::DuringSigningMuted | Self::DirectFirst
+            Self::DuringSigning
+                | Self::DuringSigningMuted
+                | Self::DirectFirst
+                | Self::Ga { deferred: true, .. }
         )
     }
     fn muted(self) -> bool {
@@ -86,6 +94,10 @@ pub(super) async fn configure(lease: &ae_node::channels::cache::Lease, arrival: 
         .unwrap()
         .report;
     policy.flags.set("update", !arrival.muted()).unwrap();
+    if let Arrival::Ga { error, .. } = arrival {
+        policy.flags.set("error", error).unwrap();
+        policy.flags.set("debug", true).unwrap();
+    }
     policy.log_keep = 64;
     policy.write_cache(&mut saved.options).unwrap();
     lease
@@ -357,7 +369,7 @@ async fn history(commands: &Commands, arrival: Arrival) {
     let mut expected = vec![("snd", "channel_reest_ack"), ("rcv", "channel_reestablish")];
     if !matches!(
         arrival,
-        Arrival::Replace | Arrival::ReplaceEmpty | Arrival::DirectFirst
+        Arrival::Replace | Arrival::ReplaceEmpty | Arrival::DirectFirst | Arrival::Ga { .. }
     ) {
         expected.extend_from_within(..);
     }
@@ -412,6 +424,15 @@ pub(super) async fn finish(
             );
             assert!(!live.handle.status().peer_connected);
             cancel(commands, client, Tag::Settle).await;
+            if let Arrival::Ga {
+                distinct: Some(distinct),
+                error,
+                ..
+            } = arrival
+            {
+                Box::pin(failure(live, client, peer, binding, distinct, error)).await;
+                return;
+            }
         }
         assert_eq!(
             client.recv(deadline()).await.unwrap().message.info,
@@ -435,21 +456,28 @@ pub(super) async fn finish(
             let ack = peer.receive(deadline()).await.unwrap();
             check_ack(ack.message().unwrap(), binding, raw);
         }
-        send_message(commands, 12).await;
-        assert_eq!(live.handle.status().phase, Phase::Closing);
-        assert!(live.handle.status().peer_connected);
-        if let Some(new) = &mut replacement {
-            let frame = new.receive(deadline()).await.unwrap();
-            check_message(frame.message().unwrap(), binding, 12);
+        if matches!(arrival, Arrival::Ga { .. }) {
+            history(commands, arrival).await;
+            assert_eq!(commands.status().phase, Phase::Closing);
+            assert!(commands.status().peer_connected);
+            live.stop();
         } else {
-            let frame = peer.receive(deadline()).await.unwrap();
-            check_message(frame.message().unwrap(), binding, 12);
-            Box::pin(second_request(&live, client, peer, binding, raw, &barrier)).await;
+            send_message(commands, 12).await;
+            assert_eq!(live.handle.status().phase, Phase::Closing);
+            assert!(live.handle.status().peer_connected);
+            if let Some(new) = &mut replacement {
+                let frame = new.receive(deadline()).await.unwrap();
+                check_message(frame.message().unwrap(), binding, 12);
+            } else {
+                let frame = peer.receive(deadline()).await.unwrap();
+                check_message(frame.message().unwrap(), binding, 12);
+                Box::pin(second_request(&live, client, peer, binding, raw, &barrier)).await;
+            }
+            settle(commands, client).await;
+            cancel(commands, client, Tag::Settle).await;
+            history(commands, arrival).await;
+            live.stop();
         }
-        settle(commands, client).await;
-        cancel(commands, client, Tag::Settle).await;
-        history(commands, arrival).await;
-        live.stop();
     }
     assert!(matches!(
         live.finish(deadline()).await,
@@ -470,4 +498,190 @@ pub(super) async fn finish(
         ));
         new.shutdown().await;
     }
+}
+
+macro_rules! closing_ga {
+    ($case:ident, $deferred:expr, $error:expr, $distinct:expr) => {
+        #[tokio::test]
+        async fn $case() {
+            run(Arrival::Ga {
+                deferred: $deferred,
+                error: $error,
+                distinct: $distinct,
+            })
+            .await;
+        }
+    };
+}
+
+closing_ga!(
+    restored_attached_closing_ga_late_all_same,
+    false,
+    true,
+    Some(false)
+);
+closing_ga!(
+    restored_attached_closing_ga_late_all_distinct,
+    false,
+    true,
+    Some(true)
+);
+closing_ga!(
+    restored_attached_closing_ga_late_all_current,
+    false,
+    true,
+    None
+);
+closing_ga!(
+    restored_attached_closing_ga_late_muted_same,
+    false,
+    false,
+    Some(false)
+);
+closing_ga!(
+    restored_attached_closing_ga_late_muted_distinct,
+    false,
+    false,
+    Some(true)
+);
+closing_ga!(
+    restored_attached_closing_ga_late_muted_current,
+    false,
+    false,
+    None
+);
+closing_ga!(
+    restored_attached_closing_ga_deferred_all_same,
+    true,
+    true,
+    Some(false)
+);
+closing_ga!(
+    restored_attached_closing_ga_deferred_all_distinct,
+    true,
+    true,
+    Some(true)
+);
+closing_ga!(
+    restored_attached_closing_ga_deferred_all_current,
+    true,
+    true,
+    None
+);
+closing_ga!(
+    restored_attached_closing_ga_deferred_muted_same,
+    true,
+    false,
+    Some(false)
+);
+closing_ga!(
+    restored_attached_closing_ga_deferred_muted_distinct,
+    true,
+    false,
+    Some(true)
+);
+closing_ga!(
+    restored_attached_closing_ga_deferred_muted_current,
+    true,
+    false,
+    None
+);
+
+// The two captured nested GA transactions differ only in the outer
+// account. Bind their inner off-chain transaction to the live channel.
+pub(super) fn candidate(binding: Binding, distinct: bool) -> Vec<u8> {
+    let mut tx = hex::decode(concat!(
+        "f8cf0b01c0b8caf8c85102a10100000000000000000000000000000000000000",
+        "000000000000000000000000018203040385e8d4a51000821388843b9aca00b8",
+        "90f88e0b01c0b889f8875102a101000000000000000000000000000000000000",
+        "00000000000000000000000000018203040385e8d4a51000821388843b9aca00",
+        "b84ff84d0b01c0b848f8463902a1060000000000000000000000000000000000",
+        "00000000000000000000000000000902a0000000000000000000000000000000",
+        "0000000000000000000000000000000007",
+    ))
+    .unwrap();
+    const OUTER_ACCOUNT_END: usize = 44;
+    assert_eq!(tx[OUTER_ACCOUNT_END], 1);
+    if distinct {
+        tx[OUTER_ACCOUNT_END] = 2;
+    }
+    assert_eq!(tx.len(), 209);
+    let start = tx.len() - 66;
+    assert_eq!(tx[start - 1], 6);
+    assert_eq!(&tx[start..start + 31], &[0; 31]);
+    assert_eq!(tx[start + 31], 9);
+    tx[start..start + 32].copy_from_slice(&binding.channel);
+    tx
+}
+async fn failure(
+    mut live: updates::Running,
+    client: &mut Receiver,
+    peer: &mut Connection,
+    binding: Binding,
+    distinct: bool,
+    error: bool,
+) {
+    use ae_node::channels::client::{Event, ExitReason, HistoryValue};
+    let reason = if distinct {
+        "not_latest_state"
+    } else {
+        "not_mutually_signed"
+    };
+    let report = if error {
+        let msg = client.recv(deadline()).await.unwrap();
+        assert_eq!(msg.message.channel, Some(binding.channel));
+        assert_eq!(msg.message.tag, "error");
+        assert_eq!(msg.message.info, Payload::Info(reason.into()));
+        Some(msg)
+    } else {
+        None
+    };
+    let frame = peer.receive(deadline()).await.unwrap();
+    let mut expected = vec![0x61];
+    expected.extend(binding.channel);
+    expected.extend((reason.len() as u16).to_be_bytes());
+    expected.extend(reason.as_bytes());
+    assert_eq!(frame.bytes(), expected);
+    assert!(matches!(
+        live.finish(deadline()).await,
+        Err(updates::Error::ProtocolError)
+    ));
+    let died = client.recv(deadline()).await.unwrap();
+    assert_eq!(died.message.channel, Some(binding.channel));
+    assert_eq!(died.message.tag, "info");
+    assert_eq!(
+        died.message.info,
+        Payload::Died(ExitReason::Error(reason.into()))
+    );
+    let debug = client.recv(deadline()).await.unwrap();
+    assert_eq!(debug.message.channel, Some(binding.channel));
+    assert_eq!(debug.message.tag, "debug");
+    let Payload::Log(history) = &debug.message.info else {
+        panic!("missing debug history")
+    };
+    let rows: Vec<_> = history
+        .iter()
+        .map(|r| (r.entry.operation.as_str(), r.entry.tag.as_str()))
+        .collect();
+    if let Some(report) = report {
+        assert_eq!(rows[0], ("rpt", "error"));
+        assert_eq!(history[0].entry.value.as_report(), Some(&report.message));
+    }
+    assert_eq!(
+        rows.iter().filter(|&&r| r == ("rpt", "error")).count(),
+        usize::from(error)
+    );
+    let close = usize::from(error);
+    assert_eq!(rows[close], ("evt", "close"));
+    assert!(
+        matches!(history[close].entry.value.as_ref(), HistoryValue::Event(Event::CloseError(r)) if r==reason)
+    );
+    assert!(!rows.iter().any(|&(_, tag)| matches!(
+        tag,
+        "channel_reestablish" | "channel_reest_ack" | "generic_error"
+    )));
+    assert!(matches!(
+        peer.receive(deadline()).await,
+        Err(ae_channels::noise::connection::Error::Io(_))
+    ));
 }

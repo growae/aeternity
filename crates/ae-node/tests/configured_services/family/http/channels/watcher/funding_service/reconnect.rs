@@ -1645,6 +1645,13 @@ async fn attached_messages(
         config.queued_messages = 1;
     }
     let mut local = Session::spawn(local.unwrap(), budget.clone(), config).unwrap();
+    let candidate = match solo {
+        Some(Solo::Closing(Arrival::Ga {
+            distinct: Some(distinct),
+            ..
+        })) => Some(closing::candidate(binding, distinct)),
+        _ => None,
+    };
     let request = codec::Reestablish {
         chain_hash: &binding.chain,
         channel_id: &binding.channel,
@@ -1657,6 +1664,8 @@ async fn attached_messages(
             ))
         ) {
             b"retired"
+        } else if let Some(tx) = &candidate {
+            tx
         } else {
             &raw
         },
