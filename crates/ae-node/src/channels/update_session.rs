@@ -668,7 +668,7 @@ impl Session {
         timeout: std::time::Duration,
         deliver: impl FnOnce(client::Session) -> F,
     ) -> impl Future<Output = T> {
-        let close = self.take_reconnect_close();
+        let close = self.take_reconnect_close().or(self.update_close.take());
         let Established {
             channel,
             mut reports,
@@ -1487,18 +1487,11 @@ impl Session {
     pub async fn resume_recovery(&mut self, deadline: Instant) -> Result<(), Error> {
         self.check(deadline)?;
         if let Some(close) = &mut self.update_close {
-            let sender = self
-                .established
-                .channel
-                .sender()
-                .ok_or(Error::Peer(session::Error::Closed))?;
+            // awaiting_update_ack casts the peer error before termination.
+            // Retain the cast for retire_with so a slow write cannot delay
+            // the client's died and debug reports.
             close
-                .resume(
-                    &mut self.established.reports,
-                    &sender,
-                    &self.channel,
-                    deadline,
-                )
+                .publish(&mut self.established.reports, deadline)
                 .await
                 .map_err(|e| Error::Client(Box::new(e)))?;
             return Err(Error::ChannelId);

@@ -11,6 +11,8 @@ pub(super) enum Case {
     Runtime,
     Handoff,
     UpdateError,
+    #[cfg(feature = "test-support")]
+    BlockedUpdateError,
 }
 #[tokio::test]
 async fn termination_keeps_transport_live_until_client_reports_are_accepted() {
@@ -35,12 +37,24 @@ pub(super) async fn run(
     network: &ae_protocol::NetworkProfile,
     mut a: Established,
     b: Established,
-    mut ac: Receiver,
-    _bc: Receiver,
+    (mut ac, _bc): (Receiver, Receiver),
+    #[cfg(feature = "test-support")] budget: &Budget,
 ) {
     if matches!(case, Case::UpdateError) {
-        Box::pin(update_error(handle, network, a, b, ac)).await;
-        return;
+        return Box::pin(update_error(
+            handle,
+            network,
+            a,
+            b,
+            ac,
+            #[cfg(feature = "test-support")]
+            None,
+        ))
+        .await;
+    }
+    #[cfg(feature = "test-support")]
+    if matches!(case, Case::BlockedUpdateError) {
+        return Box::pin(update_error(handle, network, a, b, ac, Some(budget))).await;
     }
     let sender = a.channel.sender().unwrap().clone();
     if matches!(case, Case::Stop | Case::Deadline) {
@@ -152,15 +166,32 @@ async fn awaiting_update_ack_recovers_or_closes_on_the_rejected_channel() {
     super::run(super::Case::Termination(Case::UpdateError)).await;
 }
 
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn awaiting_update_ack_delivers_debug_while_peer_error_is_blocked() {
+    super::run(super::Case::Termination(Case::BlockedUpdateError)).await;
+}
+
 async fn update_error(
     handle: &node::Handle,
     network: &ae_protocol::NetworkProfile,
     a: Established,
     b: Established,
     mut ac: Receiver,
+    #[cfg(feature = "test-support")] gate: Option<&Budget>,
 ) {
     use ae_channels::codec::{self, Message};
     use ae_node::channels::{client, funding::Event, update_session::Session, updates::Block};
+
+    async fn notice(
+        notices: &mut std::collections::VecDeque<client::Received>,
+        ac: &mut Receiver,
+    ) -> client::Received {
+        match notices.pop_front() {
+            Some(report) => report,
+            None => ac.recv(deadline()).await.unwrap(),
+        }
+    }
 
     async fn peer(session: &mut Session) -> ae_channels::noise::session::Received {
         loop {
@@ -174,6 +205,8 @@ async fn update_error(
     let sender = b.channel.sender().unwrap();
     let mut b = b.updates(handle, Default::default()).unwrap();
     let mut owner = handle.start_channel_updates(a, Default::default()).unwrap();
+    #[cfg(feature = "test-support")]
+    let mut held = None;
     let mut other = channel;
     other[0] ^= 1;
     for id in [channel, other] {
@@ -200,6 +233,18 @@ async fn update_error(
             peer(&mut b).await.message().unwrap(),
             Message::Update(_)
         ));
+        #[cfg(feature = "test-support")]
+        if id == other
+            && let Some(budget) = gate
+        {
+            within(async {
+                while budget.available().1 != 8 << 20 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            held = Some(budget.hold_all_but_one_outgoing_credit());
+        }
         sender
             .post(
                 &Message::UpdateError(codec::Rejected {
@@ -226,12 +271,42 @@ async fn update_error(
         }
     }
 
+    let mut notices = std::collections::VecDeque::with_capacity(3);
+    #[cfg(feature = "test-support")]
+    let timely = if let Some(budget) = gate {
+        // aesc_fsm:awaiting_update_ack casts the generic error before
+        // terminate/3. Only the synchronous session close waits for it.
+        let until = Instant::now() + Duration::from_secs(3);
+        let observed = tokio::time::timeout_at(until, async {
+            while budget.available().1 != 0 {
+                tokio::task::yield_now().await;
+            }
+            for _ in 0..3 {
+                let Ok(report) = ac.recv(until).await else {
+                    return false;
+                };
+                notices.push_back(report);
+            }
+            budget.available().1 == 0
+        })
+        .await
+        .unwrap_or(false);
+        // Release credit on the failing baseline too. Drain the owner and
+        // both mailboxes before surfacing a delayed terminal notification.
+        drop(held);
+        observed
+    } else {
+        true
+    };
+
     // The second rejection ends this owner. It must not be returned in a handoff.
     assert!(matches!(
         owner.finish(deadline()).await,
         Err(service::Error::ProtocolError)
     ));
-    let report = ac.recv(deadline()).await.unwrap();
+    #[cfg(feature = "test-support")]
+    let early = notices.len();
+    let report = notice(&mut notices, &mut ac).await;
     assert_eq!(report.message.channel, Some(channel));
     assert_eq!(report.message.tag, "error");
     assert_eq!(
@@ -242,14 +317,14 @@ async fn update_error(
         matches!(peer(&mut b).await.message().unwrap(), Message::Error(m)
         if m.channel_id == channel && m.data == b"chain_id_mismatch")
     );
-    let died = ac.recv(deadline()).await.unwrap();
+    let died = notice(&mut notices, &mut ac).await;
     assert_eq!(died.message.channel, Some(channel));
     assert_eq!(died.message.tag, "info");
     assert_eq!(
         died.message.info,
         Payload::Died(ExitReason::Error("chain_id_mismatch".into()))
     );
-    let log = ac.recv(deadline()).await.unwrap();
+    let log = notice(&mut notices, &mut ac).await;
     assert_eq!(log.message.channel, Some(channel));
     assert_eq!(log.message.tag, "debug");
     let Payload::Log(entries) = &log.message.info else {
@@ -273,5 +348,33 @@ async fn update_error(
         ac.recv(deadline()).await,
         Err(client::Error::Closed)
     ));
+    #[cfg(feature = "test-support")]
+    if gate.is_some() {
+        let until = deadline();
+        loop {
+            match b.next_event(until).await {
+                Ok(Event::Chain(_)) => continue,
+                Err(ae_node::channels::update_session::Error::Funding(error))
+                    if matches!(*error, ae_node::channels::funding::Error::Closed) =>
+                {
+                    break;
+                }
+                _ => panic!("expected peer close after the sole generic error"),
+            }
+        }
+    }
     b.shutdown().await;
+    #[cfg(feature = "test-support")]
+    if let Some(budget) = gate {
+        within(async {
+            while budget.available() != (8 << 20, 8 << 20) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(
+            timely,
+            "expected error, died and debug before peer credit release, received {early} of 3"
+        );
+    }
 }

@@ -652,9 +652,21 @@ async fn run_inner(case: Case) {
     } else {
         Vec::new()
     };
+    // The rejected update comes from the responder. Keep that direction
+    // independent when the test withholds the initiator's reply credit.
+    let responder_budget = budget.clone();
+    #[cfg(feature = "test-support")]
+    let responder_budget = if matches!(
+        case,
+        Case::Termination(termination::Case::BlockedUpdateError)
+    ) {
+        Budget::new(8 << 20, 8 << 20).unwrap()
+    } else {
+        responder_budget
+    };
     let manager = Manager::new(
         router.clone(),
-        budget.clone(),
+        responder_budget,
         Intake::new(4).unwrap(),
         ae_channels::listener::Config {
             prologue: prologue.clone(),
@@ -1411,7 +1423,16 @@ async fn run_inner(case: Case) {
                     .await;
                 } else if let Case::Termination(which) = case {
                     with_established(pair, |a, b| {
-                        termination::run(which, &handle, &network, a, b, a_client, b_client)
+                        termination::run(
+                            which,
+                            &handle,
+                            &network,
+                            a,
+                            b,
+                            (a_client, b_client),
+                            #[cfg(feature = "test-support")]
+                            &budget,
+                        )
                     })
                     .await;
                 } else if matches!(case, Case::Complete) {
