@@ -6,6 +6,11 @@ use ae_node::channels::client::{Error as ClientError, Event, HistoryValue, Logge
 #[cfg(feature = "test-support")]
 #[path = "reports/blocked.rs"]
 mod blocked;
+#[cfg(feature = "test-support")]
+#[path = "reports/queued.rs"]
+mod queued;
+#[cfg(feature = "test-support")]
+pub(in super::super) use queued::Gate;
 
 #[derive(Clone, Copy)]
 enum Delivery {
@@ -14,6 +19,7 @@ enum Delivery {
     #[cfg(feature = "test-support")]
     Blocked {
         info: bool,
+        queued: bool,
     },
 }
 
@@ -125,9 +131,14 @@ pub(super) async fn terminal(client: &mut Receiver, binding: Binding) -> Arc<[Lo
 }
 
 impl Policy {
+    #[cfg(feature = "test-support")]
+    pub(in super::super) fn queued(self) -> bool {
+        matches!(self.delivery, Delivery::Blocked { queued: true, .. })
+    }
+
     pub(super) fn info(self) -> bool {
         #[cfg(feature = "test-support")]
-        if let Delivery::Blocked { info } = self.delivery {
+        if let Delivery::Blocked { info, .. } = self.delivery {
             return info;
         }
         false
@@ -183,14 +194,16 @@ impl Policy {
         budget: &Budget,
         mut live: updates::Running,
         client: &mut Receiver,
-        binding: Binding,
-        raw: &[u8],
+        (binding, raw): (Binding, &[u8]),
         peer: Connection,
+        #[cfg(feature = "test-support")] queued: Option<Gate>,
     ) -> Result<(), &'static str> {
         assert_eq!(budget.available().1, 8 << 20);
         #[cfg(feature = "test-support")]
         if let Delivery::Blocked { .. } = self.delivery {
-            return Box::pin(self.blocked(budget, live, client, binding, raw, peer)).await;
+            assert_eq!(queued.is_some(), self.queued());
+            return Box::pin(self.blocked((budget, queued), live, client, binding, raw, peer))
+                .await;
         }
         let mut peer = Some(peer);
         if matches!(self.delivery, Delivery::Dead) {

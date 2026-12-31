@@ -1655,6 +1655,18 @@ async fn attached_messages(
     ) {
         config.queued_messages = 1;
     }
+    #[cfg(feature = "test-support")]
+    let (mut local, queued) = if matches!(solo, Some(Solo::Closing(Arrival::Reports(case))) if case.queued())
+    {
+        let (session, gate) = closing::reports::Gate::spawn(local.unwrap(), budget.clone(), config);
+        (session, Some(gate))
+    } else {
+        (
+            Session::spawn(local.unwrap(), budget.clone(), config).unwrap(),
+            None,
+        )
+    };
+    #[cfg(not(feature = "test-support"))]
     let mut local = Session::spawn(local.unwrap(), budget.clone(), config).unwrap();
     let candidate = match solo {
         Some(Solo::Closing(Arrival::Reports(case))) => case.candidate(binding),
@@ -1773,9 +1785,23 @@ async fn attached_messages(
             // Confirm the postponed request without adding a barrier message.
             let mut live = live;
             Box::pin(closing::postponed(handle, &mut live, 1)).await;
-            let result =
-                Box::pin(case.finish(&budget, live, &mut client, binding, &raw, peer)).await;
+            #[cfg(feature = "test-support")]
+            let (queued, driver) = queued.unzip();
+            let result = Box::pin(case.finish(
+                &budget,
+                live,
+                &mut client,
+                (binding, &raw),
+                peer,
+                #[cfg(feature = "test-support")]
+                queued,
+            ))
+            .await;
             shutdown(budget).await;
+            #[cfg(feature = "test-support")]
+            if let Some(driver) = driver {
+                driver.join().await;
+            }
             result.expect("closing responder terminal delivery");
             return;
         }
