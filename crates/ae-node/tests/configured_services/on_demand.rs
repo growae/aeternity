@@ -1056,7 +1056,9 @@ async fn stop_fences_already_published_key_events_but_later_keys_restore_micro_l
 #[tokio::test]
 async fn on_demand_seal_presence_keeps_first_admission_and_survives_reopen_and_rollback() {
     use ae_chain::repository::rollback;
-    use ae_sync::chain::{pow::producer::mining, query::blocks};
+    use ae_sync::chain::{
+        Accepted, Error, Failure, Outcome, Report, pow::producer::mining, query::blocks,
+    };
     for local_first in [false, true] {
         let lab = Lab::new();
         let p = prepared(&lab, false);
@@ -1075,26 +1077,57 @@ async fn on_demand_seal_presence_keeps_first_admission_and_survives_reopen_and_r
         let block = ae_chain::block::Block::Key(first.clone());
         let hash = block.hash().unwrap();
         let wire = block.encode().unwrap();
-        let ticket = if local_first {
-            importer.import_created_key(first.clone(), first.time, None)
+        assert_eq!(first.seal, [0; 42]);
+        let submit = |explicit_seal| {
+            if explicit_seal {
+                importer.import_created_key(first.clone(), first.time, None)
+            } else {
+                importer.import_synced_block(wire.clone(), first.time)
+            }
+        };
+        let accepted = |outcome| Report {
+            accepted: vec![Accepted {
+                hash,
+                outcome,
+                micro_transactions: None,
+            }],
+        };
+        let initial = submit(local_first).unwrap().wait().await.unwrap();
+        let committed = db.view().unwrap().status();
+        assert_eq!(committed.tip, Some(hash));
+        assert_eq!(
+            initial,
+            accepted(Outcome::Committed {
+                revision: committed.revision,
+            })
+        );
+
+        // aec_chain_state:internal_insert compares the native headers. The
+        // local [1338] seal and decoded no_value share the same wire hash.
+        let conflict = Failure {
+            progress: Some(Report::default()),
+            error: Error::SameKeyDifferentContent,
+        };
+        let mixed = submit(!local_first).unwrap().wait().await.unwrap_err();
+        assert_eq!(mixed, conflict);
+        assert_eq!(db.view().unwrap().status(), committed);
+
+        let duplicate = submit(local_first).unwrap().wait().await.unwrap();
+        assert_eq!(duplicate, accepted(Outcome::Present));
+        assert_eq!(db.view().unwrap().status(), committed);
+
+        // Even a created block loses the explicit seal when decoded from bytes.
+        let decoded = importer
+            .import_created_block(wire.clone(), first.time)
+            .unwrap()
+            .wait()
+            .await;
+        if local_first {
+            assert_eq!(decoded.unwrap_err(), conflict);
         } else {
-            importer.import_synced_block(wire.clone(), first.time)
+            assert_eq!(decoded.unwrap(), accepted(Outcome::Present));
         }
-        .unwrap();
-        ticket.wait().await.unwrap();
-        let revision = db.view().unwrap().status().revision;
-        let ticket = if local_first {
-            importer.import_synced_block(wire.clone(), first.time)
-        } else {
-            importer.import_created_key(first.clone(), first.time, None)
-        }
-        .unwrap();
-        let duplicate = ticket.wait().await.unwrap();
-        assert!(matches!(
-            duplicate.accepted[0].outcome,
-            ae_sync::chain::Outcome::Present
-        ));
-        assert_eq!(db.view().unwrap().status().revision, revision);
+        assert_eq!(db.view().unwrap().status(), committed);
         let expected = local_first.then_some(true);
         let blocks::Reply::Header(reply) = importer
             .blocks(blocks::Request::CurrentKey)
