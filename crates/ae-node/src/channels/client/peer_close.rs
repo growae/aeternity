@@ -63,18 +63,23 @@ impl PeerClose {
     ) {
         let reason = ExitReason::Error(self.reason.into());
         reports.release_exit_slots();
-        let published = matches!(self.stage, Stage::Send);
-        let message = self.peer_error(channel);
-        let send = async move {
-            // A failed local report never reached the native peer cast.
-            if !published {
-                return;
-            }
-            if let Ok(ticket) = sender.send_when_ready(&message, deadline).await {
-                let _ = timeout_at(deadline, ticket.wait()).await;
-            }
-        };
+        let send = self.send_published(sender, channel, deadline);
         let _ = tokio::join!(send, reports.terminate(reason, deadline));
+    }
+    pub(in crate::channels) async fn send_published(
+        self,
+        sender: &session::Sender,
+        channel: &[u8; 32],
+        deadline: Instant,
+    ) {
+        // A failed local report never reached the native peer cast.
+        if !matches!(self.stage, Stage::Send) {
+            return;
+        }
+        let message = self.peer_error(channel);
+        if let Ok(ticket) = sender.send_when_ready(&message, deadline).await {
+            let _ = timeout_at(deadline, ticket.wait()).await;
+        }
     }
     fn peer_error<'a>(&self, channel: &'a [u8; 32]) -> codec::Message<'a> {
         codec::Message::Error(codec::Data {

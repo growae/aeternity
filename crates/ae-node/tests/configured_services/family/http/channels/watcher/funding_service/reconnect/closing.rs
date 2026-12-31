@@ -47,7 +47,7 @@ impl Arrival {
     }
     pub(super) fn info(self) -> bool {
         match self {
-            Self::Reports(_) => false,
+            Self::Reports(policy) => policy.info(),
             Self::Reopen(scenario) => scenario.info(),
             _ => true,
         }
@@ -114,6 +114,7 @@ pub(super) async fn configure(lease: &ae_node::channels::cache::Lease, arrival: 
         policy.flags.set("debug", true).unwrap();
     }
     if let Arrival::Reports(case) = arrival {
+        policy.flags.set("debug", true).unwrap();
         policy.flags.set("error", case.error()).unwrap();
     }
     if let Arrival::Ga { error, .. } = arrival {

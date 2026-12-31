@@ -57,6 +57,10 @@ impl Session {
         }
         pending.close.as_ref().map(client::PeerClose::reason)
     }
+    pub(super) fn take_reconnect_close(&mut self) -> Option<client::PeerClose> {
+        self.failed_reconnect_reason()?;
+        self.reconnect.as_mut()?.close.take()
+    }
     // A closing responder may receive the request on its existing session.
     // Retain the frame across retries without retiring the live transport.
     pub(in crate::channels) fn reestablish_current(
@@ -334,26 +338,21 @@ impl Session {
                     return Ok(());
                 }
                 Stage::Close => {
-                    let sender = self
-                        .established
-                        .channel
-                        .sender()
-                        .ok_or(Error::Peer(session::Error::Closed))?;
+                    // report(error) precedes the peer cast. Retirement owns
+                    // the write so its credit cannot block died or debug.
                     self.reconnect
                         .as_mut()
                         .unwrap()
                         .close
                         .as_mut()
                         .unwrap()
-                        .resume(
-                            &mut self.established.reports,
-                            &sender,
-                            &self.channel,
-                            deadline,
-                        )
+                        .publish(&mut self.established.reports, deadline)
                         .await
                         .map_err(|e| Error::Client(Box::new(e)))?;
                     self.reconnect.as_mut().unwrap().stage = Stage::Failed;
+                    // Once the report commits, hand off the cast without
+                    // another deadline or watcher check in the retry loop.
+                    return Err(Error::ReestablishChannel);
                 }
                 Stage::Failed => return Err(Error::ReestablishChannel),
             }

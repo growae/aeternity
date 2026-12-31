@@ -1,7 +1,21 @@
-// aesc_fsm fa2a6d7. Suppressing info leaves signing, update, peer traffic
-// and the terminal debug snapshot independent of the error report flag.
+// aesc_fsm fa2a6d7. Signing, updates, peer traffic and terminal debug
+// delivery remain independent of the info and error report flags.
 use super::*;
-use ae_node::channels::client::{Error as ClientError, Event, HistoryValue, Logged};
+use ae_node::channels::client::{Error as ClientError, Event, HistoryValue, Logged, Received};
+
+#[cfg(feature = "test-support")]
+#[path = "reports/blocked.rs"]
+mod blocked;
+
+#[derive(Clone, Copy)]
+enum Delivery {
+    Live,
+    Dead,
+    #[cfg(feature = "test-support")]
+    Blocked {
+        info: bool,
+    },
+}
 
 #[derive(Clone, Copy)]
 enum Request {
@@ -13,7 +27,7 @@ enum Request {
 #[derive(Clone, Copy)]
 pub(in super::super::super) struct Policy {
     request: Request,
-    dead: bool,
+    delivery: Delivery,
     error: bool,
 }
 
@@ -23,7 +37,11 @@ macro_rules! check {
         async fn $name() {
             run(Arrival::Reports(Policy {
                 request: Request::$request,
-                dead: $dead,
+                delivery: if $dead {
+                    Delivery::Dead
+                } else {
+                    Delivery::Live
+                },
                 error: $error,
             }))
             .await;
@@ -107,6 +125,14 @@ pub(super) async fn terminal(client: &mut Receiver, binding: Binding) -> Arc<[Lo
 }
 
 impl Policy {
+    pub(super) fn info(self) -> bool {
+        #[cfg(feature = "test-support")]
+        if let Delivery::Blocked { info } = self.delivery {
+            return info;
+        }
+        false
+    }
+
     pub(super) fn error(self) -> bool {
         self.error
     }
@@ -127,26 +153,53 @@ impl Policy {
         }
     }
 
+    fn check_rejection(
+        self,
+        rows: &[Logged],
+        report: Option<Received>,
+        binding: Binding,
+        raw: &[u8],
+        prefix: &[&str],
+    ) {
+        let reason = self.reason().unwrap();
+        let close = usize::from(self.error);
+        assert_eq!(rows.len(), prefix.len() + close + 1);
+        if let Some(report) = report {
+            let row = &rows[0].entry;
+            assert_eq!((row.operation.as_str(), row.tag.as_str()), ("rpt", "error"));
+            assert_eq!(row.value.as_report(), Some(&report.message));
+        }
+        let row = &rows[close].entry;
+        assert_eq!((row.operation.as_str(), row.tag.as_str()), ("evt", "close"));
+        assert_eq!(
+            row.value.as_ref(),
+            &HistoryValue::Event(Event::CloseError(reason.into()))
+        );
+        assert_eq!(reopen::timeline(&rows[close + 1..], binding, raw), prefix);
+    }
+
     pub(in super::super) async fn finish(
         self,
-        handle: &node::Handle,
+        budget: &Budget,
         mut live: updates::Running,
         client: &mut Receiver,
         binding: Binding,
         raw: &[u8],
         peer: Connection,
-    ) {
-        // Wait for the first request in the postponed inbox without sending
-        // a barrier message that would change the native history.
-        Box::pin(postponed(handle, &mut live, 1)).await;
+    ) -> Result<(), &'static str> {
+        assert_eq!(budget.available().1, 8 << 20);
+        #[cfg(feature = "test-support")]
+        if let Delivery::Blocked { .. } = self.delivery {
+            return Box::pin(self.blocked(budget, live, client, binding, raw, peer)).await;
+        }
         let mut peer = Some(peer);
-        if self.dead {
+        if matches!(self.delivery, Delivery::Dead) {
             drop(peer.take());
             reopen::lost(&live, false).await;
         }
         abort(&live.handle, Tag::Settle).await;
         let mut prefix = vec!["close_solo", "update", "settle"];
-        if self.dead {
+        if matches!(self.delivery, Delivery::Dead) {
             prefix.push("disconnect");
         }
         if let Some(reason) = self.reason() {
@@ -174,20 +227,7 @@ impl Policy {
             // Neither a successful receive nor the generic peer error is
             // logged. If enabled, the client report follows evt/close.
             let rows = terminal(client, binding).await;
-            let close = usize::from(self.error);
-            assert_eq!(rows.len(), prefix.len() + close + 1);
-            if let Some(report) = report {
-                let row = &rows[0].entry;
-                assert_eq!((row.operation.as_str(), row.tag.as_str()), ("rpt", "error"));
-                assert_eq!(row.value.as_report(), Some(&report.message));
-            }
-            let row = &rows[close].entry;
-            assert_eq!((row.operation.as_str(), row.tag.as_str()), ("evt", "close"));
-            assert_eq!(
-                row.value.as_ref(),
-                &HistoryValue::Event(Event::CloseError(reason.into()))
-            );
-            assert_eq!(reopen::timeline(&rows[close + 1..], binding, raw), prefix);
+            self.check_rejection(&rows, report, binding, raw, &prefix);
         } else {
             if let Some(peer) = &mut peer {
                 let frame = peer.receive(deadline()).await.unwrap();
@@ -212,5 +252,6 @@ impl Policy {
                 Err(ae_channels::noise::connection::Error::Io(_))
             ));
         }
+        Ok(())
     }
 }

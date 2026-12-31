@@ -1598,7 +1598,8 @@ async fn attached_messages(
             .message(None, Arc::from(initiator), Arc::from([n]), deadline())
             .unwrap()
     };
-    if reopen.is_none() && !quiet {
+    // Report tests inspect the entire history, without an extra client message.
+    if reopen.is_none() && !quiet && !matches!(solo, Some(Solo::Closing(Arrival::Reports(_)))) {
         assert!(matches!(send(255).wait(deadline()).await, Ok(Reply::Done)));
     }
     let mut closing_live = None;
@@ -1756,7 +1757,7 @@ async fn attached_messages(
             .await;
             live
         };
-        let shutdown = || async move {
+        let shutdown = |budget: Budget| async move {
             manager.shutdown().await;
             within(async {
                 while admission.admitted().unwrap() != 0 || budget.available() != (8 << 20, 8 << 20)
@@ -1769,13 +1770,18 @@ async fn attached_messages(
         if let Arrival::Reports(case) = arrival {
             closing::settle(&live.handle, &mut client).await;
             route.await.unwrap();
-            Box::pin(case.finish(handle, live, &mut client, binding, &raw, peer)).await;
-            shutdown().await;
+            // Confirm the postponed request without adding a barrier message.
+            let mut live = live;
+            Box::pin(closing::postponed(handle, &mut live, 1)).await;
+            let result =
+                Box::pin(case.finish(&budget, live, &mut client, binding, &raw, peer)).await;
+            shutdown(budget).await;
+            result.expect("closing responder terminal delivery");
             return;
         }
         if let Some(probe) = reopen {
             Box::pin(probe.finish(live, &mut client, &raw, direct.unwrap(), peer, route)).await;
-            shutdown().await;
+            shutdown(budget).await;
             return;
         }
         if !matches!(arrival, Arrival::ReplaceEmpty | Arrival::DirectFirst) {
@@ -1814,7 +1820,7 @@ async fn attached_messages(
         ))
         .await;
         drop(peer);
-        shutdown().await;
+        shutdown(budget).await;
         return;
     }
     for n in 0..count {
