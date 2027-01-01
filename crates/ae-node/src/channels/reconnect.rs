@@ -145,6 +145,7 @@ enum Stage {
     Enter,
     Publish,
     ConfirmAck,
+    DrainPeer,
     Build,
     Gap,
     Done,
@@ -751,7 +752,7 @@ impl Session {
                     self.stage = Stage::Receive;
                     self.arm_waiting()?;
                 }
-                Stage::Receive => self.receive(limit).await?,
+                Stage::Receive | Stage::DrainPeer => self.receive(limit).await?,
                 Stage::Validate => {
                     let recovered = self.recovered.as_ref().unwrap();
                     let options = &recovered.restored.options;
@@ -909,7 +910,15 @@ impl Session {
                     }
                 }
                 Stage::ConfirmAck => {
-                    ack::finish(queued, &mut self.stage, deadline).await?;
+                    match ack::finish(queued, &mut self.stage, deadline).await {
+                        // The transport delivered the request before it closed.
+                        // Any frames it forwarded next also precede disconnect.
+                        Err(Error::Peer(ae_channels::noise::session::Error::Closed)) => {
+                            self.stage = Stage::DrainPeer;
+                            continue;
+                        }
+                        result => result?,
+                    }
                     // A delayed receipt may span a fork. Keep the recovery
                     // anchor until the new owner can safely take the channel.
                     self.check_branch(deadline).await?;
@@ -1067,13 +1076,27 @@ impl Session {
         finish_write(&mut self.stage, &mut self.sending, deadline).await
     }
     async fn receive(&mut self, limit: RunLimit) -> Result<(), Error> {
+        let draining = self.stage == Stage::DrainPeer;
+        let deadline = limit.deadline();
         if self.frame.is_none() {
-            self.receive_event(limit).await?;
-            if self.frame.is_none() {
-                return Ok(());
+            if draining {
+                // Only consume the closed session's receive queue. Never
+                // accept new requests or hand this transport to a live owner.
+                match self.transport.as_mut().unwrap().receive(deadline).await {
+                    Ok(frame) => self.frame = Some(frame),
+                    Err(opening::Error::Closed) => {
+                        self.stage = Stage::Failed;
+                        return Err(Error::Peer(ae_channels::noise::session::Error::Closed));
+                    }
+                    Err(error) => return Err(Error::Opening(error)),
+                }
+            } else {
+                self.receive_event(limit).await?;
+                if self.frame.is_none() {
+                    return Ok(());
+                }
             }
         }
-        let deadline = limit.deadline();
         let frame = self.frame.as_ref().unwrap();
         if frame.generation() != self.transport.as_ref().unwrap().sender().generation() {
             return Err(Error::Binding);
@@ -1082,15 +1105,17 @@ impl Session {
         // already validate a reestablishment request and report its result.
         // Both the acknowledgement and rejection drain earlier casts first.
         let message = frame.message().map_err(Error::Codec)?;
-        if matches!(
-            (&message, self.role),
-            (codec::Message::ChannelReestablish(_), Role::Responder)
-                | (codec::Message::ChannelReestablishAck(_), Role::Initiator)
-        ) {
+        if !draining
+            && matches!(
+                (&message, self.role),
+                (codec::Message::ChannelReestablish(_), Role::Responder)
+                    | (codec::Message::ChannelReestablishAck(_), Role::Initiator)
+            )
+        {
             self.stage = Stage::Validate;
             return Ok(());
         }
-        if self.role == Role::Responder && !self.pending_messages.is_empty() {
+        if !draining && self.role == Role::Responder && !self.pending_messages.is_empty() {
             drain_deferred(
                 &mut self.pending_messages,
                 &mut self.sending,
@@ -1168,6 +1193,15 @@ impl Session {
             }
             self.frame = None;
             self.inband_notice = None;
+        } else if draining {
+            self.recovered
+                .as_mut()
+                .unwrap()
+                .restored
+                .reports
+                .log_dropped_peer(&message)
+                .map_err(|e| Error::Client(Box::new(e)))?;
+            self.frame = None;
         } else {
             let name = self.waiting_state();
             self.recovered
@@ -1179,7 +1213,9 @@ impl Session {
                 .postpone(name, Input::Peer(self.frame.take().unwrap()))
                 .map_err(|_| Error::Capacity)?;
         }
-        self.arm_waiting()?;
+        if !draining {
+            self.arm_waiting()?;
+        }
         Ok(())
     }
     async fn collect(&mut self, deadline: Instant) -> Result<(), Error> {

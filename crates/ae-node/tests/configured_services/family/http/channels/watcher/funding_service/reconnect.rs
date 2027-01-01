@@ -68,7 +68,7 @@ pub(super) enum Case {
     },
     BadRequest,
     #[cfg(feature = "test-support")]
-    ResponderDisconnect,
+    ResponderDisconnect(Option<bool>),
     Rollback,
 }
 
@@ -192,7 +192,18 @@ async fn interrupt_admission(
 #[cfg(feature = "test-support")]
 #[tokio::test]
 async fn restored_responder_disconnect_before_ack_retires_with_peer_history() {
-    super::run(super::Case::Reconnect(Case::ResponderDisconnect)).await;
+    super::run(super::Case::Reconnect(Case::ResponderDisconnect(None))).await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn restored_responder_processes_queued_peer_messages_before_disconnect() {
+    for enabled in [false, true] {
+        super::run(super::Case::Reconnect(Case::ResponderDisconnect(Some(
+            enabled,
+        ))))
+        .await;
+    }
 }
 
 #[tokio::test]
@@ -325,7 +336,22 @@ pub(super) async fn run(
         }
         Case::BadRequest => failure::debug_on_restart(b.channel.cache(), true).await,
         #[cfg(feature = "test-support")]
-        Case::ResponderDisconnect => failure::debug_on_restart(b.channel.cache(), true).await,
+        Case::ResponderDisconnect(buffered) => {
+            let lease = b.channel.cache();
+            failure::debug_on_restart(lease, true).await;
+            if let Some(enabled) = buffered {
+                let mut saved = lease.fetch(deadline()).await.unwrap();
+                let mut policy = ae_channels::options::Cached::from_cache(&saved.options)
+                    .unwrap()
+                    .report;
+                policy.flags.set("message", enabled).unwrap();
+                policy.write_cache(&mut saved.options).unwrap();
+                lease
+                    .update_options_if_current(saved.state, saved.options, deadline())
+                    .await
+                    .unwrap();
+            }
+        }
         _ => (),
     }
     let source_binding = if matches!(case, Case::CachedBinding | Case::CachedDefaultBinding) {
@@ -543,12 +569,14 @@ pub(super) async fn run(
         ..Default::default()
     };
     #[cfg(feature = "test-support")]
-    if matches!(case, Case::ResponderDisconnect) {
+    if let Case::ResponderDisconnect(buffered) = case {
         boxed_case(|| async {
             use ae_node::channels::client::{Event, ExitReason, HistoryValue};
 
             // Hold channel_reestablished behind 31 notices and fsm_up until
             // the validated peer request and the transport exit are both visible.
+            let from=b.channel.initiator.0;
+            let to=b.channel.responder.0;
             let mut b = b;
             for _ in 0..31 {
                 assert!(
@@ -611,6 +639,17 @@ pub(super) async fn run(
                 }
             })
             .await;
+            if buffered.is_some() {
+                let sender=peer.sender();
+                for byte in [31,33,32] {
+                    if byte==33 {
+                        initial_funding::send(&sender,&codec::Message::Error(codec::Data{channel_id:&binding.channel,data:b"offline"})).await;
+                    }
+                    initial_funding::send(&sender,&codec::Message::Inband{
+                        channel_id:&binding.channel,from:&from,to:if byte==33 { &[4;32] }else{ &to },info:&[byte]
+                    }).await;
+                }
+            }
             peer.shutdown().await;
             within(async {
                 while session.pending_responder_report_peer_running() == Some(true) {
@@ -619,7 +658,29 @@ pub(super) async fn run(
             })
             .await;
             assert_eq!(session.pending_responder_report_peer_running(), Some(false));
-            for _ in 0..31 {
+            if buffered==Some(true) {
+                // Free just the reestablished, open and update slots, then
+                // cancel after the first incoming frame has been logged.
+                for _ in 0..3 {
+                    assert_eq!(bc.recv(deadline()).await.unwrap().message.info,Payload::Info("hold".into()));
+                }
+            }
+            let session=if buffered==Some(true) {
+                let mut running=session.resume(deadline()).unwrap();
+                within(async {
+                    loop {
+                        assert!(matches!(running.finish(Instant::now()+Duration::from_millis(10)).await,Err(owner::Error::Timeout)));
+                        running.stop();
+                        let owner::Outcome::Interrupted {mut session,error:owner::Error::Stopped}=running.finish(deadline()).await.unwrap() else {panic!("blocked message must retain its owner")};
+                        let rows=session.reports().unwrap().history(1,None,None);
+                        if rows.first().is_some_and(|row|row.entry.operation=="rcv" && row.entry.tag=="inband_msg") {
+                            break session;
+                        }
+                        running=session.resume(deadline()).unwrap();
+                    }
+                }).await
+            } else {session};
+            for _ in 0..if buffered==Some(true){28}else{31} {
                 assert_eq!(
                     bc.recv(deadline()).await.unwrap().message.info,
                     Payload::Info("hold".into())
@@ -652,6 +713,15 @@ pub(super) async fn run(
                 assert_eq!(report.tag, tag);
                 assert_eq!(report.info, info);
             }
+            if buffered==Some(true) {
+                for byte in [31,32] {
+                    let message=bc.recv(deadline()).await.unwrap().message;
+                    assert_eq!(message.channel,Some(binding.channel));
+                    assert_eq!(message.tag,"message");
+                    assert_eq!(message.notice.as_deref(),Some("direct"));
+                    assert_eq!(message.info,Payload::Message{from:from.as_slice().into(),to:to.as_slice().into(),info:[byte].as_slice().into()});
+                }
+            }
             let died = bc.recv(deadline()).await.unwrap().message;
             assert_eq!(died.channel, Some(binding.channel));
             assert_eq!(
@@ -662,6 +732,30 @@ pub(super) async fn run(
             let Payload::Log(rows) = &snapshot.info else {
                 panic!("missing disconnect history")
             };
+            let mut offset=2;
+            if let Some(enabled)=buffered {
+                for byte in [32,31] {
+                    if byte==31 {
+                        let drop=&rows[offset].entry;
+                        assert_eq!((drop.operation.as_str(),drop.tag.as_str()),("drop","error"));
+                        let HistoryValue::Peer(peer)=drop.value.as_ref() else {panic!("missing peer error")};
+                        assert_eq!(peer.message().unwrap(),codec::Message::Error(codec::Data{channel_id:&binding.channel,data:b"offline"}));
+                        offset+=1;
+                    }
+                    if enabled {
+                        let row=&rows[offset].entry;
+                        assert_eq!((row.operation.as_str(),row.tag.as_str()),("rpt","message"));
+                        assert!(matches!(&row.value.as_report().unwrap().info,Payload::Message{info,..} if info.as_ref()==[byte]));
+                        offset+=1;
+                    }
+                    let row=&rows[offset].entry;
+                    assert_eq!((row.operation.as_str(),row.tag.as_str()),("rcv","inband_msg"));
+                    let HistoryValue::Peer(peer)=row.value.as_ref() else {panic!("missing received frame")};
+                    assert_eq!(peer.message().unwrap(),codec::Message::Inband{channel_id:&binding.channel,from:&from,to:&to,info:&[byte]});
+                    offset+=1;
+                }
+            }
+            let rows:Vec<_>=rows[..2].iter().chain(&rows[offset..]).collect();
             assert_eq!(rows.len(), 39);
             assert_eq!(
                 rows.iter()
