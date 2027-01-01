@@ -73,6 +73,8 @@ pub(super) enum Case {
     #[cfg(feature = "test-support")]
     ResponderDisconnect(Option<bool>),
     #[cfg(feature = "test-support")]
+    ResponderDelayedSignatures,
+    #[cfg(feature = "test-support")]
     ResponderLeave {
         report: bool,
         keep: bool,
@@ -587,6 +589,12 @@ async fn restored_responder_processes_queued_leave_before_disconnect() {
 
 #[cfg(feature = "test-support")]
 #[tokio::test]
+async fn restored_responder_accounts_for_postponed_signatures_before_disconnect() {
+    super::run(super::Case::Reconnect(Case::ResponderDelayedSignatures)).await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
 async fn restored_responder_processes_queued_peer_messages_before_disconnect() {
     for enabled in [false, true] {
         super::run(super::Case::Reconnect(Case::ResponderDisconnect(Some(
@@ -730,6 +738,7 @@ pub(super) async fn run(
         }
         #[cfg(feature = "test-support")]
         Case::ResponderDisconnect(_)
+        | Case::ResponderDelayedSignatures
         | Case::ResponderLeave { .. }
         | Case::ResponderUpdate(..)
         | Case::Response(..)
@@ -742,7 +751,9 @@ pub(super) async fn run(
                     .unwrap()
                     .report;
                 match case {
-                    Case::ResponderProposal(..) | Case::Response(..) => {
+                    Case::ResponderProposal(..)
+                    | Case::Response(..)
+                    | Case::ResponderDelayedSignatures => {
                         policy.flags.set("message", true).unwrap()
                     }
                     Case::ResponderDisconnect(Some(enabled)) => {
@@ -1085,13 +1096,14 @@ pub(super) async fn run(
     }
     #[cfg(feature = "test-support")]
     if let Case::ResponderDisconnect(_)
+    | Case::ResponderDelayedSignatures
     | Case::ResponderLeave { .. }
     | Case::ResponderUpdate(..)
     | Case::ResponderProposal(..) = case
     {
         let (buffered, leave) = match case {
             Case::ResponderUpdate(proposal, _) => (Some(true), proposal.leave()),
-            Case::ResponderProposal(..) => (Some(true), None),
+            Case::ResponderProposal(..) | Case::ResponderDelayedSignatures => (Some(true), None),
             Case::ResponderDisconnect(flags) => (flags, None),
             Case::ResponderLeave { report, keep } => (Some(true), Some((report, keep))),
             _ => unreachable!(),
@@ -1138,10 +1150,27 @@ pub(super) async fn run(
                         .unwrap()
                 );
             }
+            let postponed = matches!(case, Case::ResponderDelayedSignatures).then(|| {
+                let commands = b.restored.commands(1 << 20);
+                let signed = b.restored.state.latest_signed().unwrap().1.clone();
+                (commands, signed)
+            });
             let address = listener.local_addr();
             let mut running = handle
                 .start_channel_reconnect(b, Peer::Accept(listener), bt.clone(), config, deadline())
                 .unwrap();
+            let tickets = if let Some((commands, signed)) = postponed {
+                let first = commands.submit_signature(Tag::Update, signed, deadline()).unwrap();
+                let expires = Instant::now() + Duration::from_millis(100);
+                let expired = commands.reject_signature(Tag::Withdraw, 17, expires).unwrap();
+                let last = commands.reject_signature(Tag::UpdateAck, 42, deadline()).unwrap();
+                // This synchronous call crosses the same mailbox before the peer attaches.
+                commands.change_log_keep(64, deadline()).unwrap().wait(deadline()).await.unwrap();
+                tokio::time::sleep_until(expires).await;
+                Some((first, expired, last))
+            } else {
+                None
+            };
             let peer = ae_channels::opening::reconnect::connect(
                 address,
                 binding,
@@ -1517,6 +1546,23 @@ pub(super) async fn run(
                     let HistoryValue::Peer(peer)=row.value.as_ref() else {panic!("missing received frame")};
                     assert_eq!(peer.message().unwrap(),codec::Message::Inband{channel_id:&binding.channel,from:&from,to:&to,info:&[byte]});
                     offset+=1;
+                }
+            }
+            if let Some((mut first, mut expired, mut last)) = tickets {
+                use ae_node::channels::update_service::{CommandError, Reply};
+                assert!(matches!(first.wait(deadline()).await.unwrap(), Reply::Done));
+                assert!(matches!(expired.wait(deadline()).await, Err(CommandError::Timeout)));
+                assert!(matches!(last.wait(deadline()).await.unwrap(), Reply::Done));
+                // Newest first. Both casts follow the open report and precede
+                // the first in-band message. Expiry leaves no history entry.
+                for value in [
+                    HistoryValue::SignatureError { tag: Tag::UpdateAck, code: 42 },
+                    HistoryValue::Signature { tag: Tag::Update, transaction: raw.as_slice().into() },
+                ] {
+                    let row = &rows[offset].entry;
+                    assert_eq!((row.operation.as_str(), row.tag.as_str()), ("drop", "signed"));
+                    assert_eq!(*row.value, value);
+                    offset += 1;
                 }
             }
             let rows = &rows[offset..];

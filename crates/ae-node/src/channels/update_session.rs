@@ -1634,11 +1634,25 @@ impl Session {
         let state = self.flow().ok_or(Error::Phase)?;
         let events = &mut self.established.inbox.events;
         events.enter(state.name());
-        // A deferred client command cannot run on the retiring session.
-        // Leave it in place without hiding peer casts released by a conflict.
-        if let Some(Input::Peer(frame)) = events.pop_matching(|item| matches!(item, Input::Peer(_)))
-        {
-            return Ok(Some(frame));
+        // Entering open replays earlier signed casts before disconnect.
+        // Only consume those diagnostics and already forwarded peer frames.
+        // Never poll the client mailbox or answer a new signing request here.
+        let open = state == checks::flow::State::Open;
+        while let Some(input) = events.pop_matching(|item| match item {
+            Input::Peer(_) => true,
+            Input::Command(command) => open && command.is_signing_response(),
+            _ => false,
+        }) {
+            match input {
+                Input::Peer(frame) => return Ok(Some(frame)),
+                Input::Command(command) if command.limit.deadline() <= Instant::now() => {
+                    command.answer(Err(super::update_service::CommandError::Timeout));
+                }
+                Input::Command(command) => {
+                    command.drop_signing_response(&mut self.established.reports, "signed")?;
+                }
+                _ => unreachable!(),
+            }
         }
         let transport = self
             .established

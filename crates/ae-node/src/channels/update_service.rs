@@ -581,6 +581,29 @@ impl Handle {
     }
 }
 impl Command {
+    pub(super) fn is_signing_response(&self) -> bool {
+        matches!(self.kind, Kind::Signature { .. } | Kind::Rejection { .. })
+    }
+
+    pub(super) fn drop_signing_response(
+        self,
+        reports: &mut client::Session,
+        history_tag: &str,
+    ) -> Result<(), round::Error> {
+        match &self.kind {
+            Kind::Signature { tag, signed } => {
+                reports.log_dropped_signature(history_tag, *tag, signed)
+            }
+            Kind::Rejection { tag, code } => {
+                reports.log_dropped_signature_error(history_tag, *tag, *code)
+            }
+            _ => return Err(round::Error::Phase),
+        }
+        .map_err(|e| round::Error::Client(Box::new(e)))?;
+        self.answer(Ok(Reply::Done));
+        Ok(())
+    }
+
     pub(super) fn answer(self, reply: Result<Reply, CommandError>) {
         let _ = self.reply.send(Receipt {
             reply,
@@ -1622,6 +1645,14 @@ impl Driver {
                         Self::answer(command, result);
                         continue;
                     }
+                    if command.is_signing_response()
+                        && let Some(tag) = dropped_signature_tag(state)
+                    {
+                        command
+                            .drop_signing_response(self.session.reports(), tag)
+                            .map_err(|e| Error::Round(Box::new(e)))?;
+                        continue;
+                    }
                     match &command.kind {
                         Kind::AssumeDepth(hash) => {
                             use ae_channels::assume_depth::Action;
@@ -1845,15 +1876,7 @@ impl Driver {
                                 Self::answer(command, Ok(Reply::Done));
                                 return Err(Error::ProtocolError);
                             }
-                            if let Some(history_tag) = dropped_signature_tag(state) {
-                                self.session
-                                    .reports()
-                                    .log_dropped_signature(history_tag, *tag, signed)
-                                    .map_err(|e| {
-                                        Error::Round(Box::new(round::Error::Client(Box::new(e))))
-                                    })?;
-                                Self::answer(command, Ok(Reply::Done));
-                            } else if state.signing_tag() != Some(*tag) {
+                            if state.signing_tag() != Some(*tag) {
                                 self.postpone(state, Input::Command(command))?;
                             } else {
                                 let result = self
@@ -1881,15 +1904,7 @@ impl Driver {
                                 Self::answer(command, Ok(Reply::Done));
                                 return Err(Error::ProtocolError);
                             }
-                            if let Some(history_tag) = dropped_signature_tag(state) {
-                                self.session
-                                    .reports()
-                                    .log_dropped_signature_error(history_tag, *tag, *code)
-                                    .map_err(|e| {
-                                        Error::Round(Box::new(round::Error::Client(Box::new(e))))
-                                    })?;
-                                Self::answer(command, Ok(Reply::Done));
-                            } else if state.signing_tag() != Some(*tag) {
+                            if state.signing_tag() != Some(*tag) {
                                 self.postpone(state, Input::Command(command))?;
                             } else {
                                 let result = self
