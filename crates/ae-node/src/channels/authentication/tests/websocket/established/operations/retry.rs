@@ -14,6 +14,10 @@ async fn info(socket: &mut Socket, name: &str) {
 
 async fn reopen(world: &mut Established, state: &J) {
     recovery::leave(world).await;
+    return_both(world, state).await;
+}
+
+async fn return_both(world: &mut Established, state: &J) {
     world.world.b = recovery::returning(world, true).await;
     let b = token(&next(&mut world.world.b).await);
     assert_ne!(b, world.world.b_token);
@@ -386,6 +390,91 @@ async fn restored_mixed_ga_mutual_close_retries_two_peer_rejections() {
     for (abi, other) in [(1, 3), (3, 1)] {
         for initiator in [true, false] {
             Box::pin(close_after_rejections(abi, other, initiator)).await;
+        }
+    }
+}
+
+async fn leave_while_closing(abi: u64, other: u64, initiator: bool, code: u16) {
+    use crate::channels::update_service::{CommandError, Reply};
+    use ae_channels::query;
+    let (mut world, state) = Box::pin(restored(abi, other)).await;
+    let markers = cached(&world, &state, Phase::Open).await;
+    let before = ledger(&world, None);
+    let half = close_offer(&mut world, initiator).await;
+    let mut pending = Vec::new();
+    for (role, account) in [
+        (Role::Initiator, world.initiator),
+        (Role::Responder, world.responder),
+    ] {
+        let owner = world.owner(role);
+        let commands = owner.handle().updates().unwrap();
+        let lookup = commands
+            .query(
+                query::Request::ContractCall {
+                    contract: [8; 32],
+                    caller: account,
+                    round: 2.into(),
+                },
+                4096,
+                deadline(),
+            )
+            .unwrap();
+        let leave = commands.leave(deadline()).unwrap();
+        // The inspection crosses the same mailbox after both calls. Neither
+        // can run until the peer's refusal returns this side to open.
+        let snapshot = commands.inspect_pending(deadline()).await.unwrap();
+        let proposer = (role == Role::Initiator) == initiator;
+        assert_eq!(
+            snapshot.phase,
+            if proposer {
+                Phase::MutualClosing
+            } else {
+                Phase::AwaitingSignature
+            }
+        );
+        assert_eq!(snapshot.driver_events, 2);
+        assert_eq!(json!(snapshot.cached_state), state);
+        pending.push((lookup, leave));
+    }
+    let peer = socket(&mut world, !initiator);
+    assert_eq!(
+        request(peer, "channels.shutdown_sign_ack", json!({"error":code})).await["result"],
+        "ok"
+    );
+    info(peer, "aborted_update").await;
+    let conflict = notification(socket(&mut world, initiator), "channels.conflict").await;
+    assert_eq!(conflict["params"]["channel_id"], world.channel);
+    assert_eq!(conflict["params"]["data"]["round"], 2);
+    assert_eq!(conflict["params"]["data"]["error_code"], code);
+    for (mut lookup, mut leave) in pending {
+        // The lookup would have been postponed again in awaiting_leave_ack.
+        assert!(matches!(
+            lookup.wait(deadline()).await,
+            Err(CommandError::Query(query::Error::CallNotFound))
+        ));
+        assert!(matches!(leave.wait(deadline()).await, Ok(Reply::Done)));
+    }
+    for client in [&mut world.world.a, &mut world.world.b] {
+        let report = notification(client, "channels.leave").await;
+        assert_eq!(report["params"]["channel_id"], world.channel);
+        assert_eq!(report["params"]["data"]["state"], state["signed_tx"]);
+        closed(client).await;
+    }
+    recovery::wait_retired(&world).await;
+    assert_eq!(ledger(&world, None).root, before.root);
+    return_both(&mut world, &state).await;
+    assert_eq!(cached(&world, &state, Phase::Open).await, markers);
+    assert_eq!(close_offer(&mut world, initiator).await, half);
+    world.stop().await;
+}
+
+#[tokio::test]
+async fn restored_mixed_ga_channels_leave_after_postponed_peer_refusal() {
+    for (abi, other) in [(1, 3), (3, 1)] {
+        for initiator in [true, false] {
+            for code in [42, 5] {
+                Box::pin(leave_while_closing(abi, other, initiator, code)).await;
+            }
         }
     }
 }

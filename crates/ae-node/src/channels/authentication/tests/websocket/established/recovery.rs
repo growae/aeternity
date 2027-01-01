@@ -46,6 +46,10 @@ pub(super) async fn leave(world: &mut Established) {
     event(&mut world.world.b, "channels.leave").await;
     closed(&mut world.world.a).await;
     closed(&mut world.world.b).await;
+    wait_retired(world).await;
+}
+
+pub(super) async fn wait_retired(world: &Established) {
     let parent = &world.world.fixture.node.handle;
     timeout_at(deadline(), async {
         loop {
