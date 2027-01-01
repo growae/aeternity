@@ -21,6 +21,9 @@ pub(super) mod history;
 pub(super) mod owned;
 #[path = "reconnect/retry.rs"]
 mod retry;
+#[cfg(feature = "test-support")]
+#[path = "reconnect/returned.rs"]
+mod returned;
 
 pub(super) const SAVED_PROLOGUE: &[u8] = b"saved channel connection";
 
@@ -34,6 +37,8 @@ pub(super) enum Case {
     AttachedReject,
     #[cfg(feature = "test-support")]
     AttachedResume,
+    #[cfg(feature = "test-support")]
+    AttachedReturn(returned::Mode),
     AttachedSolo(Solo),
     #[cfg(feature = "test-support")]
     Pressure(ae_channels::noise::Role),
@@ -70,7 +75,7 @@ pub(super) enum Case {
 impl Case {
     fn interrupted_attachment(self) -> bool {
         #[cfg(feature = "test-support")]
-        if matches!(self, Self::AttachedResume) {
+        if matches!(self, Self::AttachedResume | Self::AttachedReturn(_)) {
             return true;
         }
         false
@@ -315,7 +320,7 @@ pub(super) async fn run(
             failure::reports_on_restart(a.channel.cache(), true, info, debug).await
         }
         #[cfg(feature = "test-support")]
-        Case::AttachedReject | Case::AttachedResume => {
+        Case::AttachedReject | Case::AttachedResume | Case::AttachedReturn(_) => {
             failure::debug_on_restart(b.channel.cache(), true).await
         }
         Case::BadRequest => failure::debug_on_restart(b.channel.cache(), true).await,
@@ -1549,9 +1554,21 @@ async fn attached_messages(
         #[cfg(feature = "test-support")]
         Case::AttachedReject => (1, None),
         #[cfg(feature = "test-support")]
-        Case::AttachedResume => (3, None),
+        Case::AttachedResume | Case::AttachedReturn(_) => (3, None),
         Case::AttachedSolo(s) => (3, Some(s)),
         _ => unreachable!(),
+    };
+    #[cfg(feature = "test-support")]
+    let returning = if let Case::AttachedReturn(mode) = case {
+        let before = returned::Before::new(&recovered, mode);
+        if matches!(mode, returned::Mode::Checkpoint) {
+            // Keep the recovery anchor on the retained branch while the
+            // responder registers against a newer tip.
+            mine(handle, Kind::Key).await;
+        }
+        Some(before)
+    } else {
+        None
     };
     let commands = recovered.restored.commands(1 << 20);
     let initiator = recovered.channel.initiator.0;
@@ -1892,15 +1909,40 @@ async fn attached_messages(
         let parked = gate.park().await;
         assert_eq!(budget.available().1, 8 << 20);
         route.await.unwrap();
-        let result = Box::pin(interrupted_attachment(
-            (&budget, || parked.release()),
-            running,
-            client,
-            (binding, &raw),
-            (responder, initiator),
-            peer,
-        ))
-        .await;
+        let result = if let Some(before) = returning {
+            let restored = boxed_case(|| {
+                before.retire(
+                    (handle, database),
+                    (&budget, || parked.release()),
+                    running,
+                    &mut client,
+                    (binding, &raw),
+                    peer,
+                )
+            })
+            .await;
+            boxed_case(|| {
+                before.replace(
+                    handle,
+                    (&admission, &budget, listen()),
+                    restored,
+                    client,
+                    (binding, &raw),
+                )
+            })
+            .await;
+            Ok(())
+        } else {
+            Box::pin(interrupted_attachment(
+                (&budget, || parked.release()),
+                running,
+                client,
+                (binding, &raw),
+                (responder, initiator),
+                peer,
+            ))
+            .await
+        };
         manager.shutdown().await;
         within(async {
             while admission.admitted().unwrap() != 0 || budget.available() != (8 << 20, 8 << 20) {
