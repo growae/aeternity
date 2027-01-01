@@ -580,6 +580,72 @@ async fn receiver_loss_during_blocked_report_keeps_disconnect_observable() {
     assert_eq!(session.client_id(), None);
 }
 #[tokio::test]
+async fn muted_reports_skip_payload_admission_without_consuming_history_or_delivery_credits() {
+    let mut policy = Policy::default();
+    for tag in ["message", "update", "on_chain_tx", "leave"] {
+        policy.flags.set(tag, false).unwrap();
+    }
+    let (mut session, mut receiver) = Session::new(policy, None).unwrap();
+    session
+        .report("info", Payload::Info("open".into()), None, deadline())
+        .await
+        .unwrap();
+    let original = session.log.clone();
+    let permits = session.bytes.available_permits();
+    let data: Arc<[u8]> = vec![0; MESSAGE + 1].into();
+    let message = Payload::Message {
+        from: [1; 32].as_slice().into(),
+        to: [2; 32].as_slice().into(),
+        info: data.clone(),
+    };
+    let update = Payload::Signed(data.clone());
+    let on_chain = Payload::OnChain {
+        transaction: data,
+        transaction_type: "channel_deposit_tx".into(),
+        info: "deposit_signed".into(),
+    };
+    for enabled in [false, true] {
+        for tag in ["message", "update", "on_chain_tx", "leave"] {
+            session.policy.flags.set(tag, enabled).unwrap();
+        }
+        let results = [
+            session
+                .report("message", message.clone(), None, deadline())
+                .await,
+            session
+                .report_transition("update", update.clone(), deadline())
+                .await,
+            session
+                .transient_report("on_chain_tx", on_chain.clone(), deadline())
+                .await,
+            session
+                .report_transition_with_notice(
+                    "leave",
+                    Payload::Signed([1].as_slice().into()),
+                    Some("x".repeat(1025)),
+                    deadline(),
+                )
+                .await,
+        ];
+        for result in results {
+            if enabled {
+                assert!(matches!(result, Err(Error::Capacity)), "{result:?}");
+            } else {
+                assert!(matches!(result, Ok(false)), "{result:?}");
+            }
+        }
+        assert!(original.iter().eq(session.log.iter()));
+        assert_eq!(session.bytes.available_permits(), permits);
+    }
+    assert_eq!(
+        receiver.recv(deadline()).await.unwrap().message.info,
+        Payload::Info("open".into())
+    );
+    assert!(receiver.0.try_recv().is_err());
+    assert_eq!(session.bytes.available_permits(), BYTES);
+}
+
+#[tokio::test]
 async fn report_delivery_bounds_cancellation_and_disconnected_history() {
     let token = cache::Token::from_bytes([9; 32]);
     let (mut session, mut receiver) = Session::new(Policy::default(), Some(token.clone())).unwrap();

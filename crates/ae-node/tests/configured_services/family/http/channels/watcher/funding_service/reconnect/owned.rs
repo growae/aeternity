@@ -22,11 +22,20 @@ pub enum Case {
     ClientLoss,
     ClientLossOpen,
     PeerLossOpen,
-    QueuedLeave,
+    QueuedExit(Pressure),
     ClientLossParked,
     OrderedLoss(usize),
     StopRecovery,
     Duplicate,
+}
+#[derive(Clone, Copy, PartialEq)]
+pub enum Pressure {
+    Slots,
+    Died,
+    Debug,
+    Stop,
+    ClientDrop,
+    Rejected,
 }
 async fn test(case: Case) {
     super::super::run(super::super::Case::Reconnect(super::Case::Owned(case))).await;
@@ -61,7 +70,23 @@ async fn restarted_open_responder_honors_peer_loss_even_when_keep_running() {
 }
 #[tokio::test]
 async fn restored_service_retries_a_queued_leave_and_reserves_both_exit_reports() {
-    test(Case::QueuedLeave).await
+    test(Case::QueuedExit(Pressure::Slots)).await
+}
+#[tokio::test]
+async fn restored_service_preserves_exit_reports_when_client_holds_mailbox_bytes() {
+    for stage in [Pressure::Died, Pressure::Debug] {
+        test(Case::QueuedExit(stage)).await;
+    }
+}
+#[tokio::test]
+async fn restored_service_cancels_terminal_retries_without_free_mailbox_bytes() {
+    for stage in [Pressure::Stop, Pressure::ClientDrop] {
+        test(Case::QueuedExit(stage)).await;
+    }
+}
+#[tokio::test]
+async fn restored_service_retires_rejected_peer_before_terminal_byte_credits_return() {
+    test(Case::QueuedExit(Pressure::Rejected)).await
 }
 #[tokio::test]
 async fn restarted_open_channel_detects_client_loss_while_parked_on_resume() {
@@ -323,14 +348,14 @@ fn start(
     assert!(running.is_none());
     (service, resident)
 }
-async fn queued_leave(
+async fn queued_exit(
+    pressure: Pressure,
     handle: &node::Handle,
     binding: Binding,
     (mut restored, mut client): (ae_node::channels::restore::Restored, Receiver),
     token: Token,
     listener: Listener,
-    admission: &Admission,
-    budget: &Budget,
+    (admission, budget): (&Admission, &Budget),
 ) {
     use ae_node::channels::client::{Error, ExitReason};
 
@@ -341,15 +366,46 @@ async fn queued_leave(
     let hold = Payload::Info("hold".into());
     // The 31 placeholders and fsm_up fill the ordinary mailbox. Keep
     // channel_reestablished pending until the peer has sent leave and exited.
-    for _ in 0..31 {
+    let reason = "invalid_reestablish";
+    let mut placeholders = vec![hold.clone(); 31];
+    let keep = restored.reports.policy().log_keep;
+    if pressure != Pressure::Slots {
+        // Fill the mailbox independently of the history window. Each report
+        // costs its tag and payload plus 256 bytes. Leave room up to the
+        // chosen terminal stage, including the two copies of the signed state.
+        let info = 256 + "info".len();
+        let setup = 3 * info + 32 + "channel_reestablished".len() + "open".len();
+        let signed = 2 * 256 + "update".len() + "leave".len() + 2 * raw.len();
+        let died = if pressure == Pressure::Died {
+            0
+        } else {
+            info + 64 + "normal".len()
+        };
+        let room = if pressure == Pressure::Rejected {
+            // fsm_up, error and died. The debug snapshot must wait.
+            info + 32 + 256 + "error".len() + reason.len() + info + 64 + reason.len()
+        } else {
+            setup + signed + died
+        };
+        let mut left = (16 << 20) - room - 15 * (info + "hold".len());
+        for fill in &mut placeholders[15..] {
+            let weight = left.min(1 << 20);
+            *fill = Payload::Info("x".repeat(weight - info));
+            left -= weight;
+        }
+        assert_eq!(left, 0);
+        restored.reports.change_log_keep(0).unwrap();
+    }
+    for fill in &placeholders {
         assert!(
             restored
                 .reports
-                .report("info", hold.clone(), None, deadline())
+                .report("info", fill.clone(), None, deadline())
                 .await
                 .unwrap()
         );
     }
+    restored.reports.change_log_keep(keep).unwrap();
     let address = listener.local_addr();
     let mut request = Some(service::restored::Request {
         restored,
@@ -362,7 +418,7 @@ async fn queued_leave(
     let mut running = handle
         .start_restored_channel_service(&mut request, config)
         .unwrap();
-    let peer = ae_channels::opening::reconnect::connect(
+    let mut peer = ae_channels::opening::reconnect::connect(
         address,
         binding,
         admission,
@@ -377,10 +433,60 @@ async fn queued_leave(
         &codec::Message::ChannelReestablish(codec::Reestablish {
             chain_hash: &binding.chain,
             channel_id: &binding.channel,
-            tx: &raw,
+            tx: if pressure == Pressure::Rejected {
+                b"malformed"
+            } else {
+                &raw
+            },
         }),
     )
     .await;
+    if pressure == Pressure::Rejected {
+        let held = client.recv(deadline()).await.unwrap();
+        assert_eq!(held.message.info, hold);
+        failure::peer_error(&mut peer, binding.channel, reason).await;
+        assert!(matches!(
+            peer.receive(deadline()).await,
+            Err(ae_channels::opening::Error::Closed)
+        ));
+        peer.shutdown().await;
+        assert!(matches!(
+            running.finish(Instant::now() + timeout * 3).await,
+            Err(service::Error::Timeout)
+        ));
+        assert!(
+            handle
+                .channel_by_role(binding.channel, ae_channels::noise::Role::Responder)
+                .unwrap()
+                .is_none()
+        );
+        drop(held);
+        for fill in &placeholders[1..] {
+            assert_eq!(&client.recv(deadline()).await.unwrap().message.info, fill);
+        }
+        up(&mut client, &token).await;
+        failure::reported(&mut client, reason).await;
+        assert_eq!(
+            client.recv(deadline()).await.unwrap().message.info,
+            Payload::Died(ExitReason::Error(reason.into()))
+        );
+        let Payload::Log(rows) = &client.recv(deadline()).await.unwrap().message.info else {
+            panic!("missing rejection history")
+        };
+        assert_eq!(
+            rows.iter()
+                .take(3)
+                .map(|r| (r.entry.operation.as_str(), r.entry.tag.as_str()))
+                .collect::<Vec<_>>(),
+            [("rpt", "error"), ("evt", "close"), ("rpt", "info")]
+        );
+        assert!(matches!(client.recv(deadline()).await, Err(Error::Closed)));
+        let Err(service::Error::Reconnect(error)) = running.finish(deadline()).await else {
+            panic!("expected rejection")
+        };
+        assert!(matches!(error.as_ref(), owner::Error::Validation(_)));
+        return;
+    }
     initial_funding::send(
         &peer.sender(),
         &codec::Message::Leave {
@@ -398,8 +504,11 @@ async fn queued_leave(
 
     // Release only channel_reestablished, open and update. The leave frame
     // returns its credits before the signed report waits for a client slot.
+    let mut held = Vec::new();
     for _ in 0..3 {
-        assert_eq!(client.recv(deadline()).await.unwrap().message.info, hold);
+        let item = client.recv(deadline()).await.unwrap();
+        assert_eq!(item.message.info, hold);
+        held.push(item);
     }
     within(async {
         while budget.available().0 != 8 << 20 {
@@ -414,9 +523,42 @@ async fn queued_leave(
     assert_eq!(running.handle.phase(), service::Phase::Reconnect);
     assert!(running.handle.updates().is_none());
 
-    // Free one slot for leave. The owner must finish before the client
-    // drains anything else, using the two reserved slots for died and log.
-    assert_eq!(client.recv(deadline()).await.unwrap().message.info, hold);
+    // Free the slot for leave while retaining all byte permits. The reserved
+    // exit slots cannot bypass the mailbox byte limit.
+    held.push(client.recv(deadline()).await.unwrap());
+    assert_eq!(held.last().unwrap().message.info, hold);
+    if pressure != Pressure::Slots {
+        assert!(
+            matches!(
+                running.finish(Instant::now() + timeout * 3).await,
+                Err(service::Error::Timeout)
+            ),
+            "terminal delivery ended before any byte credits returned"
+        );
+        assert!(
+            handle
+                .channel_by_role(binding.channel, ae_channels::noise::Role::Responder)
+                .unwrap()
+                .is_none()
+        );
+        if pressure == Pressure::ClientDrop {
+            drop(client);
+            assert!(matches!(
+                running.finish(deadline()).await,
+                Ok(updates::Outcome::Stopped(_))
+            ));
+            return;
+        }
+        if pressure == Pressure::Stop {
+            running.stop();
+            assert!(matches!(
+                running.finish(deadline()).await,
+                Err(service::Error::Stopped)
+            ));
+            return;
+        }
+    }
+    drop(held);
     let updates::Outcome::Stopped(stopped) = running.finish(deadline()).await.unwrap() else {
         panic!("queued leave must stop the restored service")
     };
@@ -428,8 +570,8 @@ async fn queued_leave(
     assert_eq!(stopped.round, round);
     assert_eq!(stopped.state_hash, state_hash);
     assert_eq!(running.handle.phase(), service::Phase::Finished);
-    for _ in 0..27 {
-        assert_eq!(client.recv(deadline()).await.unwrap().message.info, hold);
+    for fill in &placeholders[4..] {
+        assert_eq!(&client.recv(deadline()).await.unwrap().message.info, fill);
     }
     up(&mut client, &token).await;
     reports(&mut client, &raw).await;
@@ -445,7 +587,10 @@ async fn queued_leave(
     let Payload::Log(rows) = &client.recv(deadline()).await.unwrap().message.info else {
         panic!("missing terminal debug history")
     };
-    assert_eq!(rows.len(), 40);
+    assert_eq!(
+        rows.len(),
+        if pressure == Pressure::Slots { 40 } else { 11 }
+    );
     assert_eq!(
         rows.iter()
             .take(4)
@@ -585,10 +730,20 @@ pub(super) async fn run(
         cache_retired(handle, binding.channel).await;
         return;
     }
-    if matches!(case, Case::QueuedLeave) {
+    if let Case::QueuedExit(pressure) = case {
         drop((a, ac, query));
-        boxed_case(|| queued_leave(handle, binding, (b, bc), bt, listener, &admission, &budget))
-            .await;
+        boxed_case(|| {
+            queued_exit(
+                pressure,
+                handle,
+                binding,
+                (b, bc),
+                bt,
+                listener,
+                (&admission, &budget),
+            )
+        })
+        .await;
         manager.shutdown().await;
         cache_retired(handle, binding.channel).await;
         assert_eq!(admission.admitted().unwrap(), 0);

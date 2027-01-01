@@ -3,6 +3,8 @@ use ae_state::calls::{ReturnType, ga_call_id};
 use ae_tx::{TransactionLeaf, channels::Operation};
 use ae_types::Unsigned;
 
+mod retry;
+
 const AMOUNTS: [u64; 2] = [1_000_000_000_000_000, 2_000_000_000_000_000];
 const FEE: u64 = 100_000_000_000_000;
 

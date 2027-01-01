@@ -782,7 +782,7 @@ impl runtime::Handle {
 mod resume;
 pub use resume::Failure as ResumeFailure;
 
-async fn interrupted(
+pub(super) async fn interrupted(
     cancelled: &mut signal::Receiver<bool>,
     parent: &mut runtime::Handle,
     importer: &std::sync::Weak<ae_sync::chain::Importer>,
@@ -912,6 +912,53 @@ async fn deliver_notice(
             Err(e) => return Err(Error::Round(Box::new(round::Error::Client(Box::new(e))))),
         }
     }
+}
+
+// A restored peer can finish while its first queued messages are being
+// drained, before the regular update driver takes ownership.
+pub(super) fn terminate_live(
+    session: Session,
+    timeout: Duration,
+    reason: client::ExitReason,
+    timeout_notice: bool,
+    interrupted: impl Future<Output = Error>,
+) -> impl Future<Output = Result<(), Error>> {
+    session.retire_with(timeout, move |mut reports, error_report| async move {
+        tokio::pin!(interrupted);
+        let notice = error_report
+            .map(|reason| ("error", reason))
+            .or_else(|| timeout_notice.then_some(("info", "timeout")));
+        if let Some((tag, info)) = notice {
+            // Keep the notice ahead of died and the snapshot, even if
+            // the owner releases the peer while awaiting client space.
+            let result = tokio::select! {
+                biased;
+                error = &mut interrupted => Err(error),
+                delivery = deliver_notice(&mut reports, tag, info, timeout) => delivery,
+            };
+            if let Err(error) = result {
+                let local = match error {
+                    Error::Stopped => "stopped",
+                    Error::Node(_) => "runtime_unavailable",
+                    _ => "service_failure",
+                };
+                let _ = reports
+                    .terminate(
+                        client::ExitReason::Local(local.into()),
+                        Instant::now() + timeout,
+                    )
+                    .await;
+                return Err(error);
+            }
+        }
+        let limit = super::run_limit::RunLimit::Service(timeout);
+        tokio::select! {
+            biased;
+            _ = reports.terminate_with_limit(reason, limit) => (),
+            _ = interrupted => (),
+        }
+        Ok(())
+    })
 }
 
 impl Driver {
@@ -1063,44 +1110,7 @@ impl Driver {
     ) -> Result<(), Error> {
         drop(self.inbox);
         let timeout = self.config.operation_timeout;
-        self.session
-            .retire_with(timeout, |mut reports, error_report| async move {
-                tokio::pin!(interrupted);
-                let notice = error_report
-                    .map(|reason| ("error", reason))
-                    .or_else(|| timeout_notice.then_some(("info", "timeout")));
-                if let Some((tag, info)) = notice {
-                    // Keep the notice ahead of died and the snapshot, even if
-                    // the owner releases the peer while awaiting client space.
-                    let result = tokio::select! {
-                        biased;
-                        error = &mut interrupted => Err(error),
-                        delivery = deliver_notice(&mut reports, tag, info, timeout) => delivery,
-                    };
-                    if let Err(error) = result {
-                        let local = match error {
-                            Error::Stopped => "stopped",
-                            Error::Node(_) => "runtime_unavailable",
-                            _ => "service_failure",
-                        };
-                        let _ = reports
-                            .terminate(
-                                client::ExitReason::Local(local.into()),
-                                Instant::now() + timeout,
-                            )
-                            .await;
-                        return Err(error);
-                    }
-                }
-                let limit = super::run_limit::RunLimit::Service(timeout);
-                tokio::select! {
-                    biased;
-                    _ = reports.terminate_with_limit(reason, limit) => (),
-                    _ = interrupted => (),
-                }
-                Ok(())
-            })
-            .await
+        terminate_live(self.session, timeout, reason, timeout_notice, interrupted).await
     }
     fn handoff(mut self, reason: Reason) -> Outcome {
         self.session.restore_dispatcher(

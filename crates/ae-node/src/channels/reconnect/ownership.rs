@@ -19,6 +19,84 @@ impl Session {
             _ => unreachable!("only raised acknowledgement callbacks terminate here"),
         }
     }
+    // Only committed native exits may outlive the first delivery deadline.
+    // Keep explicit caller deadlines and local shutdown bounded.
+    pub(super) async fn finish_exit(
+        mut self: Box<Self>,
+        reason: client::ExitReason,
+        limit: RunLimit,
+        stopped: &mut signal::Receiver<bool>,
+    ) {
+        use crate::channels::update_service;
+        let deadline = limit.deadline();
+        if matches!(reason, client::ExitReason::Local(_))
+            || (matches!(limit, RunLimit::Until(_)) && self.close.is_none())
+        {
+            return self.terminate(reason, deadline).await;
+        }
+        let mut parent = self.parent.clone();
+        let importer = self.importer.clone();
+        let interrupted = update_service::interrupted(stopped, &mut parent, &importer);
+        if let RunLimit::Service(timeout) = limit
+            && let Some(mut live) = self.live.take()
+        {
+            live.reports().release_exit_slots();
+            drop(self);
+            let _ = update_service::terminate_live(live, timeout, reason, false, interrupted).await;
+            return;
+        }
+        let Some(recovered) = self.recovered.take() else {
+            return self.terminate(reason, deadline).await;
+        };
+        let Restored {
+            mut reports,
+            owner,
+            inbox,
+            ..
+        } = recovered.restored;
+        let registration = reports.begin_retirement();
+        reports.release_exit_slots();
+        let delivery = async {
+            tokio::select! {
+                biased;
+                _ = reports.terminate_with_limit(reason, limit) => (),
+                _ = interrupted, if matches!(limit, RunLimit::Service(_)) => (),
+            }
+        };
+        tokio::pin!(delivery);
+        // A published rejection follows earlier casts. Its write cannot
+        // depend on the client returning mailbox byte permits.
+        let first = timeout_at(deadline, &mut delivery);
+        let result = if let Some(mut close) = self.close.take() {
+            let sender = self.transport.as_ref().unwrap().sender();
+            let send = async {
+                let channel = &self.binding.channel;
+                if drain_deferred(
+                    &mut self.pending_messages,
+                    &mut self.sending,
+                    &sender,
+                    channel,
+                    deadline,
+                )
+                .await
+                .is_ok()
+                {
+                    let _ = close.send_published(&sender, channel, deadline).await;
+                }
+            };
+            let (_, result) = tokio::join!(send, first);
+            self.retire_waiting(deadline).await;
+            result
+        } else {
+            tokio::join!(first, self.retire_waiting(deadline)).0
+        };
+        drop((registration, owner, inbox));
+        // Retain the exact stage and original history, never the transport
+        // or cache lease, while waiting for a slow service client.
+        if result.is_err() && matches!(limit, RunLimit::Service(_)) {
+            delivery.await;
+        }
+    }
     pub(in crate::channels) async fn terminate(
         mut self,
         reason: client::ExitReason,

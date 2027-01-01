@@ -82,31 +82,18 @@ impl PeerClose {
     // snapshots the log. Only closing the session waits for the physical
     // write. Keep the client and peer paths independent until that point.
     pub(in crate::channels) async fn terminate(
-        self,
-        reports: Session,
-        sender: &session::Sender,
-        channel: &[u8; 32],
-        deadline: Instant,
-    ) {
-        self.terminate_after(reports, sender, channel, deadline, std::future::ready(true))
-            .await;
-    }
-    pub(in crate::channels) async fn terminate_after(
         mut self,
         mut reports: Session,
         sender: &session::Sender,
         channel: &[u8; 32],
         deadline: Instant,
-        earlier: impl Future<Output = bool>,
     ) {
         let reason = ExitReason::Error(self.reason.into());
         reports.release_exit_slots();
-        let send = async {
-            if earlier.await {
-                let _ = self.send_published(sender, channel, deadline).await;
-            }
-        };
-        let _ = tokio::join!(send, reports.terminate(reason, deadline));
+        let _ = tokio::join!(
+            self.send_published(sender, channel, deadline),
+            reports.terminate(reason, deadline)
+        );
     }
     fn peer_error<'a>(&self, channel: &'a [u8; 32]) -> codec::Message<'a> {
         codec::Message::Error(codec::Data {

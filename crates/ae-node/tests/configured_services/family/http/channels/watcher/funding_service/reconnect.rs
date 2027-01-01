@@ -725,7 +725,7 @@ pub(super) async fn run(
         Case::AttachedReject | Case::AttachedResume(_) | Case::AttachedReturn(..) => {
             failure::debug_on_restart(b.channel.cache(), true).await
         }
-        Case::BadRequest | Case::Owned(owned::Case::QueuedLeave) => {
+        Case::BadRequest | Case::Owned(owned::Case::QueuedExit(_)) => {
             failure::debug_on_restart(b.channel.cache(), true).await
         }
         #[cfg(feature = "test-support")]
@@ -761,9 +761,12 @@ pub(super) async fn run(
                     }
                     _ => unreachable!(),
                 };
-                if matches!(case, Case::Response(_, _, response::Decision::SignFirst)) {
+                if let Case::Response(_, _, response::Decision::SignFirst(muted)) = case {
                     policy.keep_running = Some(false);
                     policy.flags.set("conflict", true).unwrap();
+                    for tag in muted {
+                        policy.flags.set(tag, false).unwrap();
+                    }
                 }
                 if matches!(case, Case::Response(_, _, response::Decision::SignSecond)) {
                     // Reconnect restores the depth value with the txfee strategy.
@@ -1007,7 +1010,9 @@ pub(super) async fn run(
             let mut running = handle
                 .start_channel_reconnect(b, Peer::Accept(listener), bt.clone(), config, deadline())
                 .unwrap();
-            up(&mut bc, &bt).await;
+            if decision.enabled("info") {
+                up(&mut bc, &bt).await;
+            }
             let mut remote = ae_channels::opening::reconnect::connect(
                 address,
                 binding,
@@ -1032,7 +1037,20 @@ pub(super) async fn run(
                 remote.receive(deadline()).await.unwrap().message().unwrap(),
                 codec::Message::ChannelReestablishAck(open)
             );
-            reports(&mut bc, &raw).await;
+            if decision.enabled("info") {
+                for name in ["channel_reestablished", "open"] {
+                    assert_eq!(
+                        bc.recv(deadline()).await.unwrap().message.info,
+                        Payload::Info(name.into())
+                    );
+                }
+            }
+            if decision.enabled("update") {
+                assert_eq!(
+                    bc.recv(deadline()).await.unwrap().message.info,
+                    Payload::Signed(raw.as_slice().into())
+                );
+            }
             let session = connected(&mut running).await;
             let expected = response::exercise(
                 handle, network, session, &mut bc, remote, proposals, decision,

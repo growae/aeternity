@@ -505,25 +505,26 @@ impl Session {
                 result = self.run(limit, &mut queued) => result,
             };
             self.queued_ack = queued;
-            match result {
-                Ok(Some(stopped)) => {
-                    self.terminate(client::ExitReason::Atom("normal".into()), limit.deadline())
-                        .await;
-                    Outcome::Stopped(stopped)
+            let (reason, outcome) = match result {
+                Ok(Some(outcome)) => (
+                    client::ExitReason::Atom("normal".into()),
+                    Outcome::Stopped(outcome),
+                ),
+                Ok(None) => {
+                    return Outcome::Reconnected(Box::new(
+                        self.live.take().expect("completed live channel"),
+                    ));
                 }
-                Ok(None) => Outcome::Reconnected(Box::new(
-                    self.live.take().expect("completed live channel"),
-                )),
                 // OTP does not invoke terminate/3 when init itself raises.
                 // Timer selection precedes FsmUp and application of actions.
                 Err(error @ Error::Timer(_)) if self.stage == Stage::Initial => {
-                    Outcome::Failed(error)
+                    return Outcome::Failed(error);
                 }
                 // The timer action was valid, but start_timer itself failed.
                 // The waiting transport retires without terminal reports.
                 Err(error @ Error::Timer(ae_channels::timers::Error::ClockRange)) => {
                     self.retire_waiting(limit.deadline()).await;
-                    Outcome::Failed(error)
+                    return Outcome::Failed(error);
                 }
                 // A disconnect during either side of reestablishment retires
                 // the restored owner. Keep setup failures and local timeouts
@@ -532,12 +533,10 @@ impl Session {
                     self.reports()
                         .expect("acknowledgement exchange owns the channel")
                         .observe_peer_down(ae_channels::lifecycle::Disconnect::Stop);
-                    self.terminate(
+                    (
                         client::ExitReason::Atom("disconnect".into()),
-                        limit.deadline(),
+                        Outcome::Failed(error),
                     )
-                    .await;
-                    Outcome::Failed(error)
                 }
                 // A structured rejection runs close({error, Reason}, D) and
                 // then terminate/3. Commit to termination after the resumable
@@ -546,28 +545,9 @@ impl Session {
                 Err(error @ (Error::Validation(_) | Error::CloseDelivery { .. }))
                     if self.stage == Stage::Close =>
                 {
-                    let close = self.close.take().expect("rejection in progress");
-                    let restored = self.recovered.take().unwrap().restored;
-                    let sender = self.transport.as_ref().unwrap().sender();
-                    let deadline = limit.deadline();
-                    let channel = &self.binding.channel;
-                    let earlier = async {
-                        drain_deferred(
-                            &mut self.pending_messages,
-                            &mut self.sending,
-                            &sender,
-                            channel,
-                            deadline,
-                        )
-                        .await
-                        .is_ok()
-                    };
-                    close
-                        .terminate_after(restored.reports, &sender, channel, deadline, earlier)
-                        .await;
-                    self.retire_waiting(deadline).await;
-                    drop((restored.owner, restored.inbox));
-                    Outcome::Failed(error)
+                    let close = self.close.as_ref().expect("rejection in progress");
+                    let reason = client::ExitReason::Error(close.reason().into());
+                    (reason, Outcome::Failed(error))
                 }
                 // A raised acknowledgement callback never enters close/2.
                 // Its owner still runs terminate/3 with the pre-callback log.
@@ -583,26 +563,30 @@ impl Session {
                         ) =>
                 {
                     let reason = self.acknowledgement_exit(&cause);
-                    self.terminate(reason, limit.deadline()).await;
-                    Outcome::Failed(Error::Validation(cause))
+                    (reason, Outcome::Failed(Error::Validation(cause)))
                 }
                 Err(error) if Self::fatal_reason(&error).is_some() => {
                     let reason = Self::fatal_reason(&error).unwrap();
-                    self.terminate(reason, limit.deadline()).await;
-                    Outcome::Failed(error)
+                    (reason, Outcome::Failed(error))
                 }
                 Err(error)
                     if self.live.is_none()
                         && self.recovered.is_none()
                         && self.prepared_live.is_none() =>
                 {
-                    Outcome::Failed(error)
+                    return Outcome::Failed(error);
                 }
-                Err(error) => Outcome::Interrupted {
-                    session: Box::new(self),
-                    error,
-                },
-            }
+                Err(error) => {
+                    return Outcome::Interrupted {
+                        session: Box::new(self),
+                        error,
+                    };
+                }
+            };
+            Box::new(self)
+                .finish_exit(reason, limit, &mut stopped)
+                .await;
+            outcome
         });
         Running {
             stop,

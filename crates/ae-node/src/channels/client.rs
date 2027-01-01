@@ -678,14 +678,22 @@ impl Session {
         history: ReportHistory,
     ) -> Result<bool, Error> {
         self.check_owner()?;
+        if deadline <= Instant::now() {
+            return Err(Error::Timeout);
+        }
+        if tag.len() > 64 {
+            return Err(Error::Capacity);
+        }
+        // Muting suppresses both delivery and the report history entry.
+        // No payload or notice needs space in either queue in this case.
+        if !self.policy.flags.enabled(tag) {
+            return Ok(false);
+        }
         let maximum = if matches!(info, Payload::Log(_)) {
             BYTES
         } else {
             MESSAGE
         };
-        if deadline <= Instant::now() {
-            return Err(Error::Timeout);
-        }
         let payload_bytes = if matches!(history, ReportHistory::TerminalLog) {
             // terminate consumes this session. Its final debug report takes
             // ownership of the bounded window, so only the envelope is new
@@ -705,30 +713,22 @@ impl Session {
         } else {
             info.bytes()
         };
-        if tag.len() > 64
-            || notice.as_ref().is_some_and(|s| s.len() > 1024)
-            || payload_bytes > maximum
-        {
+        if payload_bytes > maximum || notice.as_ref().is_some_and(|s| s.len() > 1024) {
             return Err(Error::Capacity);
         }
-        let message = Report::decorate(
-            tag.into(),
-            info.clone(),
-            notice,
-            self.channel,
-            info.funding_notice(),
-            self.token.as_ref(),
-        );
-        let prepared = core::prepare(self.policy.flags.enabled(tag), self.connected(), message);
-        let Some(report) = prepared.report else {
-            return Ok(false);
-        };
-        let weight =
-            payload_bytes + report.tag.len() + report.notice.as_ref().map_or(0, String::len) + 256;
+        let weight = payload_bytes + tag.len() + notice.as_ref().map_or(0, String::len) + 256;
         if weight > maximum {
             return Err(Error::Capacity);
         }
-        let report = Arc::new(report);
+        let funding_notice = info.funding_notice();
+        let report = Arc::new(Report::decorate(
+            tag.into(),
+            info,
+            notice,
+            self.channel,
+            funding_notice,
+            self.token.as_ref(),
+        ));
         let next = if matches!(
             history,
             ReportHistory::Transient | ReportHistory::TerminalLog
@@ -759,7 +759,7 @@ impl Session {
             // callback delivers its notice. Retain it and the report together
             // even if the receive entry used the remaining history bytes.
             if matches!(history, ReportHistory::Transition)
-                || (tag == "message" && matches!(info, Payload::Message { .. }))
+                || (tag == "message" && matches!(report.info, Payload::Message { .. }))
             {
                 Self::reserve_space_in(&mut next, 0)?;
             } else if next.iter().map(|e| e.bytes).sum::<usize>() > BYTES {
@@ -768,7 +768,7 @@ impl Session {
             Some(next)
         };
         let mut sent = false;
-        if prepared.send {
+        if self.connected() {
             let reserved = reserve_delivery(&self.bytes, &self.sender, weight, deadline).await?;
             self.check_owner()?;
             // A failed report send does not consume the native client monitor.
