@@ -596,6 +596,10 @@ fn command_error(error: CommandError) -> Outcome {
     })
 }
 pub(super) fn startup_error(error: &startup::fresh::StartError) -> Option<jsonrpc::Error> {
+    startup_reason(error).map(jsonrpc::Error::atom)
+}
+
+pub(super) fn startup_reason(error: &startup::fresh::StartError) -> Option<&'static str> {
     use ae_channels::startup::init::{CheckError, Error as Init};
     use startup::fresh::{AdmissionError, StartError};
     let reason = match error {
@@ -620,5 +624,5 @@ pub(super) fn startup_error(error: &startup::fresh::StartError) -> Option<jsonrp
         )) => "channel_count_limit_exceeded",
         _ => return None,
     };
-    Some(jsonrpc::Error::atom(reason))
+    Some(reason)
 }

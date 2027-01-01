@@ -51,10 +51,24 @@ impl Scope {
     }
     pub fn returned(&mut self, result: &Result<(), Error>) {
         self.returned = true;
-        self.observer.event(
-            "returned",
-            || json!({"error":result.as_ref().err().map(category)}),
-        );
+        self.observer.event("returned", || {
+            let error = result.as_ref().err();
+            let mut fields = json!({"error":error.map(category)});
+            // Several startup reasons share the same JSON-RPC error code.
+            // Keep only the static reason already used to construct the reply.
+            let start = match error {
+                Some(Error::Fresh(start)) => Some(start.as_ref()),
+                Some(Error::Returning(failure)) => match failure.as_ref() {
+                    startup::returning::Error::Startup(start) => Some(start),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(reason) = start.and_then(commands::startup_reason) {
+                fields["startup_reason"] = json!(reason);
+            }
+            fields
+        });
     }
 }
 impl Drop for Scope {
@@ -86,3 +100,6 @@ fn category(error: &Error) -> &'static str {
         Error::Report => "report",
     }
 }
+
+#[cfg(test)]
+mod tests;
