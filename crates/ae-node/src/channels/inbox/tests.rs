@@ -175,3 +175,23 @@ async fn opening_client_order_ready_drain_skips_stale_monitor_without_waiting() 
     assert!(!control.orders_down(reports.client_id()));
     assert_eq!(control.command_slots.available_permits(), MAILBOX);
 }
+
+#[test]
+fn closed_session_selects_ready_peer_frames_in_order_across_deferred_commands() {
+    let mut queue = Replay::default();
+    queue.limit(4);
+    for event in ["query", "peer_error", "command", "peer_leave"] {
+        queue.postpone("awaiting_signature", event).unwrap();
+    }
+    let is_peer = |event: &&str| event.starts_with("peer_");
+    assert_eq!(queue.pop_matching(is_peer), None);
+    assert!(!queue.has_capacity());
+    queue.enter("open");
+    assert_eq!(queue.pop_matching(is_peer), Some("peer_error"));
+    assert!(queue.has_capacity());
+    assert_eq!(queue.pop_matching(is_peer), Some("peer_leave"));
+    assert_eq!(queue.pop_matching(is_peer), None);
+    assert_eq!(queue.pop(), Some("query"));
+    assert_eq!(queue.pop(), Some("command"));
+    assert_eq!(queue.len(), 0);
+}

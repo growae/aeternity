@@ -201,6 +201,10 @@ impl<T> Replay<T> {
     pub fn pop(&mut self) -> Option<T> {
         self.ready.pop_front()
     }
+    pub fn pop_matching(&mut self, matches: impl FnMut(&T) -> bool) -> Option<T> {
+        let index = self.ready.iter().position(matches)?;
+        self.ready.remove(index)
+    }
     pub fn push_front(&mut self, input: T) -> Result<(), ()> {
         if self.len() >= self.maximum {
             return Err(());

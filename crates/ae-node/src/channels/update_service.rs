@@ -2034,12 +2034,7 @@ impl Driver {
                             continue;
                         }
                     }
-                    let kind = match message {
-                        codec::Message::Update(_) => Some(PeerKind::Update),
-                        codec::Message::DepositCreated(_) => Some(PeerKind::Deposit),
-                        codec::Message::WithdrawCreated(_) => Some(PeerKind::Withdraw),
-                        _ => None,
-                    };
+                    let kind = proposal_kind(&message);
                     if let Some(kind) = kind {
                         match update_policy.peer_update() {
                             flow::PeerUpdate::ProtocolError => return Err(Error::ProtocolError),
@@ -2382,7 +2377,15 @@ fn dropped_signature_tag(state: State) -> Option<&'static str> {
         _ => None,
     }
 }
-fn signing_kind(tag: signing::Tag) -> PeerKind {
+pub(super) fn proposal_kind(message: &codec::Message<'_>) -> Option<PeerKind> {
+    match message {
+        codec::Message::Update(_) => Some(PeerKind::Update),
+        codec::Message::DepositCreated(_) => Some(PeerKind::Deposit),
+        codec::Message::WithdrawCreated(_) => Some(PeerKind::Withdraw),
+        _ => None,
+    }
+}
+pub(super) fn signing_kind(tag: signing::Tag) -> PeerKind {
     match tag {
         signing::Tag::Shutdown | signing::Tag::ShutdownAck => PeerKind::Shutdown,
         signing::Tag::Deposit | signing::Tag::DepositCreated => PeerKind::Deposit,

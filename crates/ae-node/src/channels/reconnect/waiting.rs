@@ -219,6 +219,13 @@ impl Session {
     pub(super) fn fatal_reason(error: &Error) -> Option<client::ExitReason> {
         use client::ExitReason;
         Some(match error {
+            Error::Live(error) => match error.as_ref() {
+                update_session::Error::AdjustmentException(reason) => reason.clone(),
+                update_session::Error::AdjustmentOuter | update_session::Error::AdjustmentFatal => {
+                    ExitReason::Atom("protocol_error".into())
+                }
+                _ => return None,
+            },
             Error::EventTimeout(_) => ExitReason::Atom("normal".into()),
             Error::ClientDisconnected => ExitReason::Atom("client_disconnected".into()),
             Error::Registry(super::super::registry::Error::Duplicate) => {

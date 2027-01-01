@@ -1634,10 +1634,10 @@ impl Session {
         let state = self.flow().ok_or(Error::Phase)?;
         let events = &mut self.established.inbox.events;
         events.enter(state.name());
-        if matches!(events.front(), Some(Input::Peer(_))) {
-            let Some(Input::Peer(frame)) = events.pop() else {
-                unreachable!()
-            };
+        // A deferred client command cannot run on the retiring session.
+        // Leave it in place without hiding peer casts released by a conflict.
+        if let Some(Input::Peer(frame)) = events.pop_matching(|item| matches!(item, Input::Peer(_)))
+        {
             return Ok(Some(frame));
         }
         let transport = self

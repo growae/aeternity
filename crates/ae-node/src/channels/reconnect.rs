@@ -1092,7 +1092,7 @@ impl Session {
         &mut self,
         deadline: Instant,
     ) -> Result<Option<super::update_service::Stopped>, Error> {
-        use super::update_service::peer_rejection;
+        use super::update_service::{peer_rejection, proposal_kind, signing_kind};
         use ae_channels::updates::flow::PeerKind;
         use update_session::Phase;
 
@@ -1129,10 +1129,11 @@ impl Session {
                 if live.signing_action().is_none() {
                     // The first attempt logged the update before waiting
                     // for client space. Resume without logging it again.
+                    let kind = signing_kind(live.request().ok_or(Error::Binding)?.tag);
                     match live.resume_preparation(deadline).await {
                         Ok(_) => (),
                         Err(e) if peer_rejection(&e) => {
-                            live.stage_recovery(2, true, PeerKind::Update, deadline)
+                            live.stage_recovery(2, true, kind, deadline)
                                 .map_err(failure)?;
                         }
                         Err(e) => return Err(failure(e)),
@@ -1159,26 +1160,44 @@ impl Session {
             return Err(Error::Binding);
         }
         let message = frame.message().map_err(Error::Codec)?;
+        if let Some(kind) = proposal_kind(&message) {
+            // A competing proposal interrupts the outstanding signature.
+            // The incoming cast determines which error to send, even when
+            // the pending request belongs to another transaction family.
+            let conflict = if live.phase() == Phase::AwaitingSignature {
+                true
+            } else {
+                match live.receive(frame, deadline).await {
+                    Ok(_) => false,
+                    Err(update_session::Error::AdjustmentOuter)
+                        if matches!(&message, codec::Message::DepositCreated(m)
+                            if m.channel_id != self.binding.channel) =>
+                    {
+                        return Err(failure(update_session::Error::AdjustmentException(
+                            client::ExitReason::Exception("function_clause".into()),
+                        )));
+                    }
+                    Err(e) if kind == PeerKind::Update && peer_rejection(&e) => true,
+                    Err(e)
+                        if kind != PeerKind::Update && update_session::adjustment::semantic(&e) =>
+                    {
+                        true
+                    }
+                    Err(e) => return Err(failure(e)),
+                }
+            };
+            if conflict {
+                live.stage_recovery(2, true, kind, deadline)
+                    .map_err(failure)?;
+            }
+            self.frame = None;
+            return Ok(None);
+        }
         match &message {
             codec::Message::Inband { .. } => live
                 .incoming_message(frame, self.config.forwarding, deadline)
                 .await
                 .map_err(failure)?,
-            codec::Message::Update(_) => {
-                let conflict = if live.phase() == Phase::AwaitingSignature {
-                    true
-                } else {
-                    match live.receive(frame, deadline).await {
-                        Ok(_) => false,
-                        Err(e) if peer_rejection(&e) => true,
-                        Err(e) => return Err(failure(e)),
-                    }
-                };
-                if conflict {
-                    live.stage_recovery(2, true, PeerKind::Update, deadline)
-                        .map_err(failure)?;
-                }
-            }
             codec::Message::UpdateError(m)
             | codec::Message::DepositError(m)
             | codec::Message::WithdrawError(m)
