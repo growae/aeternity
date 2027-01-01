@@ -47,20 +47,31 @@ impl Restored {
     }
     pub(super) async fn terminate(self, reason: client::ExitReason, deadline: Instant) {
         let Self {
-            mut reports,
+            reports,
             owner,
             inbox,
             ..
         } = self;
-        // No resume or successful handoff is possible past this point.
-        // Keep local shutdown on its original bounded delivery path.
-        if !matches!(reason, client::ExitReason::Local(_)) {
-            reports.release_exit_slots();
-        }
-        let _ = reports.terminate(reason, deadline).await;
+        finish_reports(reports, reason, deadline, std::future::ready(())).await;
         drop((owner, inbox));
     }
 }
+// Keep final client delivery independent of an attached transport's FIFO.
+// The caller owns the cache lease and inbox until both waits return.
+pub(super) async fn finish_reports(
+    mut reports: client::Session,
+    reason: client::ExitReason,
+    deadline: Instant,
+    retire: impl std::future::Future<Output = ()>,
+) {
+    // No resume or successful handoff is possible past this point.
+    // Keep local shutdown on its original bounded delivery path.
+    if !matches!(reason, client::ExitReason::Local(_)) {
+        reports.release_exit_slots();
+    }
+    let _ = tokio::join!(reports.terminate(reason, deadline), retire);
+}
+
 impl runtime::Handle {
     pub async fn restore_channel_session(
         &self,

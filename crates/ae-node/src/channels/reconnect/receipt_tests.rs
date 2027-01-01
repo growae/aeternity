@@ -9,13 +9,16 @@ use tokio::{
     net::{TcpListener, TcpStream},
     time::{Duration, Instant, timeout_at},
 };
-const LIMIT: usize = 1 << 20;
+pub(super) const LIMIT: usize = 1 << 20;
 
 async fn pair(deadline: Instant) -> (Session, Session, Budget) {
     pair_with_slots(deadline, 2).await
 }
 
-async fn pair_with_slots(deadline: Instant, queued_messages: usize) -> (Session, Session, Budget) {
+pub(super) async fn pair_with_slots(
+    deadline: Instant,
+    queued_messages: usize,
+) -> (Session, Session, Budget) {
     pair_with_budget(
         deadline,
         queued_messages,
@@ -64,7 +67,7 @@ async fn pair_with_budget(
     (a, b, budget)
 }
 
-fn frame(info: &[u8]) -> codec::Message<'_> {
+pub(super) fn frame(info: &[u8]) -> codec::Message<'_> {
     codec::Message::Inband {
         channel_id: &[9; 32],
         from: &[2; 32],
@@ -73,7 +76,7 @@ fn frame(info: &[u8]) -> codec::Message<'_> {
     }
 }
 
-fn queued(n: u8) -> std::collections::VecDeque<crate::channels::message::Outgoing> {
+pub(super) fn queued(n: u8) -> std::collections::VecDeque<crate::channels::message::Outgoing> {
     (0..n)
         .map(|i| crate::channels::message::Outgoing {
             from: std::sync::Arc::from([2; 32]),
@@ -370,7 +373,7 @@ async fn receipt_loss_does_not_confirm_an_ack_or_hide_a_write_timeout() {
 
 use crate::channels::registry::retirement::Registry as Retirement;
 
-async fn wait_retirement(registry: &Retirement, deadline: Instant) {
+pub(super) async fn wait_retirement(registry: &Retirement, deadline: Instant) {
     timeout_at(deadline, async {
         while registry.count() != 0 {
             tokio::task::yield_now().await;

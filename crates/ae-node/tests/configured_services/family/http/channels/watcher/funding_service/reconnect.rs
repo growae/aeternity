@@ -2238,10 +2238,17 @@ async fn interrupted_attachment(
         }
     })
     .await;
-    let early = client
-        .recv(Instant::now() + Duration::from_secs(3))
-        .await
-        .ok();
+    // The original FSM casts its ACK and reports both open and the
+    // signed update even while the first transport write is blocked.
+    let until = Instant::now() + Duration::from_secs(3);
+    let mut received = Vec::new();
+    for _ in 0..3 {
+        let Ok(item) = client.recv(until).await else {
+            break;
+        };
+        received.push(item.message);
+    }
+    let early = received.len();
     running.stop();
     let owner::Outcome::Interrupted {
         session,
@@ -2278,25 +2285,18 @@ async fn interrupted_attachment(
             if body.chain_hash == binding.chain && body.channel_id == binding.channel && body.tx == raw
     ));
     let mut session = connected(&mut running).await;
-    let timely = early.is_some();
-    let report = match early {
-        Some(report) => report,
-        None => client.recv(deadline()).await.unwrap(),
-    };
-    assert_eq!(report.message.channel, Some(binding.channel));
-    assert_eq!(report.message.tag, "info");
-    assert_eq!(
-        report.message.info,
-        Payload::Info("channel_reestablished".into())
-    );
-    assert_eq!(
-        client.recv(deadline()).await.unwrap().message.info,
-        Payload::Info("open".into())
-    );
-    assert_eq!(
-        client.recv(deadline()).await.unwrap().message.info,
-        Payload::Signed(raw.into())
-    );
+    while received.len() < 3 {
+        received.push(client.recv(deadline()).await.unwrap().message);
+    }
+    for (item, (tag, payload)) in received.iter().zip([
+        ("info", Payload::Info("channel_reestablished".into())),
+        ("info", Payload::Info("open".into())),
+        ("update", Payload::Signed(raw.into())),
+    ]) {
+        assert_eq!(item.channel, Some(binding.channel));
+        assert_eq!(item.tag, tag);
+        assert_eq!(item.info, payload);
+    }
     history::check(&mut session, "restart_responder", binding, raw);
     let log = session.reports().history(64, None, None);
     assert_eq!(log.len(), 10);
@@ -2324,8 +2324,11 @@ async fn interrupted_attachment(
     if !retained {
         return Err("stopping discarded an admitted client cast");
     }
-    if !timely {
-        return Err("channel_reestablished waited for an earlier attached write receipt");
+    match early {
+        0 => return Err("channel_reestablished waited for an earlier attached write receipt"),
+        1 => return Err("open waited for an earlier attached write receipt"),
+        2 => return Err("update waited for an earlier attached write receipt"),
+        _ => (),
     }
     Ok(())
 }

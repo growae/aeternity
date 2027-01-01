@@ -6,6 +6,7 @@ use super::{
     cache, client, execution, funding, funding_service::Established, history, recovery,
     reestablish, restore::Restored, update_session, watch, watcher,
 };
+mod ack;
 mod client_commands;
 mod ownership;
 mod solo;
@@ -143,6 +144,7 @@ enum Stage {
     History,
     Enter,
     Publish,
+    ConfirmAck,
     Build,
     Gap,
     Done,
@@ -162,6 +164,7 @@ pub struct Session {
     transport: Option<Transport>,
     frame: Option<Received>,
     sending: Option<Sending>,
+    queued_ack: Option<Box<ack::Queued>>,
     failure: Option<Box<reestablish::Error>>,
     close: Option<client::PeerClose>,
     token: cache::Token,
@@ -347,6 +350,7 @@ impl runtime::Handle {
             transport: None,
             frame: None,
             sending: None,
+            queued_ack: None,
             failure: None,
             close: None,
             token,
@@ -441,6 +445,11 @@ impl Session {
         recovered.restored.inbox.retire_peers();
         recovered.restored.state = fetched.state;
         recovered.restored.options = options;
+        if self.queued_ack.is_some() {
+            // Returning to the cache consumes this owner. Retire the old
+            // transport without transferring its casts to the next peer.
+            self.retire_waiting(deadline).await;
+        }
         Ok(recovered.restored)
     }
     pub fn resume(self, deadline: Instant) -> Result<Running, Box<ResumeFailure>> {
@@ -484,12 +493,16 @@ impl Session {
     fn spawn(mut self, executor: tokio::runtime::Handle, limit: RunLimit) -> Running {
         let (stop, mut stopped) = signal::channel(false);
         let task = executor.spawn(async move {
+            // Keep the receipt outside the cancellable run future. A stop
+            // returns it together with the interrupted local stage.
+            let mut queued = self.queued_ack.take();
             let result = tokio::select! {
                 biased;
                 _ = stopped.changed() => Err(Error::Stopped),
                 _ = limit.expired() => Err(Error::Timeout),
-                result = self.run(limit) => result,
+                result = self.run(limit, &mut queued) => result,
             };
+            self.queued_ack = queued;
             match result {
                 Ok(()) => Outcome::Reconnected(Box::new(
                     self.live.take().expect("completed live channel"),
@@ -653,7 +666,11 @@ impl Session {
         self.check(deadline)?;
         Ok(result)
     }
-    async fn run(&mut self, limit: RunLimit) -> Result<(), Error> {
+    async fn run(
+        &mut self,
+        limit: RunLimit,
+        queued: &mut Option<Box<ack::Queued>>,
+    ) -> Result<(), Error> {
         loop {
             let deadline = limit.deadline();
             if self.command.is_some() {
@@ -722,6 +739,12 @@ impl Session {
                     self.stage = Stage::Connect;
                 }
                 Stage::Connect => self.connect(limit).await?,
+                Stage::Ack if !self.pending_messages.is_empty() => {
+                    // A previous client cast already owns the front of the
+                    // attached session's FIFO. Queue the reply behind it.
+                    *queued = Some(self.queue_ack()?);
+                    self.stage = Stage::Select;
+                }
                 Stage::Send | Stage::Ack => {
                     self.send(deadline).await?;
                     self.stage = if self.role == Role::Initiator {
@@ -871,54 +894,30 @@ impl Session {
                         Stage::Select
                     };
                 }
-                Stage::Select => {
-                    // Keep the observed lock separate from the local FSM phase.
-                    self.chain_closing = self
-                        .parent
-                        .channel_closing_observation(
-                            self.binding.channel,
-                            Default::default(),
-                            deadline,
-                        )
-                        .await
-                        .map_err(Error::Closing)?
-                        .channel
-                        .ok_or(Error::Binding)?
-                        .is_solo_closing();
-                    self.stage = Stage::History;
-                }
-                Stage::History => {
-                    self.collect(deadline).await?;
-                    self.stage = Stage::Enter;
-                }
-                Stage::Enter => {
-                    let reports = &mut self.recovered.as_mut().unwrap().restored.reports;
-                    reports
-                        .restart_phase(self.role, self.chain_closing, deadline)
-                        .await
-                        .map_err(|e| Error::Client(Box::new(e)))?;
-                    self.stage = Stage::Publish;
-                }
-                Stage::Publish => {
-                    self.check_branch(deadline).await?;
-                    let recovered = self.recovered.as_mut().unwrap();
-                    if let Err(error) = recovered
-                        .restored
-                        .reports
-                        .report_live_update(
-                            &recovered.restored.owner,
-                            recovered.cached_base.clone(),
-                            recovered.restored.state.clone(),
-                            deadline,
-                        )
-                        .await
-                    {
-                        if matches!(error, client::Error::Cache(cache::Error::StateChanged)) {
-                            self.stage = Stage::Failed;
-                        }
-                        return Err(Error::Client(Box::new(error)));
+                Stage::Select | Stage::History | Stage::Enter | Stage::Publish => {
+                    if queued.is_none() {
+                        self.advance_phase(deadline).await?;
+                        continue;
                     }
-                    recovered.cached_base = recovered.restored.state.clone();
+                    // Progress the FIFO even while a chain query or client
+                    // reservation is pending. Preserve the local stage on retry.
+                    let mut wire = Stage::Ack;
+                    let result =
+                        ack::alongside(queued, &mut wire, deadline, self.advance_phase(deadline))
+                            .await;
+                    if wire == Stage::Failed {
+                        self.stage = Stage::Failed;
+                    }
+                    result?;
+                    if self.stage == Stage::Build {
+                        self.stage = Stage::ConfirmAck;
+                    }
+                }
+                Stage::ConfirmAck => {
+                    ack::finish(queued, &mut self.stage, deadline).await?;
+                    // A delayed receipt may span a fork. Keep the recovery
+                    // anchor until the new owner can safely take the channel.
+                    self.check_branch(deadline).await?;
                     self.stage = Stage::Build;
                 }
                 Stage::Build => {
@@ -959,6 +958,59 @@ impl Session {
             }
         }
     }
+    async fn advance_phase(&mut self, deadline: Instant) -> Result<(), Error> {
+        match self.stage {
+            Stage::Select => {
+                // Keep the observed lock separate from the local FSM phase.
+                self.chain_closing = self
+                    .parent
+                    .channel_closing_observation(self.binding.channel, Default::default(), deadline)
+                    .await
+                    .map_err(Error::Closing)?
+                    .channel
+                    .ok_or(Error::Binding)?
+                    .is_solo_closing();
+                self.stage = Stage::History;
+            }
+            Stage::History => {
+                self.collect(deadline).await?;
+                self.stage = Stage::Enter;
+            }
+            Stage::Enter => {
+                let reports = &mut self.recovered.as_mut().unwrap().restored.reports;
+                reports
+                    .restart_phase(self.role, self.chain_closing, deadline)
+                    .await
+                    .map_err(|e| Error::Client(Box::new(e)))?;
+                self.stage = Stage::Publish;
+            }
+            Stage::Publish => {
+                self.check_branch(deadline).await?;
+                let recovered = self.recovered.as_mut().unwrap();
+                if let Err(error) = recovered
+                    .restored
+                    .reports
+                    .report_live_update(
+                        &recovered.restored.owner,
+                        recovered.cached_base.clone(),
+                        recovered.restored.state.clone(),
+                        deadline,
+                    )
+                    .await
+                {
+                    if matches!(error, client::Error::Cache(cache::Error::StateChanged)) {
+                        self.stage = Stage::Failed;
+                    }
+                    return Err(Error::Client(Box::new(error)));
+                }
+                recovered.cached_base = recovered.restored.state.clone();
+                self.stage = Stage::Build;
+            }
+            _ => unreachable!("only the local restart stages advance here"),
+        }
+        Ok(())
+    }
+
     async fn check_branch(&mut self, deadline: Instant) -> Result<(), Error> {
         let anchor = self.recovered.as_ref().map(|r| r.anchor);
         let checkpoint = self.checkpoint.as_ref().unwrap().clone();

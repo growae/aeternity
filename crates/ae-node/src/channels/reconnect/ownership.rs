@@ -34,7 +34,21 @@ impl Session {
         }
         // Keep ownership through the terminal reports and transport retirement.
         if let Some(recovered) = self.recovered.take() {
-            recovered.restored.terminate(reason, deadline).await;
+            let Restored {
+                reports,
+                owner,
+                inbox,
+                ..
+            } = recovered.restored;
+            crate::channels::restore::finish_reports(
+                reports,
+                reason,
+                deadline,
+                self.retire_waiting(deadline),
+            )
+            .await;
+            drop((owner, inbox));
+            return;
         }
         self.retire_waiting(deadline).await;
     }
@@ -56,6 +70,18 @@ impl Session {
         self.frame = None;
         if let Some(transport) = self.transport.take() {
             let sender = transport.sender();
+            if let Some(mut ack) = self.queued_ack.take() {
+                // A logged reply belongs to this transport only. Retain the
+                // active ticket through shutdown even if the deadline expires.
+                let sending = ack.retire(deadline).await;
+                self.parent
+                    .information
+                    .channel_registry
+                    .1
+                    .begin(transport.begin_shutdown(), sending)
+                    .await;
+                return;
+            }
             retire_sends(
                 &mut self.pending_messages,
                 self.sending.take(),
