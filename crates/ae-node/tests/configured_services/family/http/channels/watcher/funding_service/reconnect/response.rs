@@ -28,7 +28,8 @@ async fn restored_responder_replays_postponed_proposals_after_client_abort() {
 #[derive(Clone, Copy)]
 pub(crate) enum Decision {
     Abort,
-    Sign,
+    SignFirst,
+    SignSecond,
 }
 
 #[tokio::test]
@@ -41,10 +42,200 @@ async fn restored_responder_signs_postponed_proposals_after_aborting_shutdown() 
         super::super::run(super::super::Case::Reconnect(Case::Response(
             Queued::Shutdown,
             kind,
-            Decision::Sign,
+            Decision::SignSecond,
         )))
         .await;
     }
+}
+
+#[tokio::test]
+async fn restored_responder_rejects_stale_shutdown_after_signing_update() {
+    sign_first(Queued::Update).await;
+}
+
+#[tokio::test]
+async fn restored_responder_stops_on_postponed_shutdown_after_signing_adjustment() {
+    for change in [Change::Deposit, Change::Withdraw] {
+        sign_first(Queued::Adjustment(change)).await;
+    }
+}
+
+async fn sign_first(first: Queued) {
+    super::super::run(super::super::Case::Reconnect(Case::Response(
+        first,
+        Queued::Shutdown,
+        Decision::SignFirst,
+    )))
+    .await;
+}
+
+async fn finish_first(
+    handle: &node::Handle,
+    mut live: service::Running,
+    client: &mut Receiver,
+    mut peer: Transport,
+    first: &PeerProposal,
+    signed: ae_execution::channels::state::Signed,
+    before: Vec<u8>,
+) -> Vec<u8> {
+    use ae_node::channels::client::{self, Event, ExitReason, HistoryValue};
+    let channel = peer.binding().channel;
+    let (notice, tag) = first.kind.tags();
+    acknowledge(&live, &mut peer, first.kind, &signed).await;
+    let raw = signed.encode();
+    let mut expected = vec![
+        ("rpt", "update"),
+        ("rcv", notice),
+        ("rpt", "info"),
+        ("req", "sign"),
+        ("rcv", "inband_msg"),
+        ("rpt", "message"),
+        ("rcv", "signed"),
+    ];
+    let rejection = codec::Message::ShutdownError(codec::Rejected {
+        channel_id: &channel,
+        round: 2.into(),
+        error_code: 1.into(),
+    });
+    let conflict = Payload::Conflict {
+        channel,
+        round: 2.into(),
+        code: 1,
+    };
+    let (reason, stored) = match first.kind {
+        Queued::Update => {
+            // The close amounts were computed before the acknowledged transfer.
+            assert_eq!(update_service::update(client, 2).await, raw);
+            let report = client.recv(deadline()).await.unwrap().message;
+            assert_eq!(report.tag, "conflict");
+            assert_eq!(report.channel, Some(channel));
+            assert_eq!(report.info, conflict);
+            assert_eq!(
+                peer.receive(deadline()).await.unwrap().message().unwrap(),
+                rejection
+            );
+            update_service::open(&live.handle, 2).await;
+            let saved = paused(&mut live).await;
+            assert_eq!(saved.session.pending_inputs(), 0);
+            assert!(saved.session.request().is_none());
+            assert_eq!(
+                saved.session.state().latest_signed().unwrap(),
+                (2.into(), &signed)
+            );
+            let state = saved.session.state().serialize(Default::default()).unwrap();
+            assert_ne!(state, before);
+            assert_eq!(
+                saved
+                    .session
+                    .cache()
+                    .fetch(deadline())
+                    .await
+                    .unwrap()
+                    .state
+                    .serialize(Default::default())
+                    .unwrap(),
+                state
+            );
+            live = handle
+                .resume_channel_updates(saved, Default::default())
+                .unwrap();
+            peer.shutdown().await;
+            assert!(matches!(
+                live.finish(deadline()).await,
+                Err(service::Error::PeerClosed)
+            ));
+            expected.extend([
+                ("snd", "update_ack"),
+                ("rpt", "update"),
+                ("rpt", "conflict"),
+                ("snd", "shutdown_error"),
+                ("rcv", "disconnect"),
+            ]);
+            ("disconnect", state)
+        }
+        Queued::Adjustment(change) => {
+            // Shutdown is replayed while waiting for depth, before either lock.
+            onchain(client, notice, &signed).await;
+            assert!(matches!(
+                live.finish(deadline()).await,
+                Err(service::Error::ProtocolError)
+            ));
+            assert!(matches!(
+                peer.receive(deadline()).await,
+                Err(opening::Error::Closed)
+            ));
+            peer.shutdown().await;
+            let sent = match change {
+                Change::Deposit => "deposit_signed",
+                Change::Withdraw => "withdraw_signed",
+            };
+            expected.extend([("snd", sent), ("rpt", "on_chain_tx")]);
+            ("protocol_error", before)
+        }
+        Queued::Shutdown => unreachable!(),
+    };
+    let died = client.recv(deadline()).await.unwrap().message;
+    assert_eq!(died.channel, Some(channel));
+    assert_eq!(died.tag, "info");
+    assert_eq!(died.info, Payload::Died(ExitReason::Atom(reason.into())));
+    let snapshot = client.recv(deadline()).await.unwrap().message;
+    assert_eq!(snapshot.channel, Some(channel));
+    assert_eq!(snapshot.tag, "debug");
+    let Payload::Log(rows) = &snapshot.info else {
+        panic!("missing terminal history")
+    };
+    expected.push(("evt", "close"));
+    let actual: Vec<_> = rows
+        .iter()
+        .rev()
+        .map(|r| (r.entry.operation.as_str(), r.entry.tag.as_str()))
+        .collect();
+    let ack = actual
+        .iter()
+        .position(|row| *row == ("snd", "channel_reest_ack"))
+        .expect("missing reestablishment acknowledgement");
+    assert_eq!(actual[ack + 1], ("rpt", "info"));
+    let start = ack + 2;
+    assert_eq!(&actual[start..], expected);
+    let entries: Vec<_> = rows
+        .iter()
+        .rev()
+        .skip(start)
+        .map(|r| r.entry.value.as_ref())
+        .collect();
+    let HistoryValue::Peer(proposal) = entries[1] else {
+        panic!("missing peer proposal")
+    };
+    assert_eq!(proposal.message().unwrap(), first.frame(&channel));
+    let HistoryValue::Signature {
+        tag: actual,
+        transaction,
+    } = entries[6]
+    else {
+        panic!("missing client reply")
+    };
+    assert_eq!(*actual, tag);
+    assert_eq!(transaction.as_ref(), raw);
+    let HistoryValue::Peer(frame) = entries[7] else {
+        panic!("missing signed peer reply")
+    };
+    check_ack(frame.message().unwrap(), first.kind, &channel, &raw);
+    if matches!(first.kind, Queued::Update) {
+        assert_eq!(entries[9].as_report().unwrap().info, conflict);
+        let HistoryValue::Peer(error) = entries[10] else {
+            panic!("missing shutdown rejection")
+        };
+        assert_eq!(error.message().unwrap(), rejection);
+    }
+    assert_eq!(
+        *entries.last().unwrap(),
+        &HistoryValue::Event(Event::CloseAtom(reason.into()))
+    );
+    assert!(matches!(
+        client.recv(deadline()).await,
+        Err(client::Error::Closed)
+    ));
+    stored
 }
 
 async fn onchain(
@@ -59,6 +250,52 @@ async fn onchain(
     );
 }
 
+async fn acknowledge(
+    live: &service::Running,
+    peer: &mut Transport,
+    kind: Queued,
+    signed: &ae_execution::channels::state::Signed,
+) {
+    let tag = kind.tags().1;
+    live.handle
+        .submit_signature(tag, signed.clone(), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let frame = peer.receive(deadline()).await.unwrap();
+    check_ack(
+        frame.message().unwrap(),
+        kind,
+        &peer.binding().channel,
+        &signed.encode(),
+    );
+}
+
+fn check_ack(message: codec::Message<'_>, kind: Queued, channel: &[u8; 32], raw: &[u8]) {
+    let ack = codec::Signed {
+        channel_id: channel,
+        block_hash: &[0; 32],
+        tx: raw,
+    };
+    match kind {
+        Queued::Update => assert_eq!(
+            message,
+            codec::Message::UpdateAck(codec::Data {
+                channel_id: channel,
+                data: raw
+            })
+        ),
+        Queued::Adjustment(Change::Deposit) => {
+            assert_eq!(message, codec::Message::DepositSigned(ack))
+        }
+        Queued::Adjustment(Change::Withdraw) => {
+            assert_eq!(message, codec::Message::WithdrawSigned(ack))
+        }
+        Queued::Shutdown => unreachable!(),
+    }
+}
+
 async fn complete(
     handle: &node::Handle,
     live: &mut service::Running,
@@ -68,38 +305,9 @@ async fn complete(
     signed: ae_execution::channels::state::Signed,
 ) -> service::Handoff {
     let channel = peer.binding().channel;
-    let (notice, tag) = kind.tags();
-    live.handle
-        .submit_signature(tag, signed.clone(), deadline())
-        .unwrap()
-        .wait(deadline())
-        .await
-        .unwrap();
+    let (notice, _) = kind.tags();
+    acknowledge(live, peer, kind, &signed).await;
     let raw = signed.encode();
-    let ack = codec::Signed {
-        channel_id: &channel,
-        block_hash: &[0; 32],
-        tx: &raw,
-    };
-    let frame = peer.receive(deadline()).await.unwrap();
-    match kind {
-        Queued::Update => assert_eq!(
-            frame.message().unwrap(),
-            codec::Message::UpdateAck(codec::Data {
-                channel_id: &channel,
-                data: &raw
-            })
-        ),
-        Queued::Adjustment(Change::Deposit) => {
-            assert_eq!(frame.message().unwrap(), codec::Message::DepositSigned(ack))
-        }
-        Queued::Adjustment(Change::Withdraw) => assert_eq!(
-            frame.message().unwrap(),
-            codec::Message::WithdrawSigned(ack)
-        ),
-        Queued::Shutdown => unreachable!(),
-    }
-    drop(frame);
     if let Queued::Adjustment(change) = kind {
         onchain(client, notice, &signed).await;
         assert_eq!(live.handle.status().round, 1.into());
@@ -211,10 +419,10 @@ pub(super) async fn exercise(
     network: &ae_protocol::NetworkProfile,
     session: Box<Session>,
     client: &mut Receiver,
-    peer: &mut Transport,
+    mut peer: Transport,
     [first, second]: [PeerProposal; 2],
     decision: Decision,
-) {
+) -> Vec<u8> {
     let before = session.state();
     let start = service::Handoff {
         session: *session,
@@ -249,18 +457,33 @@ pub(super) async fn exercise(
             info: b"next".as_slice().into()
         }
     );
+    drop(sender);
     let saved = paused(&mut live).await;
     assert_eq!(saved.session.phase(), Phase::AwaitingSignature);
     assert_eq!(saved.session.pending_inputs(), 1);
-    assert_eq!(saved.session.request().unwrap().signed_bytes(), first.tx);
+    let request = saved.session.request().unwrap().clone();
+    assert_eq!(request.signed_bytes(), first.tx);
     live = handle
         .resume_channel_updates(saved, Default::default())
         .unwrap();
-    abort(&live, client, peer, first.kind).await;
+    if matches!(decision, Decision::SignFirst) {
+        return finish_first(
+            handle,
+            live,
+            client,
+            peer,
+            &first,
+            sign(&request, network, true),
+            before.serialize(Default::default()).unwrap(),
+        )
+        .await;
+    }
+    abort(&live, client, &mut peer, first.kind).await;
     expect_request(client, &second).await;
     let saved = match decision {
+        Decision::SignFirst => unreachable!(),
         Decision::Abort => {
-            abort(&live, client, peer, second.kind).await;
+            abort(&live, client, &mut peer, second.kind).await;
             let saved = paused(&mut live).await;
             assert_eq!(
                 saved.session.state().serialize(Default::default()).unwrap(),
@@ -268,7 +491,7 @@ pub(super) async fn exercise(
             );
             saved
         }
-        Decision::Sign => {
+        Decision::SignSecond => {
             let next = paused(&mut live).await;
             assert_eq!(next.session.pending_inputs(), 0);
             let request = next.session.request().unwrap();
@@ -277,7 +500,7 @@ pub(super) async fn exercise(
             live = handle
                 .resume_channel_updates(next, Default::default())
                 .unwrap();
-            let saved = complete(handle, &mut live, client, peer, second.kind, signed).await;
+            let saved = complete(handle, &mut live, client, &mut peer, second.kind, signed).await;
             let from = payer().public_key();
             let to = responder().public_key();
             let a = before.balance(from).unwrap().unwrap();
@@ -293,6 +516,7 @@ pub(super) async fn exercise(
             saved
         }
     };
+    let stored = saved.session.state().serialize(Default::default()).unwrap();
     assert_eq!(saved.session.phase(), Phase::Open);
     assert_eq!(saved.session.pending_inputs(), 0);
     assert!(saved.session.request().is_none());
@@ -306,7 +530,9 @@ pub(super) async fn exercise(
             .state
             .serialize(Default::default())
             .unwrap(),
-        saved.session.state().serialize(Default::default()).unwrap()
+        stored
     );
     saved.session.shutdown().await;
+    peer.shutdown().await;
+    stored
 }

@@ -761,7 +761,11 @@ pub(super) async fn run(
                     }
                     _ => unreachable!(),
                 };
-                if matches!(case, Case::Response(_, _, response::Decision::Sign)) {
+                if matches!(case, Case::Response(_, _, response::Decision::SignFirst)) {
+                    policy.keep_running = Some(false);
+                    policy.flags.set("conflict", true).unwrap();
+                }
+                if matches!(case, Case::Response(_, _, response::Decision::SignSecond)) {
                     // Reconnect restores the depth value with the txfee strategy.
                     // A zero factor asks the watcher for one real confirmation.
                     saved.options.insert(
@@ -1030,17 +1034,24 @@ pub(super) async fn run(
             );
             reports(&mut bc, &raw).await;
             let session = connected(&mut running).await;
-            response::exercise(
-                handle,
-                network,
-                session,
-                &mut bc,
-                &mut remote,
-                proposals,
-                decision,
+            let expected = response::exercise(
+                handle, network, session, &mut bc, remote, proposals, decision,
             )
             .await;
-            remote.shutdown().await;
+            assert!(
+                handle
+                    .channel_by_role(binding.channel, ae_channels::noise::Role::Responder)
+                    .unwrap()
+                    .is_none()
+            );
+            let (restored, _) = handle
+                .restore_channel_session(ids[1], bt, deadline())
+                .await
+                .unwrap();
+            assert_eq!(
+                restored.state.serialize(Default::default()).unwrap(),
+                expected
+            );
             drop(a);
         })
         .await;
