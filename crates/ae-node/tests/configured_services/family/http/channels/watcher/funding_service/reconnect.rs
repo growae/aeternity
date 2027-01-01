@@ -36,9 +36,9 @@ pub(super) enum Case {
     #[cfg(feature = "test-support")]
     AttachedReject,
     #[cfg(feature = "test-support")]
-    AttachedResume,
+    AttachedResume(u8),
     #[cfg(feature = "test-support")]
-    AttachedReturn(returned::Mode),
+    AttachedReturn(returned::Mode, u8),
     AttachedSolo(Solo),
     #[cfg(feature = "test-support")]
     Pressure(ae_channels::noise::Role),
@@ -75,7 +75,7 @@ pub(super) enum Case {
 impl Case {
     fn interrupted_attachment(self) -> bool {
         #[cfg(feature = "test-support")]
-        if matches!(self, Self::AttachedResume | Self::AttachedReturn(_)) {
+        if matches!(self, Self::AttachedResume(_) | Self::AttachedReturn(..)) {
             return true;
         }
         false
@@ -320,7 +320,7 @@ pub(super) async fn run(
             failure::reports_on_restart(a.channel.cache(), true, info, debug).await
         }
         #[cfg(feature = "test-support")]
-        Case::AttachedReject | Case::AttachedResume | Case::AttachedReturn(_) => {
+        Case::AttachedReject | Case::AttachedResume(_) | Case::AttachedReturn(..) => {
             failure::debug_on_restart(b.channel.cache(), true).await
         }
         Case::BadRequest => failure::debug_on_restart(b.channel.cache(), true).await,
@@ -1554,13 +1554,13 @@ async fn attached_messages(
         #[cfg(feature = "test-support")]
         Case::AttachedReject => (1, None),
         #[cfg(feature = "test-support")]
-        Case::AttachedResume | Case::AttachedReturn(_) => (3, None),
+        Case::AttachedResume(n) | Case::AttachedReturn(_, n) => (n, None),
         Case::AttachedSolo(s) => (3, Some(s)),
         _ => unreachable!(),
     };
     #[cfg(feature = "test-support")]
-    let returning = if let Case::AttachedReturn(mode) = case {
-        let before = returned::Before::new(&recovered, mode);
+    let returning = if let Case::AttachedReturn(mode, _) = case {
+        let before = returned::Before::new(&recovered, mode, count);
         if matches!(mode, returned::Mode::Checkpoint) {
             // Keep the recovery anchor on the retained branch while the
             // responder registers against a newer tip.
@@ -1940,6 +1940,7 @@ async fn attached_messages(
                 (binding, &raw),
                 (responder, initiator),
                 peer,
+                count,
             ))
             .await
         };
@@ -2258,7 +2259,13 @@ async fn queued_rejection(
 #[cfg(feature = "test-support")]
 #[tokio::test]
 async fn restored_attached_acceptance_reports_before_an_interrupted_cast_finishes() {
-    super::run(super::Case::Reconnect(Case::AttachedResume)).await;
+    super::run(super::Case::Reconnect(Case::AttachedResume(3))).await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn restored_direct_ack_reports_before_an_interrupted_write_finishes() {
+    super::run(super::Case::Reconnect(Case::AttachedResume(0))).await;
 }
 
 #[cfg(feature = "test-support")]
@@ -2269,6 +2276,7 @@ async fn interrupted_attachment(
     (binding, raw): (Binding, &[u8]),
     (responder, initiator): ([u8; 32], [u8; 32]),
     mut peer: ae_channels::noise::connection::Connection,
+    count: u8,
 ) -> Result<(), &'static str> {
     use ae_node::channels::client::HistoryValue;
     // The driver is parked with two empty slots and a full byte budget.
@@ -2297,7 +2305,7 @@ async fn interrupted_attachment(
         error: owner::Error::Stopped,
     } = running.finish(deadline()).await.unwrap()
     else {
-        panic!("a valid request blocked before its ACK must remain resumable");
+        panic!("an interrupted responder must retain the first write");
     };
     let retained = budget.available().1 < full;
     let mut owner = Some(*session);
@@ -2315,13 +2323,19 @@ async fn interrupted_attachment(
         );
     };
     let first = peer.receive(deadline()).await.unwrap();
-    check_frame(&first, 0);
     running = owner.take().unwrap().resume(deadline()).unwrap();
-    for n in 1..3 {
-        let frame = peer.receive(deadline()).await.unwrap();
-        check_frame(&frame, n);
-    }
-    let ack = peer.receive(deadline()).await.unwrap();
+    let ack = if count == 0 {
+        // No in-band casts followed attachment. The retained ticket
+        // belongs to the ACK itself, already written before resume.
+        first
+    } else {
+        check_frame(&first, 0);
+        for n in 1..count {
+            let frame = peer.receive(deadline()).await.unwrap();
+            check_frame(&frame, n);
+        }
+        peer.receive(deadline()).await.unwrap()
+    };
     assert!(matches!(
         ack.message().unwrap(), codec::Message::ChannelReestablishAck(body)
             if body.chain_hash == binding.chain && body.channel_id == binding.channel && body.tx == raw
@@ -2341,8 +2355,10 @@ async fn interrupted_attachment(
     }
     history::check(&mut session, "restart_responder", binding, raw);
     let log = session.reports().history(64, None, None);
-    assert_eq!(log.len(), 10);
-    for (row, n) in log[5..9].iter().zip([2, 1, 0, 255]) {
+    // The 255 sent before attachment is logged but never transmitted.
+    let up = 6 + usize::from(count);
+    assert_eq!(log.len(), up + 1);
+    for (row, n) in log[5..up].iter().zip((0..count).rev().chain([255])) {
         assert_eq!(row.entry.operation, "snd");
         assert_eq!(row.entry.tag, "inband_msg");
         let HistoryValue::Peer(frame) = row.entry.value.as_ref() else {
@@ -2354,7 +2370,7 @@ async fn interrupted_attachment(
         );
     }
     assert!(matches!(
-        log[9].entry.value.as_report().unwrap().info,
+        log[up].entry.value.as_report().unwrap().info,
         Payload::FsmUp(_)
     ));
     session.shutdown().await;
@@ -2364,12 +2380,12 @@ async fn interrupted_attachment(
     );
     admitted.map_err(|_| "the first cast never reached the parked driver")?;
     if !retained {
-        return Err("stopping discarded an admitted client cast");
+        return Err("stopping discarded the admitted first write");
     }
     match early {
-        0 => return Err("channel_reestablished waited for an earlier attached write receipt"),
-        1 => return Err("open waited for an earlier attached write receipt"),
-        2 => return Err("update waited for an earlier attached write receipt"),
+        0 => return Err("channel_reestablished waited for the first write receipt"),
+        1 => return Err("open waited for the first write receipt"),
+        2 => return Err("update waited for the first write receipt"),
         _ => (),
     }
     Ok(())

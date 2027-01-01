@@ -14,27 +14,46 @@ pub(in super::super) enum Mode {
     Checkpoint,
 }
 
-async fn run(mode: Mode) {
-    super::super::run(super::super::Case::Reconnect(Case::AttachedReturn(mode))).await;
+async fn run(mode: Mode, count: u8) {
+    super::super::run(super::super::Case::Reconnect(Case::AttachedReturn(
+        mode, count,
+    )))
+    .await;
 }
 
 #[tokio::test]
 async fn restored_attached_ack_rejects_detached_anchor() {
-    run(Mode::Anchor).await;
+    run(Mode::Anchor, 3).await;
 }
 
 #[tokio::test]
 async fn restored_attached_ack_rejects_detached_checkpoint() {
-    run(Mode::Checkpoint).await;
+    run(Mode::Checkpoint, 3).await;
 }
 
 #[tokio::test]
 async fn restored_attached_cache_return_finishes_the_old_peer_before_replacement() {
-    run(Mode::Stop).await;
+    run(Mode::Stop, 3).await;
+}
+
+#[tokio::test]
+async fn restored_direct_ack_rejects_detached_anchor() {
+    run(Mode::Anchor, 0).await;
+}
+
+#[tokio::test]
+async fn restored_direct_ack_rejects_detached_checkpoint() {
+    run(Mode::Checkpoint, 0).await;
+}
+
+#[tokio::test]
+async fn restored_direct_ack_cache_return_retires_the_original_peer() {
+    run(Mode::Stop, 0).await;
 }
 
 pub(super) struct Before {
     mode: Mode,
+    count: u8,
     anchor: Hash256,
     funding: Hash256,
     id: cache::Id,
@@ -44,9 +63,10 @@ pub(super) struct Before {
 }
 
 impl Before {
-    pub(super) fn new(recovered: &replay::Recovered, mode: Mode) -> Self {
+    pub(super) fn new(recovered: &replay::Recovered, mode: Mode, count: u8) -> Self {
         Self {
             mode,
+            count,
             anchor: recovered.anchor.tip,
             funding: recovered.restored.state.latest_signed().unwrap().1.hash(),
             id: recovered.restored.owner.id(),
@@ -155,22 +175,25 @@ impl Before {
             panic!("an expired cache return must retain ownership");
         };
         let log = session.reports().unwrap().history(64, None, None);
+        let mut expected = vec![
+            "update",
+            "info",
+            "channel_reest_ack",
+            "info",
+            "channel_reestablish",
+        ];
+        // Every case logged one pre-attachment message. Only messages
+        // accepted after the attachment are sent on this transport.
+        expected.extend(std::iter::repeat_n(
+            "inband_msg",
+            usize::from(self.count) + 1,
+        ));
+        expected.push("info");
         assert_eq!(
             log.iter()
                 .map(|row| row.entry.tag.as_str())
                 .collect::<Vec<_>>(),
-            [
-                "update",
-                "info",
-                "channel_reest_ack",
-                "info",
-                "channel_reestablish",
-                "inband_msg",
-                "inband_msg",
-                "inband_msg",
-                "inband_msg",
-                "info"
-            ]
+            expected
         );
         assert_eq!(log[2].entry.operation, "snd");
         drop(log);
@@ -187,7 +210,7 @@ impl Before {
         let restored = returning
             .await
             .unwrap_or_else(|(_, error)| panic!("cache return: {error:?}"));
-        for n in 0..3 {
+        for n in 0..self.count {
             let frame = peer.receive(deadline()).await.unwrap();
             assert!(matches!(frame.message().unwrap(),
                 codec::Message::Inband { channel_id, from, to, info }

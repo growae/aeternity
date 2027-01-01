@@ -739,22 +739,17 @@ impl Session {
                     self.stage = Stage::Connect;
                 }
                 Stage::Connect => self.connect(limit).await?,
-                Stage::Ack if !self.pending_messages.is_empty() => {
-                    // A previous client cast already owns the front of the
-                    // attached session's FIFO. Queue the reply behind it.
-                    *queued = Some(self.queue_ack()?);
+                Stage::Ack => {
+                    // The native responder casts its ACK before entering open.
+                    // Keep the receipt through local reports and require it
+                    // before handing the channel to the live owner.
+                    *queued = Some(self.queue_ack(deadline).await?);
                     self.stage = Stage::Select;
                 }
-                Stage::Send | Stage::Ack => {
-                    self.send(deadline).await?;
-                    self.stage = if self.role == Role::Initiator {
-                        Stage::Receive
-                    } else {
-                        Stage::Select
-                    };
-                    if self.stage == Stage::Receive {
-                        self.arm_waiting()?;
-                    }
+                Stage::Send => {
+                    self.send_request(deadline).await?;
+                    self.stage = Stage::Receive;
+                    self.arm_waiting()?;
                 }
                 Stage::Receive => self.receive(limit).await?,
                 Stage::Validate => {
@@ -1032,7 +1027,7 @@ impl Session {
         })
         .await
     }
-    async fn send(&mut self, deadline: Instant) -> Result<(), Error> {
+    async fn send_request(&mut self, deadline: Instant) -> Result<(), Error> {
         drain_deferred(
             &mut self.pending_messages,
             &mut self.sending,
@@ -1055,11 +1050,7 @@ impl Session {
                 channel_id: &self.binding.channel,
                 tx: &raw,
             };
-            let message = if self.role == Role::Initiator {
-                codec::Message::ChannelReestablish(body)
-            } else {
-                codec::Message::ChannelReestablishAck(body)
-            };
+            let message = codec::Message::ChannelReestablish(body);
             let Some(ticket) = super::message::cast_reestablish(
                 &mut self.recovered.as_mut().unwrap().restored.reports,
                 &self.transport.as_ref().unwrap().sender(),

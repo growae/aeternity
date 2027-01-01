@@ -13,7 +13,7 @@ pub(super) struct Queued {
 }
 
 impl Session {
-    pub(super) fn queue_ack(&mut self) -> Result<Box<Queued>, Error> {
+    pub(super) async fn queue_ack(&mut self, deadline: Instant) -> Result<Box<Queued>, Error> {
         let sender = self.transport.as_ref().unwrap().sender();
         if !sender.is_running() {
             return Err(Error::Peer(session::Error::Closed));
@@ -35,8 +35,15 @@ impl Session {
             .reports
             .prepare_peer(client::Direction::Sent, &ack.message())
             .map_err(|e| Error::Client(Box::new(e)))?;
-        ack.earlier = std::mem::take(&mut self.pending_messages);
-        ack.sending = self.sending.take();
+        if self.pending_messages.is_empty() {
+            // Without an earlier cast, reserve the transport slot before
+            // logging the ACK. A cancelled admission leaves no history row.
+            debug_assert!(self.sending.is_none());
+            ack.admit(deadline).await?;
+        } else {
+            ack.earlier = std::mem::take(&mut self.pending_messages);
+            ack.sending = self.sending.take();
+        }
         restored.reports.commit_history(logged);
         Ok(ack)
     }
