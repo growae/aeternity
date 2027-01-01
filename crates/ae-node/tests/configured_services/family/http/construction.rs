@@ -337,6 +337,102 @@ async fn construction_http_matches_native_unsigned_builders_on_both_storage_mode
 }
 
 #[tokio::test]
+async fn construction_http_resolves_named_contracts_at_ceres() {
+    use ae_chain::name::{Error as NameError, Reader};
+
+    let corpus = corpus();
+    let present = corpus["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["input"]["scenario"] == "named-contract:present")
+        .unwrap();
+    let mut call = present["input"]["body"].clone();
+    assert_eq!(call["contract_id"], api::encode(ApiType::Name, &key(5)));
+
+    let mut trees = initial();
+    trees.names = Default::default();
+    trees.oracles = Default::default();
+    let contract = Id::new(IdTag::Contract, key(2));
+    let target = PointerValue::Id(contract);
+    // Matching the exact ID bytes tests whether resolution respects the data tag.
+    let data = PointerValue::Data(contract.to_bytes().to_vec());
+    for (n, label, value) in [
+        (5, "contract_pubkey", target.clone()),
+        (7, "contract_pubkey", target.clone()),
+        (8, "CONTRACT_PUBKEY", target),
+        (9, "contract_pubkey", data),
+    ] {
+        let mut name = Name::new(key(n), AccountPublicKey(key(1)), 1000.into());
+        if n == 7 {
+            name.status = b"revoked".to_vec();
+        }
+        name.pointers = vec![
+            Pointer {
+                key: b"metadata".to_vec(),
+                value: PointerValue::Data(vec![]),
+            },
+            Pointer {
+                key: label.as_bytes().to_vec(),
+                value,
+            },
+        ];
+        trees.names.enter_name(&name).unwrap();
+    }
+    let lab = Lab::new();
+    let prepared = prepared(&lab, false, true, &trees);
+    let db = prepared.configured().chain().database().clone();
+    let mut running = prepared
+        .launch(commands(&lab), || Ok(Default::default()))
+        .unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    info::mine(&h, 1, Kind::Key).await;
+    {
+        let view = db.view().unwrap();
+        let header = view.require_header(view.status().tip.unwrap()).unwrap();
+        assert_eq!(header.common().version, 6);
+    }
+    let server = running.listen_http(internal()).await.unwrap();
+    let address = server.status().address;
+    let path = "/v3/debug/contracts/call";
+    let height = Some("1");
+    assert_eq!(
+        post_at(address, path, &call, height).await,
+        (200, present["body"].clone())
+    );
+    // Confirm each distinct lookup failure survived the fork before checking
+    // the constructor's shared 404 response for those failures.
+    for (n, cause) in [
+        (6, NameError::NotPresent),
+        (7, NameError::Revoked),
+        (8, NameError::PointerNotFound),
+    ] {
+        assert_eq!(
+            Reader::new(&db.view().unwrap(), Default::default())
+                .unwrap()
+                .resolve_namehash(b"contract_pubkey", &key(n)),
+            Err(cause)
+        );
+        let id = api::encode(ApiType::Name, &key(n));
+        call["contract_id"] = json!(id);
+        assert_eq!(
+            post_at(address, path, &call, height).await,
+            (
+                404,
+                json!({"reason":format!("Could not resolve contract address for '{id}'")})
+            )
+        );
+    }
+    call["contract_id"] = json!(api::encode(ApiType::Name, &key(9)));
+    assert_eq!(
+        post_at(address, path, &call, height).await,
+        (500, json!({"reason":"Internal server error"}))
+    );
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+}
+
+#[tokio::test]
 async fn construction_http_uses_live_nonce_state_pool_and_replacement_without_submitting() {
     let corpus = corpus();
     for persist in [false, true] {

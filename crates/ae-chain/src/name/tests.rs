@@ -116,10 +116,11 @@ fn database(row: &Json) -> (Memory, Hash256) {
         fraud: false,
         fork: Hash256::ZERO,
     };
+    let height = row["height"].as_u64().unwrap_or(1000);
     let block = Block::Key(KeyHeader {
         common: CommonHeader {
-            version: 1,
-            height: 1000,
+            version: NetworkProfile::mainnet().protocol_at(height).unwrap() as u32,
+            height,
             previous_hash: [0; 32],
             previous_key_hash: [0; 32],
             state_hash: record.roots.state.hash().0,
@@ -524,4 +525,104 @@ fn corrupt_name_status_owner_and_auction_objects_do_not_become_valid_client_reco
             Err(Error::InvalidObject)
         );
     }
+}
+
+#[test]
+fn native_name_resolution_matches_typed_ids_data_and_lookup_failures() {
+    use ae_codec::api::SafeDecodeError;
+    use ae_state::names::PointerValue;
+    let fixture: Json = serde_json::from_str(include_str!(
+        "../../tests/fixtures/erlang_name_resolution.json"
+    ))
+    .unwrap();
+    let mut count = 0;
+    for row in fixture["rows"].as_array().unwrap() {
+        let (db, _) = database(row);
+        let view = View::load(db).unwrap();
+        for q in row["queries"].as_array().unwrap() {
+            let input = hex::decode(q[1].as_str().unwrap()).unwrap();
+            let key = hex::decode(q[2].as_str().unwrap()).unwrap();
+            let reader = Reader::new(&view, Default::default()).unwrap();
+            let result = match q[0].as_str().unwrap() {
+                "name" => reader.resolve_name(&key, &input),
+                "hash" => reader.resolve_namehash(&key, &input),
+                _ => panic!("unknown operation"),
+            };
+            let actual = match result {
+                Ok(PointerValue::Id(id)) => serde_json::json!({"id":hex::encode(id.to_bytes())}),
+                Ok(PointerValue::Data(data)) => serde_json::json!({"data":hex::encode(data)}),
+                Err(e) => {
+                    let code = match &e {
+                        Error::PointerNotFound => "pointer_id_not_found",
+                        Error::InvalidId(SafeDecodeError::InvalidEncoding) => "invalid_encoding",
+                        Error::InvalidId(SafeDecodeError::InvalidPrefix) => "invalid_prefix",
+                        _ => error(&e).1.unwrap_or_else(|| panic!("{e:?}")),
+                    };
+                    serde_json::json!({"error":code})
+                }
+            };
+            assert_eq!(actual, q[3], "{} {q}", row["input"]);
+            count += 1;
+        }
+    }
+    assert_eq!(count, 44);
+}
+
+#[test]
+fn direct_ids_require_bound_top_state_but_no_name_trie_reads() {
+    let f = fixture();
+    let row = &f["dispatcher"][0];
+    let (mut db, top) = database(row);
+    let key = repo::key(repo::RECORDS, top.0);
+    let mut record = Record::decode(&db.data[&key]).unwrap();
+    db.fault = Some(repo::key(repo::NODES, record.roots.state.names.unwrap().0));
+    let view = View::load(db.clone()).unwrap();
+    let direct = api::encode(ApiType::AccountPubkey, &[1; 32]);
+    let reader = Reader::new(
+        &view,
+        Limits {
+            reads: point::Limits {
+                reads: 4,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(reader.resolve_name(b"", direct.as_bytes()).is_ok());
+    assert!(!db.trace.borrow().contains(db.fault.as_ref().unwrap()));
+    assert_eq!(
+        reader.resolve_name(b"", direct.as_bytes()),
+        Err(Error::ResourceLimit)
+    );
+    let reader = Reader::new(&view, Default::default()).unwrap();
+    assert!(matches!(
+        reader.resolve_name(b"account_pubkey", b"alice.chain"),
+        Err(Error::Backend(_))
+    ));
+    record.roots.state.names = None;
+    db.put(key, record.encode());
+    let bad = View::load(db).unwrap();
+    assert_eq!(
+        Reader::new(&bad, Default::default())
+            .unwrap()
+            .resolve_name(b"", direct.as_bytes()),
+        Err(Error::Backend(repo::Error::Corrupt("name state binding")))
+    );
+    let limited = Reader::new(
+        &view,
+        Limits {
+            input_bytes: 32,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        limited.resolve_name(b"", direct.as_bytes()),
+        Err(Error::ResourceLimit)
+    );
+    assert_eq!(
+        limited.resolve_namehash(&[0; 33], &[0; 32]),
+        Err(Error::ResourceLimit)
+    );
 }

@@ -168,19 +168,14 @@ impl Source for Live {
     fn resolve_contract(&mut self, state: &State, key: [u8; 32]) -> Result<Option<Id>, Failure> {
         self.active()?;
         let result = name::Reader::new(state, Default::default())
-            .and_then(|r| r.query(&key, name::Kind::Hash));
+            .and_then(|r| r.resolve_namehash(b"contract_pubkey", &key));
         self.active()?;
         match result {
-            Ok(name::Reply::Name(name)) => {
-                match name.pointers.iter().find(|p| p.key == b"contract_pubkey") {
-                    Some(p) => match p.value {
-                        PointerValue::Id(id) => Ok(Some(id)),
-                        PointerValue::Data(_) => Err(SourceError::Native),
-                    },
-                    None => Ok(None),
-                }
+            Ok(PointerValue::Id(id)) => Ok(Some(id)),
+            Ok(PointerValue::Data(_)) => Err(SourceError::Native),
+            Err(name::Error::NotPresent | name::Error::Revoked | name::Error::PointerNotFound) => {
+                Ok(None)
             }
-            Err(name::Error::NotPresent | name::Error::Revoked) => Ok(None),
             Err(name::Error::ResourceLimit) => Err(SourceError::Capacity),
             _ => Err(SourceError::Native),
         }

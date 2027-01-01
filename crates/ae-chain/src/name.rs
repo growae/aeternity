@@ -2,10 +2,11 @@
 // Copyright (c) Aeternity developers. ISC: repository LICENSE.
 use crate::repository::{self as repo, Read, Record, View, point};
 use ae_codec::{
+    api::{self, ApiType},
     idna,
     rlp::{self, Rlp},
 };
-use ae_state::names::{Auction, Name, Pointer, hashing};
+use ae_state::names::{Auction, Name, Pointer, PointerValue, hashing};
 use ae_trie::{Nibbles, Trie, Value};
 use ae_types::IdTag;
 
@@ -23,6 +24,8 @@ pub enum Reply {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     NotPresent,
+    PointerNotFound,
+    InvalidId(api::SafeDecodeError),
     Revoked,
     NoStateTrees,
     Normalization(idna::Error),
@@ -106,11 +109,54 @@ impl<S: Read> Reader<S> {
             .ok_or(Error::ResourceLimit)?;
         Ok(())
     }
-    pub fn query(&self, input: &[u8], kind: Kind) -> Result<Reply, Error> {
-        // Bound normalization and key allocation independently of consensus.
-        if input.len() > self.limits.input_bytes {
+    // aec_chain checks the current state before dispatching even an encoded ID.
+    pub fn resolve_name(&self, key: &[u8], name: &[u8]) -> Result<PointerValue, Error> {
+        if name.len().max(key.len()) > self.limits.input_bytes {
             return Err(Error::ResourceLimit);
         }
+        // aens_utils:name_parts trims trailing empty labels for classification
+        // only. Both ID decoding and name normalization take the original bytes.
+        let is_name = name
+            .iter()
+            .rposition(|b| *b != b'.')
+            .is_some_and(|i| name[..i].contains(&b'.'));
+        if is_name {
+            return Self::pointer(self.query(name, Kind::Name)?, key);
+        }
+        self.top()?;
+        let text = std::str::from_utf8(name)
+            .map_err(|_| Error::InvalidId(api::SafeDecodeError::InvalidEncoding))?;
+        let allowed = [
+            ApiType::AccountPubkey,
+            ApiType::OraclePubkey,
+            ApiType::ContractPubkey,
+            ApiType::Channel,
+        ];
+        api::decode_id(text, &allowed)
+            .map(PointerValue::Id)
+            .map_err(Error::InvalidId)
+    }
+
+    pub fn resolve_namehash(&self, key: &[u8], hash: &[u8]) -> Result<PointerValue, Error> {
+        if key.len() > self.limits.input_bytes {
+            return Err(Error::ResourceLimit);
+        }
+        Self::pointer(self.query(hash, Kind::Hash)?, key)
+    }
+
+    fn pointer(reply: Reply, key: &[u8]) -> Result<PointerValue, Error> {
+        let Reply::Name(name) = reply else {
+            return Err(Error::InvalidObject);
+        };
+        // Preserve pre-Iris first-match order and move Ceres data out intact.
+        name.pointers
+            .into_iter()
+            .find(|p| p.key == key)
+            .map(|p| p.value)
+            .ok_or(Error::PointerNotFound)
+    }
+
+    fn top(&self) -> Result<Record, Error> {
         let top = self.view.status().tip.ok_or(Error::NoStateTrees)?;
         let raw = self
             .view
@@ -123,6 +169,15 @@ impl<S: Read> Reader<S> {
         if record.roots.state.hash().0 != header.common().state_hash {
             return Err(repo::Error::Corrupt("name state binding").into());
         }
+        Ok(record)
+    }
+
+    pub fn query(&self, input: &[u8], kind: Kind) -> Result<Reply, Error> {
+        // Bound normalization and key allocation independently of consensus.
+        if input.len() > self.limits.input_bytes {
+            return Err(Error::ResourceLimit);
+        }
+        let record = self.top()?;
         // Native current-state absence is observed before text normalization.
         // Hash input is already API-decoded by the caller and may have any width.
         let key = match kind {
