@@ -466,6 +466,7 @@ fn roma_continuous_execution_carries_roots_and_delayed_fees_between_windows() {
         include_bytes!("fixtures/roma_38088_38268.rlp"),
         include_bytes!("fixtures/roma_38268_38448.rlp"),
         include_bytes!("fixtures/roma_38448_38628.rlp"),
+        include_bytes!("fixtures/roma_38628_38808.rlp"),
     ];
     let r = replay_windows(
         fixtures,
@@ -473,18 +474,15 @@ fn roma_continuous_execution_carries_roots_and_delayed_fees_between_windows() {
         "2b06698bf09ef1f27b4b81f4e5b34d00b66cb1055dca0285f49f456a641df587",
         4483,
     );
-    assert_eq!((r.micros, r.signed), (20_347, 62_516));
+    assert_eq!((r.micros, r.signed), (20_401, 62_573));
     assert_eq!(
         r.cache_hash,
-        "3f5b63542c95c3dea4406691c68be11f6973bd92a83e4e4ed7853d78d7b32352"
+        "45ebb0888cf5d4f7f25e77c54e84096e3c215678dc2837ef700b2138bd21ba33"
     );
-    assert_eq!(
-        hex::encode(r.oracle_cache.unwrap().0),
-        "0967cd12566893fee88bf6d9ed0f603bdb25d63025a8b98b2a18159075bfa58a"
-    );
+    assert!(r.oracle_cache.is_none());
     assert_eq!(
         r.closing,
-        "444c0bbcb13633bd0015c1cdd1d0dc9ce3d27176c6c00b33f7219aac498bfef1"
+        "97816b93ccb3cec9b4d7d800c30e7ee00044ac4c0e272a6de750cd2be484b43a"
     );
 }
 
@@ -2447,6 +2445,54 @@ fn roma_live_commitment_expiry_and_ordered_utf8_pointers_across_the_subsidy_drop
     );
 }
 
+#[test]
+fn roma_repeated_pointer_replacements_and_last_oracle_expiry() {
+    let fixture = include_bytes!("fixtures/roma_38628_38808.rlp");
+    assert_eq!(
+        hex::encode(blake2b_256(fixture).0),
+        "4fca3263311a23d280a6ee401bdc7fee74f2aba813584f2d3fb7da5de147e766"
+    );
+    let r = replay(
+        fixture,
+        38_628,
+        "444c0bbcb13633bd0015c1cdd1d0dc9ce3d27176c6c00b33f7219aac498bfef1",
+        308,
+    );
+    assert_eq!((r.micros, r.signed, r.events), (54, 57, 94));
+    assert_eq!(r.closed, BigInt::from(5_000_000_001_198_730u64));
+    assert_eq!(r.peak, (48_980, 38_657, 3));
+    assert_eq!(r.gas_total, 1_029_540);
+    assert_eq!((r.finite, r.wide, r.high_fee), (49, 2, 1));
+    assert_eq!(
+        r.budget_hash,
+        "421bfbbd77e61e679e852e78c93bd1f7d1b5e47c92c7cfcd9d7ec4f49bcf9175"
+    );
+    assert!(r.creations.is_empty() && r.receipts.is_empty());
+    assert_eq!(r.payments.count, 0);
+    // The earning key first paid the lower subsidy at height 38,705.
+    assert_eq!(r.reward_changes, 76);
+    assert_eq!(r.name_changes.len(), 37);
+    assert_eq!(
+        hex::encode(ae_crypto::sha256(&serde_json::to_vec(&r.name_changes).unwrap()).0),
+        "3480e761861c708d82a011035d0d99a45207408d66f28d56a591aa89f1758c86"
+    );
+    assert_eq!(r.expiry_only.len(), 6);
+    assert_eq!(
+        hex::encode(ae_crypto::sha256(&serde_json::to_vec(&r.expiry_only).unwrap()).0),
+        "1b461f5d1c9049b969f4c68d5443f4d6be2f212a1471592beaec3c31c0e5efd3"
+    );
+    assert_eq!(
+        r.cache_hash,
+        "45ebb0888cf5d4f7f25e77c54e84096e3c215678dc2837ef700b2138bd21ba33"
+    );
+    assert_eq!(r.oracle_changes, [(38_786, 0)]);
+    assert!(r.oracle_cache.is_none());
+    assert_eq!(
+        r.closing,
+        "97816b93ccb3cec9b4d7d800c30e7ee00044ac4c0e272a6de750cd2be484b43a"
+    );
+}
+
 fn append_roma_event(out: &mut Vec<u8>, event: &transactions::batch::Event) {
     use ae_execution::Event;
     if let transactions::Event::Channel {
@@ -3144,6 +3190,7 @@ fn replay_windows(
                 | 38_088
                 | 38_268
                 | 38_448
+                | 38_628
         );
         let mut pointer_updates = PointerUpdates::default();
         let mut commitments = std::collections::BTreeMap::new();
@@ -3277,6 +3324,26 @@ fn replay_windows(
                             }
                         }
                         36_939 | 36_940 => check_revoked_name_removal(&trees, k.common.height),
+                        38_785 | 38_786 => {
+                            // The auxiliary expiry entry is necessary even though
+                            // only the object root contributes to the state hash.
+                            let index = hex::decode(concat!(
+                                "10000000020a00012f0210000000020cb7dcac363b65940812c64b61fabe35c2",
+                                "997ade76a9f00876bfdd4084d4abb2cd4ec3db1bb9f76cbd382ea353eb0008"
+                            ))
+                            .unwrap();
+                            let present = k.common.height == 38_785;
+                            let key = ae_trie::Nibbles::from_bytes(&index);
+                            assert_eq!(trees.oracles.cache().get(&key).unwrap().is_some(), present);
+                            let registration = trees.oracles.oracle(operator.0).unwrap();
+                            assert_eq!(registration.is_some(), present);
+                            if let Some(entry) = registration {
+                                assert_eq!(entry.expires_by.to_u64(), Ok(38_785));
+                            } else {
+                                assert!(trees.roots().oracles.is_none());
+                                assert!(trees.oracles.cache_root_hash().is_none());
+                            }
+                        }
                         38_469 | 38_470 => {
                             // This unclaimed preclaim expires together with its index.
                             let hash = hex::decode(
@@ -3855,9 +3922,11 @@ fn replay_windows(
                         let mut running = fees.clone();
                         for signed in &m.transactions {
                             let mut relocation = None;
-                            if matches!(start_height, 37_368 | 37_908 | 38_088 | 38_268 | 38_448)
-                                && let ae_tx::TransactionLeaf::Name(tx) =
-                                    signed.transaction().leaf()
+                            if matches!(
+                                start_height,
+                                37_368 | 37_908 | 38_088 | 38_268 | 38_448 | 38_628
+                            ) && let ae_tx::TransactionLeaf::Name(tx) =
+                                signed.transaction().leaf()
                             {
                                 use ae_state::names::hashing::{commitment_hash, name_hash};
                                 use ae_tx::NameOperation;
@@ -3878,7 +3947,7 @@ fn replay_windows(
                                         assert!(claimed.insert(name_hash(name).0));
                                     }
                                     NameOperation::Update { name, .. } => {
-                                        if height == 38_548 {
+                                        if height == 38_548 || (38_720..=38_744).contains(&height) {
                                             assert!(!claimed.contains(name));
                                             assert_eq!(
                                                 hex::encode(name),
@@ -3967,7 +4036,7 @@ fn replay_windows(
                             } else {
                                 None
                             };
-                            let update = if matches!(height,35_568..35_748 | 36_288..37_548 | 37_908..38_628)
+                            let update = if matches!(height,35_568..35_748 | 36_288..37_548 | 37_908..38_808)
                                 && let ae_tx::TransactionLeaf::Name(tx) =
                                     signed.transaction().leaf()
                                 && let ae_tx::NameOperation::Update {
@@ -4138,13 +4207,41 @@ fn replay_windows(
                                     (client_ttl.to_u64().unwrap(), update.fee().to_u64().unwrap());
                                 if matches!(
                                     start_height,
-                                    37_008 | 37_188 | 37_368 | 37_908 | 38_088 | 38_268 | 38_448
+                                    37_008
+                                        | 37_188
+                                        | 37_368
+                                        | 37_908
+                                        | 38_088
+                                        | 38_268
+                                        | 38_448
+                                        | 38_628
                                 ) {
                                     if start_height == 37_008 {
                                         assert!(matches!(
                                             terms,
                                             (36_000, 20_000) | (50_000, 30_000)
                                         ));
+                                    } else if (38_720..=38_744).contains(&height) {
+                                        assert_eq!(terms, (50_000, 30_000));
+                                        assert_eq!(update.account(), operator);
+                                        assert!(
+                                            (18_512..=18_521)
+                                                .contains(&update.nonce().to_u64().unwrap())
+                                        );
+                                        assert_eq!(prior.pointers.len(), 7);
+                                        assert_eq!(current.pointers.len(), 7);
+                                        assert_eq!(current.pointers[5].key, "创建".as_bytes());
+                                        assert_eq!(current.pointers[6].key, b"account_pubkey");
+                                        // Replacing pointers twice in a generation
+                                        // changes the name but reuses its deadline.
+                                        assert_ne!(prior, current);
+                                        assert_eq!(
+                                            prior.expires_by == current.expires_by,
+                                            matches!(
+                                                update.nonce().to_u64(),
+                                                Ok(18_514 | 18_518 | 18_521)
+                                            )
+                                        );
                                     } else if height == 38_548 {
                                         assert_eq!(terms, (50_000, 30_000));
                                         assert_eq!(update.account(), operator);
@@ -4385,7 +4482,7 @@ fn replay_windows(
             if matches!(start_height, 37_908 | 38_088) {
                 check_extended_oracle(&trees, operator, previous.common().height);
             }
-            if (34_308..=38_628).contains(&previous.common().height) {
+            if (34_308..=38_808).contains(&previous.common().height) {
                 let changed = old_registry != trees.roots().oracles;
                 // An answer in the same generation can reuse the query's expiry key.
                 let reused = changed
@@ -4714,6 +4811,36 @@ fn replay_windows(
             assert_eq!(
                 hex::encode(ae_crypto::sha256(&ordered_events).0),
                 "a5e75e62c0eaaa9d1379dd01bc84b2f5d2a466791b5f7df025d40d80e93ab58b"
+            );
+        }
+        if start_height == 38_628 {
+            assert_eq!(transfers - spent_before, 17);
+            assert!(commitments.is_empty());
+            assert_eq!(claimed.len(), 10);
+            assert!(claimed.is_subset(&pointer_updates.names));
+            assert_eq!(pointer_updates.names.len(), 11);
+            assert_eq!(pointer_updates.widths, [10, 0, 0, 10]);
+            assert_eq!(pointer_updates.targets, [80, 0, 0]);
+            assert_eq!(pointer_updates.unchanged, 0);
+            assert_eq!(
+                hex::encode(ae_crypto::sha256(&pointer_updates.records).0),
+                "8ebee9602c8114c9382fc1a5cf973e2bee03160cda79358cb89423766f7d4847"
+            );
+            let prefixes = &signed_prefixes[prefix_start..];
+            let hashes = &block_roots[block_start..];
+            assert_eq!(prefixes.len(), 57 * (32 + 8 * 32 + 8));
+            assert_eq!(
+                hex::encode(ae_crypto::sha256(prefixes).0),
+                "57ac5e753fb2058a9a8713cccf9af65384767ef7f12b6e1aa8ccc3fd2496999e"
+            );
+            assert_eq!(hashes.len(), 234 * 8 * 32);
+            assert_eq!(
+                hex::encode(ae_crypto::sha256(hashes).0),
+                "51e2b56c287a928064d474247b2bde682c2e8b13d23ac1a74bbf2a8d550ff5fe"
+            );
+            assert_eq!(
+                hex::encode(ae_crypto::sha256(&ordered_events).0),
+                "eba095d5dcd87dfaa1bf8a0349149a285349a8bd4d72369fb109565954a3cd64"
             );
         }
         assert_eq!(keys.len(), 181 + 180 * (index + 1));
