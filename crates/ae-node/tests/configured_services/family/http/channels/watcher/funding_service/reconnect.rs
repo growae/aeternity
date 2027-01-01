@@ -77,13 +77,34 @@ pub(super) enum Case {
     #[cfg(feature = "test-support")]
     ResponderUpdate(Proposal, bool),
     #[cfg(feature = "test-support")]
-    ResponderShutdown(ShutdownPause),
+    ResponderProposal(Queued, Pause, Option<Queued>),
     Rollback,
 }
 
 #[cfg(feature = "test-support")]
 #[derive(Clone, Copy)]
-pub(super) enum ShutdownPause {
+pub(super) enum Queued {
+    Update,
+    Shutdown,
+    Adjustment(ae_channels::adjustment::Kind),
+}
+
+#[cfg(feature = "test-support")]
+impl Queued {
+    fn tags(self) -> (&'static str, Tag) {
+        use ae_channels::adjustment::Kind;
+        match self {
+            Self::Update => ("update", Tag::UpdateAck),
+            Self::Shutdown => ("shutdown", Tag::ShutdownAck),
+            Self::Adjustment(Kind::Deposit) => ("deposit_created", Tag::DepositCreated),
+            Self::Adjustment(Kind::Withdraw) => ("withdraw_created", Tag::WithdrawCreated),
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[derive(Clone, Copy)]
+pub(super) enum Pause {
     Info,
     Signature,
 }
@@ -280,47 +301,220 @@ async fn restored_responder_disconnect_before_ack_retires_with_peer_history() {
 #[cfg(feature = "test-support")]
 #[tokio::test]
 async fn restored_responder_resumes_queued_shutdown_before_disconnect() {
-    for pause in [ShutdownPause::Info, ShutdownPause::Signature] {
-        super::run(super::Case::Reconnect(Case::ResponderShutdown(pause))).await;
+    for pause in [Pause::Info, Pause::Signature] {
+        super::run(super::Case::Reconnect(Case::ResponderProposal(
+            Queued::Shutdown,
+            pause,
+            None,
+        )))
+        .await;
     }
 }
 
 #[cfg(feature = "test-support")]
-async fn shutdown_proposal(
+#[tokio::test]
+async fn restored_responder_resumes_queued_adjustment_before_disconnect() {
+    use ae_channels::adjustment::Kind;
+    for kind in [Kind::Deposit, Kind::Withdraw] {
+        for pause in [Pause::Info, Pause::Signature] {
+            super::run(super::Case::Reconnect(Case::ResponderProposal(
+                Queued::Adjustment(kind),
+                pause,
+                None,
+            )))
+            .await;
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn restored_responder_preserves_first_queued_signing_request() {
+    for (first, second) in [
+        (Queued::Update, Queued::Shutdown),
+        (Queued::Shutdown, Queued::Update),
+    ] {
+        for pause in [Pause::Info, Pause::Signature] {
+            super::run(super::Case::Reconnect(Case::ResponderProposal(
+                first,
+                pause,
+                Some(second),
+            )))
+            .await;
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+struct PeerProposal {
+    kind: Queued,
+    tx: Vec<u8>,
+    updates: Vec<ae_tx::channels::Update>,
+    operations: Vec<Vec<u8>>,
+}
+
+#[cfg(feature = "test-support")]
+impl PeerProposal {
+    fn frame<'a>(&'a self, channel: &'a [u8; 32]) -> codec::Message<'a> {
+        use ae_channels::adjustment::Kind;
+        let body = || codec::Created {
+            channel_id: channel,
+            block_hash: &[0; 32],
+            tx: &self.tx,
+            updates: self.operations.iter().map(Vec::as_slice).collect(),
+        };
+        match self.kind {
+            Queued::Update => codec::Message::Update(body()),
+            Queued::Shutdown => codec::Message::Shutdown(codec::Signed {
+                channel_id: channel,
+                block_hash: &[0; 32],
+                tx: &self.tx,
+            }),
+            Queued::Adjustment(Kind::Deposit) => codec::Message::DepositCreated(body()),
+            Queued::Adjustment(Kind::Withdraw) => codec::Message::WithdrawCreated(body()),
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+fn transfer(amount: u64) -> ae_tx::channels::Update {
+    ae_tx::channels::Update::Transfer {
+        from: payer().public_key(),
+        to: responder().public_key(),
+        amount: amount.into(),
+    }
+}
+
+#[cfg(feature = "test-support")]
+async fn peer_update(
     handle: &node::Handle,
     network: &ae_protocol::NetworkProfile,
     binding: Binding,
     recovered: &replay::Recovered,
+    updates: &[ae_tx::channels::Update],
 ) -> Vec<u8> {
-    use ae_node::channels::{mutual::Input, updates::Block};
-    let participants = [recovered.channel.initiator, recovered.channel.responder];
-    let request = handle
-        .prepare_channel_mutual_close(
+    use ae_node::channels::updates::{Action, Block, Input, Outcome};
+    let input = Input {
+        state: recovered.restored.state.clone(),
+        updates: updates.into(),
+        channel: binding.channel,
+        reserve: 10.into(),
+        block: Block::Hash(ae_types::Hash256::ZERO),
+    };
+    let prepared = handle
+        .execute_channel_update(
             binding.chain,
-            Input {
-                channel: binding.channel,
-                account: participants[0],
-                participants,
-                state: recovered.restored.state.clone(),
-                options: ae_channels::mutual::Options {
-                    pricing: ae_channels::funding::Options {
-                        nonce: Some(2.into()),
-                        fee: Some(20_000_000_000_000u64.into()),
-                        ..Default::default()
-                    },
-                    ttl: ae_channels::mutual::Ttl::Zero,
-                },
-                block: Block::Hash(ae_types::Hash256::ZERO),
-            },
+            input,
+            Action::Prepare,
             Default::default(),
             deadline(),
         )
         .await
         .unwrap();
-    assert_eq!(request.tag, Tag::Shutdown);
+    let Outcome::Prepared { signed, .. } = prepared.outcome else {
+        panic!("expected an update")
+    };
+    let tx = signed.transaction().clone();
+    let mut data = network.signing_prefix(false);
+    data.extend(tx.encode());
+    SignedTransaction::new(tx, vec![payer().sign(&data)]).encode()
+}
+
+#[cfg(feature = "test-support")]
+async fn peer_proposal(
+    kind: Queued,
+    handle: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    binding: Binding,
+    recovered: &replay::Recovered,
+) -> PeerProposal {
+    use ae_channels::adjustment::{RawOptions, RawTtl};
+    use ae_node::channels::{adjustment, mutual::Input, updates::Block};
+    let participants = [recovered.channel.initiator, recovered.channel.responder];
+    let request = match kind {
+        Queued::Update => {
+            let updates = vec![transfer(3)];
+            return PeerProposal {
+                kind,
+                tx: peer_update(handle, network, binding, recovered, &updates).await,
+                operations: updates
+                    .iter()
+                    .map(ae_tx::channels::Update::encode)
+                    .collect(),
+                updates,
+            };
+        }
+        Queued::Adjustment(change) => {
+            let request = handle
+                .prepare_channel_adjustment_raw(
+                    binding.chain,
+                    adjustment::Input {
+                        kind: change,
+                        channel: binding.channel,
+                        account: participants[0],
+                        amount: 3.into(),
+                        metadata: vec![b"queued".to_vec(), vec![0, 255]].into(),
+                        state: recovered.restored.state.clone(),
+                        reserve: 10.into(),
+                        options: RawOptions {
+                            default_ttl: RawTtl::Undefined,
+                            ..Default::default()
+                        },
+                        block: Block::Hash(ae_types::Hash256::ZERO),
+                    },
+                    Default::default(),
+                    deadline(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(request.tag, change.tag());
+            assert_eq!(request.updates().len(), 3);
+            assert_eq!(
+                request.updates()[0],
+                change.update(participants[0], 3.into())
+            );
+            request
+        }
+        Queued::Shutdown => {
+            let request = handle
+                .prepare_channel_mutual_close(
+                    binding.chain,
+                    Input {
+                        channel: binding.channel,
+                        account: participants[0],
+                        participants,
+                        state: recovered.restored.state.clone(),
+                        options: ae_channels::mutual::Options {
+                            pricing: ae_channels::funding::Options {
+                                nonce: Some(2.into()),
+                                fee: Some(20_000_000_000_000u64.into()),
+                                ..Default::default()
+                            },
+                            ttl: ae_channels::mutual::Ttl::Zero,
+                        },
+                        block: Block::Hash(ae_types::Hash256::ZERO),
+                    },
+                    Default::default(),
+                    deadline(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(request.tag, Tag::Shutdown);
+            assert!(request.updates().is_empty());
+            request
+        }
+    };
     assert_eq!(request.block_hash(), &[0; 32]);
-    assert!(request.updates().is_empty());
-    sign(&request, network, false).encode()
+    PeerProposal {
+        kind,
+        tx: sign(&request, network, false).encode(),
+        updates: request.updates().to_vec(),
+        operations: request
+            .updates()
+            .iter()
+            .map(ae_tx::channels::Update::encode)
+            .collect(),
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -533,7 +727,7 @@ pub(super) async fn run(
         Case::ResponderDisconnect(_)
         | Case::ResponderLeave { .. }
         | Case::ResponderUpdate(..)
-        | Case::ResponderShutdown(_) => {
+        | Case::ResponderProposal(..) => {
             let lease = b.channel.cache();
             failure::debug_on_restart(lease, true).await;
             if !matches!(case, Case::ResponderDisconnect(None)) {
@@ -542,7 +736,7 @@ pub(super) async fn run(
                     .unwrap()
                     .report;
                 match case {
-                    Case::ResponderShutdown(_) => policy.flags.set("message", true).unwrap(),
+                    Case::ResponderProposal(..) => policy.flags.set("message", true).unwrap(),
                     Case::ResponderDisconnect(Some(enabled)) => {
                         policy.flags.set("message", enabled).unwrap()
                     }
@@ -786,11 +980,11 @@ pub(super) async fn run(
     if let Case::ResponderDisconnect(_)
     | Case::ResponderLeave { .. }
     | Case::ResponderUpdate(..)
-    | Case::ResponderShutdown(_) = case
+    | Case::ResponderProposal(..) = case
     {
         let (buffered, leave) = match case {
             Case::ResponderUpdate(proposal, _) => (Some(true), proposal.leave()),
-            Case::ResponderShutdown(_) => (Some(true), None),
+            Case::ResponderProposal(..) => (Some(true), None),
             Case::ResponderDisconnect(flags) => (flags, None),
             Case::ResponderLeave { report, keep } => (Some(true), Some((report, keep))),
             _ => unreachable!(),
@@ -805,42 +999,20 @@ pub(super) async fn run(
             let state_hash = b.restored.state.hash();
             let from=b.channel.initiator.0;
             let to=b.channel.responder.0;
-            let shutdown_tx = if matches!(case, Case::ResponderShutdown(_)) {
-                Some(Box::pin(shutdown_proposal(handle, network, binding, &b)).await)
+            let queued = if let Case::ResponderProposal(kind, _, _) = case {
+                Some(Box::pin(peer_proposal(kind, handle, network, binding, &b)).await)
             } else {
                 None
             };
-            let shutdown = shutdown_tx.as_deref().map(|tx| {
-                codec::Message::Shutdown(codec::Signed {
-                    channel_id: &binding.channel,
-                    block_hash: &[0; 32],
-                    tx,
-                })
-            });
+            let competing = if let Case::ResponderProposal(_, _, Some(kind)) = case {
+                Some(Box::pin(peer_proposal(kind, handle, network, binding, &b)).await)
+            } else {
+                None
+            };
             let update = if let Case::ResponderUpdate(proposal, enabled) = case {
-                use ae_node::channels::updates::{Action, Block, Input, Outcome};
                 use ae_tx::channels::Update;
-                let transfer = |amount: u64| Update::Transfer {
-                    from: payer().public_key(),
-                    to: responder().public_key(),
-                    amount: amount.into(),
-                };
                 let updates: Vec<_> = if proposal == Proposal::NoOperations { vec![] } else { vec![transfer(3)] };
-                let input = Input {
-                    state: b.restored.state.clone(),
-                    updates: updates.clone().into(),
-                    channel: binding.channel,
-                    reserve: 10.into(),
-                    block: Block::Hash(ae_types::Hash256::ZERO),
-                };
-                let prepared = handle.execute_channel_update(
-                    binding.chain, input, Action::Prepare, Default::default(), deadline()
-                ).await.unwrap();
-                let Outcome::Prepared {signed, ..} = prepared.outcome else { panic!("expected an update") };
-                let tx = signed.transaction().clone();
-                let mut data = network.signing_prefix(false);
-                data.extend(tx.encode());
-                let signed = SignedTransaction::new(tx, vec![payer().sign(&data)]).encode();
+                let signed = Box::pin(peer_update(handle, network, binding, &b, &updates)).await;
                 let operations = match proposal {
                     Proposal::BadOperation => vec![vec![]],
                     Proposal::WrongAmount => vec![transfer(4).encode()],
@@ -914,8 +1086,13 @@ pub(super) async fn run(
             if buffered.is_some() {
                 let sender=peer.sender();
                 for byte in [31,33,32] {
-                    if byte == 33 && let Some(frame) = &shutdown {
-                        initial_funding::send(&sender, frame).await;
+                    if byte == 33 && let Some(proposal) = &queued {
+                        initial_funding::send(&sender, &proposal.frame(&binding.channel)).await;
+                        // Keep the first request outstanding. The later cast must
+                        // leave the first signature and its history intact.
+                        if let Some(other) = &competing {
+                            initial_funding::send(&sender, &other.frame(&binding.channel)).await;
+                        }
                         continue;
                     }
                     if byte == 33 && let Some((proposal, _, signed, _, operations)) = &update {
@@ -987,9 +1164,9 @@ pub(super) async fn run(
             // Allow through the reports before the one we want to interrupt.
             let (freed, operation, blocked) = match case {
                 Case::ResponderLeave { report: true, .. } => (4, "rcv", "leave"),
-                // Three reopen reports and the first in-band message precede shutdown.
-                Case::ResponderShutdown(ShutdownPause::Info) => (4, "rcv", "shutdown"),
-                Case::ResponderShutdown(ShutdownPause::Signature) => (5, "req", "sign"),
+                // Three reopen reports and the first in-band message precede the proposal.
+                Case::ResponderProposal(kind, Pause::Info, _) => (4, "rcv", kind.tags().0),
+                Case::ResponderProposal(_, Pause::Signature, _) => (5, "req", "sign"),
                 Case::ResponderUpdate(Proposal::Transfer, _) => (4, "rcv", "update"),
                 Case::ResponderUpdate(Proposal::NoOperations, _) => (5, "req", "sign"),
                 Case::ResponderUpdate(Proposal::Adjustment(_, Timing::Open), true) => (4, "rpt", "message"),
@@ -1013,18 +1190,18 @@ pub(super) async fn run(
                         let owner::Outcome::Interrupted {mut session,error:owner::Error::Stopped}=running.finish(deadline()).await.unwrap() else {panic!("blocked message must retain its owner")};
                         let reports = session.reports().unwrap();
                         let rows = reports.history(3, None, None);
-                        if shutdown.is_some() {
+                        if let Some(expected) = &queued {
                             assert!(
-                                !rows.iter().any(|r| r.entry.operation == "drop" && r.entry.tag == "shutdown"),
-                                "restored responder dropped a queued shutdown"
+                                !rows.iter().any(|r| r.entry.operation == "drop" && r.entry.tag == expected.kind.tags().0),
+                                "restored responder dropped a queued proposal"
                             );
                         }
                         if rows.first().is_some_and(|row|row.entry.operation==operation && row.entry.tag==blocked) {
-                            if let Case::ResponderShutdown(pause) = case {
+                            if let Case::ResponderProposal(kind, pause, _) = case {
                                 let pending = reports.signing_request().map(|req| req.tag);
                                 assert_eq!(
                                     pending,
-                                    matches!(pause, ShutdownPause::Signature).then_some(Tag::ShutdownAck)
+                                    matches!(pause, Pause::Signature).then_some(kind.tags().1)
                                 );
                             }
                             break session;
@@ -1073,21 +1250,22 @@ pub(super) async fn run(
             let mut requests = Vec::new();
             if buffered==Some(true) {
                 for byte in [31,32] {
-                    if byte == 32 && let Some(codec::Message::Shutdown(expected)) = &shutdown {
+                    if byte == 32 && let Some(expected) = &queued {
+                        let (info, tag) = expected.kind.tags();
                         let report = bc.recv(deadline()).await.unwrap().message;
                         assert_eq!(report.channel, Some(binding.channel));
                         assert_eq!(report.tag, "info");
                         assert_eq!(report.notice, None);
-                        assert_eq!(report.info, Payload::Info("shutdown".into()));
+                        assert_eq!(report.info, Payload::Info(info.into()));
                         let sign = bc.recv(deadline()).await.unwrap().message;
                         assert_eq!(sign.channel, Some(binding.channel));
-                        assert_eq!(sign.tag, "shutdown_ack");
+                        assert_eq!(sign.tag, tag.name());
                         assert_eq!(sign.notice, None);
-                        let Payload::Sign(req) = &sign.info else { panic!("missing shutdown signature request") };
-                        assert_eq!(req.tag, Tag::ShutdownAck);
+                        let Payload::Sign(req) = &sign.info else { panic!("missing signature request") };
+                        assert_eq!(req.tag, tag);
                         assert_eq!(req.signed_bytes(), expected.tx);
-                        assert_eq!(req.block_hash(), expected.block_hash);
-                        assert!(req.updates().is_empty());
+                        assert_eq!(req.block_hash(), &[0; 32]);
+                        assert_eq!(req.updates(), expected.updates);
                         requests.push(sign);
                     }
                     if byte == 32 && let Some((proposal, enabled, signed, updates, _)) = &update {
@@ -1165,20 +1343,21 @@ pub(super) async fn run(
                         assert_eq!(peer.message().unwrap(), codec::Message::Leave { channel_id: &binding.channel });
                         offset += 1;
                     }
-                    if byte == 31 && let Some(expected) = &shutdown {
+                    if byte == 31 && let Some(expected) = &queued {
+                        let (name, _) = expected.kind.tags();
                         let sign = &rows[offset].entry;
                         assert_eq!((sign.operation.as_str(), sign.tag.as_str()), ("req", "sign"));
                         assert_eq!(sign.value.as_report().unwrap().info, requests.pop().unwrap().info);
                         let info = &rows[offset + 1].entry;
                         assert_eq!((info.operation.as_str(), info.tag.as_str()), ("rpt", "info"));
-                        assert_eq!(info.value.as_report().unwrap().info, Payload::Info("shutdown".into()));
+                        assert_eq!(info.value.as_report().unwrap().info, Payload::Info(name.into()));
                         let received = &rows[offset + 2].entry;
-                        assert_eq!((received.operation.as_str(), received.tag.as_str()), ("rcv", "shutdown"));
-                        let HistoryValue::Peer(peer) = received.value.as_ref() else { panic!("missing shutdown frame") };
-                        assert_eq!(peer.message().unwrap(), *expected);
+                        assert_eq!((received.operation.as_str(), received.tag.as_str()), ("rcv", name));
+                        let HistoryValue::Peer(peer) = received.value.as_ref() else { panic!("missing queued frame") };
+                        assert_eq!(peer.message().unwrap(), expected.frame(&binding.channel));
                         offset += 3;
                     }
-                    if byte == 31 && (update.is_none() && leave.is_none() && shutdown.is_none()
+                    if byte == 31 && (update.is_none() && leave.is_none() && queued.is_none()
                         || matches!(case, Case::ResponderUpdate(Proposal::Adjustment(_, Timing::LeaveFirst(_)), _))) {
                         let drop=&rows[offset].entry;
                         assert_eq!((drop.operation.as_str(),drop.tag.as_str()),("drop","error"));
@@ -1286,7 +1465,7 @@ pub(super) async fn run(
                 .restore_channel_session(ids[1], bt, deadline())
                 .await
                 .unwrap();
-            if shutdown.is_some() {
+            if queued.is_some() {
                 assert_eq!(restored.state.latest_signed().unwrap().0, round);
                 assert_eq!(restored.state.hash(), state_hash);
             }
