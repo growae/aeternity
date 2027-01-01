@@ -106,6 +106,18 @@ async fn propose(world: &mut Established, initiator: bool, kind: &str) -> Signed
     half
 }
 
+// The original node builds both GA layers for funding and round two.
+// The shutdown proposals contain only the proposing participant's layer.
+fn shutdown_vectors(abi: u64, other: u64) -> J {
+    let rows: Vec<J> = serde_json::from_str(include_str!(
+        "../../../../../../../tests/fixtures/erlang_mixed_ga_shutdown.json"
+    ))
+    .unwrap();
+    rows.into_iter()
+        .find(|row| row["initiator_abi"] == abi && row["responder_abi"] == other)
+        .unwrap()
+}
+
 async fn restored(abi: u64, responder_abi: u64) -> (Established, J) {
     let row = Established::row_for_pair(abi, responder_abi, true);
     let mut world = Box::pin(Established::with_amounts_depth(
@@ -117,10 +129,16 @@ async fn restored(abi: u64, responder_abi: u64) -> (Established, J) {
         ("txfee", 0),
     ))
     .await;
+    let reference = shutdown_vectors(abi, responder_abi);
+    assert_eq!(
+        world.state().await["signed_tx"],
+        api::encode(ApiType::Transaction, &bytes(&reference["funding"]))
+    );
     let half = world.begin().await;
     signature(&mut world.world.a, "channels.update", &half).await;
     let transfer = world.complete().await;
     assert_eq!(transfer.transaction().leaf().nonce(), &2.into());
+    assert_eq!(transfer.encode(), bytes(&reference["transfer"]));
     let state = world.state().await;
     assert_eq!(
         state["signed_tx"],
@@ -401,6 +419,11 @@ async fn leave_while_closing(abi: u64, other: u64, initiator: bool, code: u16) {
     let markers = cached(&world, &state, Phase::Open).await;
     let before = ledger(&world, None);
     let half = close_offer(&mut world, initiator).await;
+    let proposer = if initiator { "initiator" } else { "responder" };
+    assert_eq!(
+        half.encode(),
+        bytes(&shutdown_vectors(abi, other)[proposer])
+    );
     let mut pending = Vec::new();
     for (role, account) in [
         (Role::Initiator, world.initiator),
