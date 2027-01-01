@@ -1093,7 +1093,10 @@ impl Session {
         deadline: Instant,
     ) -> Result<Option<super::update_service::Stopped>, Error> {
         use super::update_service::{peer_rejection, proposal_kind, signing_kind};
-        use ae_channels::updates::flow::PeerKind;
+        use ae_channels::{
+            signing,
+            updates::flow::{PeerKind, PeerUpdate},
+        };
         use update_session::Phase;
 
         fn failure(error: update_session::Error) -> Error {
@@ -1127,12 +1130,20 @@ impl Session {
             }
             Phase::AwaitingSignature => {
                 if live.signing_action().is_none() {
-                    // The first attempt logged the update before waiting
+                    // The first attempt logged the proposal before waiting
                     // for client space. Resume without logging it again.
                     let kind = signing_kind(live.request().ok_or(Error::Binding)?.tag);
                     match live.resume_preparation(deadline).await {
                         Ok(_) => (),
-                        Err(e) if peer_rejection(&e) => {
+                        // As on initial receipt, a failed co-sign request
+                        // leaves the shutdown info in history and stays open.
+                        Err(update_session::Error::Client(e))
+                            if kind == PeerKind::Shutdown
+                                && matches!(
+                                    e.as_ref(),
+                                    client::Error::Signing(signing::Error::ClientDisconnected)
+                                ) => {}
+                        Err(e) if kind != PeerKind::Shutdown && peer_rejection(&e) => {
                             live.stage_recovery(2, true, kind, deadline)
                                 .map_err(failure)?;
                         }
@@ -1161,10 +1172,15 @@ impl Session {
         }
         let message = frame.message().map_err(Error::Codec)?;
         if let Some(kind) = proposal_kind(&message) {
-            // A competing proposal interrupts the outstanding signature.
-            // The incoming cast determines which error to send, even when
-            // the pending request belongs to another transaction family.
             let conflict = if live.phase() == Phase::AwaitingSignature {
+                // Co-signing a shutdown from open does not set ongoing_update.
+                // Preserve the request and postpone competing proposals.
+                let state = live.flow().ok_or(Error::Binding)?;
+                if live.update_policy(state).peer_update() == PeerUpdate::Postpone {
+                    live.postpone_forwarded(&mut self.frame).map_err(failure)?;
+                    return Ok(None);
+                }
+                // For a conflict the incoming cast determines the error type.
                 true
             } else {
                 match live.receive(frame, deadline).await {
@@ -1205,6 +1221,14 @@ impl Session {
             _ if live.phase() == Phase::AwaitingSignature => {
                 live.postpone_forwarded(&mut self.frame).map_err(failure)?;
             }
+            codec::Message::Shutdown(_) => match live.receive(frame, deadline).await {
+                Ok(_) => (),
+                Err(e) if update_session::mutual::semantic(&e) => {
+                    live.stage_recovery(1, true, PeerKind::Shutdown, deadline)
+                        .map_err(failure)?;
+                }
+                Err(e) => return Err(failure(e)),
+            },
             codec::Message::Leave { channel_id } => {
                 let keep = live.reports().policy().keep_running == Some(true);
                 live.receive_leave(false, channel_id, keep, deadline)

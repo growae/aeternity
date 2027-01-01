@@ -76,7 +76,16 @@ pub(super) enum Case {
     },
     #[cfg(feature = "test-support")]
     ResponderUpdate(Proposal, bool),
+    #[cfg(feature = "test-support")]
+    ResponderShutdown(ShutdownPause),
     Rollback,
+}
+
+#[cfg(feature = "test-support")]
+#[derive(Clone, Copy)]
+pub(super) enum ShutdownPause {
+    Info,
+    Signature,
 }
 
 #[cfg(feature = "test-support")]
@@ -266,6 +275,52 @@ async fn interrupt_admission(
 #[tokio::test]
 async fn restored_responder_disconnect_before_ack_retires_with_peer_history() {
     super::run(super::Case::Reconnect(Case::ResponderDisconnect(None))).await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn restored_responder_resumes_queued_shutdown_before_disconnect() {
+    for pause in [ShutdownPause::Info, ShutdownPause::Signature] {
+        super::run(super::Case::Reconnect(Case::ResponderShutdown(pause))).await;
+    }
+}
+
+#[cfg(feature = "test-support")]
+async fn shutdown_proposal(
+    handle: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    binding: Binding,
+    recovered: &replay::Recovered,
+) -> Vec<u8> {
+    use ae_node::channels::{mutual::Input, updates::Block};
+    let participants = [recovered.channel.initiator, recovered.channel.responder];
+    let request = handle
+        .prepare_channel_mutual_close(
+            binding.chain,
+            Input {
+                channel: binding.channel,
+                account: participants[0],
+                participants,
+                state: recovered.restored.state.clone(),
+                options: ae_channels::mutual::Options {
+                    pricing: ae_channels::funding::Options {
+                        nonce: Some(2.into()),
+                        fee: Some(20_000_000_000_000u64.into()),
+                        ..Default::default()
+                    },
+                    ttl: ae_channels::mutual::Ttl::Zero,
+                },
+                block: Block::Hash(ae_types::Hash256::ZERO),
+            },
+            Default::default(),
+            deadline(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(request.tag, Tag::Shutdown);
+    assert_eq!(request.block_hash(), &[0; 32]);
+    assert!(request.updates().is_empty());
+    sign(&request, network, false).encode()
 }
 
 #[cfg(feature = "test-support")]
@@ -475,7 +530,10 @@ pub(super) async fn run(
             failure::debug_on_restart(b.channel.cache(), true).await
         }
         #[cfg(feature = "test-support")]
-        Case::ResponderDisconnect(_) | Case::ResponderLeave { .. } | Case::ResponderUpdate(..) => {
+        Case::ResponderDisconnect(_)
+        | Case::ResponderLeave { .. }
+        | Case::ResponderUpdate(..)
+        | Case::ResponderShutdown(_) => {
             let lease = b.channel.cache();
             failure::debug_on_restart(lease, true).await;
             if !matches!(case, Case::ResponderDisconnect(None)) {
@@ -484,6 +542,7 @@ pub(super) async fn run(
                     .unwrap()
                     .report;
                 match case {
+                    Case::ResponderShutdown(_) => policy.flags.set("message", true).unwrap(),
                     Case::ResponderDisconnect(Some(enabled)) => {
                         policy.flags.set("message", enabled).unwrap()
                     }
@@ -724,11 +783,14 @@ pub(super) async fn run(
         ..Default::default()
     };
     #[cfg(feature = "test-support")]
-    if let Case::ResponderDisconnect(_) | Case::ResponderLeave { .. } | Case::ResponderUpdate(..) =
-        case
+    if let Case::ResponderDisconnect(_)
+    | Case::ResponderLeave { .. }
+    | Case::ResponderUpdate(..)
+    | Case::ResponderShutdown(_) = case
     {
         let (buffered, leave) = match case {
             Case::ResponderUpdate(proposal, _) => (Some(true), proposal.leave()),
+            Case::ResponderShutdown(_) => (Some(true), None),
             Case::ResponderDisconnect(flags) => (flags, None),
             Case::ResponderLeave { report, keep } => (Some(true), Some((report, keep))),
             _ => unreachable!(),
@@ -743,6 +805,18 @@ pub(super) async fn run(
             let state_hash = b.restored.state.hash();
             let from=b.channel.initiator.0;
             let to=b.channel.responder.0;
+            let shutdown_tx = if matches!(case, Case::ResponderShutdown(_)) {
+                Some(Box::pin(shutdown_proposal(handle, network, binding, &b)).await)
+            } else {
+                None
+            };
+            let shutdown = shutdown_tx.as_deref().map(|tx| {
+                codec::Message::Shutdown(codec::Signed {
+                    channel_id: &binding.channel,
+                    block_hash: &[0; 32],
+                    tx,
+                })
+            });
             let update = if let Case::ResponderUpdate(proposal, enabled) = case {
                 use ae_node::channels::updates::{Action, Block, Input, Outcome};
                 use ae_tx::channels::Update;
@@ -840,6 +914,10 @@ pub(super) async fn run(
             if buffered.is_some() {
                 let sender=peer.sender();
                 for byte in [31,33,32] {
+                    if byte == 33 && let Some(frame) = &shutdown {
+                        initial_funding::send(&sender, frame).await;
+                        continue;
+                    }
                     if byte == 33 && let Some((proposal, _, signed, _, operations)) = &update {
                         let frame = codec::Message::Update(codec::Created {
                             channel_id: if *proposal == Proposal::WrongChannel { &[5; 32] } else { &binding.channel },
@@ -909,6 +987,9 @@ pub(super) async fn run(
             // Allow through the reports before the one we want to interrupt.
             let (freed, operation, blocked) = match case {
                 Case::ResponderLeave { report: true, .. } => (4, "rcv", "leave"),
+                // Three reopen reports and the first in-band message precede shutdown.
+                Case::ResponderShutdown(ShutdownPause::Info) => (4, "rcv", "shutdown"),
+                Case::ResponderShutdown(ShutdownPause::Signature) => (5, "req", "sign"),
                 Case::ResponderUpdate(Proposal::Transfer, _) => (4, "rcv", "update"),
                 Case::ResponderUpdate(Proposal::NoOperations, _) => (5, "req", "sign"),
                 Case::ResponderUpdate(Proposal::Adjustment(_, Timing::Open), true) => (4, "rpt", "message"),
@@ -930,8 +1011,22 @@ pub(super) async fn run(
                         assert!(matches!(running.finish(Instant::now()+Duration::from_millis(10)).await,Err(owner::Error::Timeout)));
                         running.stop();
                         let owner::Outcome::Interrupted {mut session,error:owner::Error::Stopped}=running.finish(deadline()).await.unwrap() else {panic!("blocked message must retain its owner")};
-                        let rows=session.reports().unwrap().history(1,None,None);
+                        let reports = session.reports().unwrap();
+                        let rows = reports.history(3, None, None);
+                        if shutdown.is_some() {
+                            assert!(
+                                !rows.iter().any(|r| r.entry.operation == "drop" && r.entry.tag == "shutdown"),
+                                "restored responder dropped a queued shutdown"
+                            );
+                        }
                         if rows.first().is_some_and(|row|row.entry.operation==operation && row.entry.tag==blocked) {
+                            if let Case::ResponderShutdown(pause) = case {
+                                let pending = reports.signing_request().map(|req| req.tag);
+                                assert_eq!(
+                                    pending,
+                                    matches!(pause, ShutdownPause::Signature).then_some(Tag::ShutdownAck)
+                                );
+                            }
                             break session;
                         }
                         running=session.resume(deadline()).unwrap();
@@ -978,6 +1073,23 @@ pub(super) async fn run(
             let mut requests = Vec::new();
             if buffered==Some(true) {
                 for byte in [31,32] {
+                    if byte == 32 && let Some(codec::Message::Shutdown(expected)) = &shutdown {
+                        let report = bc.recv(deadline()).await.unwrap().message;
+                        assert_eq!(report.channel, Some(binding.channel));
+                        assert_eq!(report.tag, "info");
+                        assert_eq!(report.notice, None);
+                        assert_eq!(report.info, Payload::Info("shutdown".into()));
+                        let sign = bc.recv(deadline()).await.unwrap().message;
+                        assert_eq!(sign.channel, Some(binding.channel));
+                        assert_eq!(sign.tag, "shutdown_ack");
+                        assert_eq!(sign.notice, None);
+                        let Payload::Sign(req) = &sign.info else { panic!("missing shutdown signature request") };
+                        assert_eq!(req.tag, Tag::ShutdownAck);
+                        assert_eq!(req.signed_bytes(), expected.tx);
+                        assert_eq!(req.block_hash(), expected.block_hash);
+                        assert!(req.updates().is_empty());
+                        requests.push(sign);
+                    }
                     if byte == 32 && let Some((proposal, enabled, signed, updates, _)) = &update {
                         for accepted in proposal.accepted() {
                             if !accepted && !enabled { continue; }
@@ -1053,7 +1165,20 @@ pub(super) async fn run(
                         assert_eq!(peer.message().unwrap(), codec::Message::Leave { channel_id: &binding.channel });
                         offset += 1;
                     }
-                    if byte == 31 && (update.is_none() && leave.is_none()
+                    if byte == 31 && let Some(expected) = &shutdown {
+                        let sign = &rows[offset].entry;
+                        assert_eq!((sign.operation.as_str(), sign.tag.as_str()), ("req", "sign"));
+                        assert_eq!(sign.value.as_report().unwrap().info, requests.pop().unwrap().info);
+                        let info = &rows[offset + 1].entry;
+                        assert_eq!((info.operation.as_str(), info.tag.as_str()), ("rpt", "info"));
+                        assert_eq!(info.value.as_report().unwrap().info, Payload::Info("shutdown".into()));
+                        let received = &rows[offset + 2].entry;
+                        assert_eq!((received.operation.as_str(), received.tag.as_str()), ("rcv", "shutdown"));
+                        let HistoryValue::Peer(peer) = received.value.as_ref() else { panic!("missing shutdown frame") };
+                        assert_eq!(peer.message().unwrap(), *expected);
+                        offset += 3;
+                    }
+                    if byte == 31 && (update.is_none() && leave.is_none() && shutdown.is_none()
                         || matches!(case, Case::ResponderUpdate(Proposal::Adjustment(_, Timing::LeaveFirst(_)), _))) {
                         let drop=&rows[offset].entry;
                         assert_eq!((drop.operation.as_str(),drop.tag.as_str()),("drop","error"));
@@ -1161,6 +1286,10 @@ pub(super) async fn run(
                 .restore_channel_session(ids[1], bt, deadline())
                 .await
                 .unwrap();
+            if shutdown.is_some() {
+                assert_eq!(restored.state.latest_signed().unwrap().0, round);
+                assert_eq!(restored.state.hash(), state_hash);
+            }
             assert_eq!(
                 restored.state.serialize(Default::default()).unwrap(),
                 before

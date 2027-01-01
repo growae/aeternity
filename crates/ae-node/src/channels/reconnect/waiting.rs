@@ -220,6 +220,13 @@ impl Session {
         use client::ExitReason;
         Some(match error {
             Error::Live(error) => match error.as_ref() {
+                // check_shutdown_msg/2 matches the outer channel in its
+                // function head, before validation or logging the message.
+                update_session::Error::Mutual(e)
+                    if matches!(e.as_ref(), super::super::mutual::Error::OuterChannel) =>
+                {
+                    ExitReason::Exception("function_clause".into())
+                }
                 update_session::Error::AdjustmentException(reason) => reason.clone(),
                 update_session::Error::AdjustmentOuter | update_session::Error::AdjustmentFatal => {
                     ExitReason::Atom("protocol_error".into())
