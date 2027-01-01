@@ -2305,7 +2305,7 @@ fn polling_timeout(error: &round::Error) -> bool {
     matches!(error, round::Error::Timeout)
         || matches!(error,round::Error::Funding(e) if matches!(e.as_ref(),funding::Error::Timeout|funding::Error::Watcher(super::watcher::Error::Timeout)))
 }
-fn retryable(error: &round::Error) -> bool {
+pub(super) fn retryable(error: &round::Error) -> bool {
     match error {
         round::Error::Timeout => true,
         round::Error::Reestablish(e) => matches!(e.as_ref(), super::reestablish::Error::Timeout),
@@ -2408,7 +2408,7 @@ fn signature_rejection(error: &round::Error) -> Option<&'static str> {
         _ => None,
     }
 }
-fn peer_rejection(error: &round::Error) -> bool {
+pub(super) fn peer_rejection(error: &round::Error) -> bool {
     match error {
         round::Error::ChannelId
         | round::Error::BlockHash

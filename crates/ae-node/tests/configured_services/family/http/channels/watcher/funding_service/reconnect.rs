@@ -74,7 +74,36 @@ pub(super) enum Case {
         report: bool,
         keep: bool,
     },
+    #[cfg(feature = "test-support")]
+    ResponderUpdate(Proposal, bool),
     Rollback,
+}
+
+#[cfg(feature = "test-support")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Proposal {
+    WrongChannel,
+    EmptyTransaction,
+    BadTransaction,
+    BadOperation,
+    WrongAmount,
+    MissingOperation,
+    NoOperations,
+    Transfer,
+    Overlap,
+    Postponed,
+}
+
+#[cfg(feature = "test-support")]
+impl Proposal {
+    // The middle frame of an overlap interrupts the pending signature.
+    fn accepted(self) -> &'static [bool] {
+        match self {
+            Self::Overlap => &[true, false, true],
+            Self::NoOperations | Self::Transfer | Self::Postponed => &[true],
+            _ => &[false],
+        }
+    }
 }
 
 impl Case {
@@ -198,6 +227,31 @@ async fn interrupt_admission(
 #[tokio::test]
 async fn restored_responder_disconnect_before_ack_retires_with_peer_history() {
     super::run(super::Case::Reconnect(Case::ResponderDisconnect(None))).await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn restored_responder_processes_queued_update_before_disconnect() {
+    use Proposal::*;
+    for proposal in [
+        WrongChannel,
+        EmptyTransaction,
+        BadTransaction,
+        BadOperation,
+        WrongAmount,
+        MissingOperation,
+        NoOperations,
+        Transfer,
+        Overlap,
+        Postponed,
+    ] {
+        for conflict in [true, false] {
+            super::run(super::Case::Reconnect(Case::ResponderUpdate(
+                proposal, conflict,
+            )))
+            .await;
+        }
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -358,7 +412,7 @@ pub(super) async fn run(
             failure::debug_on_restart(b.channel.cache(), true).await
         }
         #[cfg(feature = "test-support")]
-        Case::ResponderDisconnect(_) | Case::ResponderLeave { .. } => {
+        Case::ResponderDisconnect(_) | Case::ResponderLeave { .. } | Case::ResponderUpdate(..) => {
             let lease = b.channel.cache();
             failure::debug_on_restart(lease, true).await;
             if !matches!(case, Case::ResponderDisconnect(None)) {
@@ -369,6 +423,9 @@ pub(super) async fn run(
                 match case {
                     Case::ResponderDisconnect(Some(enabled)) => {
                         policy.flags.set("message", enabled).unwrap()
+                    }
+                    Case::ResponderUpdate(_, enabled) => {
+                        policy.flags.set("conflict", enabled).unwrap()
                     }
                     Case::ResponderLeave { report, keep } => {
                         policy.keep_running = Some(keep);
@@ -600,8 +657,11 @@ pub(super) async fn run(
         ..Default::default()
     };
     #[cfg(feature = "test-support")]
-    if let Case::ResponderDisconnect(_) | Case::ResponderLeave { .. } = case {
+    if let Case::ResponderDisconnect(_) | Case::ResponderLeave { .. } | Case::ResponderUpdate(..) =
+        case
+    {
         let (buffered, leave) = match case {
+            Case::ResponderUpdate(..) => (Some(true), None),
             Case::ResponderDisconnect(flags) => (flags, None),
             Case::ResponderLeave { report, keep } => (Some(true), Some((report, keep))),
             _ => unreachable!(),
@@ -616,6 +676,38 @@ pub(super) async fn run(
             let state_hash = b.restored.state.hash();
             let from=b.channel.initiator.0;
             let to=b.channel.responder.0;
+            let update = if let Case::ResponderUpdate(proposal, enabled) = case {
+                use ae_node::channels::updates::{Action, Block, Input, Outcome};
+                use ae_tx::channels::Update;
+                let transfer = |amount: u64| Update::Transfer {
+                    from: payer().public_key(),
+                    to: responder().public_key(),
+                    amount: amount.into(),
+                };
+                let updates: Vec<_> = if proposal == Proposal::NoOperations { vec![] } else { vec![transfer(3)] };
+                let input = Input {
+                    state: b.restored.state.clone(),
+                    updates: updates.clone().into(),
+                    channel: binding.channel,
+                    reserve: 10.into(),
+                    block: Block::Hash(ae_types::Hash256::ZERO),
+                };
+                let prepared = handle.execute_channel_update(
+                    binding.chain, input, Action::Prepare, Default::default(), deadline()
+                ).await.unwrap();
+                let Outcome::Prepared {signed, ..} = prepared.outcome else { panic!("expected an update") };
+                let tx = signed.transaction().clone();
+                let mut data = network.signing_prefix(false);
+                data.extend(tx.encode());
+                let signed = SignedTransaction::new(tx, vec![payer().sign(&data)]).encode();
+                let operations = match proposal {
+                    Proposal::BadOperation => vec![vec![]],
+                    Proposal::WrongAmount => vec![transfer(4).encode()],
+                    Proposal::MissingOperation => vec![],
+                    _ => updates.iter().map(Update::encode).collect(),
+                };
+                Some((proposal, enabled, signed, updates, operations))
+            } else { None };
             let mut b = b;
             for _ in 0..31 {
                 assert!(
@@ -681,6 +773,26 @@ pub(super) async fn run(
             if buffered.is_some() {
                 let sender=peer.sender();
                 for byte in [31,33,32] {
+                    if byte == 33 && let Some((proposal, _, signed, _, operations)) = &update {
+                        let frame = codec::Message::Update(codec::Created {
+                            channel_id: if *proposal == Proposal::WrongChannel { &[5; 32] } else { &binding.channel },
+                            block_hash: &[0; 32],
+                            tx: match proposal {
+                                Proposal::EmptyTransaction => &[],
+                                Proposal::BadTransaction => &[1],
+                                _ => signed,
+                            },
+                            updates: operations.iter().map(Vec::as_slice).collect(),
+                        });
+                        for _ in proposal.accepted() {
+                            initial_funding::send(&sender, &frame).await;
+                        }
+                        if *proposal == Proposal::Postponed {
+                            initial_funding::send(&sender, &codec::Message::Leave { channel_id: &binding.channel }).await;
+                            initial_funding::send(&sender, &codec::Message::Error(codec::Data {channel_id: &binding.channel, data: b"offline"})).await;
+                        }
+                        continue;
+                    }
                     if byte==33 && leave.is_some() {
                         initial_funding::send(&sender, &codec::Message::Leave { channel_id: &[5;32] }).await;
                         initial_funding::send(&sender, &codec::Message::Leave { channel_id: &binding.channel }).await;
@@ -703,10 +815,15 @@ pub(super) async fn run(
             .await;
             assert_eq!(session.pending_responder_report_peer_running(), Some(false));
             // Allow through the reports before the one we want to interrupt.
-            let (freed, blocked) = match leave {
-                Some((true, _)) => (4, "leave"),
-                None if buffered == Some(true) => (3, "inband_msg"),
-                _ => (0, ""),
+            let (freed, operation, blocked) = match case {
+                Case::ResponderLeave { report: true, .. } => (4, "rcv", "leave"),
+                Case::ResponderUpdate(Proposal::Transfer, _) => (4, "rcv", "update"),
+                Case::ResponderUpdate(Proposal::NoOperations, _) => (5, "req", "sign"),
+                Case::ResponderUpdate(Proposal::Overlap, true) => (6, "req", "sign"),
+                Case::ResponderUpdate(Proposal::Postponed, true) => (5, "req", "sign"),
+                Case::ResponderUpdate(_, true) => (4, "rpt", "message"),
+                _ if buffered == Some(true) => (3, "rcv", "inband_msg"),
+                _ => (0, "", ""),
             };
             if freed > 0 {
                 for _ in 0..freed {
@@ -721,7 +838,7 @@ pub(super) async fn run(
                         running.stop();
                         let owner::Outcome::Interrupted {mut session,error:owner::Error::Stopped}=running.finish(deadline()).await.unwrap() else {panic!("blocked message must retain its owner")};
                         let rows=session.reports().unwrap().history(1,None,None);
-                        if rows.first().is_some_and(|row|row.entry.operation=="rcv" && row.entry.tag==blocked) {
+                        if rows.first().is_some_and(|row|row.entry.operation==operation && row.entry.tag==blocked) {
                             break session;
                         }
                         running=session.resume(deadline()).unwrap();
@@ -764,8 +881,34 @@ pub(super) async fn run(
                 assert_eq!(report.tag, tag);
                 assert_eq!(report.info, info);
             }
+            let conflict = Payload::Conflict { channel: binding.channel, round: 1.into(), code: 2 };
+            let mut requests = Vec::new();
             if buffered==Some(true) {
                 for byte in [31,32] {
+                    if byte == 32 && let Some((proposal, enabled, signed, updates, _)) = &update {
+                        for accepted in proposal.accepted() {
+                            if !accepted && !enabled { continue; }
+                            let message = bc.recv(deadline()).await.unwrap().message;
+                            assert_eq!(message.channel, Some(binding.channel));
+                            assert_eq!(message.notice, None);
+                            if *accepted {
+                                assert_eq!(message.tag, "info");
+                                assert_eq!(message.info, Payload::Info("update".into()));
+                                let sign = bc.recv(deadline()).await.unwrap().message;
+                                assert_eq!(sign.channel, Some(binding.channel));
+                                assert_eq!(sign.tag, "update_ack");
+                                let Payload::Sign(req) = &sign.info else { panic!("missing signing request") };
+                                assert_eq!(req.tag, Tag::UpdateAck);
+                                assert_eq!(req.signed().encode(), *signed);
+                                assert_eq!(req.updates(), updates);
+                                assert_eq!(req.block_hash(), &[0; 32]);
+                                requests.push(sign);
+                            } else {
+                                assert_eq!(message.tag, "conflict");
+                                assert_eq!(message.info, conflict);
+                            }
+                        }
+                    }
                     if byte == 32 && let Some((report, keep)) = leave {
                         if report {
                             let message = bc.recv(deadline()).await.unwrap().message;
@@ -802,7 +945,41 @@ pub(super) async fn run(
             if let Some(enabled)=buffered {
                 for byte in [32,31] {
                     if byte == 32 && normal { continue; }
-                    if byte == 31 && let Some((report, keep)) = leave {
+                    if byte == 31 && let Some((proposal, enabled, signed, _, operations)) = &update {
+                        for accepted in proposal.accepted().iter().rev() {
+                            if *accepted {
+                                let row = &rows[offset].entry;
+                                assert_eq!((row.operation.as_str(), row.tag.as_str()), ("req", "sign"));
+                                assert_eq!(row.value.as_report().unwrap().info, requests.pop().unwrap().info);
+                                let row = &rows[offset + 1].entry;
+                                assert_eq!((row.operation.as_str(), row.tag.as_str()), ("rpt", "info"));
+                                assert_eq!(row.value.as_report().unwrap().info, Payload::Info("update".into()));
+                                let row = &rows[offset + 2].entry;
+                                assert_eq!((row.operation.as_str(), row.tag.as_str()), ("rcv", "update"));
+                                let HistoryValue::Peer(peer) = row.value.as_ref() else { panic!("missing proposal") };
+                                assert_eq!(peer.message().unwrap(), codec::Message::Update(codec::Created {
+                                    channel_id: &binding.channel, block_hash: &[0; 32], tx: signed,
+                                    updates: operations.iter().map(Vec::as_slice).collect(),
+                                }));
+                                offset += 3;
+                            } else {
+                                let row = &rows[offset].entry;
+                                assert_eq!((row.operation.as_str(), row.tag.as_str()), ("snd", "update_error"));
+                                let HistoryValue::Peer(peer) = row.value.as_ref() else { panic!("missing rejection") };
+                                assert_eq!(peer.message().unwrap(), codec::Message::UpdateError(codec::Rejected {
+                                    channel_id: &binding.channel, round: 1.into(), error_code: 2.into(),
+                                }));
+                                offset += 1;
+                                if *enabled {
+                                    let row = &rows[offset].entry;
+                                    assert_eq!((row.operation.as_str(), row.tag.as_str()), ("rpt", "conflict"));
+                                    assert_eq!(row.value.as_report().unwrap().info, conflict);
+                                    offset += 1;
+                                }
+                            }
+                        }
+                        assert!(requests.is_empty());
+                    } else if byte == 31 && let Some((report, keep)) = leave {
                         if report {
                             let row = &rows[offset].entry;
                             assert_eq!((row.operation.as_str(), row.tag.as_str()), ("rpt", "leave"));

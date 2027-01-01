@@ -1622,6 +1622,53 @@ impl Session {
         self.established.reports.commit_history(logged);
         self.resume_recovery(deadline).await
     }
+    // During a failed restart the session may already have forwarded
+    // frames before its disconnect. Only drain those frames and earlier
+    // postponed casts. Do not poll watchers or register another listener.
+    pub(super) async fn forwarded_peer(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<Option<session::Received>, Error> {
+        use super::inbox::Input;
+        self.check(deadline)?;
+        let state = self.flow().ok_or(Error::Phase)?;
+        let events = &mut self.established.inbox.events;
+        events.enter(state.name());
+        if matches!(events.front(), Some(Input::Peer(_))) {
+            let Some(Input::Peer(frame)) = events.pop() else {
+                unreachable!()
+            };
+            return Ok(Some(frame));
+        }
+        let transport = self
+            .established
+            .channel
+            .transport
+            .as_mut()
+            .ok_or(Error::Binding)?;
+        match transport.receive(deadline).await {
+            Ok(frame) => Ok(Some(frame)),
+            Err(ae_channels::opening::Error::Closed) => Ok(None),
+            Err(ae_channels::opening::Error::Timeout) => Err(Error::Timeout),
+            Err(_) => Err(Error::Binding),
+        }
+    }
+
+    pub(super) fn postpone_forwarded(
+        &mut self,
+        frame: &mut Option<session::Received>,
+    ) -> Result<(), Error> {
+        let state = self.flow().ok_or(Error::Phase)?;
+        let events = &mut self.established.inbox.events;
+        if !events.has_capacity() {
+            return Err(Error::Capacity);
+        }
+        let frame = frame.take().ok_or(Error::Binding)?;
+        events
+            .postpone(state.name(), super::inbox::Input::Peer(frame))
+            .map_err(|_| Error::Capacity)
+    }
+
     // No funding timer may consume an open-state event. The enclosing channel
     // dispatcher owns the native per-state timers after this handoff.
     pub async fn next_event(&mut self, deadline: Instant) -> Result<funding::Event, Error> {

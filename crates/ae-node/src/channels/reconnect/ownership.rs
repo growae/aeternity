@@ -24,7 +24,12 @@ impl Session {
         reason: client::ExitReason,
         deadline: Instant,
     ) {
-        if let Some(live) = self.live.take() {
+        if let Some(mut live) = self.live.take() {
+            if matches!(self.stage, Stage::DrainPeer | Stage::Failed)
+                && !matches!(reason, client::ExitReason::Local(_))
+            {
+                live.reports().release_exit_slots();
+            }
             live.terminate(reason, deadline).await;
             return;
         }

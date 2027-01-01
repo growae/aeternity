@@ -146,9 +146,6 @@ enum Stage {
     Publish,
     ConfirmAck,
     DrainPeer,
-    LeaveReport { keep_open: bool },
-    LeaveCache { keep_open: bool },
-    LeaveClose,
     Build,
     Gap,
     Done,
@@ -532,11 +529,8 @@ impl Session {
                 // the restored owner. Keep setup failures and local timeouts
                 // on their own recovery paths.
                 Err(error) if stopped_by_peer(self.role, self.stage, &error) => {
-                    self.recovered
-                        .as_mut()
-                        .expect("acknowledgement exchange owns the recovered channel")
-                        .restored
-                        .reports
+                    self.reports()
+                        .expect("acknowledgement exchange owns the channel")
                         .observe_peer_down(ae_channels::lifecycle::Disconnect::Stop);
                     self.terminate(
                         client::ExitReason::Atom("disconnect".into()),
@@ -761,7 +755,12 @@ impl Session {
                     self.stage = Stage::Receive;
                     self.arm_waiting()?;
                 }
-                Stage::Receive | Stage::DrainPeer => self.receive(limit).await?,
+                Stage::Receive => self.receive(limit).await?,
+                Stage::DrainPeer => {
+                    if let Some(stopped) = self.drain_peer(deadline).await? {
+                        return Ok(Some(stopped));
+                    }
+                }
                 Stage::Validate => {
                     let recovered = self.recovered.as_ref().unwrap();
                     let options = &recovered.restored.options;
@@ -923,6 +922,9 @@ impl Session {
                         // The transport delivered the request before it closed.
                         // Any frames it forwarded next also precede disconnect.
                         Err(Error::Peer(ae_channels::noise::session::Error::Closed)) => {
+                            // Use the same update callbacks as an open channel.
+                            // The closed transport can never enter Done.
+                            self.build()?;
                             self.stage = Stage::DrainPeer;
                             continue;
                         }
@@ -943,53 +945,6 @@ impl Session {
                     self.stage = Stage::Done;
                 }
                 Stage::Done => return Ok(None),
-                Stage::LeaveReport { keep_open } => {
-                    let restored = &mut self.recovered.as_mut().unwrap().restored;
-                    let (_, signed) = restored.state.latest_signed().map_err(|_| Error::Binding)?;
-                    restored
-                        .reports
-                        .report_leave(signed, keep_open, deadline)
-                        .await
-                        .map_err(|e| Error::Client(Box::new(e)))?;
-                    self.stage = Stage::LeaveCache { keep_open };
-                }
-                Stage::LeaveCache { keep_open } => {
-                    let restored = &self.recovered.as_ref().unwrap().restored;
-                    // Publish already cached this signed state. Leave still
-                    // refreshes its options even when the report is muted.
-                    restored
-                        .owner
-                        .update_options_if_current(
-                            restored.state.clone(),
-                            restored.reports.dynamic(),
-                            deadline,
-                        )
-                        .await
-                        .map_err(Error::Cache)?;
-                    self.stage = if keep_open {
-                        Stage::DrainPeer
-                    } else {
-                        Stage::LeaveClose
-                    };
-                }
-                Stage::LeaveClose => {
-                    let restored = &mut self.recovered.as_mut().unwrap().restored;
-                    let round = restored
-                        .state
-                        .latest_signed()
-                        .map_err(|_| Error::Binding)?
-                        .0;
-                    restored
-                        .reports
-                        .log_close_atom("leave")
-                        .map_err(|e| Error::Client(Box::new(e)))?;
-                    return Ok(Some(super::update_service::Stopped {
-                        reason: update_session::Stop::Leave,
-                        channel: self.binding.channel,
-                        round,
-                        state_hash: restored.state.hash(),
-                    }));
-                }
                 Stage::Close => {
                     self.transport.as_ref().ok_or(Error::Binding)?;
                     let result = self
@@ -1131,26 +1086,126 @@ impl Session {
         }
         finish_write(&mut self.stage, &mut self.sending, deadline).await
     }
+    // Advance one callback at a time. A suspended receive retains its
+    // frame until validation has either staged a signature or rejected it.
+    async fn drain_peer(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<Option<super::update_service::Stopped>, Error> {
+        use super::update_service::peer_rejection;
+        use ae_channels::updates::flow::PeerKind;
+        use update_session::Phase;
+
+        fn failure(error: update_session::Error) -> Error {
+            match error {
+                e if super::update_service::retryable(&e) => Error::Timeout,
+                update_session::Error::Client(e) => Error::Client(e),
+                update_session::Error::Cache(e) => Error::Cache(e),
+                update_session::Error::Capacity => Error::Capacity,
+                e => Error::Live(Box::new(e)),
+            }
+        }
+
+        let live = self.live.as_mut().ok_or(Error::Binding)?;
+        match live.phase() {
+            Phase::Stopped => {
+                let state = live.state();
+                return Ok(Some(super::update_service::Stopped {
+                    reason: live.stopped().ok_or(Error::Binding)?,
+                    channel: live.channel(),
+                    round: state.latest_signed().map_err(|_| Error::Binding)?.0,
+                    state_hash: state.hash(),
+                }));
+            }
+            Phase::LeaveWork => {
+                live.resume_leave(deadline).await.map_err(failure)?;
+                return Ok(None);
+            }
+            Phase::Recovering => {
+                live.resume_recovery(deadline).await.map_err(failure)?;
+                return Ok(None);
+            }
+            Phase::AwaitingSignature => {
+                if live.signing_action().is_none() {
+                    // The first attempt logged the update before waiting
+                    // for client space. Resume without logging it again.
+                    match live.resume_preparation(deadline).await {
+                        Ok(_) => (),
+                        Err(e) if peer_rejection(&e) => {
+                            live.stage_recovery(2, true, PeerKind::Update, deadline)
+                                .map_err(failure)?;
+                        }
+                        Err(e) => return Err(failure(e)),
+                    }
+                    self.frame = None;
+                    return Ok(None);
+                }
+                live.deliver_signature_request(deadline)
+                    .await
+                    .map_err(failure)?;
+            }
+            Phase::Open => (),
+            _ => return Err(Error::Binding),
+        }
+
+        if self.frame.is_none() {
+            self.frame = live.forwarded_peer(deadline).await.map_err(failure)?;
+        }
+        let Some(frame) = &self.frame else {
+            self.stage = Stage::Failed;
+            return Err(Error::Peer(ae_channels::noise::session::Error::Closed));
+        };
+        if !live.current_frame(frame) {
+            return Err(Error::Binding);
+        }
+        let message = frame.message().map_err(Error::Codec)?;
+        match &message {
+            codec::Message::Inband { .. } => live
+                .incoming_message(frame, self.config.forwarding, deadline)
+                .await
+                .map_err(failure)?,
+            codec::Message::Update(_) => {
+                let conflict = if live.phase() == Phase::AwaitingSignature {
+                    true
+                } else {
+                    match live.receive(frame, deadline).await {
+                        Ok(_) => false,
+                        Err(e) if peer_rejection(&e) => true,
+                        Err(e) => return Err(failure(e)),
+                    }
+                };
+                if conflict {
+                    live.stage_recovery(2, true, PeerKind::Update, deadline)
+                        .map_err(failure)?;
+                }
+            }
+            codec::Message::UpdateError(m)
+            | codec::Message::DepositError(m)
+            | codec::Message::WithdrawError(m)
+                if m.channel_id == self.binding.channel && m.error_code == 2.into() => {}
+            _ if live.phase() == Phase::AwaitingSignature => {
+                live.postpone_forwarded(&mut self.frame).map_err(failure)?;
+            }
+            codec::Message::Leave { channel_id } => {
+                let keep = live.reports().policy().keep_running == Some(true);
+                live.receive_leave(false, channel_id, keep, deadline)
+                    .map_err(failure)?;
+            }
+            _ => live
+                .reports()
+                .log_dropped_peer(&message)
+                .map_err(|e| Error::Client(Box::new(e)))?,
+        }
+        self.frame = None;
+        Ok(None)
+    }
+
     async fn receive(&mut self, limit: RunLimit) -> Result<(), Error> {
-        let draining = self.stage == Stage::DrainPeer;
         let deadline = limit.deadline();
         if self.frame.is_none() {
-            if draining {
-                // Only consume the closed session's receive queue. Never
-                // accept new requests or hand this transport to a live owner.
-                match self.transport.as_mut().unwrap().receive(deadline).await {
-                    Ok(frame) => self.frame = Some(frame),
-                    Err(opening::Error::Closed) => {
-                        self.stage = Stage::Failed;
-                        return Err(Error::Peer(ae_channels::noise::session::Error::Closed));
-                    }
-                    Err(error) => return Err(Error::Opening(error)),
-                }
-            } else {
-                self.receive_event(limit).await?;
-                if self.frame.is_none() {
-                    return Ok(());
-                }
+            self.receive_event(limit).await?;
+            if self.frame.is_none() {
+                return Ok(());
             }
         }
         let frame = self.frame.as_ref().unwrap();
@@ -1161,17 +1216,15 @@ impl Session {
         // already validate a reestablishment request and report its result.
         // Both the acknowledgement and rejection drain earlier casts first.
         let message = frame.message().map_err(Error::Codec)?;
-        if !draining
-            && matches!(
-                (&message, self.role),
-                (codec::Message::ChannelReestablish(_), Role::Responder)
-                    | (codec::Message::ChannelReestablishAck(_), Role::Initiator)
-            )
-        {
+        if matches!(
+            (&message, self.role),
+            (codec::Message::ChannelReestablish(_), Role::Responder)
+                | (codec::Message::ChannelReestablishAck(_), Role::Initiator)
+        ) {
             self.stage = Stage::Validate;
             return Ok(());
         }
-        if !draining && self.role == Role::Responder && !self.pending_messages.is_empty() {
+        if self.role == Role::Responder && !self.pending_messages.is_empty() {
             drain_deferred(
                 &mut self.pending_messages,
                 &mut self.sending,
@@ -1249,38 +1302,6 @@ impl Session {
             }
             self.frame = None;
             self.inband_notice = None;
-        } else if draining && let codec::Message::Leave { channel_id } = &message {
-            let reports = &mut self.recovered.as_mut().unwrap().restored.reports;
-            if let ae_channels::leave::Peer::Finish { keep_open, .. } = ae_channels::leave::incoming(
-                false,
-                false,
-                *channel_id == self.binding.channel,
-                self.role,
-                reports.policy().keep_running == Some(true),
-            ) {
-                let received = reports
-                    .prepare_leave_peer(client::Direction::Received, &message)
-                    .map_err(|e| Error::Client(Box::new(e)))?;
-                // open/3 casts the acknowledgement even to a dead session,
-                // retaining only the receive history from the callback.
-                let sender = self.transport.as_ref().unwrap().sender();
-                match sender.post(&codec::Message::LeaveAck { channel_id }, deadline) {
-                    Ok(()) | Err(ae_channels::noise::session::Error::Closed) => (),
-                    Err(error) => return Err(admission_error(Error::Peer(error))),
-                }
-                reports.commit_history(received);
-                self.stage = Stage::LeaveReport { keep_open };
-            }
-            self.frame = None;
-        } else if draining {
-            self.recovered
-                .as_mut()
-                .unwrap()
-                .restored
-                .reports
-                .log_dropped_peer(&message)
-                .map_err(|e| Error::Client(Box::new(e)))?;
-            self.frame = None;
         } else {
             let name = self.waiting_state();
             self.recovered
@@ -1292,9 +1313,7 @@ impl Session {
                 .postpone(name, Input::Peer(self.frame.take().unwrap()))
                 .map_err(|_| Error::Capacity)?;
         }
-        if !draining {
-            self.arm_waiting()?;
-        }
+        self.arm_waiting()?;
         Ok(())
     }
     async fn collect(&mut self, deadline: Instant) -> Result<(), Error> {
