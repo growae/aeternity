@@ -19,6 +19,9 @@ mod failure;
 pub(super) mod history;
 #[path = "reconnect/owned.rs"]
 pub(super) mod owned;
+#[cfg(feature = "test-support")]
+#[path = "reconnect/response.rs"]
+mod response;
 #[path = "reconnect/retry.rs"]
 mod retry;
 #[cfg(feature = "test-support")]
@@ -78,6 +81,8 @@ pub(super) enum Case {
     ResponderUpdate(Proposal, bool),
     #[cfg(feature = "test-support")]
     ResponderProposal(Queued, Pause, Option<Queued>),
+    #[cfg(feature = "test-support")]
+    Response(Queued, Queued, response::Decision),
     Rollback,
 }
 
@@ -727,6 +732,7 @@ pub(super) async fn run(
         Case::ResponderDisconnect(_)
         | Case::ResponderLeave { .. }
         | Case::ResponderUpdate(..)
+        | Case::Response(..)
         | Case::ResponderProposal(..) => {
             let lease = b.channel.cache();
             failure::debug_on_restart(lease, true).await;
@@ -736,7 +742,9 @@ pub(super) async fn run(
                     .unwrap()
                     .report;
                 match case {
-                    Case::ResponderProposal(..) => policy.flags.set("message", true).unwrap(),
+                    Case::ResponderProposal(..) | Case::Response(..) => {
+                        policy.flags.set("message", true).unwrap()
+                    }
                     Case::ResponderDisconnect(Some(enabled)) => {
                         policy.flags.set("message", enabled).unwrap()
                     }
@@ -753,6 +761,14 @@ pub(super) async fn run(
                     }
                     _ => unreachable!(),
                 };
+                if matches!(case, Case::Response(_, _, response::Decision::Sign)) {
+                    // Reconnect restores the depth value with the txfee strategy.
+                    // A zero factor asks the watcher for one real confirmation.
+                    saved.options.insert(
+                        "minimum_depth".into(),
+                        ae_channels::options::Value::integer(0).encode().unwrap(),
+                    );
+                }
                 policy.write_cache(&mut saved.options).unwrap();
                 lease
                     .update_options_if_current(saved.state, saved.options, deadline())
@@ -976,6 +992,68 @@ pub(super) async fn run(
         page_results: 1,
         ..Default::default()
     };
+    #[cfg(feature = "test-support")]
+    if let Case::Response(first, second, decision) = case {
+        boxed_case(|| async {
+            let proposals = [
+                peer_proposal(first, handle, network, binding, &b).await,
+                peer_proposal(second, handle, network, binding, &b).await,
+            ];
+            let address = listener.local_addr();
+            let mut running = handle
+                .start_channel_reconnect(b, Peer::Accept(listener), bt.clone(), config, deadline())
+                .unwrap();
+            up(&mut bc, &bt).await;
+            let mut remote = ae_channels::opening::reconnect::connect(
+                address,
+                binding,
+                &admission,
+                budget.clone(),
+                Default::default(),
+                deadline(),
+            )
+            .await
+            .unwrap();
+            let open = codec::Reestablish {
+                chain_hash: &binding.chain,
+                channel_id: &binding.channel,
+                tx: &raw,
+            };
+            initial_funding::send(
+                &remote.sender(),
+                &codec::Message::ChannelReestablish(open.clone()),
+            )
+            .await;
+            assert_eq!(
+                remote.receive(deadline()).await.unwrap().message().unwrap(),
+                codec::Message::ChannelReestablishAck(open)
+            );
+            reports(&mut bc, &raw).await;
+            let session = connected(&mut running).await;
+            response::exercise(
+                handle,
+                network,
+                session,
+                &mut bc,
+                &mut remote,
+                proposals,
+                decision,
+            )
+            .await;
+            remote.shutdown().await;
+            drop(a);
+        })
+        .await;
+        manager.shutdown().await;
+        within(async {
+            while admission.admitted().unwrap() != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert_eq!(budget.available(), (8 << 20, 8 << 20));
+        return;
+    }
     #[cfg(feature = "test-support")]
     if let Case::ResponderDisconnect(_)
     | Case::ResponderLeave { .. }
