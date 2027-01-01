@@ -157,6 +157,11 @@ impl Session {
                     let payload =
                         client::signed_payload(signed).map_err(|e| Error::Client(Box::new(e)))?;
                     let notice = p.notice.then(|| "keep_running".into());
+                    // A terminating owner can use the reserved leave, died and
+                    // debug slots. A continuing responder keeps its normal limit.
+                    if self.driver_active && !p.keep_open {
+                        self.established.reports.release_exit_slots();
+                    }
                     // The report stages its own eviction until delivery.
                     // Only a successful cache commit can add the close row.
                     self.established

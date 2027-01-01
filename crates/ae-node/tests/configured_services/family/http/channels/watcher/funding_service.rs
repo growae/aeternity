@@ -800,6 +800,7 @@ async fn run_inner(
             | Case::MutualDepthTimeout
             | Case::Leave(
                 leave::Case::Pair(_)
+                    | leave::Case::UnreadPair(_)
                     | leave::Case::TerminalCapacity
                     | leave::Case::TerminalDelivery
                     | leave::Case::Simultaneous
@@ -937,6 +938,8 @@ async fn run_inner(
             leave::Case::KeepResponder
                 | leave::Case::HistoryCapacity(_)
                 | leave::Case::Pair(false)
+                | leave::Case::UnreadPair(false)
+                | leave::Case::UnreadResponder
                 | leave::Case::TerminalDelivery
         ) | Case::FundingTermination(funding_termination::Case::PeerAwaitingCreated)
             | Case::RetirementOverlap(false)

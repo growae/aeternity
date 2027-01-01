@@ -533,8 +533,20 @@ impl Session {
                     let restored = self.recovered.take().unwrap().restored;
                     let sender = self.transport.as_ref().unwrap().sender();
                     let deadline = limit.deadline();
+                    let channel = &self.binding.channel;
+                    let earlier = async {
+                        drain_deferred(
+                            &mut self.pending_messages,
+                            &mut self.sending,
+                            &sender,
+                            channel,
+                            deadline,
+                        )
+                        .await
+                        .is_ok()
+                    };
                     close
-                        .terminate(restored.reports, &sender, &self.binding.channel, deadline)
+                        .terminate_after(restored.reports, &sender, channel, deadline, earlier)
                         .await;
                     self.retire_waiting(deadline).await;
                     drop((restored.owner, restored.inbox));
@@ -1023,9 +1035,18 @@ impl Session {
         if frame.generation() != self.transport.as_ref().unwrap().sender().generation() {
             return Err(Error::Binding);
         }
-        // Earlier client casts to the accepted responder session must
-        // precede either the acknowledgement or a rejection. Hold the
-        // first frame and any outstanding receipt across interruptions.
+        // A queued cast orders the reply on the wire. The local FSM can
+        // already validate a reestablishment request and report its result.
+        // Both the acknowledgement and rejection drain earlier casts first.
+        let message = frame.message().map_err(Error::Codec)?;
+        if matches!(
+            (&message, self.role),
+            (codec::Message::ChannelReestablish(_), Role::Responder)
+                | (codec::Message::ChannelReestablishAck(_), Role::Initiator)
+        ) {
+            self.stage = Stage::Validate;
+            return Ok(());
+        }
         if self.role == Role::Responder && !self.pending_messages.is_empty() {
             drain_deferred(
                 &mut self.pending_messages,
@@ -1035,15 +1056,6 @@ impl Session {
                 deadline,
             )
             .await?;
-        }
-        let message = frame.message().map_err(Error::Codec)?;
-        if matches!(
-            (&message, self.role),
-            (codec::Message::ChannelReestablish(_), Role::Responder)
-                | (codec::Message::ChannelReestablishAck(_), Role::Initiator)
-        ) {
-            self.stage = Stage::Validate;
-            return Ok(());
         }
         // aesc_fsm:handle_common_event_ consumes a straggling conflict before
         // the reconnect state's postpone rule. No operation is waiting for

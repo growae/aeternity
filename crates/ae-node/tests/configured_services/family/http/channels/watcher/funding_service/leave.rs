@@ -8,15 +8,25 @@ use ae_node::channels::{
     update_session::{Phase, Session, Stop},
     updates::Block,
 };
+#[cfg(feature = "test-support")]
+#[derive(Clone, Copy)]
+pub(super) enum Pressure {
+    Peer,
+    Mailbox,
+    Bytes,
+}
 #[derive(Clone, Copy)]
 pub(super) enum Case {
     Pair(bool),
+    UnreadPair(bool),
+    UnreadResponder,
     Simultaneous,
     WrongAck(bool),
     #[cfg(feature = "test-support")]
     Blocked {
         ack: bool,
         report_error: bool,
+        pressure: Pressure,
     },
     PostponeCommands,
     SoloClose,
@@ -235,13 +245,39 @@ pub(super) async fn run(
     #[cfg(feature = "test-support")] gate: Option<&Budget>,
 ) {
     #[cfg(feature = "test-support")]
-    if let Case::Blocked { ack, report_error } = case {
-        return boxed_case(|| blocked::check(handle, gate.unwrap(), (a, b), ac, ack, report_error))
-            .await;
+    if let Case::Blocked {
+        ack,
+        report_error,
+        pressure,
+    } = case
+    {
+        return boxed_case(|| {
+            blocked::check(
+                handle,
+                gate.unwrap(),
+                (a, b),
+                ac,
+                ack,
+                report_error,
+                pressure,
+            )
+        })
+        .await;
     }
+    if let Case::UnreadResponder = case {
+        return boxed_case(|| unread::keep_open(handle, a, b, bc)).await;
+    }
+    let unread = matches!(case, Case::UnreadPair(_));
+    let case = if let Case::UnreadPair(caller) = case {
+        unread::fill(&mut a.reports).await;
+        unread::fill(&mut b.reports).await;
+        Case::Pair(caller)
+    } else {
+        case
+    };
     let prior = |session: &client::Session| {
         session
-            .history(64, None, None)
+            .history(if unread { 128 } else { 64 }, None, None)
             .into_iter()
             .cloned()
             .collect::<Vec<_>>()
@@ -281,8 +317,13 @@ pub(super) async fn run(
         case,
         Case::Pair(_) | Case::AfterUpdate | Case::TerminalCapacity | Case::TerminalDelivery
     ) {
-        let mut a = handle.start_channel_updates(a, Default::default()).unwrap();
-        let mut b = handle.start_channel_updates(b, Default::default()).unwrap();
+        let config = if unread {
+            unread::config()
+        } else {
+            service::Config::default()
+        };
+        let mut a = handle.start_channel_updates(a, config.clone()).unwrap();
+        let mut b = handle.start_channel_updates(b, config).unwrap();
         let (raw, round) = if matches!(case, Case::AfterUpdate) {
             a.handle
                 .update(
@@ -325,7 +366,39 @@ pub(super) async fn run(
         };
         // Keep leave queued during shutdown so its cost counts alongside
         // the final died message and the snapshot of the pre-died history.
-        assert_eq!(stopped(&mut a, round).await, stopped(&mut b, round).await);
+        if unread {
+            use ae_channels::noise::Role;
+            // Capture retirement independently of the leave command ticket.
+            // A slow baseline can finish after we drain, before asserting order.
+            let until = Instant::now() + Duration::from_secs(2);
+            let (left, right) = tokio::join!(a.finish(until), b.finish(until));
+            let closed = (!from_a.is_running(), !from_b.is_running());
+            let removed = [Role::Initiator, Role::Responder]
+                .map(|role| handle.channel_by_role(channel, role).unwrap().is_none());
+            let finished = (left.is_ok(), right.is_ok());
+            unread::drain(&mut ac, channel).await;
+            unread::drain(&mut bc, channel).await;
+            for (owner, result) in [(&mut a, left), (&mut b, right)] {
+                let outcome = match result {
+                    Err(service::Error::Timeout) => owner.finish(deadline()).await.unwrap(),
+                    other => other.unwrap(),
+                };
+                let service::Outcome::Stopped(state) = outcome else {
+                    panic!("expected terminal leave")
+                };
+                assert_eq!(state.reason, Stop::Leave);
+                assert_eq!(state.channel, channel);
+                assert_eq!(state.round, round.into());
+                assert_eq!(state.state_hash, initial.hash());
+            }
+            assert_eq!(
+                (closed, removed, finished),
+                ((true, true), [true, true], (true, true)),
+                "before either client drained"
+            );
+        } else {
+            assert_eq!(stopped(&mut a, round).await, stopped(&mut b, round).await);
+        }
         report(&mut ac, &raw, false).await;
         report(&mut bc, &raw, !a_called).await;
         for (receiver, called, funding) in [
@@ -632,6 +705,135 @@ pub(super) async fn run(
     b.shutdown().await;
 }
 
+mod unread {
+    use super::*;
+    use ae_channels::noise::Role;
+
+    #[tokio::test]
+    async fn initiator_leave_retires_both_owners_before_clients_drain() {
+        super::super::run(super::super::Case::Leave(Case::UnreadPair(true))).await;
+    }
+
+    #[tokio::test]
+    async fn responder_leave_with_keep_running_notice_still_retires_both_owners() {
+        super::super::run(super::super::Case::Leave(Case::UnreadPair(false))).await;
+    }
+
+    #[tokio::test]
+    async fn continuing_responder_keeps_ordinary_mailbox_capacity_on_leave() {
+        super::super::run(super::super::Case::Leave(Case::UnreadResponder)).await;
+    }
+
+    pub(super) fn config() -> service::Config {
+        service::Config {
+            operation_timeout: Duration::from_millis(100),
+            ..Default::default()
+        }
+    }
+
+    pub(super) async fn fill(session: &mut client::Session) {
+        session.change_log_keep(128).unwrap();
+        for n in 0..32 {
+            assert!(
+                session
+                    .report("info", Payload::Info(n.to_string()), None, deadline())
+                    .await
+                    .unwrap()
+            );
+        }
+        // Ordinary delivery must not consume a slot reserved for exit.
+        assert!(matches!(
+            session
+                .report(
+                    "info",
+                    Payload::Info("probe".into()),
+                    None,
+                    Instant::now() + Duration::from_millis(40)
+                )
+                .await,
+            Err(client::Error::Timeout)
+        ));
+    }
+
+    pub(super) async fn drain(client: &mut Receiver, channel: [u8; 32]) {
+        for n in 0..32 {
+            let item = client.recv(deadline()).await.unwrap().message;
+            assert_eq!(item.channel, Some(channel));
+            assert_eq!(item.tag, "info");
+            assert_eq!(item.info, Payload::Info(n.to_string()));
+        }
+    }
+
+    pub(super) async fn keep_open(
+        node: &node::Handle,
+        a: Established,
+        mut b: Established,
+        mut client: Receiver,
+    ) {
+        let channel = b.channel.id();
+        let state = b.channel.negotiation().ledger_snapshot();
+        let signed = state.latest_signed().unwrap().1.encode();
+        let sender = b.channel.sender().unwrap().clone();
+        let remote = a.channel.sender().unwrap().clone();
+        fill(&mut b.reports).await;
+        let mut a = a.updates(node, Default::default()).unwrap();
+        let mut b = node.start_channel_updates(b, config()).unwrap();
+        remote
+            .post(
+                &codec::Message::Leave {
+                    channel_id: &channel,
+                },
+                deadline(),
+            )
+            .unwrap();
+        assert!(matches!(
+            peer(&mut a).await.message().unwrap(),
+            codec::Message::LeaveAck { channel_id } if channel_id == channel
+        ));
+        // The ack precedes the leave report. This owner stays open, so
+        // ordinary delivery waits for the client across operation deadlines.
+        let mut handoff = b.handle.handoff(deadline()).unwrap();
+        assert!(matches!(
+            handoff
+                .wait(Instant::now() + Duration::from_millis(300))
+                .await,
+            Err(service::CommandError::Timeout)
+        ));
+        assert!(sender.is_running());
+        assert!(
+            node.channel_by_role(channel, Role::Responder)
+                .unwrap()
+                .is_some()
+        );
+        drain(&mut client, channel).await;
+        report(&mut client, &signed, true).await;
+        handoff.wait(deadline()).await.unwrap();
+        let mut open = b
+            .finish(deadline())
+            .await
+            .unwrap()
+            .into_handoff()
+            .unwrap()
+            .session;
+        assert_eq!(open.phase(), Phase::Open);
+        assert_eq!(open.state().hash(), state.hash());
+        let cached = open.cache().fetch(deadline()).await.unwrap();
+        assert_eq!(cached.state.latest_signed().unwrap().1.encode(), signed);
+        let history = open.reports().history(128, None, None);
+        let rows: Vec<_> = history
+            .iter()
+            .filter(|r| matches!(r.entry.tag.as_str(), "leave" | "leave_ack" | "close"))
+            .map(|r| (r.entry.operation.as_str(), r.entry.tag.as_str()))
+            .collect();
+        assert_eq!(rows, [("rpt", "leave"), ("rcv", "leave")]);
+        // A second full mailbox catches a leaked exit reservation even
+        // if scheduling masked it during the handoff.
+        fill(open.reports()).await;
+        drain(&mut client, channel).await;
+        tokio::join!(a.shutdown(), open.shutdown());
+    }
+}
+
 #[cfg(feature = "test-support")]
 mod blocked {
     use super::*;
@@ -652,20 +854,88 @@ mod blocked {
         reject(false, true).await;
     }
 
+    #[tokio::test]
+    async fn mismatched_leave_ack_retires_before_client_drains_error() {
+        run_blocked(true, true, Pressure::Mailbox).await;
+    }
+
+    #[tokio::test]
+    async fn mismatched_leave_ack_retires_before_client_drains_with_error_muted() {
+        run_blocked(true, false, Pressure::Mailbox).await;
+    }
+
     async fn reject(ack: bool, report_error: bool) {
-        let case = super::super::Case::Leave(Case::Blocked { ack, report_error });
+        run_blocked(ack, report_error, Pressure::Peer).await;
+    }
+
+    #[tokio::test]
+    async fn mismatched_leave_ack_retires_while_client_retains_all_message_bytes() {
+        run_blocked(true, true, Pressure::Bytes).await;
+    }
+
+    async fn run_blocked(ack: bool, report_error: bool, pressure: Pressure) {
+        let case = super::super::Case::Leave(Case::Blocked {
+            ack,
+            report_error,
+            pressure,
+        });
         boxed_case(|| super::super::run_inner(case, Some(Role::Initiator))).await;
     }
 
     pub(super) async fn check(
         node: &node::Handle,
         budget: &Budget,
-        (a, b): (Established, Established),
+        (mut a, b): (Established, Established),
         mut client: Receiver,
         ack: bool,
         report_error: bool,
+        pressure: Pressure,
     ) {
         let channel = a.channel.id();
+        let mut config = service::Config::default();
+        let full_client = !matches!(pressure, Pressure::Peer);
+        let mut retained = Vec::new();
+        if full_client {
+            config.operation_timeout = Duration::from_millis(40);
+            if matches!(pressure, Pressure::Bytes) {
+                // Reading an envelope returns its queue slot. Keeping the
+                // envelope holds the byte permits until the client drops it.
+                a.reports.change_log_keep(4).unwrap();
+                for _ in 0..16 {
+                    let bytes = (1 << 20) - "info".len() - 256;
+                    let value = Payload::Info("x".repeat(bytes));
+                    assert!(
+                        a.reports
+                            .report("info", value, None, deadline())
+                            .await
+                            .unwrap()
+                    );
+                    retained.push(client.recv(deadline()).await.unwrap());
+                }
+                a.reports.change_log_keep(64).unwrap();
+            } else {
+                for n in 0..32 {
+                    assert!(
+                        a.reports
+                            .report("info", Payload::Info(n.to_string()), None, deadline())
+                            .await
+                            .unwrap()
+                    );
+                }
+            }
+            // The probe must time out on the selected resource.
+            assert!(matches!(
+                a.reports
+                    .report(
+                        "info",
+                        Payload::Info("probe".into()),
+                        None,
+                        Instant::now() + config.operation_timeout
+                    )
+                    .await,
+                Err(client::Error::Timeout)
+            ));
+        }
         let prior = a
             .reports
             .history(64, None, None)
@@ -675,7 +945,7 @@ mod blocked {
         let local = a.channel.sender().unwrap().clone();
         let remote = b.channel.sender().unwrap().clone();
         let mut b = b.updates(node, Default::default()).unwrap();
-        let mut owner = node.start_channel_updates(a, Default::default()).unwrap();
+        let mut owner = node.start_channel_updates(a, config).unwrap();
         assert!(
             node.channel_by_role(channel, Role::Initiator)
                 .unwrap()
@@ -703,8 +973,10 @@ mod blocked {
             }
         })
         .await;
-        let held = budget.hold_all_but_one_outgoing_credit();
-        assert_eq!(budget.available().1, 1);
+        let held = (!full_client).then(|| budget.hold_all_but_one_outgoing_credit());
+        if held.is_some() {
+            assert_eq!(budget.available().1, 1);
+        }
         let mut wrong = channel;
         wrong[0] ^= 1;
         let message = if ack {
@@ -712,26 +984,68 @@ mod blocked {
         } else {
             codec::Message::Leave { channel_id: &wrong }
         };
-        remote.post(&message, deadline()).unwrap();
+        let mut received = None;
+        let mut retired = false;
+        if full_client {
+            let ticket = remote.try_send(&message, deadline()).unwrap();
+            tokio::time::timeout_at(deadline(), ticket.wait())
+                .await
+                .unwrap()
+                .unwrap();
+            // aesc_fsm:maybe_send_rpt/3 sends to the local mailbox without
+            // waiting for its reader. Do not consume a single report until
+            // after observing the peer and the first retirement deadline.
+            let until = Instant::now() + Duration::from_millis(800);
+            received = tokio::time::timeout_at(until, peer(&mut b))
+                .await
+                .ok()
+                .map(|frame| frame.bytes().to_vec());
+            retired = tokio::time::timeout_at(until, async {
+                while local.is_running()
+                    || node
+                        .channel_by_role(channel, Role::Initiator)
+                        .unwrap()
+                        .is_some()
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .is_ok();
+            // Even a late baseline can now deliver its terminal messages
+            // and release both owners before the ordering assertion.
+            if matches!(pressure, Pressure::Bytes) {
+                assert_eq!(retained.len(), 16);
+                drop(retained);
+            } else {
+                unread::drain(&mut client, channel).await;
+            }
+        } else {
+            remote.post(&message, deadline()).unwrap();
+        }
         let count = 2 + usize::from(report_error);
         let mut reports = Vec::with_capacity(count);
         let until = Instant::now() + Duration::from_secs(3);
-        let timely = tokio::time::timeout_at(until, async {
-            // Zero available means the writer is waiting for the rest of
-            // the error frame's bytes, even with the local error muted.
-            while budget.available().1 != 0 {
-                tokio::task::yield_now().await;
-            }
-            while reports.len() < count {
-                let Ok(report) = client.recv(until).await else {
-                    return false;
-                };
-                reports.push(report);
-            }
-            budget.available().1 == 0
-        })
-        .await
-        .unwrap_or(false);
+        let timely = if full_client {
+            received.is_some() && retired
+        } else {
+            tokio::time::timeout_at(until, async {
+                // Zero available means the writer is waiting for the rest of
+                // the error frame's bytes, even with the local error muted.
+                while budget.available().1 != 0 {
+                    tokio::task::yield_now().await;
+                }
+                while reports.len() < count {
+                    let Ok(report) = client.recv(until).await else {
+                        return false;
+                    };
+                    reports.push(report);
+                }
+                budget.available().1 == 0
+            })
+            .await
+            .unwrap_or(false)
+        };
         let early = reports.len();
         // Let a failing implementation drain too, then report the ordering failure.
         drop(held);
@@ -742,7 +1056,11 @@ mod blocked {
         })
         .encode(Default::default())
         .unwrap();
-        assert_eq!(peer(&mut b).await.bytes(), expected.as_slice());
+        let received_before_drain = received.is_some();
+        match received {
+            Some(actual) => assert_eq!(actual, expected),
+            None => assert_eq!(peer(&mut b).await.bytes(), expected.as_slice()),
+        }
         assert!(matches!(
             owner.finish(deadline()).await,
             Err(service::Error::ProtocolError)
@@ -822,9 +1140,16 @@ mod blocked {
             }
         })
         .await;
-        assert!(
-            timely,
-            "received {early} of {count} local reports before peer credit release"
-        );
+        if full_client {
+            assert!(
+                timely,
+                "before draining the client, peer error received = {received_before_drain}, owner retired = {retired}"
+            );
+        } else {
+            assert!(
+                timely,
+                "received {early} of {count} local reports before peer credit release"
+            );
+        }
     }
 }

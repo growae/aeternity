@@ -42,7 +42,7 @@ impl Gate {
         (session, (Self { pause, release }, Driver { done, worker }))
     }
 
-    pub(super) async fn park(self) -> Parked {
+    pub(in super::super::super) async fn park(self) -> Parked {
         let (notify, parked) = oneshot::channel();
         self.pause.send(notify).unwrap();
         timeout(LIMIT, parked).await.unwrap().unwrap();
@@ -52,11 +52,11 @@ impl Gate {
     }
 }
 
-pub(super) struct Parked {
+pub(in super::super::super) struct Parked {
     release: mpsc::Sender<()>,
 }
 impl Parked {
-    pub(super) fn release(self) {
+    pub(in super::super::super) fn release(self) {
         self.release.send(()).unwrap();
     }
 }

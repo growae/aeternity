@@ -679,9 +679,9 @@ impl Session {
     pub(super) fn retire_with<T, F: Future<Output = T>>(
         mut self,
         timeout: std::time::Duration,
-        deliver: impl FnOnce(client::Session) -> F,
+        deliver: impl FnOnce(client::Session, Option<&'static str>) -> F,
     ) -> impl Future<Output = T> {
-        let close = self
+        let mut close = self
             .take_reconnect_close()
             .or(self.update_close.take())
             .or(self.terminal_close.take());
@@ -692,17 +692,24 @@ impl Session {
         } = self.established;
         async move {
             let registration = reports.begin_retirement();
+            let error_report = close.as_mut().and_then(client::PeerClose::take_exit_report);
+            if error_report.is_some() {
+                reports.release_exit_slots();
+            }
             let deadline = Instant::now() + timeout;
             let send = async {
                 if let Some(mut close) = close {
                     let _ = close.send_live(&mut channel, deadline).await;
                 }
             };
-            let delivery = deliver(reports);
+            let delivery = deliver(reports, error_report);
             tokio::pin!(delivery);
             // Only the session close waits for the peer write. Keep both
             // paths owned and share the first retirement deadline.
-            let (_, result) = tokio::join!(send, tokio::time::timeout_at(deadline, &mut delivery));
+            // Poll client delivery first, without making the peer wait for
+            // receipt or for the client's byte budget to become available.
+            let (result, _) =
+                tokio::join!(biased; tokio::time::timeout_at(deadline, &mut delivery),send);
             drop(registration);
             match result {
                 Ok(output) => {
@@ -1518,7 +1525,7 @@ impl Session {
     async fn publish_terminal_error(&mut self, deadline: Instant) -> Result<(), Error> {
         let close = self.terminal_close.as_mut().ok_or(Error::Phase)?;
         close
-            .publish(&mut self.established.reports, deadline)
+            .prepare_exit(&mut self.established.reports, self.driver_active, deadline)
             .await
             .map_err(|e| Error::Client(Box::new(e)))?;
         if !self.driver_active {
@@ -1536,7 +1543,7 @@ impl Session {
             // Retain the cast for retire_with so a slow write cannot delay
             // the client's died and debug reports.
             close
-                .publish(&mut self.established.reports, deadline)
+                .prepare_exit(&mut self.established.reports, self.driver_active, deadline)
                 .await
                 .map_err(|e| Error::Client(Box::new(e)))?;
             return Err(Error::ChannelId);

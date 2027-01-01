@@ -8,6 +8,7 @@ use std::{future::Future, pin::Pin};
 enum Stage {
     Log,
     Report,
+    Retiring,
     Send,
     Done,
 }
@@ -35,6 +36,32 @@ impl PeerClose {
         }
         Ok(())
     }
+    // A direct caller can retry a timed-out notification. A driver
+    // committing to exit instead hands both deliveries to retirement.
+    pub(in crate::channels) async fn prepare_exit(
+        &mut self,
+        reports: &mut Session,
+        driver_active: bool,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        if !driver_active {
+            return self.publish(reports, deadline).await;
+        }
+        self.begin(reports)?;
+        if matches!(self.stage, Stage::Report) {
+            self.stage = Stage::Retiring;
+        }
+        Ok(())
+    }
+
+    pub(in crate::channels) fn take_exit_report(&mut self) -> Option<&'static str> {
+        if !matches!(self.stage, Stage::Retiring) {
+            return None;
+        }
+        self.stage = Stage::Send;
+        Some(self.reason)
+    }
+
     // Retry the local notification independently before making
     // the bounded best-effort peer send. Preserve both stages across waits.
     pub(in crate::channels) async fn publish(
@@ -55,15 +82,30 @@ impl PeerClose {
     // snapshots the log. Only closing the session waits for the physical
     // write. Keep the client and peer paths independent until that point.
     pub(in crate::channels) async fn terminate(
+        self,
+        reports: Session,
+        sender: &session::Sender,
+        channel: &[u8; 32],
+        deadline: Instant,
+    ) {
+        self.terminate_after(reports, sender, channel, deadline, std::future::ready(true))
+            .await;
+    }
+    pub(in crate::channels) async fn terminate_after(
         mut self,
         mut reports: Session,
         sender: &session::Sender,
         channel: &[u8; 32],
         deadline: Instant,
+        earlier: impl Future<Output = bool>,
     ) {
         let reason = ExitReason::Error(self.reason.into());
         reports.release_exit_slots();
-        let send = self.send_published(sender, channel, deadline);
+        let send = async {
+            if earlier.await {
+                let _ = self.send_published(sender, channel, deadline).await;
+            }
+        };
         let _ = tokio::join!(send, reports.terminate(reason, deadline));
     }
     fn peer_error<'a>(&self, channel: &'a [u8; 32]) -> codec::Message<'a> {

@@ -30,6 +30,10 @@ pub(super) enum Case {
     Pair,
     SocketPressure(bool),
     AttachedMessages(u8),
+    #[cfg(feature = "test-support")]
+    AttachedReject,
+    #[cfg(feature = "test-support")]
+    AttachedResume,
     AttachedSolo(Solo),
     #[cfg(feature = "test-support")]
     Pressure(ae_channels::noise::Role),
@@ -64,6 +68,22 @@ pub(super) enum Case {
 }
 
 impl Case {
+    fn interrupted_attachment(self) -> bool {
+        #[cfg(feature = "test-support")]
+        if matches!(self, Self::AttachedResume) {
+            return true;
+        }
+        false
+    }
+
+    fn attached_rejection(self) -> bool {
+        #[cfg(feature = "test-support")]
+        if matches!(self, Self::AttachedReject) {
+            return true;
+        }
+        false
+    }
+
     fn ack_exception(self) -> Option<(bool, bool)> {
         match self {
             Self::DecodeBytes(_) | Self::LostChannel => Some((true, true)),
@@ -294,6 +314,10 @@ pub(super) async fn run(
         Case::DecodeAckPolicy { info, debug } => {
             failure::reports_on_restart(a.channel.cache(), true, info, debug).await
         }
+        #[cfg(feature = "test-support")]
+        Case::AttachedReject | Case::AttachedResume => {
+            failure::debug_on_restart(b.channel.cache(), true).await
+        }
         Case::BadRequest => failure::debug_on_restart(b.channel.cache(), true).await,
         #[cfg(feature = "test-support")]
         Case::ResponderDisconnect => failure::debug_on_restart(b.channel.cache(), true).await,
@@ -404,7 +428,10 @@ pub(super) async fn run(
         return;
     }
     let raw = a.restored.state.latest_signed().unwrap().1.encode();
-    if matches!(case, Case::AttachedMessages(_) | Case::AttachedSolo(_)) {
+    if case.attached_rejection()
+        || case.interrupted_attachment()
+        || matches!(case, Case::AttachedMessages(_) | Case::AttachedSolo(_))
+    {
         drop((a, ac));
         boxed_case(|| attached_messages(handle, database, network, binding, (b, bc), raw, case))
             .await;
@@ -1519,6 +1546,10 @@ async fn attached_messages(
     };
     let (count, solo) = match case {
         Case::AttachedMessages(n) => (n, None),
+        #[cfg(feature = "test-support")]
+        Case::AttachedReject => (1, None),
+        #[cfg(feature = "test-support")]
+        Case::AttachedResume => (3, None),
         Case::AttachedSolo(s) => (3, Some(s)),
         _ => unreachable!(),
     };
@@ -1656,7 +1687,8 @@ async fn attached_messages(
         config.queued_messages = 1;
     }
     #[cfg(feature = "test-support")]
-    let (mut local, queued) = if matches!(solo, Some(Solo::Closing(Arrival::Reports(case))) if case.queued())
+    let (mut local, queued) = if case.interrupted_attachment()
+        || matches!(solo, Some(Solo::Closing(Arrival::Reports(case))) if case.queued())
     {
         let (session, gate) = closing::reports::Gate::spawn(local.unwrap(), budget.clone(), config);
         (session, Some(gate))
@@ -1681,7 +1713,9 @@ async fn attached_messages(
         channel_id: &binding.channel,
         // If the retired frame is ever validated it cannot pass as
         // the direct peer's valid request, even with the same binding.
-        tx: if matches!(
+        tx: if case.attached_rejection() {
+            b"malformed"
+        } else if matches!(
             solo,
             Some(Solo::Closing(
                 Arrival::Replace | Arrival::ReplaceEmpty | Arrival::DirectFirst
@@ -1852,6 +1886,55 @@ async fn attached_messages(
     for n in 0..count {
         assert!(matches!(send(n).wait(deadline()).await, Ok(Reply::Done)));
     }
+    #[cfg(feature = "test-support")]
+    if case.interrupted_attachment() {
+        let (gate, driver) = queued.unwrap();
+        let parked = gate.park().await;
+        assert_eq!(budget.available().1, 8 << 20);
+        route.await.unwrap();
+        let result = Box::pin(interrupted_attachment(
+            (&budget, || parked.release()),
+            running,
+            client,
+            (binding, &raw),
+            (responder, initiator),
+            peer,
+        ))
+        .await;
+        manager.shutdown().await;
+        within(async {
+            while admission.admitted().unwrap() != 0 || budget.available() != (8 << 20, 8 << 20) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        driver.join().await;
+        result.expect("cached responder resumption");
+        return;
+    }
+    #[cfg(feature = "test-support")]
+    if case.attached_rejection() {
+        let held = budget.hold_all_but_one_outgoing_credit();
+        route.await.unwrap();
+        let result = Box::pin(queued_rejection(
+            (&budget, held),
+            running,
+            client,
+            binding,
+            (responder, initiator),
+            peer,
+        ))
+        .await;
+        manager.shutdown().await;
+        within(async {
+            while admission.admitted().unwrap() != 0 || budget.available() != (8 << 20, 8 << 20) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        result.expect("cached responder terminal delivery");
+        return;
+    }
     let mut live = None;
     let mut expected = count;
     if let Some(mode) = solo {
@@ -2020,4 +2103,229 @@ async fn attached_messages(
     session.shutdown().await;
     drop(peer);
     manager.shutdown().await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn restored_attached_rejection_reports_while_an_earlier_message_waits_for_credit() {
+    super::run(super::Case::Reconnect(Case::AttachedReject)).await;
+}
+
+#[cfg(feature = "test-support")]
+async fn queued_rejection(
+    (budget, held): (&Budget, tokio::sync::OwnedSemaphorePermit),
+    mut running: owner::Running,
+    mut client: Receiver,
+    binding: Binding,
+    (responder, initiator): ([u8; 32], [u8; 32]),
+    mut peer: ae_channels::noise::connection::Connection,
+) -> Result<(), &'static str> {
+    use ae_node::channels::client::{Error, Event, ExitReason, HistoryValue};
+    const REASON: &str = "invalid_reestablish";
+
+    // The blocked reservation consumes the final byte. Do not mistake an
+    // unpolled route or an unread report for evidence of delivery ordering.
+    let barrier = tokio::time::timeout(Duration::from_secs(3), async {
+        while budget.available().1 != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let until = Instant::now() + Duration::from_secs(3);
+    let mut reports = Vec::new();
+    for _ in 0..3 {
+        let Ok(received) = client.recv(until).await else {
+            break;
+        };
+        reports.push(received.message);
+    }
+    let before_release = budget.available().1;
+    drop(held);
+
+    // Always release the gate and collect both frames and the owner outcome,
+    // including on the parent where the report deadline is expected to elapse.
+    let first = peer.receive(deadline()).await;
+    let error = peer.receive(deadline()).await;
+    let eof = peer.receive(deadline()).await;
+    failure::failed(&mut running, Some(REASON)).await;
+    let mut expected = vec![0x60];
+    expected.extend(binding.channel);
+    expected.extend(responder);
+    expected.extend(initiator);
+    expected.extend([0, 1, 0]);
+    assert_eq!(first.unwrap().bytes(), expected.as_slice());
+    let mut generic = vec![0x61];
+    generic.extend(binding.channel);
+    generic.extend((REASON.len() as u16).to_be_bytes());
+    generic.extend(REASON.as_bytes());
+    assert_eq!(error.unwrap().bytes(), generic.as_slice());
+    assert!(
+        matches!(eof, Err(ae_channels::noise::connection::Error::Io(e))
+        if e.kind() == std::io::ErrorKind::UnexpectedEof)
+    );
+    barrier.map_err(|_| "the earlier cast never waited for outgoing credit")?;
+    assert_eq!(before_release, 0);
+    let [report, died, debug] = reports.as_slice() else {
+        return Err("cached rejection reports stalled behind the earlier attached cast");
+    };
+    assert!(reports.iter().all(|r| r.channel == Some(binding.channel)));
+    assert_eq!(report.tag, "error");
+    assert_eq!(report.info, Payload::Info(REASON.into()));
+    assert_eq!(died.tag, "info");
+    assert_eq!(died.info, Payload::Died(ExitReason::Error(REASON.into())));
+    assert_eq!(debug.tag, "debug");
+    let Payload::Log(rows) = &debug.info else {
+        return Err("missing terminal log");
+    };
+    let tags = rows
+        .iter()
+        .map(|r| (r.entry.operation.as_str(), r.entry.tag.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        tags,
+        [
+            ("rpt", "error"),
+            ("evt", "close"),
+            ("snd", "inband_msg"),
+            ("snd", "inband_msg"),
+            ("rpt", "info")
+        ]
+    );
+    assert_eq!(rows[0].entry.value.as_report().unwrap().info, report.info);
+    assert_eq!(
+        *rows[1].entry.value,
+        HistoryValue::Event(Event::CloseError(REASON.into()))
+    );
+    // The existing harness also sends 255 before attachment. That call is
+    // logged, but only the later payload 0 can reach this session.
+    for (index, info) in [(2, 0), (3, 255)] {
+        *expected.last_mut().unwrap() = info;
+        assert!(
+            matches!(rows[index].entry.value.as_ref(), HistoryValue::Peer(m)
+            if m.encoded().unwrap() == expected)
+        );
+    }
+    assert!(matches!(
+        rows[4].entry.value.as_report().unwrap().info,
+        Payload::FsmUp(_)
+    ));
+    assert!(matches!(client.recv(deadline()).await, Err(Error::Closed)));
+    Ok(())
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn restored_attached_acceptance_reports_before_an_interrupted_cast_finishes() {
+    super::run(super::Case::Reconnect(Case::AttachedResume)).await;
+}
+
+#[cfg(feature = "test-support")]
+async fn interrupted_attachment(
+    (budget, release): (&Budget, impl FnOnce()),
+    mut running: owner::Running,
+    mut client: Receiver,
+    (binding, raw): (Binding, &[u8]),
+    (responder, initiator): ([u8; 32], [u8; 32]),
+    mut peer: ae_channels::noise::connection::Connection,
+) -> Result<(), &'static str> {
+    use ae_node::channels::client::HistoryValue;
+    // The driver is parked with two empty slots and a full byte budget.
+    // Detect admission independently of the channel_reestablished report.
+    let full = 8 << 20;
+    let admitted = tokio::time::timeout(Duration::from_secs(3), async {
+        while budget.available().1 == full {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let early = client
+        .recv(Instant::now() + Duration::from_secs(3))
+        .await
+        .ok();
+    running.stop();
+    let owner::Outcome::Interrupted {
+        session,
+        error: owner::Error::Stopped,
+    } = running.finish(deadline()).await.unwrap()
+    else {
+        panic!("a valid request blocked before its ACK must remain resumable");
+    };
+    let retained = budget.available().1 < full;
+    let mut owner = Some(*session);
+    assert!(matches!(
+        owner::Session::resume_retained(&mut owner, Instant::now()),
+        Err(owner::Error::Timeout)
+    ));
+    // Observe the first physical frame while the owner still holds its
+    // original ticket. Resuming cannot send that queue head a second time.
+    release();
+    let check_frame = |frame: &ae_channels::noise::connection::Frame, n: u8| {
+        assert!(
+            matches!(frame.message().unwrap(), codec::Message::Inband { channel_id, from, to, info }
+                if channel_id == binding.channel && from == responder && to == initiator && info == [n])
+        );
+    };
+    let first = peer.receive(deadline()).await.unwrap();
+    check_frame(&first, 0);
+    running = owner.take().unwrap().resume(deadline()).unwrap();
+    for n in 1..3 {
+        let frame = peer.receive(deadline()).await.unwrap();
+        check_frame(&frame, n);
+    }
+    let ack = peer.receive(deadline()).await.unwrap();
+    assert!(matches!(
+        ack.message().unwrap(), codec::Message::ChannelReestablishAck(body)
+            if body.chain_hash == binding.chain && body.channel_id == binding.channel && body.tx == raw
+    ));
+    let mut session = connected(&mut running).await;
+    let timely = early.is_some();
+    let report = match early {
+        Some(report) => report,
+        None => client.recv(deadline()).await.unwrap(),
+    };
+    assert_eq!(report.message.channel, Some(binding.channel));
+    assert_eq!(report.message.tag, "info");
+    assert_eq!(
+        report.message.info,
+        Payload::Info("channel_reestablished".into())
+    );
+    assert_eq!(
+        client.recv(deadline()).await.unwrap().message.info,
+        Payload::Info("open".into())
+    );
+    assert_eq!(
+        client.recv(deadline()).await.unwrap().message.info,
+        Payload::Signed(raw.into())
+    );
+    history::check(&mut session, "restart_responder", binding, raw);
+    let log = session.reports().history(64, None, None);
+    assert_eq!(log.len(), 10);
+    for (row, n) in log[5..9].iter().zip([2, 1, 0, 255]) {
+        assert_eq!(row.entry.operation, "snd");
+        assert_eq!(row.entry.tag, "inband_msg");
+        let HistoryValue::Peer(frame) = row.entry.value.as_ref() else {
+            panic!("missing earlier client cast");
+        };
+        assert!(
+            matches!(frame.message().unwrap(), codec::Message::Inband { channel_id, from, to, info }
+                if channel_id == binding.channel && from == responder && to == initiator && info == [n])
+        );
+    }
+    assert!(matches!(
+        log[9].entry.value.as_report().unwrap().info,
+        Payload::FsmUp(_)
+    ));
+    session.shutdown().await;
+    assert!(
+        matches!(peer.receive(deadline()).await, Err(ae_channels::noise::connection::Error::Io(e))
+            if e.kind() == std::io::ErrorKind::UnexpectedEof)
+    );
+    admitted.map_err(|_| "the first cast never reached the parked driver")?;
+    if !retained {
+        return Err("stopping discarded an admitted client cast");
+    }
+    if !timely {
+        return Err("channel_reestablished waited for an earlier attached write receipt");
+    }
+    Ok(())
 }

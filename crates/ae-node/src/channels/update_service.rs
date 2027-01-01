@@ -882,7 +882,7 @@ async fn prepare_peer_down(
         Disconnect::Keep => Ok(false),
         Disconnect::Stop => Err(Error::PeerClosed),
         Disconnect::Reestablish => {
-            deliver_info(reports, "peer_disconnected", operation_timeout).await?;
+            deliver_notice(reports, "info", "peer_disconnected", operation_timeout).await?;
             Ok(true)
         }
     }
@@ -891,15 +891,16 @@ async fn prepare_peer_down(
 // Both events are already logged. A full mailbox must not change the
 // native outcome. A timed-out reservation commits neither the report
 // nor its history row, so retry just the send under the driver's guards.
-async fn deliver_info(
+async fn deliver_notice(
     reports: &mut client::Session,
+    tag: &'static str,
     info: &'static str,
     operation_timeout: Duration,
 ) -> Result<(), Error> {
     loop {
         match reports
             .report(
-                "info",
+                tag,
                 client::Payload::Info(info.into()),
                 None,
                 Instant::now() + operation_timeout.max(Duration::from_millis(1)),
@@ -1063,15 +1064,18 @@ impl Driver {
         drop(self.inbox);
         let timeout = self.config.operation_timeout;
         self.session
-            .retire_with(timeout, |mut reports| async move {
+            .retire_with(timeout, |mut reports, error_report| async move {
                 tokio::pin!(interrupted);
-                if timeout_notice {
-                    // Until the timeout report commits, cancellation still owns
-                    // the outcome. Afterwards only remaining delivery can stop.
+                let notice = error_report
+                    .map(|reason| ("error", reason))
+                    .or_else(|| timeout_notice.then_some(("info", "timeout")));
+                if let Some((tag, info)) = notice {
+                    // Keep the notice ahead of died and the snapshot, even if
+                    // the owner releases the peer while awaiting client space.
                     let result = tokio::select! {
                         biased;
                         error = &mut interrupted => Err(error),
-                        delivery = deliver_info(&mut reports, "timeout", timeout) => delivery,
+                        delivery = deliver_notice(&mut reports, tag, info, timeout) => delivery,
                     };
                     if let Err(error) = result {
                         let local = match error {
