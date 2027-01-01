@@ -354,7 +354,9 @@ pub(super) async fn run(
         Case::AttachedReject | Case::AttachedResume(_) | Case::AttachedReturn(..) => {
             failure::debug_on_restart(b.channel.cache(), true).await
         }
-        Case::BadRequest => failure::debug_on_restart(b.channel.cache(), true).await,
+        Case::BadRequest | Case::Owned(owned::Case::QueuedLeave) => {
+            failure::debug_on_restart(b.channel.cache(), true).await
+        }
         #[cfg(feature = "test-support")]
         Case::ResponderDisconnect(_) | Case::ResponderLeave { .. } => {
             let lease = b.channel.cache();

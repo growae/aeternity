@@ -22,6 +22,7 @@ pub enum Case {
     ClientLoss,
     ClientLossOpen,
     PeerLossOpen,
+    QueuedLeave,
     ClientLossParked,
     OrderedLoss(usize),
     StopRecovery,
@@ -57,6 +58,10 @@ async fn restarted_open_channel_preserves_native_fatal_client_loss() {
 #[tokio::test]
 async fn restarted_open_responder_honors_peer_loss_even_when_keep_running() {
     test(Case::PeerLossOpen).await
+}
+#[tokio::test]
+async fn restored_service_retries_a_queued_leave_and_reserves_both_exit_reports() {
+    test(Case::QueuedLeave).await
 }
 #[tokio::test]
 async fn restarted_open_channel_detects_client_loss_while_parked_on_resume() {
@@ -318,6 +323,155 @@ fn start(
     assert!(running.is_none());
     (service, resident)
 }
+async fn queued_leave(
+    handle: &node::Handle,
+    binding: Binding,
+    (mut restored, mut client): (ae_node::channels::restore::Restored, Receiver),
+    token: Token,
+    listener: Listener,
+    admission: &Admission,
+    budget: &Budget,
+) {
+    use ae_node::channels::client::{Error, ExitReason};
+
+    let id = restored.owner.id();
+    let (round, signed) = restored.state.latest_signed().unwrap();
+    let raw = signed.encode();
+    let state_hash = restored.state.hash();
+    let hold = Payload::Info("hold".into());
+    // The 31 placeholders and fsm_up fill the ordinary mailbox. Keep
+    // channel_reestablished pending until the peer has sent leave and exited.
+    for _ in 0..31 {
+        assert!(
+            restored
+                .reports
+                .report("info", hold.clone(), None, deadline())
+                .await
+                .unwrap()
+        );
+    }
+    let address = listener.local_addr();
+    let mut request = Some(service::restored::Request {
+        restored,
+        peer: Peer::Accept(listener),
+        token: token.clone(),
+    });
+    let mut config = service::restored::Config::default();
+    let timeout = Duration::from_millis(100);
+    config.updates.operation_timeout = timeout;
+    let mut running = handle
+        .start_restored_channel_service(&mut request, config)
+        .unwrap();
+    let peer = ae_channels::opening::reconnect::connect(
+        address,
+        binding,
+        admission,
+        budget.clone(),
+        Default::default(),
+        deadline(),
+    )
+    .await
+    .unwrap();
+    initial_funding::send(
+        &peer.sender(),
+        &codec::Message::ChannelReestablish(codec::Reestablish {
+            chain_hash: &binding.chain,
+            channel_id: &binding.channel,
+            tx: &raw,
+        }),
+    )
+    .await;
+    initial_funding::send(
+        &peer.sender(),
+        &codec::Message::Leave {
+            channel_id: &binding.channel,
+        },
+    )
+    .await;
+    peer.shutdown().await;
+    assert!(matches!(
+        running.finish(Instant::now() + timeout * 2).await,
+        Err(service::Error::Timeout)
+    ));
+    assert_eq!(running.handle.phase(), service::Phase::Reconnect);
+    assert!(budget.available().0 < 8 << 20);
+
+    // Release only channel_reestablished, open and update. The leave frame
+    // returns its credits before the signed report waits for a client slot.
+    for _ in 0..3 {
+        assert_eq!(client.recv(deadline()).await.unwrap().message.info, hold);
+    }
+    within(async {
+        while budget.available().0 != 8 << 20 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(matches!(
+        running.finish(Instant::now() + timeout * 3).await,
+        Err(service::Error::Timeout)
+    ));
+    assert_eq!(running.handle.phase(), service::Phase::Reconnect);
+    assert!(running.handle.updates().is_none());
+
+    // Free one slot for leave. The owner must finish before the client
+    // drains anything else, using the two reserved slots for died and log.
+    assert_eq!(client.recv(deadline()).await.unwrap().message.info, hold);
+    let updates::Outcome::Stopped(stopped) = running.finish(deadline()).await.unwrap() else {
+        panic!("queued leave must stop the restored service")
+    };
+    assert_eq!(
+        stopped.reason,
+        ae_node::channels::update_session::Stop::Leave
+    );
+    assert_eq!(stopped.channel, binding.channel);
+    assert_eq!(stopped.round, round);
+    assert_eq!(stopped.state_hash, state_hash);
+    assert_eq!(running.handle.phase(), service::Phase::Finished);
+    for _ in 0..27 {
+        assert_eq!(client.recv(deadline()).await.unwrap().message.info, hold);
+    }
+    up(&mut client, &token).await;
+    reports(&mut client, &raw).await;
+    let leave = client.recv(deadline()).await.unwrap().message;
+    assert_eq!(leave.tag, "leave");
+    assert_eq!(leave.channel, Some(binding.channel));
+    assert_eq!(leave.notice, None);
+    assert_eq!(leave.info, Payload::Signed(raw.as_slice().into()));
+    assert_eq!(
+        client.recv(deadline()).await.unwrap().message.info,
+        Payload::Died(ExitReason::Atom("normal".into()))
+    );
+    let Payload::Log(rows) = &client.recv(deadline()).await.unwrap().message.info else {
+        panic!("missing terminal debug history")
+    };
+    assert_eq!(rows.len(), 40);
+    assert_eq!(
+        rows.iter()
+            .take(4)
+            .map(|r| (r.entry.operation.as_str(), r.entry.tag.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("evt", "close"),
+            ("rpt", "leave"),
+            ("rcv", "leave"),
+            ("rpt", "update")
+        ]
+    );
+    assert!(matches!(client.recv(deadline()).await, Err(Error::Closed)));
+    assert!(
+        handle
+            .channel_by_role(binding.channel, ae_channels::noise::Role::Responder)
+            .unwrap()
+            .is_none()
+    );
+    let (saved, _) = handle
+        .restore_channel_session(id, token, deadline())
+        .await
+        .unwrap();
+    assert_eq!(saved.state.hash(), state_hash);
+    assert_eq!(saved.state.latest_signed().unwrap().1.encode(), raw);
+}
 pub(super) async fn run(
     case: Case,
     handle: &node::Handle,
@@ -429,6 +583,16 @@ pub(super) async fn run(
         .await;
         manager.shutdown().await;
         cache_retired(handle, binding.channel).await;
+        return;
+    }
+    if matches!(case, Case::QueuedLeave) {
+        drop((a, ac, query));
+        boxed_case(|| queued_leave(handle, binding, (b, bc), bt, listener, &admission, &budget))
+            .await;
+        manager.shutdown().await;
+        cache_retired(handle, binding.channel).await;
+        assert_eq!(admission.admitted().unwrap(), 0);
+        assert_eq!(budget.available(), (8 << 20, 8 << 20));
         return;
     }
     if matches!(case, Case::StopRecovery) {
