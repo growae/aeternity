@@ -231,10 +231,26 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         direction: Direction,
         now_ms: u64,
     ) -> Result<Report, Failure> {
-        // Keep the original first deadline through download, re-admission
-        // and queueing. Only the accepted generation can extend it.
+        self.try_fetch(owner, client, requested, direction, now_ms)?
+            .await
+    }
+    // Separate immediate capacity failures from a busy result after the
+    // request was admitted. Both paths use the same first deadline.
+    pub(super) fn try_fetch<'a>(
+        &'a self,
+        owner: &'a network::Handle,
+        client: net::Client,
+        requested: Hash256,
+        direction: Direction,
+        now_ms: u64,
+    ) -> Result<impl std::future::Future<Output = Result<Report, Failure>> + 'a, Failure> {
         let first = tokio::time::Instant::now() + self.context.config.timeout;
-        let download = self.download(owner, client, requested, direction).await?;
-        self.import_before(owner, download, now_ms, first).await
+        let reservation = self.reserve_download(owner, &client).map_err(empty)?;
+        Ok(async move {
+            let download = self
+                .download_reserved(owner, client, requested, direction, reservation)
+                .await?;
+            self.import_before(owner, download, now_ms, first).await
+        })
     }
 }

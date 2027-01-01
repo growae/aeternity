@@ -65,12 +65,33 @@ impl<O: MapOrder + Send + Sync + 'static> Session<O> {
             }
         }
     }
+    async fn retry_capacity(
+        &mut self,
+        released: impl std::future::Future<Output = ()>,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), Error> {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err(Error::Busy);
+        }
+        self.progress.retries = self.progress.retries.saturating_add(1);
+        self.publish();
+        // A release is a hint. Only normal admission can grant the slot
+        // and bytes, and a competing policy update may acquire them first.
+        let retry = (now + self.context.config.retry_delay).min(deadline);
+        tokio::select! {
+            _ = released => (),
+            _ = tokio::time::sleep_until(retry) => (),
+        }
+        Ok(())
+    }
     async fn generation(&mut self, hash: Hash256, direction: Direction) -> Result<(), Error> {
         self.phase(if direction == Direction::Forward {
             Phase::Forward
         } else {
             Phase::Generation
         });
+        let context = self.context.clone();
         let deadline = tokio::time::Instant::now() + self.context.config.capacity_timeout;
         loop {
             self.context.live(&self.client).await?;
@@ -80,18 +101,22 @@ impl<O: MapOrder + Send + Sync + 'static> Session<O> {
                 .as_millis()
                 .try_into()
                 .map_err(|_| Error::Clock)?;
-            match self
-                .context
-                .importer
-                .fetch(
-                    &self.context.network,
-                    self.client.clone(),
-                    hash,
-                    direction,
-                    now,
-                )
-                .await
-            {
+            let released = context.importer.jobs.released();
+            let result = match context.importer.try_fetch(
+                &context.network,
+                self.client.clone(),
+                hash,
+                direction,
+                now,
+            ) {
+                Ok(fetch) => fetch.await,
+                Err(failure) if failure.error == super::super::Error::Busy => {
+                    self.retry_capacity(released, deadline).await?;
+                    continue;
+                }
+                Err(failure) => Err(failure),
+            };
+            match result {
                 Ok(report) => {
                     self.accepted(&report);
                     self.progress.generations = self.progress.generations.saturating_add(1);
@@ -106,16 +131,10 @@ impl<O: MapOrder + Send + Sync + 'static> Session<O> {
                             .as_ref()
                             .is_some_and(|r| r.accepted.is_empty()) =>
                 {
-                    if tokio::time::Instant::now() >= deadline {
-                        return Err(Error::Busy);
-                    }
-                    self.progress.retries = self.progress.retries.saturating_add(1);
-                    self.publish();
-                    tokio::time::sleep_until(
-                        (tokio::time::Instant::now() + self.context.config.retry_delay)
-                            .min(deadline),
-                    )
-                    .await;
+                    // Admission succeeded. Do not wake on our own release
+                    // if a later stage was busy before accepting any blocks.
+                    self.retry_capacity(std::future::pending(), deadline)
+                        .await?;
                 }
                 Err(failure) => {
                     if let Some(report) = &failure.progress {

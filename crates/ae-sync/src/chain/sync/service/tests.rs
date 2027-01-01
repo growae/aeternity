@@ -5,6 +5,7 @@ use ae_protocol::{ConsensusType, NetworkProfile};
 use common::{Node, ledger_fixtures as fixtures, within};
 use std::sync::atomic::AtomicU64;
 use tokio::{net::TcpStream, task::JoinHandle};
+mod capacity;
 mod node_info;
 mod recovery;
 mod regulator;

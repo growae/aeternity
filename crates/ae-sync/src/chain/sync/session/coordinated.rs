@@ -105,9 +105,12 @@ impl<O: MapOrder + Send + Sync + 'static> Session<O> {
         let target = wire::target(&header)?;
         let member = self.attach(header).await?;
         let mut changed = self.context.wake.subscribe();
-        let mut capacity_since = None;
+        let jobs = self.context.importer.jobs.clone();
+        let mut capacity_deadline = None;
         loop {
             self.context.live(&self.client).await?;
+            // Observe before dispatch so a release before we start waiting is visible.
+            let released = jobs.released();
             let (snapshot, assignment) = {
                 let mut book = self
                     .context
@@ -152,7 +155,7 @@ impl<O: MapOrder + Send + Sync + 'static> Session<O> {
                 Assignment::Wait(reason) => {
                     self.phase(Phase::Waiting);
                     if reason == shared::Wait::NativeBreak {
-                        capacity_since = None;
+                        capacity_deadline = None;
                         // Returning the old callback releases its lease before
                         // the replacement worker's fixed native delay. Retain
                         // membership and peer generation, not another task.
@@ -160,26 +163,22 @@ impl<O: MapOrder + Send + Sync + 'static> Session<O> {
                         self.continuation = Some(self.context.regulator.resume().await?);
                         continue;
                     }
-                    let capacity = reason == shared::Wait::Capacity;
-                    if capacity {
-                        let start = *capacity_since.get_or_insert_with(tokio::time::Instant::now);
-                        if start.elapsed() >= self.context.config.capacity_timeout {
-                            return Err(Error::Busy);
-                        }
-                        self.progress.retries = self.progress.retries.saturating_add(1);
-                        self.publish();
-                    } else {
-                        capacity_since = None;
-                    }
                     changed.borrow_and_update();
-                    if capacity {
-                        tokio::time::sleep(self.context.config.retry_delay).await;
+                    if reason == shared::Wait::Capacity {
+                        let deadline = *capacity_deadline.get_or_insert_with(|| {
+                            tokio::time::Instant::now() + self.context.config.capacity_timeout
+                        });
+                        self.retry_capacity(released, deadline).await?;
                     } else {
-                        tokio::select! {_=changed.changed()=>(),_=tokio::time::sleep(self.context.config.retry_delay)=>()}
+                        capacity_deadline = None;
+                        tokio::select! {
+                            _ = changed.changed() => (),
+                            _ = tokio::time::sleep(self.context.config.retry_delay) => (),
+                        }
                     }
                 }
                 Assignment::Run(lease, operation) => {
-                    capacity_since = None;
+                    capacity_deadline = None;
                     self.notify();
                     match operation {
                         Operation::Agree(target) => {

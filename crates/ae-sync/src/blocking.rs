@@ -4,7 +4,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
@@ -55,6 +55,7 @@ struct Bulk {
 }
 struct Work {
     state: Mutex<WorkState>,
+    released: OnceLock<tokio::sync::Notify>,
     changed: tokio::sync::watch::Sender<()>,
 }
 #[derive(Default)]
@@ -116,6 +117,15 @@ pub struct Credits {
     // Fields drop in declaration order. Notify observers only after the job
     // and all its bytes have actually returned to the pool.
     tracked: Option<Tracked>,
+    _release: Release,
+}
+struct Release(Arc<Work>);
+impl Drop for Release {
+    fn drop(&mut self) {
+        if let Some(signal) = self.0.released.get() {
+            signal.notify_waiters();
+        }
+    }
 }
 struct Tracked(tokio::sync::watch::Sender<usize>);
 impl Drop for Tracked {
@@ -326,6 +336,7 @@ impl Pool {
             }),
             work: Arc::new(Work {
                 state: Mutex::new(WorkState::default()),
+                released: OnceLock::new(),
                 changed: tokio::sync::watch::channel(()).0,
             }),
         }));
@@ -357,6 +368,15 @@ impl Pool {
                 .push(thread);
         }
         Ok(pool)
+    }
+    // Create this future before attempting admission. notify_waiters also
+    // reaches futures created before the release but not yet polled.
+    pub(crate) fn released(&self) -> impl Future<Output = ()> + '_ {
+        self.0
+            .work
+            .released
+            .get_or_init(tokio::sync::Notify::new)
+            .notified()
     }
     pub fn available(&self) -> (usize, usize) {
         (
@@ -416,6 +436,7 @@ impl Pool {
                 _bytes: bytes,
                 _bulk: bulk,
                 tracked: None,
+                _release: Release(self.0.work.clone()),
             },
         })
     }
@@ -431,6 +452,9 @@ impl Pool {
         if bytes.max(1) > self.0.byte_limit {
             return Err(Error::Busy);
         }
+        // Cancellation while waiting for bytes also gives back the slot.
+        // Locals drop in reverse order, after which a waiter may retry.
+        let release = Release(self.0.work.clone());
         let bulk = match self.bulk_slots(bytes) {
             Some(slots) => Some(slots.acquire_owned().await.map_err(|_| Error::Stopped)?),
             None => None,
@@ -456,6 +480,7 @@ impl Pool {
                 _bytes: bytes,
                 _bulk: bulk,
                 tracked: None,
+                _release: release,
             },
         })
     }
@@ -545,6 +570,42 @@ impl Pool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn capacity_returns_on_partial_wait_cancellation_and_retained_reply_drop() {
+        let pool = Pool::new(1, 2, 8).unwrap();
+        let held = pool.submit(6, |_| ()).unwrap().retained().await.unwrap();
+        let mut waiting = Box::pin(pool.reserve_wait(4));
+        std::future::poll_fn(|cx| {
+            assert!(waiting.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        // The queued multi-permit request also holds the two remaining bytes.
+        assert_eq!(pool.available(), (0, 0));
+        let cancelled = pool.released();
+        drop(waiting);
+        // The first poll can be later than the actual release.
+        tokio::time::timeout(std::time::Duration::from_secs(1), cancelled)
+            .await
+            .unwrap();
+        assert_eq!(pool.available(), (1, 2));
+        let mut returned = Box::pin(pool.released());
+        assert!(matches!(pool.reserve(4), Err(Error::Busy)));
+        std::future::poll_fn(|cx| {
+            // A failed nonblocking attempt must not wake its own retry.
+            assert!(returned.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        drop(held);
+        tokio::time::timeout(std::time::Duration::from_secs(1), returned)
+            .await
+            .unwrap();
+        assert_eq!(pool.available(), (2, 8));
+        pool.stop();
+        pool.join().await;
+    }
+
     #[tokio::test]
     async fn queued_large_reads_leave_the_unused_budget_for_small_reads() {
         let pool = Pool::named_with_bulk("read", 1, 8, 128, Some(80)).unwrap();
