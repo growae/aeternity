@@ -135,22 +135,46 @@ impl World {
     ) -> (Self, ae_types::Hash256) {
         let lab = Lab::new();
         let (mut running, profile, _) = launch_mode_with_logging(&lab, true, debug, logging).await;
-        let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = reserved.local_addr().unwrap().port();
-        // Keep the responder port reserved through HTTP listener setup and
-        // allocation of the first WebSocket client's ephemeral source port.
         let address = running
             .listen_configured_http(Default::default(), None)
             .await
             .unwrap()[4]
             .status()
             .address;
-        let stream = TcpStream::connect(address).await.unwrap();
-        assert_ne!(stream.local_addr().unwrap().port(), port);
-        drop(reserved);
+        // A temporary responder reserves an OS-assigned port in the node's
+        // listener manager. Keep its lease until the real responder shares
+        // that listener and has cached the concrete port for reestablishment.
+        let h = running.handle();
+        let mut reservation = connect(
+            address,
+            &query_string("responder", 0, "&keep_running=false"),
+        )
+        .await;
+        let reservation_token = token(&next(&mut reservation).await);
+        let listeners = h.channels().unwrap().listeners;
+        let [binding] = listeners.bindings.as_slice() else {
+            panic!("expected a single responder listener: {listeners:?}");
+        };
+        let port = binding.address.port();
+        assert_ne!(port, 0);
+        assert_eq!(binding.owners, 1);
+
         let extra = format!("&keep_running={keep}{options}");
-        let mut b = upgrade_client(stream, address, &query_string("responder", port, &extra)).await;
+        let mut b = connect(address, &query_string("responder", port, &extra)).await;
         let b_token = token(&next(&mut b).await);
+        assert_ne!(b_token, reservation_token);
+        let shared = h.channels().unwrap().listeners;
+        assert_eq!(shared.bindings.len(), 1);
+        assert_eq!(shared.bindings[0].address, binding.address);
+        assert_eq!(shared.bindings[0].owners, 2);
+
+        // Only the intended responder may receive the initiator's opening.
+        reservation.close(None).await.unwrap();
+        until(|| {
+            let state = h.channels().unwrap();
+            state.admitted == 1 && state.websockets == 1 && state.listeners.owned_leases == 1
+        })
+        .await;
         let mut a = connect(address, &query_string("initiator", port, &extra)).await;
         let a_token = token(&next(&mut a).await);
         sign(
