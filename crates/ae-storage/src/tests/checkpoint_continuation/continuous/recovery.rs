@@ -1562,6 +1562,41 @@ fn earlier_cases(
     db
 }
 
+#[test]
+fn rollback_accepts_exact_empty_and_nonempty_transaction_budgets() {
+    let (path, digest) = SEGMENTS[3];
+    let fixture = checked_json(path, digest);
+    let rows = &fixture["rows"].as_array().unwrap()[..7];
+    let blocks: Vec<_> = rows.iter().map(block).collect();
+    let seed = seed::Checked::fixture();
+    let directory = Temp::new();
+    seed.write_new(&directory.0);
+    let identity = seed.identity();
+    let mut db = Database::open(&directory.0, identity.clone()).unwrap();
+    execution::configured(|config| {
+        let rules = execution::rules();
+        for candidate in &blocks {
+            let update =
+                ledger::prepare(&db.view().unwrap(), candidate, config, &rules, limits()).unwrap();
+            db.commit(update).unwrap();
+        }
+    });
+
+    // First detach just key 4056, then key 4055 and the two transactions in generation 4054.
+    for (end, keep, transactions) in [(7, 6, 0), (6, 4, 2)] {
+        (db, _) = rollback(
+            db,
+            &directory,
+            identity,
+            &rows[..end],
+            &blocks[..end],
+            Target::Key(hash(&rows[keep - 1]["hash"])),
+            (keep, 0, transactions),
+            transactions,
+        );
+    }
+}
+
 pub(super) fn rollback(
     db: Database,
     directory: &Temp,
@@ -1648,16 +1683,7 @@ pub(super) fn rollback(
     let (old, cursor) = db.event_snapshot().unwrap();
     let reader = db.events();
     let original = old.status();
-    for short in [
-        repo::rollback::Limits {
-            ancestry: ancestry - 1,
-            ..Default::default()
-        },
-        repo::rollback::Limits {
-            transactions: transaction_budget - 1,
-            ..Default::default()
-        },
-    ] {
+    let check_short = |short| {
         assert!(matches!(
             db.rollback(target, short),
             Err(Failure::Repository(Error::ResourceLimit))
@@ -1665,6 +1691,17 @@ pub(super) fn rollback(
         assert_eq!(db.view().unwrap().status(), original);
         assert_eq!(reader.cursor(), cursor);
         assert!(reader.after(&cursor, 1).unwrap().records.is_empty());
+    };
+    check_short(repo::rollback::Limits {
+        ancestry: ancestry - 1,
+        ..Default::default()
+    });
+    // A transaction-free suffix can have an exact budget of zero.
+    if let Some(transactions) = transaction_budget.checked_sub(1) {
+        check_short(repo::rollback::Limits {
+            transactions,
+            ..Default::default()
+        });
     }
     let outcome = db
         .rollback(
