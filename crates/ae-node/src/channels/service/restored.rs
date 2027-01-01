@@ -128,7 +128,7 @@ async fn retire_reconnect(
         reconnect::Outcome::Interrupted { session, .. } => {
             session.terminate(reason, deadline).await
         }
-        reconnect::Outcome::Failed(_) => (),
+        reconnect::Outcome::Stopped(_) | reconnect::Outcome::Failed(_) => (),
     }
 }
 async fn drive(
@@ -206,9 +206,12 @@ async fn drive(
         };
         match outcome {
             reconnect::Outcome::Reconnected(session) => break session,
+            reconnect::Outcome::Stopped(stopped) => return Ok(updates::Outcome::Stopped(stopped)),
             reconnect::Outcome::Interrupted { session, error } => {
-                if matches!(&error, reconnect::Error::Timeout)
-                    || matches!(&error,reconnect::Error::Client(e) if matches!(e.as_ref(),client::Error::Timeout))
+                if matches!(
+                    &error,
+                    reconnect::Error::Timeout | reconnect::Error::Cache(cache::Error::Timeout)
+                ) || matches!(&error,reconnect::Error::Client(e) if matches!(e.as_ref(),client::Error::Timeout))
                 {
                     reconnect = session.resume_service(duration);
                     tokio::task::yield_now().await;

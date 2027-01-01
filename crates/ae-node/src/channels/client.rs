@@ -645,6 +645,20 @@ impl Session {
             .await
             .map(|_| ())
     }
+    pub(super) async fn report_leave(
+        &mut self,
+        signed: &SignedTransaction<Transaction>,
+        notice: bool,
+        deadline: Instant,
+    ) -> Result<bool, Error> {
+        self.report_transition_with_notice(
+            "leave",
+            signed_payload(signed)?,
+            notice.then(|| "keep_running".into()),
+            deadline,
+        )
+        .await
+    }
     pub(in crate::channels) async fn report_transition_with_notice(
         &mut self,
         tag: &str,

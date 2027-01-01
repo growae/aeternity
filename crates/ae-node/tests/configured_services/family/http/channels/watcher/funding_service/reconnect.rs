@@ -69,6 +69,11 @@ pub(super) enum Case {
     BadRequest,
     #[cfg(feature = "test-support")]
     ResponderDisconnect(Option<bool>),
+    #[cfg(feature = "test-support")]
+    ResponderLeave {
+        report: bool,
+        keep: bool,
+    },
     Rollback,
 }
 
@@ -197,6 +202,20 @@ async fn restored_responder_disconnect_before_ack_retires_with_peer_history() {
 
 #[cfg(feature = "test-support")]
 #[tokio::test]
+async fn restored_responder_processes_queued_leave_before_disconnect() {
+    for keep in [false, true] {
+        for report in [false, true] {
+            super::run(super::Case::Reconnect(Case::ResponderLeave {
+                report,
+                keep,
+            }))
+            .await;
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
 async fn restored_responder_processes_queued_peer_messages_before_disconnect() {
     for enabled in [false, true] {
         super::run(super::Case::Reconnect(Case::ResponderDisconnect(Some(
@@ -263,6 +282,7 @@ pub(super) async fn connected(
 ) -> Box<ae_node::channels::update_session::Session> {
     match running.finish(deadline()).await.unwrap() {
         owner::Outcome::Reconnected(session) => session,
+        owner::Outcome::Stopped(stopped) => panic!("unexpected stop: {stopped:?}"),
         owner::Outcome::Interrupted { error, .. } | owner::Outcome::Failed(error) => {
             panic!("reconnect: {error:?}")
         }
@@ -336,15 +356,24 @@ pub(super) async fn run(
         }
         Case::BadRequest => failure::debug_on_restart(b.channel.cache(), true).await,
         #[cfg(feature = "test-support")]
-        Case::ResponderDisconnect(buffered) => {
+        Case::ResponderDisconnect(_) | Case::ResponderLeave { .. } => {
             let lease = b.channel.cache();
             failure::debug_on_restart(lease, true).await;
-            if let Some(enabled) = buffered {
+            if !matches!(case, Case::ResponderDisconnect(None)) {
                 let mut saved = lease.fetch(deadline()).await.unwrap();
                 let mut policy = ae_channels::options::Cached::from_cache(&saved.options)
                     .unwrap()
                     .report;
-                policy.flags.set("message", enabled).unwrap();
+                match case {
+                    Case::ResponderDisconnect(Some(enabled)) => {
+                        policy.flags.set("message", enabled).unwrap()
+                    }
+                    Case::ResponderLeave { report, keep } => {
+                        policy.keep_running = Some(keep);
+                        policy.flags.set("leave", report).unwrap()
+                    }
+                    _ => unreachable!(),
+                };
                 policy.write_cache(&mut saved.options).unwrap();
                 lease
                     .update_options_if_current(saved.state, saved.options, deadline())
@@ -569,12 +598,20 @@ pub(super) async fn run(
         ..Default::default()
     };
     #[cfg(feature = "test-support")]
-    if let Case::ResponderDisconnect(buffered) = case {
+    if let Case::ResponderDisconnect(_) | Case::ResponderLeave { .. } = case {
+        let (buffered, leave) = match case {
+            Case::ResponderDisconnect(flags) => (flags, None),
+            Case::ResponderLeave { report, keep } => (Some(true), Some((report, keep))),
+            _ => unreachable!(),
+        };
+        let normal = matches!(leave, Some((_, false)));
         boxed_case(|| async {
             use ae_node::channels::client::{Event, ExitReason, HistoryValue};
 
             // Hold channel_reestablished behind 31 notices and fsm_up until
             // the validated peer request and the transport exit are both visible.
+            let round = b.restored.state.latest_signed().unwrap().0;
+            let state_hash = b.restored.state.hash();
             let from=b.channel.initiator.0;
             let to=b.channel.responder.0;
             let mut b = b;
@@ -642,6 +679,11 @@ pub(super) async fn run(
             if buffered.is_some() {
                 let sender=peer.sender();
                 for byte in [31,33,32] {
+                    if byte==33 && leave.is_some() {
+                        initial_funding::send(&sender, &codec::Message::Leave { channel_id: &[5;32] }).await;
+                        initial_funding::send(&sender, &codec::Message::Leave { channel_id: &binding.channel }).await;
+                        continue;
+                    }
                     if byte==33 {
                         initial_funding::send(&sender,&codec::Message::Error(codec::Data{channel_id:&binding.channel,data:b"offline"})).await;
                     }
@@ -658,14 +700,18 @@ pub(super) async fn run(
             })
             .await;
             assert_eq!(session.pending_responder_report_peer_running(), Some(false));
-            if buffered==Some(true) {
-                // Free just the reestablished, open and update slots, then
-                // cancel after the first incoming frame has been logged.
-                for _ in 0..3 {
+            // Allow through the reports before the one we want to interrupt.
+            let (freed, blocked) = match leave {
+                Some((true, _)) => (4, "leave"),
+                None if buffered == Some(true) => (3, "inband_msg"),
+                _ => (0, ""),
+            };
+            if freed > 0 {
+                for _ in 0..freed {
                     assert_eq!(bc.recv(deadline()).await.unwrap().message.info,Payload::Info("hold".into()));
                 }
             }
-            let session=if buffered==Some(true) {
+            let session=if freed > 0 {
                 let mut running=session.resume(deadline()).unwrap();
                 within(async {
                     loop {
@@ -673,14 +719,14 @@ pub(super) async fn run(
                         running.stop();
                         let owner::Outcome::Interrupted {mut session,error:owner::Error::Stopped}=running.finish(deadline()).await.unwrap() else {panic!("blocked message must retain its owner")};
                         let rows=session.reports().unwrap().history(1,None,None);
-                        if rows.first().is_some_and(|row|row.entry.operation=="rcv" && row.entry.tag=="inband_msg") {
+                        if rows.first().is_some_and(|row|row.entry.operation=="rcv" && row.entry.tag==blocked) {
                             break session;
                         }
                         running=session.resume(deadline()).unwrap();
                     }
                 }).await
             } else {session};
-            for _ in 0..if buffered==Some(true){28}else{31} {
+            for _ in 0..31-freed {
                 assert_eq!(
                     bc.recv(deadline()).await.unwrap().message.info,
                     Payload::Info("hold".into())
@@ -692,15 +738,18 @@ pub(super) async fn run(
                 bc.recv(deadline()).await.unwrap().message.info,
                 Payload::Info("channel_reestablished".into())
             );
-            assert!(
-                matches!(
-                    running.finish(deadline()).await.unwrap(),
-                    owner::Outcome::Failed(owner::Error::Peer(
-                        ae_channels::noise::session::Error::Closed
-                    ))
-                ),
-                "a closed responder transport cannot be retried or handed off"
-            );
+            let outcome = running.finish(deadline()).await.unwrap();
+            if normal {
+                let owner::Outcome::Stopped(stopped) = outcome else { panic!("leave must stop normally") };
+                assert_eq!(stopped.reason, ae_node::channels::update_session::Stop::Leave);
+                assert_eq!(stopped.channel, binding.channel);
+                assert_eq!(stopped.round, round);
+                assert_eq!(stopped.state_hash, state_hash);
+            } else {
+                assert!(matches!(outcome, owner::Outcome::Failed(owner::Error::Peer(
+                    ae_channels::noise::session::Error::Closed
+                ))));
+            }
 
             // The session forwarded the request before disconnect. Its
             // successful callback casts the ACK and enters open first.
@@ -715,6 +764,16 @@ pub(super) async fn run(
             }
             if buffered==Some(true) {
                 for byte in [31,32] {
+                    if byte == 32 && let Some((report, keep)) = leave {
+                        if report {
+                            let message = bc.recv(deadline()).await.unwrap().message;
+                            assert_eq!(message.channel, Some(binding.channel));
+                            assert_eq!(message.tag, "leave");
+                            assert_eq!(message.notice.as_deref(), keep.then_some("keep_running"));
+                            assert_eq!(message.info, Payload::Signed(raw.as_slice().into()));
+                        }
+                        if !keep { break; }
+                    }
                     let message=bc.recv(deadline()).await.unwrap().message;
                     assert_eq!(message.channel,Some(binding.channel));
                     assert_eq!(message.tag,"message");
@@ -724,18 +783,38 @@ pub(super) async fn run(
             }
             let died = bc.recv(deadline()).await.unwrap().message;
             assert_eq!(died.channel, Some(binding.channel));
-            assert_eq!(
-                died.info,
-                Payload::Died(ExitReason::Atom("disconnect".into()))
-            );
+            assert_eq!(died.info, Payload::Died(ExitReason::Atom(if normal { "normal" } else { "disconnect" }.into())));
             let snapshot = bc.recv(deadline()).await.unwrap().message;
             let Payload::Log(rows) = &snapshot.info else {
                 panic!("missing disconnect history")
             };
-            let mut offset=2;
+            assert_eq!((rows[0].entry.operation.as_str(), rows[0].entry.tag.as_str()), ("evt", "close"));
+            let reason = if normal { "leave" } else { "disconnect" };
+            assert_eq!(*rows[0].entry.value, HistoryValue::Event(Event::CloseAtom(reason.into())));
+            let mut offset = 1;
+            if !normal {
+                assert_eq!((rows[1].entry.operation.as_str(), rows[1].entry.tag.as_str()), ("rcv", "disconnect"));
+                assert_eq!(*rows[1].entry.value, HistoryValue::Event(Event::PeerDisconnected));
+                offset += 1;
+            }
             if let Some(enabled)=buffered {
                 for byte in [32,31] {
-                    if byte==31 {
+                    if byte == 32 && normal { continue; }
+                    if byte == 31 && let Some((report, keep)) = leave {
+                        if report {
+                            let row = &rows[offset].entry;
+                            assert_eq!((row.operation.as_str(), row.tag.as_str()), ("rpt", "leave"));
+                            let saved = row.value.as_report().unwrap();
+                            assert_eq!(saved.notice.as_deref(), keep.then_some("keep_running"));
+                            assert_eq!(saved.info, Payload::Signed(raw.as_slice().into()));
+                            offset += 1;
+                        }
+                        let row = &rows[offset].entry;
+                        assert_eq!((row.operation.as_str(), row.tag.as_str()), ("rcv", "leave"));
+                        let HistoryValue::Peer(peer) = row.value.as_ref() else { panic!("missing leave") };
+                        assert_eq!(peer.message().unwrap(), codec::Message::Leave { channel_id: &binding.channel });
+                        offset += 1;
+                    } else if byte==31 {
                         let drop=&rows[offset].entry;
                         assert_eq!((drop.operation.as_str(),drop.tag.as_str()),("drop","error"));
                         let HistoryValue::Peer(peer)=drop.value.as_ref() else {panic!("missing peer error")};
@@ -755,16 +834,14 @@ pub(super) async fn run(
                     offset+=1;
                 }
             }
-            let rows:Vec<_>=rows[..2].iter().chain(&rows[offset..]).collect();
-            assert_eq!(rows.len(), 39);
+            let rows = &rows[offset..];
+            assert_eq!(rows.len(), 37);
             assert_eq!(
                 rows.iter()
-                    .take(8)
+                    .take(6)
                     .map(|row| (row.entry.operation.as_str(), row.entry.tag.as_str()))
                     .collect::<Vec<_>>(),
                 [
-                    ("evt", "close"),
-                    ("rcv", "disconnect"),
                     ("rpt", "update"),
                     ("rpt", "info"),
                     ("snd", "channel_reest_ack"),
@@ -774,22 +851,14 @@ pub(super) async fn run(
                 ]
             );
             assert_eq!(
-                *rows[0].entry.value,
-                HistoryValue::Event(Event::CloseAtom("disconnect".into()))
-            );
-            assert_eq!(
-                *rows[1].entry.value,
-                HistoryValue::Event(Event::PeerDisconnected)
-            );
-            assert_eq!(
-                rows[2].entry.value.as_report().unwrap().info,
+                rows[0].entry.value.as_report().unwrap().info,
                 Payload::Signed(raw.as_slice().into())
             );
             assert_eq!(
-                rows[3].entry.value.as_report().unwrap().info,
+                rows[1].entry.value.as_report().unwrap().info,
                 Payload::Info("open".into())
             );
-            let HistoryValue::Peer(ack) = rows[4].entry.value.as_ref() else {
+            let HistoryValue::Peer(ack) = rows[2].entry.value.as_ref() else {
                 panic!("missing cast to the disconnected session")
             };
             assert_eq!(
@@ -800,7 +869,7 @@ pub(super) async fn run(
                     tx: &raw,
                 })
             );
-            let HistoryValue::Peer(saved) = rows[6].entry.value.as_ref() else {
+            let HistoryValue::Peer(saved) = rows[4].entry.value.as_ref() else {
                 panic!("request")
             };
             assert_eq!(saved.message().unwrap(), request);

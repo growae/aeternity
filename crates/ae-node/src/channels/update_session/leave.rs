@@ -154,9 +154,7 @@ impl Session {
                 Stage::Report => {
                     let state = self.state();
                     let (_, signed) = state.latest_signed().map_err(|_| Error::Phase)?;
-                    let payload =
-                        client::signed_payload(signed).map_err(|e| Error::Client(Box::new(e)))?;
-                    let notice = p.notice.then(|| "keep_running".into());
+                    let notice = p.notice;
                     // A terminating owner can use the reserved leave, died and
                     // debug slots. A continuing responder keeps its normal limit.
                     if self.driver_active && !p.keep_open {
@@ -166,7 +164,7 @@ impl Session {
                     // Only a successful cache commit can add the close row.
                     self.established
                         .reports
-                        .report_transition_with_notice("leave", payload, notice, deadline)
+                        .report_leave(signed, notice, deadline)
                         .await
                         .map_err(|e| Error::Client(Box::new(e)))?;
                     self.leave.as_mut().unwrap().stage = Stage::Cache;

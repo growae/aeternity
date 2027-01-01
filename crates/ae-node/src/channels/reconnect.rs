@@ -146,6 +146,9 @@ enum Stage {
     Publish,
     ConfirmAck,
     DrainPeer,
+    LeaveReport { keep_open: bool },
+    LeaveCache { keep_open: bool },
+    LeaveClose,
     Build,
     Gap,
     Done,
@@ -196,6 +199,7 @@ pub struct Session {
 }
 pub enum Outcome {
     Reconnected(Box<update_session::Session>),
+    Stopped(super::update_service::Stopped),
     Interrupted { session: Box<Session>, error: Error },
     Failed(Error),
 }
@@ -505,7 +509,12 @@ impl Session {
             };
             self.queued_ack = queued;
             match result {
-                Ok(()) => Outcome::Reconnected(Box::new(
+                Ok(Some(stopped)) => {
+                    self.terminate(client::ExitReason::Atom("normal".into()), limit.deadline())
+                        .await;
+                    Outcome::Stopped(stopped)
+                }
+                Ok(None) => Outcome::Reconnected(Box::new(
                     self.live.take().expect("completed live channel"),
                 )),
                 // OTP does not invoke terminate/3 when init itself raises.
@@ -671,7 +680,7 @@ impl Session {
         &mut self,
         limit: RunLimit,
         queued: &mut Option<ack::PendingAck>,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<super::update_service::Stopped>, Error> {
         loop {
             let deadline = limit.deadline();
             if self.command.is_some() {
@@ -933,7 +942,54 @@ impl Session {
                     self.check_branch(deadline).await?;
                     self.stage = Stage::Done;
                 }
-                Stage::Done => return Ok(()),
+                Stage::Done => return Ok(None),
+                Stage::LeaveReport { keep_open } => {
+                    let restored = &mut self.recovered.as_mut().unwrap().restored;
+                    let (_, signed) = restored.state.latest_signed().map_err(|_| Error::Binding)?;
+                    restored
+                        .reports
+                        .report_leave(signed, keep_open, deadline)
+                        .await
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    self.stage = Stage::LeaveCache { keep_open };
+                }
+                Stage::LeaveCache { keep_open } => {
+                    let restored = &self.recovered.as_ref().unwrap().restored;
+                    // Publish already cached this signed state. Leave still
+                    // refreshes its options even when the report is muted.
+                    restored
+                        .owner
+                        .update_options_if_current(
+                            restored.state.clone(),
+                            restored.reports.dynamic(),
+                            deadline,
+                        )
+                        .await
+                        .map_err(Error::Cache)?;
+                    self.stage = if keep_open {
+                        Stage::DrainPeer
+                    } else {
+                        Stage::LeaveClose
+                    };
+                }
+                Stage::LeaveClose => {
+                    let restored = &mut self.recovered.as_mut().unwrap().restored;
+                    let round = restored
+                        .state
+                        .latest_signed()
+                        .map_err(|_| Error::Binding)?
+                        .0;
+                    restored
+                        .reports
+                        .log_close_atom("leave")
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    return Ok(Some(super::update_service::Stopped {
+                        reason: update_session::Stop::Leave,
+                        channel: self.binding.channel,
+                        round,
+                        state_hash: restored.state.hash(),
+                    }));
+                }
                 Stage::Close => {
                     self.transport.as_ref().ok_or(Error::Binding)?;
                     let result = self
@@ -1193,6 +1249,29 @@ impl Session {
             }
             self.frame = None;
             self.inband_notice = None;
+        } else if draining && let codec::Message::Leave { channel_id } = &message {
+            let reports = &mut self.recovered.as_mut().unwrap().restored.reports;
+            if let ae_channels::leave::Peer::Finish { keep_open, .. } = ae_channels::leave::incoming(
+                false,
+                false,
+                *channel_id == self.binding.channel,
+                self.role,
+                reports.policy().keep_running == Some(true),
+            ) {
+                let received = reports
+                    .prepare_leave_peer(client::Direction::Received, &message)
+                    .map_err(|e| Error::Client(Box::new(e)))?;
+                // open/3 casts the acknowledgement even to a dead session,
+                // retaining only the receive history from the callback.
+                let sender = self.transport.as_ref().unwrap().sender();
+                match sender.post(&codec::Message::LeaveAck { channel_id }, deadline) {
+                    Ok(()) | Err(ae_channels::noise::session::Error::Closed) => (),
+                    Err(error) => return Err(admission_error(Error::Peer(error))),
+                }
+                reports.commit_history(received);
+                self.stage = Stage::LeaveReport { keep_open };
+            }
+            self.frame = None;
         } else if draining {
             self.recovered
                 .as_mut()
