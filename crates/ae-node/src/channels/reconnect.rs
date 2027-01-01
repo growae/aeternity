@@ -164,7 +164,7 @@ pub struct Session {
     transport: Option<Transport>,
     frame: Option<Received>,
     sending: Option<Sending>,
-    queued_ack: Option<Box<ack::Queued>>,
+    queued_ack: Option<ack::PendingAck>,
     failure: Option<Box<reestablish::Error>>,
     close: Option<client::PeerClose>,
     token: cache::Token,
@@ -669,7 +669,7 @@ impl Session {
     async fn run(
         &mut self,
         limit: RunLimit,
-        queued: &mut Option<Box<ack::Queued>>,
+        queued: &mut Option<ack::PendingAck>,
     ) -> Result<(), Error> {
         loop {
             let deadline = limit.deadline();
@@ -1492,9 +1492,8 @@ fn admission_error(error: Error) -> Error {
 }
 
 fn stopped_by_peer(role: Role, stage: Stage, error: &Error) -> bool {
-    // A closed sender fails before admission in Ack. A lost write
-    // receipt moves Ack to Failed. Neither confirms delivery or permits
-    // promotion to a live owner. Both are terminal peer disconnects.
+    // A responder consumes disconnect after the local restart reports.
+    // Neither a closed sender nor a lost receipt permits live promotion.
     matches!(
         (role, stage, error),
         (

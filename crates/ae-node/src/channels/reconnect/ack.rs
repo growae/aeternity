@@ -4,6 +4,20 @@
 use super::*;
 use ae_channels::noise::session;
 
+pub(super) enum PendingAck {
+    Writing(Box<Queued>),
+    Disconnected,
+}
+
+impl PendingAck {
+    pub(super) async fn retire(&mut self, deadline: Instant) -> Option<Sending> {
+        match self {
+            Self::Writing(ack) => ack.retire(deadline).await,
+            Self::Disconnected => None,
+        }
+    }
+}
+
 pub(super) struct Queued {
     binding: Binding,
     sender: session::Sender,
@@ -13,11 +27,8 @@ pub(super) struct Queued {
 }
 
 impl Session {
-    pub(super) async fn queue_ack(&mut self, deadline: Instant) -> Result<Box<Queued>, Error> {
+    pub(super) async fn queue_ack(&mut self, deadline: Instant) -> Result<PendingAck, Error> {
         let sender = self.transport.as_ref().unwrap().sender();
-        if !sender.is_running() {
-            return Err(Error::Peer(session::Error::Closed));
-        }
         let restored = &mut self.recovered.as_mut().unwrap().restored;
         let mut ack = Box::new(Queued {
             binding: self.binding,
@@ -35,17 +46,22 @@ impl Session {
             .reports
             .prepare_peer(client::Direction::Sent, &ack.message())
             .map_err(|e| Error::Client(Box::new(e)))?;
-        if self.pending_messages.is_empty() {
-            // Without an earlier cast, reserve the transport slot before
-            // logging the ACK. A cancelled admission leaves no history row.
+        let pending = if self.pending_messages.is_empty() {
+            // A cast to a dead session is still logged. An interrupted
+            // reservation on a live session has not made that cast yet.
             debug_assert!(self.sending.is_none());
-            ack.admit(deadline).await?;
+            match ack.admit(deadline).await {
+                Ok(()) => PendingAck::Writing(ack),
+                Err(Error::Peer(session::Error::Closed)) => PendingAck::Disconnected,
+                Err(error) => return Err(error),
+            }
         } else {
             ack.earlier = std::mem::take(&mut self.pending_messages);
             ack.sending = self.sending.take();
-        }
+            PendingAck::Writing(ack)
+        };
         restored.reports.commit_history(logged);
-        Ok(ack)
+        Ok(pending)
     }
 }
 
@@ -96,11 +112,19 @@ impl Queued {
 }
 
 pub(super) async fn finish(
-    pending: &mut Option<Box<Queued>>,
+    pending: &mut Option<PendingAck>,
     stage: &mut Stage,
     deadline: Instant,
 ) -> Result<(), Error> {
-    let Some(ack) = pending else { return Ok(()) };
+    let ack = match pending {
+        None => return Ok(()),
+        Some(PendingAck::Writing(ack)) => ack,
+        Some(PendingAck::Disconnected) => {
+            *stage = Stage::Failed;
+            *pending = None;
+            return Err(Error::Peer(session::Error::Closed));
+        }
+    };
     if let Err(error) = ack.admit(deadline).await {
         if matches!(error, Error::Peer(session::Error::Closed)) {
             *stage = Stage::Failed;
@@ -119,16 +143,27 @@ pub(super) async fn finish(
 // Neither local work nor a blocked write should stall the other
 // path. A cancelled attempt leaves the queue and receipt with the owner.
 pub(super) async fn alongside(
-    pending: &mut Option<Box<Queued>>,
+    pending: &mut Option<PendingAck>,
     stage: &mut Stage,
     deadline: Instant,
     local: impl Future<Output = Result<(), Error>>,
 ) -> Result<(), Error> {
+    if matches!(pending, Some(PendingAck::Disconnected)) {
+        return local.await;
+    }
+    let mut wire = *stage;
     tokio::pin!(local);
     tokio::select! {
         biased;
-        result = finish(pending, stage, deadline) => {
-            result?;
+        result = finish(pending, &mut wire, deadline) => {
+            // The validated request precedes disconnect in the FSM inbox.
+            // Keep the loss across stops and finish the local callback first.
+            if matches!(result, Err(Error::Peer(session::Error::Closed))) {
+                *pending = Some(PendingAck::Disconnected);
+            } else {
+                *stage = wire;
+                result?;
+            }
             local.await
         }
         result = &mut local => result,
@@ -175,7 +210,7 @@ mod tests {
     async fn blocked_local_work_does_not_delay_the_single_slot_peer() {
         let deadline = Instant::now() + Duration::from_secs(5);
         let (a, mut b, budget) = pair_with_slots(deadline, 1).await;
-        let mut pending = Some(reply(a.sender()));
+        let mut pending = Some(PendingAck::Writing(reply(a.sender())));
         let mut stage = Stage::Enter;
         let (release, held) = tokio::sync::oneshot::channel();
         let report = async {
@@ -234,6 +269,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lost_responder_ack_preserves_the_interrupted_local_phase_until_confirmation() {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (a, mut b, budget) = pair_with_slots(deadline, 1).await;
+        let sender = a.sender();
+        a.shutdown().await;
+        assert!(timeout_at(deadline, b.receive()).await.unwrap().is_none());
+        b.shutdown().await;
+        for lost_receipt in [false, true] {
+            let mut ack = reply(sender.clone());
+            if lost_receipt {
+                ack.earlier.clear();
+                ack.sending = Some(Box::pin(std::future::ready(Err(session::Error::Closed))));
+            }
+            let mut pending = Some(PendingAck::Writing(ack));
+            let mut stage = Stage::Enter;
+            // Observe the loss, then interrupt the blocked local report.
+            tokio::select! {
+                biased;
+                r = alongside(&mut pending, &mut stage, deadline, std::future::pending()) =>
+                    panic!("disconnect interrupted the local report: {r:?}"),
+                _ = std::future::ready(()) => (),
+            }
+            assert!(matches!(pending, Some(PendingAck::Disconnected)) && stage == Stage::Enter);
+            alongside(&mut pending, &mut stage, deadline, async { Ok(()) })
+                .await
+                .unwrap();
+            assert!(matches!(pending, Some(PendingAck::Disconnected)) && stage == Stage::Enter);
+            stage = Stage::ConfirmAck;
+            assert!(matches!(
+                finish(&mut pending, &mut stage, deadline).await,
+                Err(Error::Peer(session::Error::Closed))
+            ));
+            assert!(pending.is_none() && stage == Stage::Failed);
+        }
+        assert_eq!(budget.available(), (LIMIT, LIMIT));
+    }
+
+    #[tokio::test]
     async fn an_ack_receipt_cannot_be_reissued_after_failure() {
         let deadline = Instant::now() + Duration::from_secs(5);
         let (a, mut b, budget) = pair_with_slots(deadline, 1).await;
@@ -241,7 +314,7 @@ mod tests {
             let mut ack = reply(a.sender());
             ack.earlier.clear();
             ack.sending = Some(Box::pin(std::future::ready(Err(cause))));
-            let mut pending = Some(ack);
+            let mut pending = Some(PendingAck::Writing(ack));
             let mut stage = Stage::ConfirmAck;
             assert!(
                 matches!(finish(&mut pending,&mut stage,deadline).await, Err(Error::Peer(e)) if e==cause)

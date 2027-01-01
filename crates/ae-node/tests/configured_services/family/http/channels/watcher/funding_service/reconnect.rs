@@ -641,6 +641,17 @@ pub(super) async fn run(
                 "a closed responder transport cannot be retried or handed off"
             );
 
+            // The session forwarded the request before disconnect. Its
+            // successful callback casts the ACK and enters open first.
+            for (tag, info) in [
+                ("info", Payload::Info("open".into())),
+                ("update", Payload::Signed(raw.as_slice().into())),
+            ] {
+                let report = bc.recv(deadline()).await.unwrap().message;
+                assert_eq!(report.channel, Some(binding.channel));
+                assert_eq!(report.tag, tag);
+                assert_eq!(report.info, info);
+            }
             let died = bc.recv(deadline()).await.unwrap().message;
             assert_eq!(died.channel, Some(binding.channel));
             assert_eq!(
@@ -651,15 +662,18 @@ pub(super) async fn run(
             let Payload::Log(rows) = &snapshot.info else {
                 panic!("missing disconnect history")
             };
-            assert_eq!(rows.len(), 36);
+            assert_eq!(rows.len(), 39);
             assert_eq!(
                 rows.iter()
-                    .take(5)
+                    .take(8)
                     .map(|row| (row.entry.operation.as_str(), row.entry.tag.as_str()))
                     .collect::<Vec<_>>(),
                 [
                     ("evt", "close"),
                     ("rcv", "disconnect"),
+                    ("rpt", "update"),
+                    ("rpt", "info"),
+                    ("snd", "channel_reest_ack"),
                     ("rpt", "info"),
                     ("rcv", "channel_reestablish"),
                     ("rpt", "info")
@@ -673,7 +687,26 @@ pub(super) async fn run(
                 *rows[1].entry.value,
                 HistoryValue::Event(Event::PeerDisconnected)
             );
-            let HistoryValue::Peer(saved) = rows[3].entry.value.as_ref() else {
+            assert_eq!(
+                rows[2].entry.value.as_report().unwrap().info,
+                Payload::Signed(raw.as_slice().into())
+            );
+            assert_eq!(
+                rows[3].entry.value.as_report().unwrap().info,
+                Payload::Info("open".into())
+            );
+            let HistoryValue::Peer(ack) = rows[4].entry.value.as_ref() else {
+                panic!("missing cast to the disconnected session")
+            };
+            assert_eq!(
+                ack.message().unwrap(),
+                codec::Message::ChannelReestablishAck(codec::Reestablish {
+                    chain_hash: &binding.chain,
+                    channel_id: &binding.channel,
+                    tx: &raw,
+                })
+            );
+            let HistoryValue::Peer(saved) = rows[6].entry.value.as_ref() else {
                 panic!("request")
             };
             assert_eq!(saved.message().unwrap(), request);
