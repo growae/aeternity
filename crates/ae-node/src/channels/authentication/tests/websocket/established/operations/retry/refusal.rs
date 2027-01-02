@@ -85,20 +85,27 @@ async fn diagnostics(world: &Established, role: Role) -> J {
     J::Array(rows)
 }
 
-async fn check(abi: u64, other: u64, initiator: bool, code: u16, removed: bool) {
-    let (mut world, state) = Box::pin(restored(abi, other)).await;
-    let before = cached(&world, &state, Phase::Open).await;
-    let ledger_before = ledger(&world, None);
-    let half = close_offer(&mut world, initiator).await;
-    let database = world.world.fixture.database();
-    let location = || {
-        database
-            .pool_view()
-            .unwrap()
-            .client_location(half.hash())
-            .unwrap()
-    };
-    assert_eq!(location(), Location::Unknown);
+pub(super) fn location(world: &Established, half: &Signed) -> Location {
+    world
+        .world
+        .fixture
+        .database()
+        .pool_view()
+        .unwrap()
+        .client_location(half.hash())
+        .unwrap()
+}
+
+// Error 42 checks the proposal location. Error 5 takes the on-chain
+// rejection path without consulting the pool.
+pub(super) const CASES: [(u16, bool); 3] = [(42, false), (42, true), (5, false)];
+
+pub(super) async fn prepare_location(
+    world: &Established,
+    half: &Signed,
+    removed: bool,
+) -> Location {
+    assert_eq!(location(world, half), Location::Unknown);
     if removed {
         // Give the local fixture a retained transaction record without
         // including it in a block. This is the original 'none' location.
@@ -120,10 +127,70 @@ async fn check(abi: u64, other: u64, initiator: bool, code: u16, removed: bool) 
             .unwrap()
             .await
             .unwrap();
-        assert_eq!(location(), Location::Pool);
+        assert_eq!(location(world, half), Location::Pool);
         pool.delete(half.hash()).unwrap().await.unwrap();
-        assert_eq!(location(), Location::Deleted);
+        assert_eq!(location(world, half), Location::Deleted);
+        Location::Deleted
+    } else {
+        Location::Unknown
     }
+}
+
+// The public API allows "conflict" as a tag but accepts peer errors
+// only through direction filters. Check both the replies and the rejected
+// filters, including the original request echoed by the error response.
+async fn check_history_replies(socket: &mut Socket, channel_id: &str, conflicts: J, latest: &J) {
+    for (params, result) in [
+        (
+            json!({"type":["rpt"],"tag":["conflict"],"n":"0"}),
+            Some(conflicts),
+        ),
+        (json!({"type":["rcv","snd"],"n":1}), Some(json!([latest]))),
+        (json!({"tag":["shutdown_error"]}), None),
+        (json!({"tag":["deposit_error"]}), None),
+    ] {
+        let request =
+            json!({"jsonrpc":"2.0","id":33,"method":"channels.history.fetch","params":params});
+        send(socket, request.clone()).await;
+        let mut reply = next(socket).await;
+        let mut expected = json!({"channel_id":channel_id,"jsonrpc":"2.0","version":1,"id":33});
+        if let Some(rows) = result {
+            for row in reply["result"].as_array_mut().expect("history rows") {
+                assert!(
+                    row.as_object_mut()
+                        .unwrap()
+                        .remove("time")
+                        .unwrap()
+                        .is_string()
+                );
+            }
+            expected["result"] = rows;
+        } else {
+            expected["error"] = json!({"code":-32603,"message":"Internal error","request":request});
+        }
+        assert_eq!(reply, expected);
+    }
+}
+
+fn sent_shutdown(channel: &str, half: &Signed, tip: Hash256) -> J {
+    // Peer entries pass through encode_info twice, including nested tx bytes.
+    let twice = |kind, bytes: &[u8]| api::encode(kind, api::encode(kind, bytes).as_bytes());
+    json!({
+        "type":"send","tag":"shutdown",
+        "info":{
+            "channel_id":channel,
+            "block_hash":twice(ApiType::MicroBlockHash, &tip.0),
+            "data":{"tx":twice(ApiType::Transaction, &half.encode())}
+        }
+    })
+}
+
+async fn check(abi: u64, other: u64, initiator: bool, code: u16, removed: bool) {
+    let (mut world, state) = Box::pin(restored(abi, other)).await;
+    let before = cached(&world, &state, Phase::Open).await;
+    let ledger_before = ledger(&world, None);
+    let half = close_offer(&mut world, initiator).await;
+    let expected_location = prepare_location(&world, &half, removed).await;
     let peer = socket(&mut world, !initiator);
     assert_eq!(
         request(peer, "channels.shutdown_sign_ack", json!({"error":code})).await["result"],
@@ -165,15 +232,18 @@ async fn check(abi: u64, other: u64, initiator: bool, code: u16, removed: bool) 
         json!([report])
     };
     assert_eq!(local, expected);
+    let latest = if code == 5 {
+        &local[0]
+    } else if removed {
+        &local[1]
+    } else {
+        &sent_shutdown(&channel, &half, world.world.fixture.top())
+    };
+    let id = world.channel.clone();
+    check_history_replies(socket(&mut world, initiator), &id, json!([report]), latest).await;
+    check_history_replies(socket(&mut world, !initiator), &id, json!([]), &refusal).await;
     assert_eq!(ledger(&world, None).root, ledger_before.root);
-    assert_eq!(
-        location(),
-        if removed {
-            Location::Deleted
-        } else {
-            Location::Unknown
-        }
-    );
+    assert_eq!(location(&world, &half), expected_location);
     assert_eq!(close_offer(&mut world, initiator).await, half);
     world.stop().await;
 }
@@ -182,7 +252,7 @@ async fn check(abi: u64, other: u64, initiator: bool, code: u16, removed: bool) 
 async fn restored_mixed_ga_shutdown_history_distinguishes_removed_proposals() {
     for (abi, other) in [(1, 3), (3, 1)] {
         for initiator in [true, false] {
-            for (code, removed) in [(42, false), (42, true), (5, false)] {
+            for (code, removed) in CASES {
                 Box::pin(check(abi, other, initiator, code, removed)).await;
             }
         }

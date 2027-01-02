@@ -414,7 +414,7 @@ async fn restored_mixed_ga_mutual_close_retries_two_peer_rejections() {
     }
 }
 
-async fn leave_while_closing(abi: u64, other: u64, initiator: bool, code: u16) {
+async fn leave_while_closing(abi: u64, other: u64, initiator: bool, code: u16, removed: bool) {
     let (mut world, state) = Box::pin(restored(abi, other)).await;
     let markers = cached(&world, &state, Phase::Open).await;
     let before = ledger(&world, None);
@@ -424,6 +424,7 @@ async fn leave_while_closing(abi: u64, other: u64, initiator: bool, code: u16) {
         half.encode(),
         bytes(&shutdown_vectors(abi, other)[proposer])
     );
+    let expected = refusal::prepare_location(&world, &half, removed).await;
     let mut pending = Vec::new();
     for (role, account) in [
         (Role::Initiator, world.initiator),
@@ -487,6 +488,7 @@ async fn leave_while_closing(abi: u64, other: u64, initiator: bool, code: u16) {
     assert_eq!(ledger(&world, None).root, before.root);
     return_both(&mut world, &state).await;
     assert_eq!(cached(&world, &state, Phase::Open).await, markers);
+    assert_eq!(refusal::location(&world, &half), expected);
     assert_eq!(close_offer(&mut world, initiator).await, half);
     world.stop().await;
 }
@@ -495,8 +497,8 @@ async fn leave_while_closing(abi: u64, other: u64, initiator: bool, code: u16) {
 async fn restored_mixed_ga_channels_leave_after_postponed_peer_refusal() {
     for (abi, other) in [(1, 3), (3, 1)] {
         for initiator in [true, false] {
-            for code in [42, 5] {
-                Box::pin(leave_while_closing(abi, other, initiator, code)).await;
+            for (code, removed) in refusal::CASES {
+                Box::pin(leave_while_closing(abi, other, initiator, code, removed)).await;
             }
         }
     }
