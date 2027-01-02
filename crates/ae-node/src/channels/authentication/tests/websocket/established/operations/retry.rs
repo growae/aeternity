@@ -1,6 +1,7 @@
 use super::*;
 use crate::channels::update_session::Phase;
 
+mod clients;
 mod refusal;
 
 async fn notification(socket: &mut Socket, method: &str) -> J {
@@ -121,6 +122,12 @@ fn shutdown_vectors(abi: u64, other: u64) -> J {
 }
 
 async fn restored(abi: u64, responder_abi: u64) -> (Established, J) {
+    let (mut world, state) = Box::pin(funded(abi, responder_abi)).await;
+    reopen(&mut world, &state).await;
+    (world, state)
+}
+
+async fn funded(abi: u64, responder_abi: u64) -> (Established, J) {
     let row = Established::row_for_pair(abi, responder_abi, true);
     let mut world = Box::pin(Established::with_amounts_depth(
         row,
@@ -146,7 +153,6 @@ async fn restored(abi: u64, responder_abi: u64) -> (Established, J) {
         state["signed_tx"],
         api::encode(ApiType::Transaction, &transfer.encode())
     );
-    reopen(&mut world, &state).await;
     (world, state)
 }
 
@@ -414,91 +420,20 @@ async fn restored_mixed_ga_mutual_close_retries_two_peer_rejections() {
     }
 }
 
-async fn leave_while_closing(abi: u64, other: u64, initiator: bool, code: u16, removed: bool) {
-    let (mut world, state) = Box::pin(restored(abi, other)).await;
-    let markers = cached(&world, &state, Phase::Open).await;
-    let before = ledger(&world, None);
-    let half = close_offer(&mut world, initiator).await;
-    let proposer = if initiator { "initiator" } else { "responder" };
-    assert_eq!(
-        half.encode(),
-        bytes(&shutdown_vectors(abi, other)[proposer])
-    );
-    let expected = refusal::prepare_location(&world, &half, removed).await;
-    let mut pending = Vec::new();
-    for (role, account) in [
-        (Role::Initiator, world.initiator),
-        (Role::Responder, world.responder),
-    ] {
-        let owner = world.owner(role);
-        let commands = owner.handle().updates().unwrap();
-        let lookup = commands
-            .query(
-                ae_channels::query::Request::ContractCall {
-                    contract: [8; 32],
-                    caller: account,
-                    round: 2.into(),
-                },
-                4096,
-                deadline(),
-            )
-            .unwrap();
-        let leave = commands.leave(deadline()).unwrap();
-        // The inspection crosses the same mailbox after both calls. Neither
-        // can run until the peer's refusal returns this side to open.
-        let snapshot = commands.inspect_pending(deadline()).await.unwrap();
-        let proposer = (role == Role::Initiator) == initiator;
-        assert_eq!(
-            snapshot.phase,
-            if proposer {
-                Phase::MutualClosing
-            } else {
-                Phase::AwaitingSignature
-            }
-        );
-        assert_eq!(snapshot.driver_events, 2);
-        assert_eq!(json!(snapshot.cached_state), state);
-        pending.push([lookup, leave]);
-    }
-    let until = deadline();
-    let deliveries: Vec<_> = pending
-        .iter_mut()
-        .map(|tickets| refusal::observe(tickets, until))
-        .collect();
-    let peer = socket(&mut world, !initiator);
-    assert_eq!(
-        request(peer, "channels.shutdown_sign_ack", json!({"error":code})).await["result"],
-        "ok"
-    );
-    info(peer, "aborted_update").await;
-    let conflict = notification(socket(&mut world, initiator), "channels.conflict").await;
-    assert_eq!(conflict["params"]["channel_id"], world.channel);
-    assert_eq!(conflict["params"]["data"]["round"], 2);
-    assert_eq!(conflict["params"]["data"]["error_code"], code);
-    for delivery in deliveries {
-        delivery.await;
-    }
-    for client in [&mut world.world.a, &mut world.world.b] {
-        let report = notification(client, "channels.leave").await;
-        assert_eq!(report["params"]["channel_id"], world.channel);
-        assert_eq!(report["params"]["data"]["state"], state["signed_tx"]);
-        closed(client).await;
-    }
-    recovery::wait_retired(&world).await;
-    assert_eq!(ledger(&world, None).root, before.root);
-    return_both(&mut world, &state).await;
-    assert_eq!(cached(&world, &state, Phase::Open).await, markers);
-    assert_eq!(refusal::location(&world, &half), expected);
-    assert_eq!(close_offer(&mut world, initiator).await, half);
-    world.stop().await;
-}
-
 #[tokio::test]
 async fn restored_mixed_ga_channels_leave_after_postponed_peer_refusal() {
     for (abi, other) in [(1, 3), (3, 1)] {
         for initiator in [true, false] {
             for (code, removed) in refusal::CASES {
-                Box::pin(leave_while_closing(abi, other, initiator, code, removed)).await;
+                Box::pin(clients::refuse(
+                    abi,
+                    other,
+                    initiator,
+                    code,
+                    removed,
+                    clients::Setup::Restored,
+                ))
+                .await;
             }
         }
     }
