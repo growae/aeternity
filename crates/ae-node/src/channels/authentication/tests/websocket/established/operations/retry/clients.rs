@@ -45,7 +45,49 @@ async fn queue(world: &Established, state: &J, initiator: bool) -> Vec<[Ticket; 
     pending
 }
 
-async fn replace(world: &mut Established, initiator: bool, state: &J) {
+// The initiator proposed the transfer at round two. When the responder
+// proposes shutdown, the initiator's last send is still that update.
+fn last_send(world: &Established, actor: bool, initiator: bool, state: &J, half: &Signed) -> J {
+    let channel = api::encode(ApiType::Channel, world.channel.as_bytes());
+    let tip = world.world.fixture.top();
+    if actor == initiator {
+        return refusal::sent_shutdown(&channel, half, tip);
+    }
+    let transfer =
+        api::decode_as(ApiType::Transaction, state["signed_tx"].as_str().unwrap()).unwrap();
+    if !actor {
+        let tx = refusal::twice(ApiType::Transaction, &transfer);
+        return json!({"type":"send","tag":"update_ack","info":{"channel_id":channel,"data":{"tx":tx}}});
+    }
+    let signed = Signed::decode(&transfer).unwrap();
+    let offer = Established::authorize(&world.world, &signed, false);
+    let tx = refusal::twice(ApiType::Transaction, &offer.encode());
+    let block_hash = refusal::twice(ApiType::MicroBlockHash, &tip.0);
+    let update = ae_tx::channels::Update::Transfer {
+        from: world.initiator,
+        to: world.responder,
+        amount: 1u64.into(),
+    }
+    .encode();
+    // JSX groups invalid UTF-8 differently from Rust's lossy conversion.
+    // Pin the exact update string returned by both original ABI orders.
+    let text = ae_codec::jsx::clean_string(&update);
+    assert_eq!(
+        hex::encode(ae_crypto::sha256(text.as_bytes()).0),
+        "78f3d7739241e541409b65e2a4b7beed936dfe81bbe016e52b5a8d47684a3ec4"
+    );
+    json!({
+        "type":"send",
+        "tag":"update",
+        "info":{
+            "channel_id":channel,
+            "block_hash":block_hash,
+            "data":{"tx":tx,"updates":[text]}
+        }
+    })
+}
+
+async fn replace(world: &mut Established, initiator: bool, state: &J, half: &Signed) {
     for actor in [initiator, !initiator] {
         let role = if actor {
             Role::Initiator
@@ -60,6 +102,8 @@ async fn replace(world: &mut Established, initiator: bool, state: &J) {
             &world.world.b_token
         };
         assert_eq!(&token(&next(&mut replacement).await), expected);
+        let sent = last_send(world, actor, initiator, state, half);
+        refusal::replacement_history(&mut replacement, &world.channel, sent).await;
         let old = socket(world, actor);
         assert!(closed(old).await.is_empty());
         *old = replacement;
@@ -107,7 +151,7 @@ pub(super) async fn refuse(
     let expected = refusal::prepare_location(&world, &half, removed).await;
     let mut pending = queue(&world, &state, initiator).await;
     if matches!(setup, Setup::ReplaceFunded) {
-        replace(&mut world, initiator, &state).await;
+        replace(&mut world, initiator, &state, &half).await;
     }
     let until = deadline();
     let deliveries: Vec<_> = pending

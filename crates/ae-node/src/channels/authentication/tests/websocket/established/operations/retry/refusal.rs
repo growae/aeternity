@@ -149,12 +149,18 @@ async fn check_history_replies(socket: &mut Socket, channel_id: &str, conflicts:
         (json!({"tag":["shutdown_error"]}), None),
         (json!({"tag":["deposit_error"]}), None),
     ] {
-        let request =
-            json!({"jsonrpc":"2.0","id":33,"method":"channels.history.fetch","params":params});
-        send(socket, request.clone()).await;
-        let mut reply = next(socket).await;
-        let mut expected = json!({"channel_id":channel_id,"jsonrpc":"2.0","version":1,"id":33});
-        if let Some(rows) = result {
+        check_reply(socket, channel_id, params, result).await;
+    }
+}
+
+async fn check_reply(socket: &mut Socket, channel_id: &str, params: J, result: Option<J>) {
+    let request =
+        json!({"jsonrpc":"2.0","id":33,"method":"channels.history.fetch","params":params});
+    send(socket, request.clone()).await;
+    let mut reply = next(socket).await;
+    let mut expected = json!({"channel_id":channel_id,"jsonrpc":"2.0","version":1,"id":33});
+    if let Some(rows) = result {
+        if rows.is_array() {
             for row in reply["result"].as_array_mut().expect("history rows") {
                 assert!(
                     row.as_object_mut()
@@ -164,17 +170,20 @@ async fn check_history_replies(socket: &mut Socket, channel_id: &str, conflicts:
                         .is_string()
                 );
             }
-            expected["result"] = rows;
-        } else {
-            expected["error"] = json!({"code":-32603,"message":"Internal error","request":request});
         }
-        assert_eq!(reply, expected);
+        expected["result"] = rows;
+    } else {
+        expected["error"] = json!({"code":-32603,"message":"Internal error","request":request});
     }
+    assert_eq!(reply, expected);
 }
 
-fn sent_shutdown(channel: &str, half: &Signed, tip: Hash256) -> J {
+pub(super) fn twice(kind: ApiType, bytes: &[u8]) -> String {
     // Peer entries pass through encode_info twice, including nested tx bytes.
-    let twice = |kind, bytes: &[u8]| api::encode(kind, api::encode(kind, bytes).as_bytes());
+    api::encode(kind, api::encode(kind, bytes).as_bytes())
+}
+
+pub(super) fn sent_shutdown(channel: &str, half: &Signed, tip: Hash256) -> J {
     json!({
         "type":"send","tag":"shutdown",
         "info":{
@@ -183,6 +192,23 @@ fn sent_shutdown(channel: &str, half: &Signed, tip: Hash256) -> J {
             "data":{"tx":twice(ApiType::Transaction, &half.encode())}
         }
     })
+}
+
+// The first received row is the opaque reconnect request. The original
+// formatter falls back to "ok" for it. A direction filter can still read
+// the last peer message while lookup and leave are postponed.
+pub(super) async fn replacement_history(socket: &mut Socket, id: &str, sent: J) {
+    for (params, expected) in [
+        (json!({"type":["rcv"],"n":1}), Some(json!("ok"))),
+        (json!({"type":["snd","rcv"],"tag":["shutdown"],"n":1}), None),
+        (
+            json!({"type":["rpt"],"tag":["conflict"],"n":"0"}),
+            Some(json!([])),
+        ),
+        (json!({"type":["snd"],"n":1}), Some(json!([sent]))),
+    ] {
+        check_reply(socket, id, params, expected).await;
+    }
 }
 
 async fn check(abi: u64, other: u64, initiator: bool, code: u16, removed: bool) {
