@@ -1,6 +1,8 @@
 use super::*;
 use crate::channels::update_session::Phase;
 
+mod refusal;
+
 async fn notification(socket: &mut Socket, method: &str) -> J {
     let msg = next(socket).await;
     assert_eq!(msg["method"], method, "{msg}");
@@ -413,8 +415,6 @@ async fn restored_mixed_ga_mutual_close_retries_two_peer_rejections() {
 }
 
 async fn leave_while_closing(abi: u64, other: u64, initiator: bool, code: u16) {
-    use crate::channels::update_service::{CommandError, Reply};
-    use ae_channels::query;
     let (mut world, state) = Box::pin(restored(abi, other)).await;
     let markers = cached(&world, &state, Phase::Open).await;
     let before = ledger(&world, None);
@@ -433,7 +433,7 @@ async fn leave_while_closing(abi: u64, other: u64, initiator: bool, code: u16) {
         let commands = owner.handle().updates().unwrap();
         let lookup = commands
             .query(
-                query::Request::ContractCall {
+                ae_channels::query::Request::ContractCall {
                     contract: [8; 32],
                     caller: account,
                     round: 2.into(),
@@ -457,8 +457,13 @@ async fn leave_while_closing(abi: u64, other: u64, initiator: bool, code: u16) {
         );
         assert_eq!(snapshot.driver_events, 2);
         assert_eq!(json!(snapshot.cached_state), state);
-        pending.push((lookup, leave));
+        pending.push([lookup, leave]);
     }
+    let until = deadline();
+    let deliveries: Vec<_> = pending
+        .iter_mut()
+        .map(|tickets| refusal::observe(tickets, until))
+        .collect();
     let peer = socket(&mut world, !initiator);
     assert_eq!(
         request(peer, "channels.shutdown_sign_ack", json!({"error":code})).await["result"],
@@ -469,13 +474,8 @@ async fn leave_while_closing(abi: u64, other: u64, initiator: bool, code: u16) {
     assert_eq!(conflict["params"]["channel_id"], world.channel);
     assert_eq!(conflict["params"]["data"]["round"], 2);
     assert_eq!(conflict["params"]["data"]["error_code"], code);
-    for (mut lookup, mut leave) in pending {
-        // The lookup would have been postponed again in awaiting_leave_ack.
-        assert!(matches!(
-            lookup.wait(deadline()).await,
-            Err(CommandError::Query(query::Error::CallNotFound))
-        ));
-        assert!(matches!(leave.wait(deadline()).await, Ok(Reply::Done)));
+    for delivery in deliveries {
+        delivery.await;
     }
     for client in [&mut world.world.a, &mut world.world.b] {
         let report = notification(client, "channels.leave").await;
