@@ -1,3 +1,4 @@
+use super::clients::FollowUp;
 use super::*;
 use crate::channels::update_service::{CommandError, Reply, Ticket};
 use ae_channels::query;
@@ -17,10 +18,14 @@ impl Wake for Arrival {
 
 // Arm both pending receivers before the peer refuses. Waiting on one ticket
 // first would impose the order we are trying to observe.
-pub(super) fn observe(tickets: &mut [Ticket; 2], until: Instant) -> impl Future<Output = ()> + '_ {
+pub(super) fn observe(
+    tickets: &mut [Ticket; 2],
+    until: Instant,
+    follow_up: FollowUp,
+) -> impl Future<Output = ()> + '_ {
     let (send, mut arrivals) = tokio::sync::mpsc::unbounded_channel();
-    let [lookup, leave] = tickets;
-    let [lookup, leave] = [(lookup, "lookup"), (leave, "leave")].map(|(ticket, name)| {
+    let [lookup, second] = tickets;
+    let [lookup, second] = [(lookup, "lookup"), (second, "second")].map(|(ticket, name)| {
         let waker = Waker::from(Arc::new(Arrival {
             send: send.clone(),
             name,
@@ -34,7 +39,7 @@ pub(super) fn observe(tickets: &mut [Ticket; 2], until: Instant) -> impl Future<
         wait
     });
     async move {
-        for name in ["lookup", "leave"] {
+        for name in ["lookup", "second"] {
             assert_eq!(
                 timeout_at(until, arrivals.recv()).await.unwrap(),
                 Some(name)
@@ -46,7 +51,13 @@ pub(super) fn observe(tickets: &mut [Ticket; 2], until: Instant) -> impl Future<
             lookup.await,
             Err(CommandError::Query(query::Error::CallNotFound))
         ));
-        assert!(matches!(leave.await, Ok(Reply::Done)));
+        match follow_up {
+            FollowUp::Leave => assert!(matches!(second.await, Ok(Reply::Done))),
+            FollowUp::EarlierLookup => assert!(matches!(
+                second.await,
+                Err(CommandError::Query(query::Error::CallNotFound))
+            )),
+        }
     }
 }
 
@@ -196,19 +207,55 @@ pub(super) fn sent_shutdown(channel: &str, half: &Signed, tip: Hash256) -> J {
 
 // The first received row is the opaque reconnect request. The original
 // formatter falls back to "ok" for it. A direction filter can still read
-// the last peer message while lookup and leave are postponed.
-pub(super) async fn replacement_history(socket: &mut Socket, id: &str, sent: J) {
+// the last peer message before and after the refusal.
+pub(super) async fn replacement_history(socket: &mut Socket, id: &str, sent: J, conflicts: J) {
     for (params, expected) in [
         (json!({"type":["rcv"],"n":1}), Some(json!("ok"))),
         (json!({"type":["snd","rcv"],"tag":["shutdown"],"n":1}), None),
         (
             json!({"type":["rpt"],"tag":["conflict"],"n":"0"}),
-            Some(json!([])),
+            Some(conflicts),
         ),
         (json!({"type":["snd"],"n":1}), Some(json!([sent]))),
     ] {
         check_reply(socket, id, params, expected).await;
     }
+}
+
+fn history_entries(id: &str, code: u16) -> (J, J, J) {
+    // The original history formatter encodes the channel ID a second time.
+    let channel = api::encode(ApiType::Channel, id.as_bytes());
+    let fields = json!({"channel_id":channel,"round":2,"error_code":code});
+    let mut reason = fields.clone();
+    let text = if code == 5 {
+        "rejected on-chain"
+    } else {
+        "unknown"
+    };
+    reason["error_msg"] = json!(api::encode(ApiType::Bytearray, text.as_bytes()));
+    let report = json!({"tag":"conflict","type":"report","info":reason});
+    let refusal = json!({"tag":"shutdown_error","type":"send","info":fields});
+    (fields, report, refusal)
+}
+
+pub(super) async fn after_replacement(
+    world: &mut Established,
+    initiator: bool,
+    code: u16,
+    half: &Signed,
+) {
+    let id = world.channel.clone();
+    let (fields, report, refusal) = history_entries(&id, code);
+    // On-chain rejection records a sent deposit_error in the original
+    // shutdown path. Other refusals leave the proposal as the last send.
+    let sent = if code == 5 {
+        json!({"type":"send","tag":"deposit_error","info":fields})
+    } else {
+        let channel = api::encode(ApiType::Channel, id.as_bytes());
+        sent_shutdown(&channel, half, world.world.fixture.top())
+    };
+    replacement_history(socket(world, initiator), &id, sent, json!([report])).await;
+    replacement_history(socket(world, !initiator), &id, refusal, json!([])).await;
 }
 
 async fn check(abi: u64, other: u64, initiator: bool, code: u16, removed: bool) {
@@ -235,18 +282,8 @@ async fn check(abi: u64, other: u64, initiator: bool, code: u16, removed: bool) 
     };
     let local = diagnostics(&world, roles[0]).await;
     let remote = diagnostics(&world, roles[1]).await;
-    // The original history formatter encodes the channel ID a second time.
     let channel = api::encode(ApiType::Channel, world.channel.as_bytes());
-    let fields = json!({"channel_id":channel,"round":2,"error_code":code});
-    let mut reason = fields.clone();
-    let text = if code == 5 {
-        "rejected on-chain"
-    } else {
-        "unknown"
-    };
-    reason["error_msg"] = json!(api::encode(ApiType::Bytearray, text.as_bytes()));
-    let report = json!({"tag":"conflict","type":"report","info":reason});
-    let refusal = json!({"tag":"shutdown_error","type":"send","info":fields});
+    let (fields, report, refusal) = history_entries(&world.channel, code);
     assert_eq!(remote, json!([refusal]));
     // The history window reads newest first. A removed offer records the
     // received error before the conflict. An unknown offer logs only the conflict.

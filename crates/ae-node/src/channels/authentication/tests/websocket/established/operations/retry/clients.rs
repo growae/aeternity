@@ -1,12 +1,26 @@
 use super::*;
 use crate::channels::update_service::{CommandError, Ticket};
 
+#[derive(Clone, Copy)]
 pub(super) enum Setup {
     Restored,
-    ReplaceFunded,
+    ProposerFirst,
+    PeerFirst,
+    RefuseBetweenReplacements,
 }
 
-async fn queue(world: &Established, state: &J, initiator: bool) -> Vec<[Ticket; 2]> {
+#[derive(Clone, Copy)]
+pub(super) enum FollowUp {
+    Leave,
+    EarlierLookup,
+}
+
+async fn queue(
+    world: &Established,
+    state: &J,
+    initiator: bool,
+    follow_up: FollowUp,
+) -> Vec<[Ticket; 2]> {
     let mut pending = Vec::new();
     for (role, account) in [
         (Role::Initiator, world.initiator),
@@ -14,18 +28,26 @@ async fn queue(world: &Established, state: &J, initiator: bool) -> Vec<[Ticket; 
     ] {
         let owner = world.owner(role);
         let commands = owner.handle().updates().unwrap();
-        let lookup = commands
-            .query(
-                ae_channels::query::Request::ContractCall {
-                    contract: [8; 32],
-                    caller: account,
-                    round: 2.into(),
-                },
-                4096,
-                deadline(),
-            )
-            .unwrap();
-        let leave = commands.leave(deadline()).unwrap();
+        let lookup = |round: u64| {
+            commands
+                .query(
+                    ae_channels::query::Request::ContractCall {
+                        contract: [8; 32],
+                        caller: account,
+                        round: round.into(),
+                    },
+                    4096,
+                    deadline(),
+                )
+                .unwrap()
+        };
+        let first = lookup(2);
+        let second = match follow_up {
+            FollowUp::Leave => commands.leave(deadline()).unwrap(),
+            // Keep both owners alive after the refusal so that the
+            // proposer can still replace its client on the open channel.
+            FollowUp::EarlierLookup => lookup(1),
+        };
         // The inspection crosses the same mailbox after both calls. Neither
         // can run until the peer's refusal returns this side to open.
         let snapshot = commands.inspect_pending(deadline()).await.unwrap();
@@ -40,7 +62,7 @@ async fn queue(world: &Established, state: &J, initiator: bool) -> Vec<[Ticket; 
         );
         assert_eq!(snapshot.driver_events, 2);
         assert_eq!(json!(snapshot.cached_state), *state);
-        pending.push([lookup, leave]);
+        pending.push([first, second]);
     }
     pending
 }
@@ -87,45 +109,55 @@ fn last_send(world: &Established, actor: bool, initiator: bool, state: &J, half:
     })
 }
 
-async fn replace(world: &mut Established, initiator: bool, state: &J, half: &Signed) {
-    for actor in [initiator, !initiator] {
-        let role = if actor {
-            Role::Initiator
-        } else {
-            Role::Responder
-        };
-        let owner = world.owner(role);
-        let mut replacement = recovery::returning(world, !actor).await;
-        let expected = if actor {
-            &world.world.a_token
-        } else {
-            &world.world.b_token
-        };
-        assert_eq!(&token(&next(&mut replacement).await), expected);
-        let sent = last_send(world, actor, initiator, state, half);
-        refusal::replacement_history(&mut replacement, &world.channel, sent).await;
-        let old = socket(world, actor);
-        assert!(closed(old).await.is_empty());
-        *old = replacement;
-        assert_eq!(world.owner(role).id(), owner.id());
-        let pending = owner
-            .handle()
-            .updates()
-            .unwrap()
-            .inspect_pending(deadline())
-            .await
-            .unwrap();
-        assert_eq!(
-            pending.phase,
-            if actor == initiator {
-                Phase::MutualClosing
-            } else {
-                Phase::AwaitingSignature
-            }
-        );
-        assert_eq!(pending.driver_events, 2);
-        assert_eq!(json!(pending.cached_state), *state);
-    }
+async fn replace_client(world: &mut Established, actor: bool, state: &J, phase: Phase) {
+    let role = if actor {
+        Role::Initiator
+    } else {
+        Role::Responder
+    };
+    let owner = world.owner(role);
+    let mut replacement = recovery::returning(world, !actor).await;
+    let expected = if actor {
+        &world.world.a_token
+    } else {
+        &world.world.b_token
+    };
+    assert_eq!(&token(&next(&mut replacement).await), expected);
+    let old = socket(world, actor);
+    assert!(closed(old).await.is_empty());
+    *old = replacement;
+    assert_eq!(world.owner(role).id(), owner.id());
+    let pending = owner
+        .handle()
+        .updates()
+        .unwrap()
+        .inspect_pending(deadline())
+        .await
+        .unwrap();
+    assert_eq!(pending.phase, phase);
+    assert_eq!(
+        pending.driver_events,
+        if phase == Phase::Open { 0 } else { 2 }
+    );
+    assert_eq!(json!(pending.cached_state), *state);
+}
+
+async fn replace_pending(
+    world: &mut Established,
+    actor: bool,
+    initiator: bool,
+    state: &J,
+    half: &Signed,
+) {
+    let phase = if actor == initiator {
+        Phase::MutualClosing
+    } else {
+        Phase::AwaitingSignature
+    };
+    replace_client(world, actor, state, phase).await;
+    let sent = last_send(world, actor, initiator, state, half);
+    let id = world.channel.clone();
+    refusal::replacement_history(socket(world, actor), &id, sent, json!([])).await;
 }
 
 pub(super) async fn refuse(
@@ -138,7 +170,9 @@ pub(super) async fn refuse(
 ) {
     let (mut world, state) = match setup {
         Setup::Restored => Box::pin(restored(abi, other)).await,
-        Setup::ReplaceFunded => Box::pin(funded(abi, other)).await,
+        Setup::ProposerFirst | Setup::PeerFirst | Setup::RefuseBetweenReplacements => {
+            Box::pin(funded(abi, other)).await
+        }
     };
     let markers = cached(&world, &state, Phase::Open).await;
     let before = ledger(&world, None);
@@ -149,14 +183,24 @@ pub(super) async fn refuse(
         bytes(&shutdown_vectors(abi, other)[proposer])
     );
     let expected = refusal::prepare_location(&world, &half, removed).await;
-    let mut pending = queue(&world, &state, initiator).await;
-    if matches!(setup, Setup::ReplaceFunded) {
-        replace(&mut world, initiator, &state, &half).await;
+    let follow_up = match setup {
+        Setup::RefuseBetweenReplacements => FollowUp::EarlierLookup,
+        _ => FollowUp::Leave,
+    };
+    let mut pending = queue(&world, &state, initiator, follow_up).await;
+    let order = match setup {
+        Setup::Restored => &[][..],
+        Setup::ProposerFirst => &[initiator, !initiator][..],
+        Setup::PeerFirst => &[!initiator, initiator][..],
+        Setup::RefuseBetweenReplacements => &[!initiator][..],
+    };
+    for &actor in order {
+        replace_pending(&mut world, actor, initiator, &state, &half).await;
     }
     let until = deadline();
     let deliveries: Vec<_> = pending
         .iter_mut()
-        .map(|tickets| refusal::observe(tickets, until))
+        .map(|tickets| refusal::observe(tickets, until, follow_up))
         .collect();
     let peer = socket(&mut world, !initiator);
     assert_eq!(
@@ -171,11 +215,26 @@ pub(super) async fn refuse(
     for delivery in deliveries {
         delivery.await;
     }
+    if matches!(setup, Setup::RefuseBetweenReplacements) {
+        // The old proposer saw the conflict. Its replacement can read it
+        // in history, but must not receive a second live notification.
+        assert_eq!(cached(&world, &state, Phase::Open).await, markers);
+        replace_client(&mut world, initiator, &state, Phase::Open).await;
+        refusal::after_replacement(&mut world, initiator, code, &half).await;
+        assert_eq!(
+            request(&mut world.world.a, "channels.leave", json!({})).await["result"],
+            "ok"
+        );
+    }
     for client in [&mut world.world.a, &mut world.world.b] {
         let report = notification(client, "channels.leave").await;
         assert_eq!(report["params"]["channel_id"], world.channel);
         assert_eq!(report["params"]["data"]["state"], state["signed_tx"]);
-        closed(client).await;
+        // Closing the channel must not replay either rejection report.
+        for message in closed(client).await {
+            assert_ne!(message["method"], "channels.conflict");
+            assert_ne!(message["params"]["data"]["event"], "aborted_update");
+        }
     }
     recovery::wait_retired(&world).await;
     assert_eq!(ledger(&world, None).root, before.root);
@@ -188,18 +247,24 @@ pub(super) async fn refuse(
 
 #[tokio::test]
 async fn funded_mixed_ga_channels_replace_both_clients_during_a_queued_shutdown() {
+    exercise(Setup::ProposerFirst).await;
+}
+
+#[tokio::test]
+async fn funded_mixed_ga_channels_replace_the_peer_first_during_shutdown() {
+    exercise(Setup::PeerFirst).await;
+}
+
+#[tokio::test]
+async fn funded_mixed_ga_channels_refuse_shutdown_between_client_replacements() {
+    exercise(Setup::RefuseBetweenReplacements).await;
+}
+
+async fn exercise(setup: Setup) {
     for (abi, other) in [(1, 3), (3, 1)] {
         for initiator in [true, false] {
             for (code, removed) in refusal::CASES {
-                Box::pin(refuse(
-                    abi,
-                    other,
-                    initiator,
-                    code,
-                    removed,
-                    Setup::ReplaceFunded,
-                ))
-                .await;
+                Box::pin(refuse(abi, other, initiator, code, removed, setup)).await;
             }
         }
     }
@@ -211,7 +276,7 @@ async fn disconnect(abi: u64, other: u64, initiator: bool, proposer: bool) {
     let markers = cached(&world, &state, Phase::Open).await;
     let half = close_offer(&mut world, initiator).await;
     let expected = refusal::prepare_location(&world, &half, true).await;
-    let mut pending = queue(&world, &state, initiator).await;
+    let mut pending = queue(&world, &state, initiator, FollowUp::Leave).await;
     // A restored open channel never acquired the original funding permission
     // to stay resident after its client disconnects.
     let actor = initiator == proposer;
